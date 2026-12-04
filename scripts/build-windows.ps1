@@ -1,0 +1,161 @@
+﻿<#
+Windows 一键打包：环境检查 → 前端依赖 → 下载内核源码 → 随包 mpv → 自测 → 构建 NSIS 安装包 → 产物校验。
+每一步都可重复执行，已就绪的部分会跳过；任何一步失败都会中止并给出原因。
+
+用法（在仓库任意位置）：
+  npm run build:win                      完整流程（含自测）
+  npm run build:win -- -SkipChecks       跳过 typecheck / fmt / clippy / test，只打包
+  npm run build:win -- -NoMpv            不附带 mpv（使用者需自行安装 mpv）
+也可以直接运行：
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows.ps1 [-SkipChecks] [-NoMpv]
+
+产物：src-tauri\target\release\bundle\nsis\AniNest_<版本>_x64-setup.exe，以及同名 .sha256 文件。
+环境准备见 docs/windows.md「一次性准备」。本文件须保存为带 BOM 的 UTF-8。
+#>
+param(
+  [switch]$SkipChecks,
+  [switch]$NoMpv
+)
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+Set-Location $root
+$clock = [Diagnostics.Stopwatch]::StartNew()
+
+function Write-Step([string]$Title) {
+  Write-Host ""
+  Write-Host "==> $Title  [$([int]$clock.Elapsed.TotalSeconds)s]" -ForegroundColor Cyan
+}
+
+# 运行外部命令，非零退出码即中止（PowerShell 不会因外部命令失败而自动停止）
+function Invoke-Checked([string]$What, [scriptblock]$Command) {
+  & $Command
+  if ($LASTEXITCODE -ne 0) { throw "$What 失败（退出码 $LASTEXITCODE）" }
+}
+
+# ---------------------------------------------------------------- 1. 环境
+Write-Step "检查构建环境"
+$cargoBin = Join-Path $env:USERPROFILE ".cargo\bin"
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $cargoBin "cargo.exe"))) {
+  $env:Path = "$cargoBin;$env:Path"   # 刚装完 Rust、终端还没重开时
+}
+$missing = @()
+foreach ($c in "cargo", "rustc", "node", "npm", "git") {
+  if (-not (Get-Command $c -ErrorAction SilentlyContinue)) { $missing += $c }
+}
+$vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$vsPath = if (Test-Path $vswhere) {
+  & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+}
+if (-not $vsPath) { $missing += "VS 2022 生成工具（「使用 C++ 的桌面开发」工作负载）" }
+# Git Bash（不能用 System32 里的 WSL bash）
+$gitBash = $null
+if (Get-Command git -ErrorAction SilentlyContinue) {
+  # git.exe 可能在 Git\cmd、Git\ucrt64\bin 或 Git\mingw64\bin（从 Git Bash 里运行时），逐级向上找含 bin\bash.exe 的安装目录
+  $dir = Split-Path (Get-Command git).Source
+  while ($dir -and -not $gitBash) {
+    if (Test-Path (Join-Path $dir "bin\bash.exe")) { $gitBash = Join-Path $dir "bin\bash.exe" }
+    $dir = Split-Path $dir
+  }
+  if (-not $gitBash) { $missing += "Git Bash（Git for Windows 自带）" }
+}
+$sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+if (-not $sevenZip -and (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) { $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe" }
+if (-not $NoMpv -and -not $sevenZip) { $missing += "7-Zip（附带 mpv 时需要；或加 -NoMpv）" }
+if ($missing) { throw "缺少：$($missing -join '、')。安装方法见 docs/windows.md「一次性准备」" }
+$dumpbin = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe") | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+Write-Host "$(rustc -V) · node $(node -v) · MSVC：$vsPath"
+
+$conf = Get-Content "src-tauri\tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+$version = $conf.version
+Write-Host "打包版本：$version$(if ($NoMpv) { '（不附带 mpv）' })"
+
+# ---------------------------------------------------------------- 2. 前端依赖
+Write-Step "前端依赖"
+$lockStamp = "node_modules\.package-lock.json"
+if (-not (Test-Path $lockStamp) -or (Get-Item "package-lock.json").LastWriteTime -gt (Get-Item $lockStamp).LastWriteTime) {
+  Invoke-Checked "npm ci" { npm ci }
+} else {
+  Write-Host "node_modules 与 package-lock.json 一致，跳过 npm ci"
+}
+
+# ---------------------------------------------------------------- 3. 下载内核源码
+Write-Step "下载内核源码（libtorrent + Boost）"
+Invoke-Checked "获取下载内核源码" { & $gitBash "scripts/fetch-deps.sh" }
+
+# ---------------------------------------------------------------- 4. mpv
+if (-not $NoMpv) {
+  Write-Step "随包 mpv（版本见 scripts/mpv-windows.json）"
+  & (Join-Path $PSScriptRoot "fetch-mpv.ps1") -IfChanged
+}
+
+# ---------------------------------------------------------------- 5. 自测
+if ($SkipChecks) {
+  Write-Step "跳过自测（-SkipChecks）"
+} else {
+  Write-Step "自测：typecheck"
+  Invoke-Checked "TypeScript 类型检查" { npm run typecheck }
+  Push-Location "src-tauri"
+  try {
+    Write-Step "自测：cargo fmt"
+    Invoke-Checked "cargo fmt --check" { cargo fmt --check }
+    Write-Step "自测：cargo clippy"
+    Invoke-Checked "cargo clippy" { cargo clippy --all-targets -- -D warnings }
+    Write-Step "自测：cargo test"
+    Invoke-Checked "cargo test" { cargo test }
+  } finally {
+    Pop-Location
+  }
+}
+
+# ---------------------------------------------------------------- 6. 构建
+Write-Step "构建 NSIS 安装包"
+# 上次的安装包正被运行时，打包到最后一步才会报「拒绝访问」，提前说明
+$oldSetup = Join-Path $root "src-tauri\target\release\bundle\nsis\AniNest_${version}_x64-setup.exe"
+if (Test-Path $oldSetup) {
+  try { [IO.File]::Open($oldSetup, "Open", "ReadWrite", "None").Dispose() }
+  catch { throw "上次打出的安装包正在运行或被占用，请先关闭它：$oldSetup" }
+}
+$configs = @("--config", "src-tauri/tauri.release.conf.json")
+if (-not $NoMpv) { $configs += @("--config", "src-tauri/tauri.mpv.conf.json") }
+Invoke-Checked "tauri build" { npx tauri build --bundles nsis @configs }
+
+# ---------------------------------------------------------------- 7. 产物校验
+Write-Step "校验产物"
+$exe = Join-Path $root "src-tauri\target\release\AniNest.exe"
+$setup = Join-Path $root "src-tauri\target\release\bundle\nsis\AniNest_${version}_x64-setup.exe"
+if (-not (Test-Path $setup)) { throw "未找到安装包：$setup" }
+
+# 不得依赖 VC++ 运行库（.cargo/config.toml 开启了静态链接）
+$deps = & $dumpbin /nologo /dependents $exe
+# dumpbin 出错时输出里没有依赖列表，不能当作「不依赖」
+if ($LASTEXITCODE -ne 0 -or -not ($deps | Select-String "KERNEL32.dll" -SimpleMatch)) { throw "无法读取 AniNest.exe 的依赖列表（dumpbin 退出码 $LASTEXITCODE）" }
+$vcDeps = $deps | Select-String "MSVCP|VCRUNTIME|VCOMP|CONCRT" | ForEach-Object { $_.Line.Trim() }
+if ($vcDeps) { throw "AniNest.exe 依赖 VC++ 运行库：$($vcDeps -join ', ')。检查 .cargo/config.toml 的 crt-static 是否生效" }
+Write-Host "AniNest.exe 不依赖 VC++ 运行库"
+
+# 安装包里必须有的文件
+$required = @("AniNest.exe", "uninstall.exe", "LICENSE.txt", "THIRD_PARTY_LICENSES.txt")
+if (-not $NoMpv) {
+  $required += @("mpv\mpv.exe", "mpv\vulkan-1.dll", "mpv\licenses\mpv-LICENSE.GPL.txt", "mpv\licenses\mpv-LICENSE.LGPL.txt",
+    "mpv\licenses\libass-COPYING.txt", "mpv\licenses\vulkan-runtime-LICENSE.txt")
+}
+if ($sevenZip) {
+  $entries = & $sevenZip l -ba $setup | ForEach-Object { ($_ -split "\s+", 6)[-1] }
+  $absent = $required | Where-Object { $entries -notcontains $_ }
+  if ($absent) { throw "安装包缺少文件：$($absent -join ', ')" }
+  if ($NoMpv -and ($entries | Where-Object { $_ -like "mpv\*" })) { throw "使用了 -NoMpv，但安装包里仍有 mpv" }
+  Write-Host "安装包文件齐全（$($required.Count) 项必需文件）"
+} else {
+  Write-Warning "未安装 7-Zip，跳过安装包内容检查"
+}
+
+$hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+$name = Split-Path $setup -Leaf
+Set-Content -Path "$setup.sha256" -Value "$hash  $name" -Encoding ASCII
+$sizeMiB = [math]::Round((Get-Item $setup).Length / 1MB, 2)
+
+Write-Host ""
+Write-Host "打包完成，用时 $([int]$clock.Elapsed.TotalMinutes) 分 $($clock.Elapsed.Seconds) 秒" -ForegroundColor Green
+Write-Host "  安装包：$setup（$sizeMiB MiB）"
+Write-Host "  SHA-256：$hash（已写入 $name.sha256）"

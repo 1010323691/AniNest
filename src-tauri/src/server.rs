@@ -1,0 +1,201 @@
+//! 服务端版：无界面运行在 NAS / Docker / 任意电脑上，通过浏览器访问。
+//!
+//! - `POST /api/invoke/{命令}`：与桌面版 IPC 相同的命令，参数为 JSON 对象
+//! - `GET /api/events`：后台事件（SSE），界面据此刷新
+//! - `GET /api/media/{id}`：媒体库文件，支持 Range，供网页播放器与外部播放器（VLC、mpv、Infuse）使用
+//! - 其他路径：网页界面静态文件（`ANINEST_WEB_DIR`，默认 `./dist`）
+//!
+//! 环境变量：`ANINEST_BIND`（默认 `0.0.0.0:8686`）、`ANINEST_PASSWORD`（设置后浏览器需输入密码）。
+
+use std::convert::Infallible;
+use std::path::PathBuf;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use base64::Engine;
+use serde_json::Value;
+use tokio::sync::broadcast;
+use tower::ServiceExt;
+use tower_http::services::{ServeDir, ServeFile};
+
+use crate::core::host::{Host, Platform};
+use crate::core::{AppError, AppResult};
+use crate::library::service::Library;
+
+pub const BIND_ENV: &str = "ANINEST_BIND";
+pub const PASSWORD_ENV: &str = "ANINEST_PASSWORD";
+pub const WEB_DIR_ENV: &str = "ANINEST_WEB_DIR";
+
+struct Web(broadcast::Sender<&'static str>);
+
+impl Platform for Web {
+    fn emit(&self, event: &'static str) {
+        // 没有打开的网页时无人接收，忽略即可
+        let _ = self.0.send(event);
+    }
+}
+
+#[derive(Clone)]
+struct App {
+    host: Host,
+    events: broadcast::Sender<&'static str>,
+    password: Option<String>,
+    /// 收到退出信号后结束 SSE 长连接，否则平滑关闭会一直等打开着的网页
+    stop: tokio_util::sync::CancellationToken,
+}
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let status = match &self {
+            AppError::NotFound => StatusCode::NOT_FOUND,
+            AppError::Validation { .. } | AppError::Serde(_) => StatusCode::BAD_REQUEST,
+            AppError::Conflict(_) => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (status, axum::Json(self)).into_response()
+    }
+}
+
+async fn invoke(State(app): State<App>, Path(cmd): Path<String>, body: Option<axum::Json<Value>>) -> Result<axum::Json<Value>, AppError> {
+    let args = body.map(|b| b.0).unwrap_or(Value::Null);
+    crate::commands::dispatch(&app.host, &cmd, args).await.map(axum::Json)
+}
+
+async fn events(State(app): State<App>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    use futures_util::StreamExt;
+    let stop = app.stop.clone();
+    let stream = futures_util::stream::unfold(app.events.subscribe(), |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(name) => return Some((Ok(Event::default().event(name).data("")), rx)),
+                // 积压时丢掉旧事件：界面收到任一事件都会整体刷新对应数据
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+    .take_until(async move { stop.cancelled().await });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// 只按媒体库记录的 ID 提供文件，不接受任意路径
+async fn media(State(app): State<App>, Path(id): Path<i64>, req: Request) -> Result<Response, AppError> {
+    let file = Library { db: &app.host.db }.file(id).await?;
+    let path = PathBuf::from(&file.path);
+    if !path.is_file() {
+        return Err(AppError::NotFound);
+    }
+    // ServeFile 的错误类型是 Infallible：文件读取失败已体现为 404 / 500 响应
+    let res = match ServeFile::new(&path).oneshot(req).await {
+        Ok(res) => res,
+        Err(never) => match never {},
+    };
+    Ok(res.map(Body::new))
+}
+
+/// 设置了访问密码时要求 HTTP Basic 认证（用户名任意）
+async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
+    let Some(expected) = &app.password else { return next.run(req).await };
+    let ok = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic "))
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b.trim()).ok())
+        .and_then(|raw| String::from_utf8(raw).ok())
+        .and_then(|cred| cred.split_once(':').map(|(_, pw)| pw.to_owned()))
+        .is_some_and(|pw| constant_time_eq(pw.as_bytes(), expected.as_bytes()));
+    if ok {
+        return next.run(req).await;
+    }
+    let mut res = StatusCode::UNAUTHORIZED.into_response();
+    res.headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"AniNest\", charset=\"UTF-8\""));
+    res
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn router(app: App, web_dir: PathBuf) -> Router {
+    let index = web_dir.join("index.html");
+    Router::new()
+        .route("/api/invoke/{cmd}", post(invoke))
+        .route("/api/events", get(events))
+        .route("/api/media/{id}", get(media))
+        // 前端路由刷新时回到 index.html
+        .fallback_service(ServeDir::new(web_dir).fallback(ServeFile::new(index)))
+        .layer(middleware::from_fn_with_state(app.clone(), auth))
+        .with_state(app)
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            s.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = term => {}
+    }
+}
+
+pub async fn run() -> AppResult<()> {
+    let state = crate::init_state().await?;
+    let (tx, _) = broadcast::channel(64);
+    let host = Host::new(state, Box::new(Web(tx.clone())), None);
+    crate::start_background(&host);
+
+    let bind = std::env::var(BIND_ENV).unwrap_or_else(|_| "0.0.0.0:8686".into());
+    let web_dir = std::env::var_os(WEB_DIR_ENV).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("dist"));
+    let password = std::env::var(PASSWORD_ENV).ok().filter(|p| !p.is_empty());
+    if password.is_none() {
+        tracing::warn!("未设置 {PASSWORD_ENV}：局域网内任何人都能打开界面，请勿直接暴露到公网");
+    }
+    let stop = tokio_util::sync::CancellationToken::new();
+    let app = App {
+        host: host.clone(),
+        events: tx,
+        password,
+        stop: stop.clone(),
+    };
+    let listener = tokio::net::TcpListener::bind(&bind)
+        .await
+        .map_err(|e| AppError::Platform(format!("无法监听 {bind}：{e}")))?;
+    tracing::info!(%bind, web_dir = %web_dir.display(), "网页服务已启动");
+    axum::serve(listener, router(app, web_dir))
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            stop.cancel();
+        })
+        .await?;
+    tracing::info!("正在退出");
+    host.shutdown().await;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_passwords() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"ab"));
+    }
+}

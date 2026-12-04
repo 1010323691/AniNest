@@ -1,0 +1,186 @@
+//! 番名校验：找不到对应番剧页、退化为关键字搜索时，防止把续作、剧场版、同名番的同号集数下错。
+
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+/// 区分续作/衍生作品的标记：季数、剧场版、OVA 等
+static MARKERS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+    [
+        (r"第\s*([一二三四五六七八九十\d]+)\s*[季期部]", "season"),
+        (r"(?i)\bseason\s*(\d+)", "season"),
+        (r"(?i)\b(\d+)(?:st|nd|rd|th)\s+season", "season"),
+        (r"(?i)\bs(\d{1,2})\b", "season"),
+        (r"(?i)剧场版|劇場版|\bmovie\b|\bthe movie\b", "movie"),
+        (r"(?i)\bova\b|\boad\b", "ova"),
+        (r"(?i)续篇|續篇|后篇|後篇|完结篇|完結篇|\bfinal\s+season\b", "sequel"),
+    ]
+    .into_iter()
+    .map(|(p, k)| (Regex::new(p).expect("regex"), k))
+    .collect()
+});
+
+fn cn_number(s: &str) -> String {
+    let digits = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+    match digits.iter().position(|d| *d == s) {
+        Some(n) => n.to_string(),
+        None => s.trim_start_matches('0').to_owned(),
+    }
+}
+
+fn markers(title: &str) -> BTreeSet<String> {
+    let mut set = BTreeSet::new();
+    for (re, kind) in MARKERS.iter() {
+        for c in re.captures_iter(title) {
+            let value = c.get(1).map(|m| cn_number(m.as_str())).unwrap_or_default();
+            // 「第一季」与不写季数等价
+            if *kind == "season" && value == "1" {
+                continue;
+            }
+            set.insert(format!("{kind}{value}"));
+        }
+    }
+    set
+}
+
+/// 去掉续作标记后的番名主体
+fn base(title: &str) -> String {
+    let mut t = title.to_owned();
+    for (re, _) in MARKERS.iter() {
+        t = re.replace_all(&t, " ").into_owned();
+    }
+    normalize(&t)
+}
+
+/// 用于比较的番名：繁体转简体、去掉空白与标点、转小写。
+/// 字幕组常只发繁体标题，不转换的话按简体中文名搜到的繁体资源会被当成别的番丢掉
+pub fn normalize(s: &str) -> String {
+    let s: String = s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    if s.is_ascii() { s } else { fast2s::convert(&s) }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleMatch {
+    /// 与某个已知番名完全一致：可以自动下载
+    Exact,
+    /// 包含已知番名且续作标记一致：入库，但不自动下载
+    Likely,
+    /// 不是这部番（或是续作/剧场版）：丢弃
+    No,
+}
+
+/// 将资源解析出的番名与番剧的已知名称（中文名、原名、搜索关键字）比较。
+pub fn title_matches(release_title: &str, names: &[&str]) -> TitleMatch {
+    let release_norm = base(release_title);
+    if release_norm.chars().count() < 2 {
+        return TitleMatch::No;
+    }
+    let release_markers = markers(release_title);
+    let mut best = TitleMatch::No;
+    for name in names.iter().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        let name_norm = base(name);
+        if name_norm.chars().count() < 2 || markers(name) != release_markers {
+            continue;
+        }
+        // 资源标题常写「中文名 / 原名」，任一部分完全一致即可
+        let parts_exact = release_title.split(['/', '|', '／']).any(|p| base(p) == name_norm);
+        if release_norm == name_norm || parts_exact {
+            return TitleMatch::Exact;
+        }
+        if release_norm.contains(&name_norm) || name_norm.contains(&release_norm) {
+            best = TitleMatch::Likely;
+        }
+    }
+    best
+}
+
+/// 去掉季数标记后的番名（保留原文写法），用于搜索不写季数、按系列绝对集数发布的资源
+pub fn strip_season(title: &str) -> String {
+    let mut t = title.to_owned();
+    for (re, kind) in MARKERS.iter() {
+        if *kind == "season" {
+            t = re.replace_all(&t, " ").into_owned();
+        }
+    }
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 标题里是否写了季数（「第二季」「Season 2」「S2」等，第一季不算）
+pub fn season_number(title: &str) -> Option<u32> {
+    MARKERS
+        .iter()
+        .filter(|(_, kind)| *kind == "season")
+        .find_map(|(re, _)| cn_number(re.captures(title)?.get(1)?.as_str()).parse().ok())
+}
+
+pub fn has_season_marker(title: &str) -> bool {
+    markers(title).iter().any(|m| m.starts_with("season"))
+}
+
+/// 去掉季数等续作标记后番名主体一致。用于续作按系列绝对集数发布、标题不写季数的资源，
+/// 是否属于本季要再按集数判断。剧场版、OVA 不算。
+pub fn same_series(release_title: &str, names: &[&str]) -> bool {
+    if markers(release_title).iter().any(|m| !m.starts_with("season")) {
+        return false;
+    }
+    let mut parts: Vec<String> = release_title.split(['/', '|', '／']).map(base).collect();
+    parts.push(base(release_title));
+    names.iter().any(|n| {
+        let nb = base(n);
+        nb.chars().count() >= 2 && markers(n).iter().all(|m| m.starts_with("season")) && parts.contains(&nb)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traditional_titles_match_simplified_names() {
+        assert_eq!(normalize("轉生就是劍 第二季"), normalize("转生就是剑 第二季"));
+        assert_eq!(title_matches("轉生就是劍 第二季", &["转生就是剑 第二季"]), TitleMatch::Exact);
+        assert_eq!(normalize("Frieren"), "frieren");
+    }
+
+    const NAMES: &[&str] = &["间谍过家家", "SPY×FAMILY"];
+
+    #[test]
+    fn exact_and_bilingual_titles_match() {
+        assert_eq!(title_matches("间谍过家家", NAMES), TitleMatch::Exact);
+        assert_eq!(title_matches("间谍过家家 / SPY×FAMILY", NAMES), TitleMatch::Exact);
+        assert_eq!(title_matches("SPY x FAMILY", &["SPY×FAMILY", "SPY x FAMILY"]), TitleMatch::Exact);
+    }
+
+    #[test]
+    fn sequels_and_movies_are_rejected() {
+        assert_eq!(title_matches("间谍过家家 第二季", NAMES), TitleMatch::No);
+        assert_eq!(title_matches("SPY×FAMILY Season 2", NAMES), TitleMatch::No);
+        assert_eq!(title_matches("剧场版 间谍过家家 代号：白", NAMES), TitleMatch::No);
+        assert_eq!(title_matches("完全不同的番", NAMES), TitleMatch::No);
+        // 订阅本身是第二季时，第二季资源才算匹配
+        assert_eq!(title_matches("间谍过家家 第二季", &["间谍过家家 第二季"]), TitleMatch::Exact);
+        assert_eq!(title_matches("间谍过家家 第2季", &["间谍过家家 第二季"]), TitleMatch::Exact);
+    }
+
+    #[test]
+    fn same_series_ignores_season_markers() {
+        assert!(same_series("葬送的芙莉莲", &["葬送的芙莉莲 第二季"]));
+        assert!(same_series("葬送的芙莉莲 / Sousou no Frieren", &["葬送的芙莉莲 第二季"]));
+        assert!(!same_series("剧场版 葬送的芙莉莲", &["葬送的芙莉莲 第二季"]));
+        assert!(!same_series("葬送的芙莉莲 OVA", &["葬送的芙莉莲"]));
+        assert!(!same_series("别的番", &["葬送的芙莉莲 第二季"]));
+        assert_eq!(strip_season("葬送的芙莉莲 第二季"), "葬送的芙莉莲");
+        assert_eq!(strip_season("Sousou no Frieren Season 2"), "Sousou no Frieren");
+        assert_eq!(strip_season("葬送的芙莉莲"), "葬送的芙莉莲");
+        assert!(has_season_marker("葬送的芙莉莲 第二季"));
+        assert!(!has_season_marker("葬送的芙莉莲 第一季"));
+        assert!(!has_season_marker("葬送的芙莉莲"));
+    }
+
+    #[test]
+    fn partial_names_are_only_likely() {
+        assert_eq!(title_matches("间谍过家家 特别篇合辑", NAMES), TitleMatch::Likely);
+        assert_eq!(title_matches("间谍过家家 第一季", NAMES), TitleMatch::Exact, "第一季等同于不写季数");
+    }
+}

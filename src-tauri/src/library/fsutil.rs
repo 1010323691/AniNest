@@ -1,0 +1,514 @@
+//! 文件整理工具：Windows 安全文件名、长路径、硬链接优先与跨盘安全复制。
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::config::OrganizeMode;
+use crate::core::{AppError, AppResult};
+
+pub const VIDEO_EXTS: &[&str] = &["mkv", "mp4", "webm", "avi", "m4v", "mov", "ts", "m2ts", "flv", "wmv"];
+pub const SUBTITLE_EXTS: &[&str] = &["ass", "ssa", "srt", "vtt", "sup"];
+
+pub fn ext_of(p: &Path) -> Option<String> {
+    p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase())
+}
+
+pub fn is_video(p: &Path) -> bool {
+    ext_of(p).is_some_and(|e| VIDEO_EXTS.contains(&e.as_str()))
+}
+
+pub fn is_subtitle(p: &Path) -> bool {
+    ext_of(p).is_some_and(|e| SUBTITLE_EXTS.contains(&e.as_str()))
+}
+
+const RESERVED: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
+    "LPT8", "LPT9",
+];
+
+/// 生成在 Windows 上合法的单级文件/目录名。
+pub fn sanitize_component(name: &str) -> String {
+    let mut s: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => ' ',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut s = s.trim_end_matches(['.', ' ']).trim().to_owned();
+    if s.chars().count() > 120 {
+        s = s.chars().take(120).collect::<String>().trim_end_matches(['.', ' ']).to_owned();
+    }
+    let stem = s.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    if RESERVED.contains(&stem.as_str()) {
+        s.insert(0, '_');
+    }
+    if s.is_empty() { "_".to_owned() } else { s }
+}
+
+/// 番剧目录：`<库>/<番剧名 (年份)>`（Jellyfin/Plex 识别的命名）
+pub fn show_dir(library: &Path, anime_title: &str, year: Option<i32>) -> PathBuf {
+    let name = match year {
+        Some(y) => format!("{} ({y})", anime_title.trim()),
+        None => anime_title.trim().to_owned(),
+    };
+    library.join(sanitize_component(&name))
+}
+
+/// 正片：`<库>/<番剧名 (年份)>/Season 01/<番剧名> - S01E08.mkv`
+pub fn episode_path(library: &Path, anime_title: &str, year: Option<i32>, season: u32, episode: u32, ext: &str) -> PathBuf {
+    show_dir(library, anime_title, year)
+        .join(format!("Season {season:02}"))
+        .join(format!("{} - S{season:02}E{episode:02}.{ext}", sanitize_component(anime_title)))
+}
+
+/// 特别篇（剧场版、OVA、SP 等无集数的视频）：`<库>/<番剧名 (年份)>/Specials/<番剧名> - S00E01.mkv`。
+/// 已有与 `src` 内容相同的文件时复用其位置（重复整理不会产生新编号），否则取下一个空闲编号。
+pub fn special_path(library: &Path, anime_title: &str, year: Option<i32>, ext: &str, src: &Path) -> PathBuf {
+    let dir = show_dir(library, anime_title, year).join("Specials");
+    let name = sanitize_component(anime_title);
+    let mut used = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(long_path(&dir)) {
+        for e in entries.flatten() {
+            let path = e.path();
+            let Some(n) = special_index(&path) else { continue };
+            if is_video(&path) && same_content(src, &path).unwrap_or(false) {
+                return path;
+            }
+            used.push(n);
+        }
+    }
+    let next = (1..).find(|n| !used.contains(n)).unwrap_or(1);
+    dir.join(format!("{name} - S00E{next:02}.{ext}"))
+}
+
+fn special_index(path: &Path) -> Option<u32> {
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let pos = stem.rfind(" - S00E")?;
+    stem[pos + 7..].parse().ok()
+}
+
+/// 外挂字幕与视频同名并带语言后缀：`<番剧名> - S01E08.zh-Hans.ass`
+pub fn subtitle_path(video: &Path, lang: Option<&str>, ext: &str) -> PathBuf {
+    let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    match lang {
+        Some(l) => video.with_file_name(format!("{stem}.{l}.{ext}")),
+        None => video.with_file_name(format!("{stem}.{ext}")),
+    }
+}
+
+/// 从字幕文件名识别语言（`xxx.sc.ass`、`[CHT].srt`、`.jpsc.ass` 等），返回 BCP 47 标签
+pub fn subtitle_lang(file_name: &str) -> Option<&'static str> {
+    let lower = file_name.to_lowercase();
+    let tokens: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '-').filter(|t| !t.is_empty()).collect();
+    let has = |words: &[&str]| tokens.iter().any(|t| words.contains(t)) || words.iter().any(|w| !w.is_ascii() && lower.contains(w));
+    let hans = has(&["sc", "chs", "gb", "jpsc", "scjp", "zh-hans", "zh-cn", "简", "简体", "简中", "简日"]);
+    let hant = has(&[
+        "tc", "cht", "big5", "jptc", "tcjp", "zh-hant", "zh-tw", "zh-hk", "繁", "繁体", "繁體", "繁中", "繁日",
+    ]);
+    match (hans, hant) {
+        (true, false) => Some("zh-Hans"),
+        (false, true) => Some("zh-Hant"),
+        (true, true) => Some("zh"),
+        _ if has(&["ja", "jp", "jpn", "日"]) => Some("ja"),
+        _ if has(&["en", "eng"]) => Some("en"),
+        _ => None,
+    }
+}
+
+/// 同一集的其他旧文件：与 `video` 同名但扩展名不同的视频，以及按 [`subtitle_path`] 规则命名的外挂字幕。
+/// 换版本时先把它们移入回收站，保证每集只留一份视频和与之匹配的字幕。
+/// 只认完全同名的文件：用户自己放的 `xxx - S01E01.commentary.mkv` 之类不算旧版本。
+pub fn stale_siblings(video: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (video.parent(), video.file_stem()) else {
+        return Vec::new();
+    };
+    let stem = stem.to_string_lossy().into_owned();
+    let is_stale = |p: &Path| -> bool {
+        if !std::fs::symlink_metadata(long_path(p)).is_ok_and(|m| m.is_file()) {
+            return false;
+        }
+        let Some(file_stem) = p.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
+            return false;
+        };
+        if is_video(p) {
+            return file_stem == stem;
+        }
+        if !is_subtitle(p) {
+            return false;
+        }
+        // 字幕：`<名>.ass`、`<名>.<语言>.ass`、`<名>.<语言>2.ass`
+        match file_stem.strip_prefix(&stem) {
+            Some("") => true,
+            Some(rest) => rest.strip_prefix('.').is_some_and(|tag| {
+                let tag = tag.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('.');
+                tag.is_empty() || SUBTITLE_TAGS.contains(&tag)
+            }),
+            None => false,
+        }
+    };
+    std::fs::read_dir(long_path(dir))
+        .map(|rd| rd.flatten().map(|e| dir.join(e.file_name())).filter(|p| p != video && is_stale(p)).collect())
+        .unwrap_or_default()
+}
+
+/// [`subtitle_lang`] 可能给出的语言标签
+const SUBTITLE_TAGS: &[&str] = &["zh-Hans", "zh-Hant", "zh", "ja", "en"];
+
+/// 两个文件内容是否相同：同一个文件（硬链接）直接认定；否则大小相同且首、中、尾各 64KB 抽样一致。
+/// 只比大小会把恰好等长的修正版、不同的特别篇误当成同一个文件。
+pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let (ma, mb) = (std::fs::metadata(long_path(a))?, std::fs::metadata(long_path(b))?);
+    if ma.len() != mb.len() {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if ma.dev() == mb.dev() && ma.ino() == mb.ino() {
+            return Ok(true);
+        }
+    }
+    const CHUNK: u64 = 64 * 1024;
+    let len = ma.len();
+    let (mut fa, mut fb) = (std::fs::File::open(long_path(a))?, std::fs::File::open(long_path(b))?);
+    for offset in [0, (len / 2).saturating_sub(CHUNK / 2), len.saturating_sub(CHUNK)] {
+        let n = CHUNK.min(len - offset) as usize;
+        let (mut ba, mut bb) = (vec![0u8; n], vec![0u8; n]);
+        fa.seek(SeekFrom::Start(offset))?;
+        fb.seek(SeekFrom::Start(offset))?;
+        fa.read_exact(&mut ba)?;
+        fb.read_exact(&mut bb)?;
+        if ba != bb {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// 解析符号链接后，`path`（或它最近的已存在上级目录）是否仍在媒体库根目录内。
+/// 库里有指向外部目录的链接时，整理、替换、改名都不能借道链接改到库外的文件。
+pub fn inside_library(library: &Path, path: &Path) -> bool {
+    match (real_path(library), real_path(path)) {
+        (Some(root), Some(real)) => real.starts_with(root),
+        _ => false,
+    }
+}
+
+/// 解析最近的已存在上级目录中的符号链接，再接上尚不存在的部分
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let mut existing = path.to_path_buf();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(long_path(&existing)) {
+            let mut out = real;
+            for c in tail.iter().rev() {
+                out.push(c);
+            }
+            return Some(out);
+        }
+        tail.push(existing.file_name()?.to_os_string());
+        if !existing.pop() {
+            return None;
+        }
+    }
+}
+
+/// Windows 下为超长绝对路径加上 `\\?\` 前缀。
+pub fn long_path(p: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.as_os_str().to_string_lossy();
+        if p.is_absolute() && s.len() >= 240 && !s.starts_with(r"\\?\") {
+            return if let Some(unc) = s.strip_prefix(r"\\") {
+                PathBuf::from(format!(r"\\?\UNC\{unc}"))
+            } else {
+                PathBuf::from(format!(r"\\?\{s}"))
+            };
+        }
+    }
+    p.to_path_buf()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placed {
+    HardLinked,
+    Copied,
+    /// 替换了内容不同的旧版本（旧文件已移入回收站）
+    Replaced,
+    AlreadyExists,
+}
+
+/// 将源文件放入媒体库，不移动、不修改源文件（保证做种不受影响）。
+/// - 目标已存在且内容相同：视为已整理
+/// - 目标已存在但内容不同（新版本）：新文件就位后再把旧文件移入回收站，任何时刻都至少有一个版本可用
+/// - 新文件总是先放到临时文件（硬链接或复制并校验大小），再改名到目标位置
+///
+/// 被替换的旧文件经 [`discard`] 处理，`library` 为媒体库根目录。
+pub fn place(src: &Path, dst: &Path, mode: OrganizeMode, library: &Path) -> AppResult<Placed> {
+    let (src, dst) = (long_path(src), long_path(dst));
+    let src_meta = std::fs::metadata(&src)?;
+    let existing = std::fs::metadata(&dst).ok();
+    if existing.is_some() && same_content(&src, &dst)? {
+        return Ok(Placed::AlreadyExists);
+    }
+    let parent = dst.parent().ok_or_else(|| AppError::Platform("无效的目标路径".into()))?;
+    if !inside_library(library, parent) {
+        return Err(AppError::Conflict(format!("目标位置经符号链接指向媒体库之外，已拒绝：{}", dst.display())));
+    }
+    std::fs::create_dir_all(parent)?;
+    if std::fs::symlink_metadata(&dst).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(AppError::Conflict(format!("目标是符号链接，已拒绝替换：{}", dst.display())));
+    }
+
+    let ext = ext_of(&dst).unwrap_or_default();
+    let tmp = dst.with_extension(format!("{ext}.aninest-part"));
+    let _ = std::fs::remove_file(&tmp);
+    let mut linked = false;
+    if mode == OrganizeMode::HardlinkFirst {
+        check_space(parent, 0)?;
+        match std::fs::hard_link(&src, &tmp) {
+            Ok(()) => linked = true,
+            Err(e) => tracing::debug!(error = %e, "硬链接失败，改为复制"),
+        }
+    }
+    if !linked {
+        // 复制需要完整的文件大小
+        check_space(parent, src_meta.len())?;
+        let copied = (|| -> io::Result<()> {
+            std::fs::copy(&src, &tmp)?;
+            if std::fs::metadata(&tmp)?.len() != src_meta.len() {
+                return Err(io::Error::other("复制后的文件大小不一致"));
+            }
+            Ok(())
+        })();
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    }
+
+    if existing.is_none() {
+        if let Err(e) = std::fs::rename(&tmp, &dst) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        return Ok(if linked { Placed::HardLinked } else { Placed::Copied });
+    }
+
+    // 替换：先给旧文件建一个硬链接备份，再用改名原子覆盖（任何时刻正式路径上都有文件），
+    // 最后把备份移入回收站。文件系统不支持硬链接时退回「先改名备份再就位」，中断由启动时的恢复补救
+    let backup = dst.with_extension(format!("{ext}.aninest-old"));
+    let _ = std::fs::remove_file(&backup);
+    if std::fs::hard_link(&dst, &backup).is_ok() {
+        if let Err(e) = std::fs::rename(&tmp, &dst) {
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        if let Err(e) = discard(&backup, library) {
+            tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录");
+        }
+        return Ok(Placed::Replaced);
+    }
+    if let Err(e) = std::fs::rename(&dst, &backup) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::Conflict(format!("无法替换已有文件：{}（{e}）", dst.display())));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dst) {
+        let _ = std::fs::rename(&backup, &dst);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    if let Err(e) = discard(&backup, library) {
+        tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录");
+    }
+    Ok(Placed::Replaced)
+}
+
+/// 媒体库内无回收站可用时（SMB、NAS 等网络盘）的替代位置
+pub const FALLBACK_TRASH: &str = ".aninest-trash";
+
+/// 丢弃媒体库中的旧文件：优先移入系统回收站；网络盘等没有回收站时，移到媒体库根目录下的
+/// `.aninest-trash/<时间>/`，用户可自行恢复或清空。测试中直接删除，避免污染系统回收站。
+pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
+    if cfg!(test) {
+        return std::fs::remove_file(long_path(path));
+    }
+    match trash::delete(path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            tracing::debug!(error = %e, "回收站不可用，移到媒体库内的回收目录");
+            let dir = library.join(FALLBACK_TRASH).join(chrono::Local::now().format("%Y%m%d-%H%M%S").to_string());
+            std::fs::create_dir_all(long_path(&dir))?;
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+            let name = name.trim_end_matches(".aninest-old").to_owned();
+            let mut target = dir.join(&name);
+            let mut n = 2;
+            while target.exists() {
+                target = dir.join(format!("{n}-{name}"));
+                n += 1;
+            }
+            std::fs::rename(long_path(path), long_path(&target))
+        }
+    }
+}
+
+/// 检查剩余空间：需要 `size` 字节外加 64MB 余量（硬链接时 `size` 为 0）。
+fn check_space(dir: &Path, size: u64) -> AppResult<()> {
+    let need = size + (64 << 20);
+    match fs4::available_space(dir) {
+        Ok(free) if free < need => Err(AppError::Platform(format!("磁盘空间不足：需要 {} MB，剩余 {} MB", need >> 20, free >> 20))),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_windows_names() {
+        assert_eq!(sanitize_component("Re:Zero  / 第三季?"), "Re Zero 第三季");
+        assert_eq!(sanitize_component("CON"), "_CON");
+        assert_eq!(sanitize_component("aux.txt"), "_aux.txt");
+        assert_eq!(sanitize_component("trailing dots..."), "trailing dots");
+        assert_eq!(sanitize_component("::"), "_");
+        assert_eq!(sanitize_component(&"长".repeat(200)).chars().count(), 120);
+    }
+
+    #[test]
+    fn builds_standard_names() {
+        let p = episode_path(Path::new("/lib"), "学生会也有洞！", Some(2026), 1, 8, "mkv");
+        assert_eq!(p, Path::new("/lib/学生会也有洞！ (2026)/Season 01/学生会也有洞！ - S01E08.mkv"));
+        // 非法字符清洗
+        let p = episode_path(Path::new("/lib"), "Re:Zero 第三季", None, 1, 12, "mp4");
+        assert_eq!(p, Path::new("/lib/Re Zero 第三季/Season 01/Re Zero 第三季 - S01E12.mp4"));
+        assert_eq!(
+            subtitle_path(&p, Some("zh-Hans"), "ass"),
+            Path::new("/lib/Re Zero 第三季/Season 01/Re Zero 第三季 - S01E12.zh-Hans.ass")
+        );
+    }
+
+    #[test]
+    fn detects_subtitle_language() {
+        assert_eq!(subtitle_lang("[LoliHouse] X - 01.sc.ass"), Some("zh-Hans"));
+        assert_eq!(subtitle_lang("X - 01.CHT.ass"), Some("zh-Hant"));
+        assert_eq!(subtitle_lang("X 01 [简体].srt"), Some("zh-Hans"));
+        assert_eq!(subtitle_lang("X 01.jptc.ass"), Some("zh-Hant"));
+        assert_eq!(subtitle_lang("X 01.ass"), None);
+    }
+
+    #[test]
+    fn specials_get_stable_numbers() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let lib = tmp.path();
+        let (a, b, c) = (lib.join("a.mkv"), lib.join("b.mkv"), lib.join("c.mkv"));
+        std::fs::write(&a, b"12345").expect("w");
+        std::fs::write(&b, b"54321").expect("w");
+        std::fs::write(&c, b"123456789").expect("w");
+        let first = special_path(lib, "某番", Some(2025), "mkv", &a);
+        assert!(first.ends_with("某番 (2025)/Specials/某番 - S00E01.mkv"));
+        std::fs::create_dir_all(first.parent().expect("p")).expect("mkdir");
+        std::fs::copy(&a, &first).expect("w");
+        assert_eq!(special_path(lib, "某番", Some(2025), "mkv", &a), first, "同一个文件复用编号");
+        assert!(
+            special_path(lib, "某番", Some(2025), "mkv", &b).ends_with("某番 - S00E02.mkv"),
+            "大小相同但内容不同"
+        );
+        assert!(special_path(lib, "某番", Some(2025), "mkv", &c).ends_with("某番 - S00E02.mkv"));
+    }
+
+    #[test]
+    fn hardlinks_then_detects_existing() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let src = tmp.path().join("dl").join("[A] X - 01.mkv");
+        std::fs::create_dir_all(src.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&src, b"video-bytes").expect("write");
+        let dst = episode_path(&tmp.path().join("lib"), "番剧 X", None, 1, 1, "mkv");
+
+        assert_eq!(place(&src, &dst, OrganizeMode::HardlinkFirst, tmp.path()).expect("place"), Placed::HardLinked);
+        assert_eq!(std::fs::read(&dst).expect("read"), b"video-bytes");
+        assert!(src.exists(), "源文件必须保留以便做种");
+        assert_eq!(
+            place(&src, &dst, OrganizeMode::HardlinkFirst, tmp.path()).expect("again"),
+            Placed::AlreadyExists
+        );
+    }
+
+    #[test]
+    fn copy_mode_and_replaces_new_version() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let src = tmp.path().join("a.mkv");
+        std::fs::write(&src, b"12345").expect("write");
+        let dst = tmp.path().join("lib/b.mkv");
+        assert_eq!(place(&src, &dst, OrganizeMode::Copy, tmp.path()).expect("copy"), Placed::Copied);
+        assert!(!tmp.path().join("lib/b.mkv.aninest-part").exists());
+
+        // 新版本替换旧文件
+        let v2 = tmp.path().join("a-v2.mkv");
+        std::fs::write(&v2, b"different-size").expect("write");
+        assert_eq!(place(&v2, &dst, OrganizeMode::Copy, tmp.path()).expect("replace"), Placed::Replaced);
+        assert_eq!(std::fs::read(&dst).expect("read"), b"different-size");
+        assert_eq!(std::fs::read(&src).expect("src"), b"12345", "源文件不受影响");
+
+        // 等长但内容不同的修正版也要替换
+        let v3 = tmp.path().join("a-v3.mkv");
+        std::fs::write(&v3, b"different-SIZE").expect("write");
+        assert_eq!(place(&v3, &dst, OrganizeMode::Copy, tmp.path()).expect("same size"), Placed::Replaced);
+        assert_eq!(std::fs::read(&dst).expect("read"), b"different-SIZE");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_to_write_through_symlinks_out_of_library() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let lib = tmp.path().join("lib");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(lib.join("番剧")).expect("mkdir");
+        std::fs::create_dir_all(&outside).expect("mkdir");
+        std::os::unix::fs::symlink(&outside, lib.join("番剧/Season 01")).expect("link");
+        std::fs::write(outside.join("番剧 - S01E01.mkv"), b"keep").expect("w");
+        let src = tmp.path().join("new.mkv");
+        std::fs::write(&src, b"replacement").expect("w");
+        assert!(place(&src, &lib.join("番剧/Season 01/番剧 - S01E01.mkv"), OrganizeMode::Copy, &lib).is_err());
+        assert_eq!(std::fs::read(outside.join("番剧 - S01E01.mkv")).expect("r"), b"keep");
+        assert!(inside_library(&lib, &lib.join("新番/Season 01/x.mkv")), "尚不存在的库内路径");
+    }
+
+    #[test]
+    fn stale_siblings_only_match_exact_names() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let dir = tmp.path();
+        let video = dir.join("番剧 - S01E01.mkv");
+        for n in [
+            "番剧 - S01E01.mkv",
+            "番剧 - S01E01.mp4",
+            "番剧 - S01E01.zh-Hans.ass",
+            "番剧 - S01E01.zh-Hans.2.ass",
+            "番剧 - S01E01.ass",
+            "番剧 - S01E01.commentary.mkv",
+            "番剧 - S01E01.note.ass",
+            "番剧 - S01E010.mkv",
+        ] {
+            std::fs::write(dir.join(n), b"x").expect("w");
+        }
+        let mut names: Vec<String> = stale_siblings(&video)
+            .iter()
+            .map(|p| p.file_name().expect("n").to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "番剧 - S01E01.ass",
+                "番剧 - S01E01.mp4",
+                "番剧 - S01E01.zh-Hans.2.ass",
+                "番剧 - S01E01.zh-Hans.ass"
+            ]
+        );
+    }
+}

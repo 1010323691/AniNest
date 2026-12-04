@@ -1,0 +1,95 @@
+import { invoke } from "@tauri-apps/api/core";
+import { isTauri } from "@/services/runtime";
+import type { AppError, AppInfo, Location } from "@/types/app";
+import type { DetectedSite, Settings, SettingsPatch } from "@/types/settings";
+import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport } from "@/types/library";
+import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
+
+const fetchArgs = (mode: FetchMode) => ({ refresh: mode !== "cached", force: mode === "force" });
+
+/** 列表获取进度的键，与后端一致 */
+export const progressKeys = {
+  calendar: "calendar",
+  season: (year: number, season: number) => `season:${year}-${season}`,
+};
+
+export function isAppError(value: unknown): value is AppError {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.code === "string" && typeof v.message === "string" && (v.field === undefined || v.field === null || typeof v.field === "string");
+}
+
+export function toAppError(err: unknown): AppError {
+  if (isAppError(err)) return err;
+  const message = err instanceof Error ? err.message : String(err);
+  return { code: "unknown", message, field: null };
+}
+
+/** 桌面版经 Tauri IPC、网页版经 HTTP 调用同一套后端命令 */
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    if (isTauri) return await invoke<T>("api", { cmd, args: args ?? {} });
+    const res = await fetch(`/api/invoke/${cmd}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(args ?? {}),
+    });
+    const body: unknown = await res.json().catch(() => null);
+    if (!res.ok) throw isAppError(body) ? body : { code: "network", message: `HTTP ${res.status}`, field: null };
+    return body as T;
+  } catch (err) {
+    throw toAppError(err);
+  }
+}
+
+/** 所有 IPC 调用集中于此，前端不直接访问系统能力。 */
+export const ipc = {
+  getAppInfo: () => call<AppInfo>("get_app_info"),
+  quitApp: () => call<void>("quit_app"),
+  openLocation: (location: Location) => call<void>("open_location", { location }),
+  /** 网页版选择目录：列出服务器上的子目录 */
+  listDirs: (path?: string) => call<DirListing>("list_dirs", { path: path ?? null }),
+  pickDirectory: (title: string, initial?: string) =>
+    call<string | null>("pick_directory", { title, initial: initial ?? null }),
+  getSettings: () => call<Settings>("get_settings"),
+  /** 只提交改动的字段，后端合并，避免并发保存互相覆盖 */
+  updateSettings: (patch: SettingsPatch) => call<Settings>("update_settings", { patch }),
+  resetSettings: () => call<Settings>("reset_settings"),
+  detectSite: (input: string) => call<DetectedSite>("detect_site", { input }),
+
+  getCalendar: (mode: FetchMode = "cached") => call<Cached<CalendarDay[]>>("get_calendar", fetchArgs(mode)),
+  getSeason: (year: number, season: number, mode: FetchMode = "cached") => call<Cached<AnimeSummary[]>>("get_season", { year, season, ...fetchArgs(mode) }),
+  getListProgress: (key: string) => call<ListProgress | null>("get_list_progress", { key }),
+  searchAnime: (keyword: string, offset = 0) => call<Page<AnimeSummary>>("search_anime", { keyword, offset }),
+  getAnime: (id: number) => call<AnimeDetail>("get_anime", { id }),
+
+  listSubscriptions: () => call<Subscription[]>("list_subscriptions"),
+  subscribe: (animeId: number) => call<Subscription>("subscribe", { animeId }),
+  unsubscribe: (id: number) => call<void>("unsubscribe", { id }),
+  updateSubscription: (id: number, patch: SubscriptionPatch) => call<Subscription>("update_subscription", { id, patch }),
+  listReleases: (subscriptionId: number) => call<Release[]>("list_releases", { subscriptionId }),
+  listReleaseGroups: (subscriptionId: number) => call<GroupSummary[]>("list_release_groups", { subscriptionId }),
+  chooseRelease: (releaseId: number, episode?: number) => call<void>("choose_release", { releaseId, episode: episode ?? null }),
+  refreshSubscription: (id: number) => call<RefreshOutcome>("refresh_subscription", { id }),
+  refreshAllSubscriptions: () => call<void>("refresh_all_subscriptions"),
+
+  getDownloads: () => call<DownloadOverview>("get_downloads"),
+  pauseDownload: (id: number) => call<void>("pause_download", { id }),
+  resumeDownload: (id: number) => call<void>("resume_download", { id }),
+  retryDownload: (id: number) => call<void>("retry_download", { id }),
+  removeDownload: (id: number, deleteFiles: boolean) => call<void>("remove_download", { id, deleteFiles }),
+
+  listLibrary: () => call<LibraryEntry[]>("list_library"),
+  listLibraryFiles: (animeId: number | null, title: string) => call<MediaFile[]>("list_library_files", { animeId, title }),
+  continueWatching: () => call<MediaFile[]>("continue_watching"),
+  auditSeasonCorrections: () => call<CorrectionPreview[]>("audit_season_corrections"),
+  scanLibrary: () => call<ScanReport>("scan_library"),
+  importFolder: (path: string) => call<ScanReport>("import_folder", { path }),
+  savePlayback: (id: number, position: number, duration: number | null, finished: boolean) =>
+    call<void>("save_playback", { id, position, duration, finished }),
+  deleteMediaFile: (id: number) => call<void>("delete_media_file", { id }),
+
+  playMedia: (id: number) => call<void>("play_media", { id }),
+  stopPlayer: () => call<void>("stop_player"),
+  getPlayerState: () => call<{ available: boolean; playingMediaId: number | null }>("get_player_state"),
+};

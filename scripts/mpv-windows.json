@@ -1,0 +1,6 @@
+{
+  "_comment": "随 Windows 安装包分发的 mpv（shinchiro/mpv-winbuild-cmake 的 x86_64 通用构建）。升级时改这三项：url 取 Releases 里 mpv-x86_64-<日期>-git-<提交>.7z，sha256 取 Releases 页显示的校验值，ref 为文件名中短提交对应的完整 40 位提交。",
+  "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261204/mpv-x86_64-20261204-git-97f1d50712.7z",
+  "sha256": "6c80424a11a5efd1f08b2a444af4111eec2d480ee5eef0992c2103d5058a9325",
+  "ref": "97f1d50712d2f1256a6a99a5031a91ba9804e65b"
+}

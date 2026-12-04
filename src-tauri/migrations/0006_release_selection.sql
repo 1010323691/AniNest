@@ -1,0 +1,16 @@
+-- 选源改进：资源质量字段、合集范围、手动锁定与选择理由、续作集数偏移、无人做种换源
+ALTER TABLE release ADD COLUMN ep_to INTEGER;
+ALTER TABLE release ADD COLUMN sub_format TEXT;
+ALTER TABLE release ADD COLUMN codec TEXT;
+ALTER TABLE release ADD COLUMN source TEXT;
+ALTER TABLE release ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE release ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE release ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE release ADD COLUMN select_reason TEXT;
+
+ALTER TABLE subscription ADD COLUMN episode_offset INTEGER;
+ALTER TABLE subscription ADD COLUMN auto_offset INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE download_task ADD COLUMN dispatched_at TEXT;
+ALTER TABLE download_task ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE release ADD COLUMN trusted INTEGER NOT NULL DEFAULT 1;

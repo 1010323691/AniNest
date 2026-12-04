@@ -1,0 +1,143 @@
+import { useCallback, useMemo, useState } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { Sparkles } from "lucide-react";
+import { useSearchParams } from "react-router";
+import { useTranslation } from "react-i18next";
+import { Page } from "@/components/page";
+import { AnimeCard, AnimeGrid, AnimeGridSkeleton } from "@/components/anime/anime-card";
+import { EmptyState } from "@/components/feedback/empty-state";
+import { ErrorState } from "@/components/feedback/error-state";
+import { FreshnessHint } from "@/components/feedback/freshness-hint";
+import { ListLoading } from "@/components/feedback/list-loading";
+import { Button } from "@/components/ui/button";
+import { Chip } from "@/components/ui/chip";
+import { SearchInput } from "@/components/ui/search-input";
+import { Select } from "@/components/ui/select";
+import { useAiringIds } from "@/hooks/useAiringIds";
+import { useCacheFirst } from "@/hooks/useCacheFirst";
+import { useFollowedIds } from "@/hooks/useSubscriptions";
+import { recentSeasons, seasonKey, seasonOf, type SeasonKey } from "@/lib/season";
+import { ipc, progressKeys } from "@/services/ipc";
+import { queryKeys } from "@/services/queryClient";
+import type { AppError } from "@/types/app";
+import type { AnimeSummary, Page as PageOf } from "@/types/anime";
+
+export function DiscoveryPage() {
+  const { t } = useTranslation();
+  const [params, setParams] = useSearchParams();
+  const keyword = params.get("q") ?? "";
+  const setKeyword = useCallback(
+    (q: string) => setParams(q ? { q } : {}, { replace: true }),
+    [setParams],
+  );
+
+  return (
+    <Page
+      title={t("pages.discovery.title")}
+      subtitle={keyword ? t("discovery.searchResultFor", { keyword }) : t("pages.discovery.subtitle")}
+      actions={<SearchInput value={keyword} onChange={setKeyword} placeholder={t("discovery.searchPlaceholder")} className="w-72" />}
+    >
+      {keyword ? <SearchResults keyword={keyword} /> : <SeasonBrowser />}
+    </Page>
+  );
+}
+
+const seasonNames = ["", "winter", "spring", "summer", "autumn"] as const;
+
+function SeasonBrowser() {
+  const { t } = useTranslation();
+  const followed = useFollowedIds();
+  const airing = useAiringIds();
+  const recent = useMemo(() => recentSeasons(4), []);
+  const [selected, setSelected] = useState<SeasonKey>(() => seasonOf(new Date()));
+  const label = (s: SeasonKey) => t("discovery.seasonLabel", { year: s.year, season: t(`discovery.${seasonNames[s.season]}`) });
+
+  // 「更早」下拉：往前 5 年
+  const older = useMemo(() => recentSeasons(24).slice(4), []);
+  const isRecent = recent.some((s) => seasonKey(s) === seasonKey(selected));
+
+  const { query, freshness, busy, progress, refreshNow } = useCacheFirst<AnimeSummary[]>(
+    queryKeys.season(selected.year, selected.season),
+    progressKeys.season(selected.year, selected.season),
+    (mode) => ipc.getSeason(selected.year, selected.season, mode),
+  );
+
+  return (
+    <div className="flex flex-1 flex-col">
+      <div className="mb-6 flex flex-wrap items-center gap-2">
+        {recent.map((s, i) => (
+          <Chip key={seasonKey(s)} active={seasonKey(s) === seasonKey(selected)} onClick={() => setSelected(s)}>
+            {i === 0 ? t("discovery.currentSeason") : label(s)}
+          </Chip>
+        ))}
+        <Select
+          aria-label={t("discovery.olderSeasons")}
+          className="h-8 min-w-32 rounded-full"
+          value={isRecent ? "" : seasonKey(selected)}
+          placeholder={t("discovery.olderSeasons")}
+          onChange={(v) => {
+            const found = older.find((s) => seasonKey(s) === v);
+            if (found) setSelected(found);
+          }}
+          options={older.map((s) => ({ value: seasonKey(s), label: label(s) }))}
+        />
+        <FreshnessHint className="ml-auto" freshness={freshness} fetchedAt={query.data?.fetchedAt} busy={busy} onRefresh={refreshNow} />
+      </div>
+
+      {query.isPending ? (
+        <ListLoading name={label(selected)} progress={progress} />
+      ) : query.isError ? (
+        <ErrorState title={t("discovery.loadFailed")} message={query.error.message} onRetry={() => void query.refetch()} />
+      ) : query.data.data.length === 0 ? (
+        <EmptyState icon={Sparkles} title={t("discovery.seasonEmpty")} />
+      ) : (
+        <AnimeGrid>
+          {query.data.data.map((a) => (
+            <AnimeCard key={a.id} anime={a} followed={followed.has(a.id)} airing={airing.has(a.id)} />
+          ))}
+        </AnimeGrid>
+      )}
+    </div>
+  );
+}
+
+function SearchResults({ keyword }: { keyword: string }) {
+  const { t } = useTranslation();
+  const followed = useFollowedIds();
+  const airing = useAiringIds();
+  const query = useInfiniteQuery<PageOf<AnimeSummary>, AppError>({
+    queryKey: queryKeys.search(keyword),
+    queryFn: ({ pageParam }) => ipc.searchAnime(keyword, pageParam as number),
+    initialPageParam: 0,
+    getNextPageParam: (last) => (last.offset + last.items.length < last.total && last.items.length > 0 ? last.offset + last.items.length : undefined),
+  });
+
+  if (query.isPending) return <AnimeGridSkeleton />;
+  // 只有首页失败才整页报错；加载更多失败时保留已加载的结果，在列表尾部提示并重试那一页
+  if (query.isError && !query.data) return <ErrorState title={t("discovery.searchFailed")} message={query.error.message} onRetry={() => void query.refetch()} />;
+  const items = query.data.pages.flatMap((p) => p.items);
+  const moreFailed = query.isFetchNextPageError;
+  if (items.length === 0) return <EmptyState illustration="search" title={t("discovery.noResult")} description={t("discovery.noResultDesc")} />;
+
+  return (
+    <div className="flex flex-col gap-8">
+      <AnimeGrid>
+        {items.map((a) => (
+          <AnimeCard key={a.id} anime={a} followed={followed.has(a.id)} airing={airing.has(a.id)} />
+        ))}
+      </AnimeGrid>
+      {query.hasNextPage && (
+        <div className="flex items-center justify-center gap-3">
+          {moreFailed && (
+            <span role="alert" className="text-[13px] text-danger" title={query.error?.message}>
+              {t("discovery.loadMoreFailed")}
+            </span>
+          )}
+          <Button variant="outline" loading={query.isFetchingNextPage} onClick={() => void query.fetchNextPage()}>
+            {moreFailed ? t("common.retry") : t("discovery.loadMore")}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}

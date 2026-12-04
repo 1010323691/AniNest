@@ -1,0 +1,1119 @@
+//! 下载任务：入队、去重、提交到引擎、状态同步、完成后整理到媒体库。
+
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use sqlx::{FromRow, SqlitePool};
+
+use super::engine::{DownloadEngine, TorrentInfo, TorrentSource, TorrentState, validate_torrent_bytes};
+use crate::config::Settings;
+use crate::core::{AppError, AppResult};
+use crate::library::fsutil::{Placed, discard, episode_path, ext_of, is_subtitle, is_video, place, special_path, stale_siblings, subtitle_lang, subtitle_path};
+use crate::library::service::Library;
+use crate::providers::http::Http;
+use crate::providers::release_parser::parse_title;
+use crate::subscription::numbering::{EpisodeRange, Numbering};
+
+const MAX_ATTEMPTS: i64 = 5;
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTask {
+    pub id: i64,
+    pub anime_id: Option<i64>,
+    pub episode: Option<i64>,
+    pub title: String,
+    pub state: String,
+    pub progress: f64,
+    pub size: Option<i64>,
+    pub downloaded: i64,
+    pub dl_speed: i64,
+    pub up_speed: i64,
+    pub eta: Option<i64>,
+    pub error: Option<String>,
+    pub organized: bool,
+    /// 整理到媒体库失败或部分失败的原因
+    pub organize_error: Option<String>,
+    /// 整理提示，例如替换了同一集的旧文件
+    pub organize_note: Option<String>,
+    /// 无人做种被自动换源：任务保留作记录，不能重试
+    pub superseded: bool,
+    pub created_at: String,
+    pub completed_at: Option<String>,
+    pub anime_title: Option<String>,
+    pub cover: Option<String>,
+    /// 开播年份，用于媒体库目录名
+    #[serde(skip)]
+    pub anime_year: Option<String>,
+    #[serde(skip)]
+    pub tag: String,
+    #[serde(skip)]
+    pub info_hash: Option<String>,
+    #[serde(skip)]
+    pub torrent_url: String,
+    #[serde(skip)]
+    pub save_path: String,
+    #[serde(skip)]
+    pub attempts: i64,
+    #[serde(skip)]
+    pub subscription_id: Option<i64>,
+    #[serde(skip)]
+    pub release_id: Option<i64>,
+    /// 订阅的集数偏移（续作按总集数发布时），合集内逐个文件解析集数时使用
+    #[serde(skip)]
+    pub ep_offset: Option<i64>,
+    #[serde(skip)]
+    pub season_total: Option<i64>,
+    #[serde(skip)]
+    pub known_first: bool,
+    #[serde(skip)]
+    pub original_anime_title: Option<String>,
+    #[serde(skip)]
+    pub subscription_keyword: Option<String>,
+    #[serde(skip)]
+    pub release_episode: Option<i64>,
+    #[serde(skip)]
+    pub release_end: Option<i64>,
+    #[serde(skip)]
+    pub episode_pending: Option<bool>,
+}
+
+const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state, t.progress, t.size, t.downloaded, t.dl_speed, t.up_speed, t.eta, t.error,
+    t.organized, t.organize_error, t.organize_note, t.superseded, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover, substr(a.air_date, 1, 4) AS anime_year, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
+    COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
+    a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending
+    FROM download_task t LEFT JOIN anime a ON a.id = t.anime_id LEFT JOIN release r ON r.id = t.release_id
+    LEFT JOIN subscription s ON s.id = t.subscription_id";
+
+/// 内核状态 → 任务状态
+pub fn map_state(t: &TorrentInfo) -> &'static str {
+    match &t.state {
+        TorrentState::Error(_) => "error",
+        TorrentState::Paused if t.finished => "completed",
+        TorrentState::Paused => "paused",
+        TorrentState::Seeding => "seeding",
+        TorrentState::Finished => "completed",
+        TorrentState::Checking | TorrentState::Downloading => "downloading",
+    }
+}
+
+pub struct Downloads<'a> {
+    pub db: &'a SqlitePool,
+}
+
+impl Downloads<'_> {
+    pub async fn list(&self) -> AppResult<Vec<DownloadTask>> {
+        Ok(sqlx::query_as::<_, DownloadTask>(sqlx::AssertSqlSafe(format!(
+            "{TASK_SELECT} ORDER BY CASE t.state WHEN 'downloading' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 WHEN 'error' THEN 3 ELSE 4 END, t.created_at DESC, t.subscription_id, t.episode IS NULL, t.episode, t.id LIMIT 500"
+        )))
+        .fetch_all(self.db)
+        .await?)
+    }
+
+    pub async fn get(&self, id: i64) -> AppResult<DownloadTask> {
+        sqlx::query_as::<_, DownloadTask>(sqlx::AssertSqlSafe(format!("{TASK_SELECT} WHERE t.id = ?")))
+            .bind(id)
+            .fetch_optional(self.db)
+            .await?
+            .ok_or(AppError::NotFound)
+    }
+
+    /// 为选中的资源建立下载任务（幂等；相同 info_hash 只下载一次）。
+    /// 按集数升序建立任务：派发与下载引擎的排队都依任务 ID 先后，第 1 集应最先下载。
+    pub async fn enqueue_selected(&self, download_dir: &Path) -> AppResult<usize> {
+        let candidates: Vec<(i64, Option<String>)> = sqlx::query_as(
+            "SELECT r.id, r.info_hash FROM release r JOIN subscription s ON s.id = r.subscription_id
+             WHERE r.status = 'selected' AND r.episode_pending = 0 AND s.status = 'active'
+               AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.release_id = r.id)
+             ORDER BY r.subscription_id, r.episode IS NULL, r.episode, r.id",
+        )
+        .fetch_all(self.db)
+        .await?;
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        // 同一批任务共用一个建立时间：列表先按建立时间、再按集数排序，
+        // 逐条取 CURRENT_TIMESTAMP（精确到秒）时，跨过整秒的一批会被拆开，第 1 集排到后面
+        let batch_at: String = sqlx::query_scalar("SELECT CURRENT_TIMESTAMP").fetch_one(self.db).await?;
+        let mut added = 0;
+        for (release_id, hash) in candidates {
+            // 逐条插入，使同一批次内相同 info_hash 的资源也能去重
+            let res = sqlx::query(
+                "INSERT INTO download_task (release_id, subscription_id, anime_id, episode, title, torrent_url, info_hash, tag, save_path, size, created_at)
+                 SELECT r.id, r.subscription_id, s.anime_id, r.episode, r.title, r.torrent_url, r.info_hash, 'aninest-' || r.id, ?, r.size, ?
+                 FROM release r JOIN subscription s ON s.id = r.subscription_id
+                 WHERE r.id = ? AND r.status = 'selected' AND r.episode_pending = 0 AND s.status = 'active'
+                   AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.release_id = r.id)
+                   AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM download_task t WHERE t.info_hash = ?))",
+            )
+            // 每个任务一个独立目录：不同种子的同名文件互不覆盖，删除文件也只动本任务目录
+            .bind(download_dir.join(format!("aninest-{release_id}")).to_string_lossy().as_ref())
+            .bind(&batch_at)
+            .bind(release_id)
+            .bind(&hash)
+            .bind(&hash)
+            .execute(self.db)
+            .await?;
+            added += res.rows_affected() as usize;
+        }
+        Ok(added)
+    }
+
+    /// 将排队任务提交到下载引擎；空间不足时保持排队并记录原因。
+    /// `site_hosts` 是用户添加的资源站主机：来自它们或订阅自定义 RSS 所在主机的种子地址允许是局域网地址。
+    pub async fn dispatch(&self, engine: &dyn DownloadEngine, http: &Http, site_hosts: &[String]) -> AppResult<usize> {
+        // 上次因空间不足等原因留在队列里的任务排在后面，不挡住新任务
+        let queued: Vec<DownloadTask> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{TASK_SELECT} WHERE t.state = 'queued' AND t.attempts < ?
+               AND (r.id IS NULL OR (r.status <> 'ignored' AND r.episode_pending = 0))
+             ORDER BY t.error IS NOT NULL, t.id LIMIT 20"
+        )))
+        .bind(MAX_ATTEMPTS)
+        .fetch_all(self.db)
+        .await?;
+        let mut sent = 0;
+        let started = std::time::Instant::now();
+        for t in queued {
+            // 慢速种子地址不要拖住同步与整理，剩下的下一轮再派发
+            if started.elapsed() > std::time::Duration::from_secs(20) {
+                break;
+            }
+            let need = t.size.unwrap_or(0).max(0) as u64 + (512 << 20);
+            std::fs::create_dir_all(&t.save_path).ok();
+            if let Ok(free) = fs4::available_space(&t.save_path) {
+                if free < need {
+                    self.set_error(t.id, "queued", &format!("磁盘空间不足（剩余 {} MB）", free >> 20)).await?;
+                    continue;
+                }
+            }
+            // 原子认领：期间被删除或已被别处处理的任务跳过
+            let claimed = sqlx::query("UPDATE download_task SET attempts = attempts + 1 WHERE id = ? AND state = 'queued' AND attempts = ?")
+                .bind(t.id)
+                .bind(t.attempts)
+                .execute(self.db)
+                .await?;
+            if claimed.rows_affected() == 0 {
+                continue;
+            }
+            let added = async {
+                if t.torrent_url.starts_with("magnet:") {
+                    engine.add(TorrentSource::Magnet(&t.torrent_url), Path::new(&t.save_path), &t.tag).await
+                } else {
+                    let allow_private = self.trusted_source(&t, site_hosts).await;
+                    let bytes = http.get_bytes(&t.torrent_url, allow_private).await?;
+                    validate_torrent_bytes(&bytes)?;
+                    engine.add(TorrentSource::File(&bytes), Path::new(&t.save_path), &t.tag).await
+                }
+            }
+            .await;
+            match added {
+                Ok(hash) => {
+                    let hash = hash.to_ascii_lowercase();
+                    // 实际种子与另一条任务相同（两条资源指向同一种子）：不共享内核任务，避免删一条连带另一条
+                    // 已换源的旧记录已从内核移除，不算归属者：由本任务接管这个种子
+                    let owner: Option<(i64,)> = sqlx::query_as("SELECT id FROM download_task WHERE info_hash = ? AND id <> ? AND superseded = 0 LIMIT 1")
+                        .bind(&hash)
+                        .bind(t.id)
+                        .fetch_optional(self.db)
+                        .await?;
+                    if owner.is_some() {
+                        sqlx::query(
+                            "UPDATE download_task SET state = 'error', info_hash = NULL, error = '与另一个下载任务是同一个种子，无需重复下载' WHERE id = ?",
+                        )
+                        .bind(t.id)
+                        .execute(self.db)
+                        .await?;
+                        continue;
+                    }
+                    let updated = sqlx::query(
+                        "UPDATE download_task SET state = 'downloading', error = NULL, info_hash = ?, dispatched_at = CURRENT_TIMESTAMP WHERE id = ? AND state = 'queued'",
+                    )
+                    .bind(&hash)
+                    .bind(t.id)
+                    .execute(self.db)
+                    .await?;
+                    if updated.rows_affected() == 0 {
+                        // 派发期间任务已被删除：撤回刚加入内核的种子，不留下无人管理的下载
+                        tracing::info!(id = t.id, "任务在派发期间被删除，撤回内核任务");
+                        if let Err(e) = engine.remove(&hash, true).await {
+                            tracing::warn!(id = t.id, error = %e, "撤回内核任务失败");
+                        }
+                        continue;
+                    }
+                    sent += 1;
+                }
+                Err(e) => {
+                    let state = if t.attempts + 1 >= MAX_ATTEMPTS { "error" } else { "queued" };
+                    self.set_error(t.id, state, &e.to_string()).await?;
+                }
+            }
+        }
+        Ok(sent)
+    }
+
+    /// 种子地址与用户自己配置的来源（添加的资源站或该订阅的自定义 RSS）同主机时，允许访问局域网地址
+    async fn trusted_source(&self, t: &DownloadTask, site_hosts: &[String]) -> bool {
+        let host = |u: &str| url::Url::parse(u).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+        let Some(target) = host(&t.torrent_url) else { return false };
+        if site_hosts.contains(&target) {
+            return true;
+        }
+        let custom: Option<(Option<String>,)> = sqlx::query_as("SELECT custom_feed_url FROM subscription WHERE id = ?")
+            .bind(t.subscription_id)
+            .fetch_optional(self.db)
+            .await
+            .ok()
+            .flatten();
+        custom.and_then(|(u,)| u).and_then(|u| host(&u)).as_deref() == Some(target.as_str())
+    }
+
+    async fn set_error(&self, id: i64, state: &str, msg: &str) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET state = ?, error = ? WHERE id = ?")
+            .bind(state)
+            .bind(msg)
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 同步引擎状态，返回新完成的任务 ID。
+    pub async fn sync(&self, torrents: &[TorrentInfo]) -> AppResult<Vec<i64>> {
+        let active: Vec<DownloadTask> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{TASK_SELECT} WHERE t.state IN ('downloading', 'paused', 'seeding', 'completed', 'error') AND t.attempts > 0 AND t.superseded = 0"
+        )))
+        .fetch_all(self.db)
+        .await?;
+        let mut completed = Vec::new();
+        for t in active {
+            let Some(info) = torrents
+                .iter()
+                .find(|x| x.tag == t.tag || t.info_hash.as_deref().is_some_and(|h| h.eq_ignore_ascii_case(&x.hash)))
+            else {
+                if matches!(t.state.as_str(), "downloading" | "paused") {
+                    self.set_error(t.id, "error", "任务在下载引擎中丢失，可点击重试").await?;
+                }
+                continue;
+            };
+            let state = map_state(info);
+            let done = info.finished;
+            if done && t.completed_at.is_none() {
+                completed.push(t.id);
+            }
+            sqlx::query(
+                "UPDATE download_task SET state = ?, progress = ?, size = ?, downloaded = ?, dl_speed = ?, up_speed = ?, eta = ?, info_hash = ?,
+                 error = CASE WHEN ? = 'error' THEN ? ELSE NULL END,
+                 completed_at = CASE WHEN ? AND completed_at IS NULL THEN CURRENT_TIMESTAMP ELSE completed_at END WHERE id = ?",
+            )
+            .bind(state)
+            .bind(info.progress.clamp(0.0, 1.0))
+            .bind(info.total_size)
+            .bind(info.downloaded)
+            .bind(info.dl_speed)
+            .bind(info.up_speed)
+            .bind(info.eta.filter(|e| *e > 0 && *e < 8_640_000))
+            .bind(info.hash.to_ascii_lowercase())
+            .bind(state)
+            .bind(match &info.state {
+                TorrentState::Error(e) => Some(e.clone()),
+                _ => None,
+            })
+            .bind(done)
+            .bind(t.id)
+            .execute(self.db)
+            .await?;
+        }
+        Ok(completed)
+    }
+
+    /// 将完成的任务整理到媒体库（硬链接优先，不影响做种）。
+    /// 逐文件容错：单个文件失败不影响其他文件；无法识别集数的视频（剧场版、OVA、SP）放入 `Specials`。
+    /// 结果写入 `organize_error`，返回成功整理的文件数。
+    pub async fn organize(&self, engine: &dyn DownloadEngine, settings: &Settings, id: i64) -> AppResult<usize> {
+        let t = match self.get(id).await {
+            Err(AppError::NotFound) => return Ok(0),
+            result => result?,
+        };
+        if t.episode_pending == Some(true) {
+            return Err(AppError::validation("episode", "请先在订阅资源中确认本季集号"));
+        }
+        let Some(hash) = t.info_hash.clone() else {
+            return Err(AppError::Platform("任务缺少 info hash".into()));
+        };
+        let files = engine.files(&hash).await?;
+        let title = t.anime_title.clone().unwrap_or_else(|| t.title.clone());
+        let save = PathBuf::from(&t.save_path);
+
+        let videos: Vec<_> = files.iter().filter(|f| f.progress >= 1.0 && is_video(Path::new(&f.path))).collect();
+        let mut placed = 0;
+        let mut replaced = 0;
+        let mut errors = Vec::new();
+        let parsed: Vec<_> = videos
+            .iter()
+            .map(|f| parse_title(&Path::new(&f.path).file_stem().unwrap_or_default().to_string_lossy()))
+            .collect();
+        let names = [
+            title.as_str(),
+            t.original_anime_title.as_deref().unwrap_or_default(),
+            t.subscription_keyword.as_deref().unwrap_or_default(),
+        ];
+        let numbering = Numbering::for_subject(t.ep_offset, t.season_total, t.known_first, &names);
+        // 单文件任务沿用资源已判定的集号（订阅刷新后以资源为准）
+        let selected = t.release_episode.or(t.episode);
+        let single = videos.len() == 1;
+        // 合集：各文件的编号整段只采用同一种解释（都按本季编号或都按系列编号），且落在资源判定的范围内
+        let pack = t.release_end.zip(selected).map(|(last, first)| EpisodeRange { first, last });
+        let interpretations: Vec<_> = parsed
+            .iter()
+            .map(|p| {
+                numbering
+                    .interpretations(p)
+                    .map(|r| r.filter(|r| pack.is_none_or(|p| p.first <= r.first && r.last <= p.last)))
+            })
+            .collect();
+        let consistent = [0, 1].map(|i| {
+            parsed
+                .iter()
+                .zip(&interpretations)
+                .all(|(p, r)| p.numbered_range().is_none() || r[if p.season.is_some() { 0 } else { i }].is_some())
+        });
+        let mapped: Vec<Option<i64>> = parsed
+            .iter()
+            .zip(&interpretations)
+            .map(|(p, &[relative, absolute])| {
+                if single {
+                    selected.or_else(|| p.episode.map(i64::from))
+                } else if p.season.is_some() {
+                    relative.map(|r| r.first)
+                } else {
+                    match consistent {
+                        [true, false] => relative,
+                        [false, true] => absolute,
+                        // 没有系列编号可换算（第一季或偏移未知）：沿用文件里的编号
+                        [false, false] if numbering.offset.is_none_or(|o| o <= 0) => p.numbered_range(),
+                        _ => None,
+                    }
+                    .map(|r| r.first)
+                }
+            })
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        let duplicates: std::collections::HashSet<_> = mapped.iter().flatten().filter(|ep| !seen.insert(**ep)).copied().collect();
+        for ((f, p), episode) in videos.iter().zip(&parsed).zip(mapped) {
+            if !single && p.numbered_range().is_some() && episode.is_none_or(|ep| duplicates.contains(&ep)) {
+                errors.push(format!("{}：无法唯一确定本季集号", f.path));
+                continue;
+            }
+            let episode = episode.and_then(|n| u32::try_from(n).ok());
+            // 合集里媒体库已有的集（导入或扫描进来的旧文件）保留原文件，不替换：合集只用来补缺集
+            if !single && self.kept_in_library(t.anime_id, episode).await? {
+                continue;
+            }
+            match self.organize_file(&t, &title, settings, &save, f, &files, episode).await {
+                Ok((was_replaced, sub_errors)) => {
+                    placed += 1;
+                    replaced += usize::from(was_replaced);
+                    // 字幕失败不影响视频入库，但要显示出来，用户可点重试
+                    errors.extend(sub_errors);
+                }
+                Err(e) => {
+                    tracing::warn!(file = %f.path, error = %e, "整理文件失败");
+                    errors.push(format!("{}：{e}", f.path));
+                }
+            }
+        }
+        let organize_error = if videos.is_empty() {
+            Some("下载内容中没有视频文件".to_owned())
+        } else if errors.is_empty() {
+            None
+        } else {
+            Some(format!("{} 个文件未能整理。{}", errors.len(), errors.join("；")))
+        };
+        self.set_organized(id, organize_error.as_deref()).await?;
+        // 同一集只保留一个文件：新整理的替换旧的（v2 修正版或手动选择的其他资源），旧文件在回收站
+        let note = (replaced > 0).then(|| format!("已替换媒体库中 {replaced} 个同集旧文件，旧文件已移入回收站"));
+        sqlx::query("UPDATE download_task SET organize_note = ? WHERE id = ?")
+            .bind(note)
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(placed)
+    }
+
+    /// 这一集在媒体库里已有导入或扫描进来的文件
+    async fn kept_in_library(&self, anime_id: Option<i64>, episode: Option<u32>) -> AppResult<bool> {
+        let (Some(anime_id), Some(episode)) = (anime_id, episode) else {
+            return Ok(false);
+        };
+        let found: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM media_file WHERE anime_id = ? AND episode = ? AND missing = 0 AND source IN ('scan', 'import') LIMIT 1")
+                .bind(anime_id)
+                .bind(i64::from(episode))
+                .fetch_optional(self.db)
+                .await?;
+        Ok(found.is_some())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn organize_file(
+        &self,
+        t: &DownloadTask,
+        title: &str,
+        settings: &Settings,
+        save: &Path,
+        f: &super::engine::TorrentFile,
+        files: &[super::engine::TorrentFile],
+        episode: Option<u32>,
+    ) -> AppResult<(bool, Vec<String>)> {
+        let library_dir = &settings.storage.library_dir;
+        let mode = settings.storage.organize_mode;
+        let src = save.join(&f.path);
+        let ext = ext_of(&src).unwrap_or_else(|| "mkv".into());
+        let year = t.anime_year.as_deref().and_then(|y| y.parse::<i32>().ok());
+        let dst = match episode {
+            Some(ep) => episode_path(library_dir, title, year, 1, ep, &ext),
+            None => {
+                let (lib, title, ext, src) = (library_dir.clone(), title.to_owned(), ext.clone(), src.clone());
+                tokio::task::spawn_blocking(move || special_path(&lib, &title, year, &ext, &src))
+                    .await
+                    .map_err(|e| AppError::Platform(e.to_string()))?
+            }
+        };
+        // 换版本时旧版本可能是另一种封装（mp4 → mkv）或带着旧字幕：先移入回收站
+        let stale = if episode.is_some() {
+            let d = dst.clone();
+            tokio::task::spawn_blocking(move || stale_siblings(&d)).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let (s, d) = (src.clone(), dst.clone());
+        let lib = library_dir.clone();
+        let placed = tokio::task::spawn_blocking(move || place(&s, &d, mode, &lib))
+            .await
+            .map_err(|e| AppError::Platform(e.to_string()))??;
+        let mut replaced_other = false;
+        for old in stale {
+            replaced_other |= is_video(&old);
+            let p = old.clone();
+            let lib = library_dir.clone();
+            match tokio::task::spawn_blocking(move || discard(&p, &lib)).await {
+                Ok(Ok(())) => {
+                    sqlx::query("DELETE FROM media_file WHERE path = ?")
+                        .bind(old.to_string_lossy().as_ref())
+                        .execute(self.db)
+                        .await?;
+                }
+                _ => tracing::warn!(file = %old.display(), "旧版本文件未能移入回收站"),
+            }
+        }
+
+        // 同名外挂字幕一并整理，统一命名为 `<视频名>.<语言>.ass`（失败不影响视频本身）
+        let base = &f.path[..f.path.len().saturating_sub(ext.len() + 1)];
+        let mut used: Vec<PathBuf> = Vec::new();
+        let mut sub_errors = Vec::new();
+        for sub in files
+            .iter()
+            // 同目录、主名完全一致（之后只能是 `.语言` 后缀）：`Show 1.mkv` 不会配上 `Show 10.ass`
+            .filter(|x| {
+                is_subtitle(Path::new(&x.path))
+                    && x.path.starts_with(base)
+                    && x.path.is_char_boundary(base.len())
+                    && x.path[base.len()..].starts_with('.')
+                    && !x.path[base.len() + 1..].contains(['/', '\\'])
+            })
+        {
+            let sub_src = save.join(&sub.path);
+            let sub_ext = ext_of(Path::new(&sub.path)).unwrap_or_else(|| "ass".into());
+            let lang = subtitle_lang(&sub.path[base.len()..]);
+            let mut sub_dst = subtitle_path(&dst, lang, &sub_ext);
+            // 同一语言有多份字幕时加序号，避免互相覆盖
+            let mut n = 2;
+            while used.contains(&sub_dst) {
+                sub_dst = subtitle_path(&dst, Some(&format!("{}{n}", lang.map(|l| format!("{l}.")).unwrap_or_default())), &sub_ext);
+                n += 1;
+            }
+            used.push(sub_dst.clone());
+            let lib = library_dir.clone();
+            match tokio::task::spawn_blocking(move || place(&sub_src, &sub_dst, mode, &lib)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    tracing::warn!(file = %sub.path, error = %e, "整理字幕失败");
+                    sub_errors.push(format!("字幕 {}：{e}", sub.path));
+                }
+                Err(e) => sub_errors.push(format!("字幕 {}：{e}", sub.path)),
+            }
+        }
+        Library { db: self.db }
+            .register(t.anime_id, title, episode.map(i64::from), &dst, f.size.max(0) as u64, "download", Some(t.id))
+            .await?;
+        Ok((placed == Placed::Replaced || replaced_other, sub_errors))
+    }
+
+    /// 标记已整理并记录结果；不会再自动重试，用户可在下载页点击重试。
+    pub async fn set_organized(&self, id: i64, organize_error: Option<&str>) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET organized = 1, organize_error = ? WHERE id = ?")
+            .bind(organize_error)
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn unorganized_completed(&self) -> AppResult<Vec<i64>> {
+        let rows: Vec<(i64,)> = sqlx::query_as("SELECT id FROM download_task WHERE completed_at IS NOT NULL AND organized = 0 AND info_hash IS NOT NULL")
+            .fetch_all(self.db)
+            .await?;
+        Ok(rows.into_iter().map(|(i,)| i).collect())
+    }
+
+    /// 启动时清零无进度计时：程序关闭期间不计入
+    pub async fn reset_active_time(&self) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET active_secs = 0 WHERE active_secs <> 0")
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 累计「下载太慢」的持续时间：内核中正在传输（未暂停、未在自动队列中等待）的任务，
+    /// 按当前速度预计还要超过 `limit_secs` 秒（或完全没有速度）时累加；速度恢复正常即清零。
+    pub async fn add_active_time(&self, torrents: &[TorrentInfo], secs: i64, limit_secs: i64) -> AppResult<()> {
+        for t in torrents.iter().filter(|t| t.state == TorrentState::Downloading && !t.queued && !t.finished) {
+            // 预计剩余时间未知（还没拿到种子信息或速度为零）也算慢
+            let slow = t.eta.is_none_or(|eta| eta > limit_secs);
+            let query = if slow {
+                sqlx::query(
+                    "UPDATE download_task SET active_secs = active_secs + ? WHERE (tag = ? OR info_hash = ?) AND state = 'downloading' AND superseded = 0",
+                )
+                .bind(secs)
+            } else {
+                sqlx::query("UPDATE download_task SET active_secs = 0 WHERE (tag = ? OR info_hash = ?) AND active_secs <> 0")
+            };
+            query.bind(&t.tag).bind(t.hash.to_ascii_lowercase()).execute(self.db).await?;
+        }
+        Ok(())
+    }
+
+    /// 持续「下载太慢」超过 `grace_secs` 秒的任务；手动选择的版本不自动换源
+    pub async fn stalled(&self, grace_secs: i64) -> AppResult<Vec<DownloadTask>> {
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{TASK_SELECT} WHERE t.state = 'downloading' AND t.superseded = 0 AND COALESCE(r.episode_pending, 0) = 0
+             AND t.active_secs >= ? AND NOT EXISTS (SELECT 1 FROM release r WHERE r.id = t.release_id AND r.locked = 1)"
+        )))
+        .bind(grace_secs)
+        .fetch_all(self.db)
+        .await?)
+    }
+
+    /// 暂时找不到替代版本：重新计时，过一段时间再看
+    pub async fn reset_slow(&self, id: i64) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET active_secs = 0 WHERE id = ?")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 洗版后等待替换的旧任务：新版本（`release_id`）已整理入库时返回
+    /// 资源已不再选用（被洗版、手动换版或忽略）却还留着的未完成任务。
+    /// 正常情况下切换时已立即移除；内核不可用、应用中途退出等导致没移掉的，由下载循环据此重试，直到移除成功。
+    pub async fn orphaned(&self) -> AppResult<Vec<i64>> {
+        let rows: Vec<(i64,)> = sqlx::query_as(
+            "SELECT t.id FROM download_task t JOIN release r ON r.id = t.release_id
+             WHERE r.status = 'ignored' AND t.completed_at IS NULL AND t.superseded = 0",
+        )
+        .fetch_all(self.db)
+        .await?;
+        Ok(rows.into_iter().map(|(i,)| i).collect())
+    }
+
+    pub async fn replaced_by(&self, release_id: i64) -> AppResult<Vec<i64>> {
+        let rows: Vec<(i64,)> = sqlx::query_as("SELECT id FROM download_task WHERE replaced_by = ?")
+            .bind(release_id)
+            .fetch_all(self.db)
+            .await?;
+        Ok(rows.into_iter().map(|(i,)| i).collect())
+    }
+
+    /// 标记为已换源：资源改为忽略，任务保留为失败记录（不可重试）；`next` 为替代版本，同一事务里选上，
+    /// 避免与自动选集交错时这一集选出两个版本
+    pub async fn supersede(&self, id: i64, next: Option<(i64, &str)>) -> AppResult<()> {
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("UPDATE release SET status = 'ignored' WHERE id = (SELECT release_id FROM download_task WHERE id = ?)")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE download_task SET superseded = 1, state = 'error', error = '下载太慢，已自动换源', dl_speed = 0, up_speed = 0, eta = NULL WHERE id = ?",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        if let Some((release, reason)) = next {
+            sqlx::query("UPDATE release SET status = 'selected', select_reason = ? WHERE id = ? AND status = 'available'")
+                .bind(reason)
+                .bind(release)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 内核中仍在的报错任务清错后继续下载（保留尝试次数与内核归属）
+    pub async fn resume_errored(&self, id: i64) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET state = 'downloading', error = NULL WHERE id = ? AND state = 'error'")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        sqlx::query("UPDATE download_task SET organized = 0, organize_error = NULL WHERE id = ? AND organize_error IS NOT NULL")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 重试：下载失败的任务重新排队；整理失败的任务重新整理。
+    pub async fn retry(&self, id: i64) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET state = 'queued', attempts = 0, error = NULL, superseded = 0, active_secs = 0 WHERE id = ? AND state = 'error'")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        sqlx::query("UPDATE download_task SET organized = 0, organize_error = NULL WHERE id = ? AND organize_error IS NOT NULL")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 删除任务记录；对应资源标记为忽略，避免被重新下载。
+    pub async fn remove(&self, id: i64) -> AppResult<DownloadTask> {
+        let t = self.get(id).await?;
+        sqlx::query("UPDATE release SET status = 'ignored' WHERE id = (SELECT release_id FROM download_task WHERE id = ?)")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        sqlx::query("DELETE FROM download_task WHERE id = ?").bind(id).execute(self.db).await?;
+        Ok(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database;
+
+    fn torrent(tag: &str, state: TorrentState, progress: f64) -> TorrentInfo {
+        TorrentInfo {
+            hash: "ABCDEF".into(),
+            name: "x".into(),
+            tag: tag.into(),
+            state,
+            progress,
+            total_size: 100,
+            downloaded: (progress * 100.0) as i64,
+            dl_speed: 10,
+            up_speed: 0,
+            eta: Some(30),
+            save_path: "/d".into(),
+            queued: false,
+            finished: progress >= 1.0,
+        }
+    }
+
+    #[test]
+    fn maps_states() {
+        assert_eq!(map_state(&torrent("", TorrentState::Downloading, 0.3)), "downloading");
+        assert_eq!(map_state(&torrent("", TorrentState::Paused, 0.3)), "paused");
+        assert_eq!(map_state(&torrent("", TorrentState::Seeding, 1.0)), "seeding");
+        assert_eq!(map_state(&torrent("", TorrentState::Paused, 1.0)), "completed");
+        assert_eq!(map_state(&torrent("", TorrentState::Error("x".into()), 0.3)), "error");
+    }
+
+    async fn setup() -> (tempfile::TempDir, SqlitePool) {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (1, 'n', '番剧')")
+            .execute(&db)
+            .await
+            .expect("a");
+        sqlx::query("INSERT INTO subscription (id, anime_id, keyword) VALUES (1, 1, 'k')")
+            .execute(&db)
+            .await
+            .expect("s");
+        for (id, hash, status) in [(1, "h1", "selected"), (2, "h1", "selected"), (3, "h3", "available")] {
+            sqlx::query(
+                "INSERT INTO release (id, subscription_id, guid, title, torrent_url, info_hash, episode, status) VALUES (?, 1, ?, 't', 'magnet:?x', ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(format!("g{id}"))
+            .bind(hash)
+            .bind(id)
+            .bind(status)
+            .execute(&db)
+            .await
+            .expect("r");
+        }
+        (tmp, db)
+    }
+
+    #[tokio::test]
+    async fn enqueue_dedups_by_hash_and_is_idempotent() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        assert_eq!(d.enqueue_selected(tmp.path()).await.expect("enqueue"), 1, "相同 hash 只入队一次");
+        assert_eq!(d.enqueue_selected(tmp.path()).await.expect("again"), 0);
+        let list = d.list().await.expect("list");
+        assert_eq!(list[0].anime_title.as_deref(), Some("番剧"));
+        assert_eq!(list[0].state, "queued");
+    }
+
+    #[tokio::test]
+    async fn enqueue_orders_by_episode_ascending() {
+        let (tmp, db) = setup().await;
+        sqlx::query("UPDATE release SET status = 'ignored'").execute(&db).await.expect("u");
+        // RSS 新集在前：资源 ID 越大集数越小
+        for (id, ep) in [(10, 3), (11, 2), (12, 1)] {
+            sqlx::query(
+                "INSERT INTO release (id, subscription_id, guid, title, torrent_url, info_hash, episode, status) VALUES (?, 1, ?, 't', 'magnet:?x', ?, ?, 'selected')",
+            )
+            .bind(id)
+            .bind(format!("g{id}"))
+            .bind(format!("h{id}"))
+            .bind(ep)
+            .execute(&db)
+            .await
+            .expect("r");
+        }
+        let d = Downloads { db: &db };
+        assert_eq!(d.enqueue_selected(tmp.path()).await.expect("enqueue"), 3);
+        let eps: Vec<(i64,)> = sqlx::query_as("SELECT episode FROM download_task ORDER BY id").fetch_all(&db).await.expect("q");
+        assert_eq!(eps, vec![(1,), (2,), (3,)], "第 1 集最先建任务、最先下载");
+        let batches: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT created_at) FROM download_task")
+            .fetch_one(&db)
+            .await
+            .expect("c");
+        assert_eq!(batches, 1, "同批任务共用建立时间，跨过整秒也不会被列表拆开");
+        let shown: Vec<Option<i64>> = d.list().await.expect("list").iter().map(|t| t.episode).collect();
+        assert_eq!(shown, vec![Some(1), Some(2), Some(3)], "同批任务按集数升序显示");
+    }
+
+    #[tokio::test]
+    async fn sync_updates_progress_and_reports_completion_once() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(tmp.path()).await.expect("enqueue");
+        sqlx::query("UPDATE download_task SET state = 'downloading', attempts = 1")
+            .execute(&db)
+            .await
+            .expect("u");
+
+        assert!(d.sync(&[torrent("aninest-1", TorrentState::Downloading, 0.5)]).await.expect("sync").is_empty());
+        let t = d.get(1).await.expect("get");
+        assert_eq!((t.state.as_str(), t.progress), ("downloading", 0.5));
+
+        assert_eq!(d.sync(&[torrent("aninest-1", TorrentState::Seeding, 1.0)]).await.expect("sync"), vec![1]);
+        assert!(
+            d.sync(&[torrent("aninest-1", TorrentState::Seeding, 1.0)]).await.expect("sync").is_empty(),
+            "只报告一次"
+        );
+        assert_eq!(d.unorganized_completed().await.expect("u"), vec![1]);
+
+        // 引擎中丢失的进行中任务标记为错误
+        sqlx::query("UPDATE download_task SET state = 'downloading', completed_at = NULL")
+            .execute(&db)
+            .await
+            .expect("u");
+        d.sync(&[]).await.expect("sync");
+        assert_eq!(d.get(1).await.expect("get").state, "error");
+        d.retry(1).await.expect("retry");
+        assert_eq!(d.get(1).await.expect("get").state, "queued");
+    }
+
+    #[tokio::test]
+    async fn orphaned_tasks_of_ignored_releases_are_not_dispatched() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(tmp.path()).await.expect("enqueue");
+        assert!(d.orphaned().await.expect("none").is_empty());
+        sqlx::query("UPDATE release SET status = 'ignored' WHERE id = 1").execute(&db).await.expect("u");
+        assert_eq!(d.orphaned().await.expect("orphaned"), vec![1]);
+        let http = Http::new(&crate::config::NetworkSettings::default(), db.clone()).expect("http");
+        assert_eq!(d.dispatch(&FilesEngine(Vec::new()), &http, &[]).await.expect("dispatch"), 0);
+    }
+
+    #[tokio::test]
+    async fn remove_ignores_release() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(tmp.path()).await.expect("enqueue");
+        d.remove(1).await.expect("remove");
+        let (s,): (String,) = sqlx::query_as("SELECT status FROM release WHERE id = 1").fetch_one(&db).await.expect("s");
+        assert_eq!(s, "ignored");
+        assert_eq!(d.enqueue_selected(tmp.path()).await.expect("again"), 1, "同 hash 的另一资源可以入队");
+    }
+
+    /// 只实现 files() 的测试内核
+    struct FilesEngine(Vec<super::super::engine::TorrentFile>);
+
+    #[async_trait::async_trait]
+    impl DownloadEngine for FilesEngine {
+        async fn status(&self) -> super::super::engine::EngineStatus {
+            super::super::engine::EngineStatus::Running { version: "test".into() }
+        }
+        async fn add(&self, _: TorrentSource<'_>, _: &Path, _: &str) -> AppResult<String> {
+            unimplemented!()
+        }
+        async fn torrents(&self) -> AppResult<Vec<TorrentInfo>> {
+            Ok(Vec::new())
+        }
+        async fn files(&self, _: &str) -> AppResult<Vec<super::super::engine::TorrentFile>> {
+            Ok(self.0.clone())
+        }
+        async fn pause(&self, _: &str) -> AppResult<()> {
+            Ok(())
+        }
+        async fn resume(&self, _: &str) -> AppResult<()> {
+            Ok(())
+        }
+        async fn remove(&self, _: &str, _: bool) -> AppResult<()> {
+            Ok(())
+        }
+        async fn apply_settings(&self, _: &Settings) -> AppResult<()> {
+            Ok(())
+        }
+        async fn shutdown(&self) {}
+    }
+
+    #[tokio::test]
+    async fn organize_skips_task_removed_during_unsubscribe() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let downloads = Downloads { db: &db };
+        let library = Library { db: &db };
+        let save = tmp.path().join("dl");
+        downloads.enqueue_selected(&save).await.expect("enqueue");
+        let save = save.join("aninest-1");
+        std::fs::create_dir_all(&save).expect("mkdir");
+        let source = save.join("某番 - 01.mkv");
+        std::fs::write(&source, b"ep1").expect("write");
+        let engine = FilesEngine(vec![TorrentFile {
+            path: "某番 - 01.mkv".into(),
+            size: 3,
+            progress: 1.0,
+        }]);
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("lib");
+        assert_eq!(downloads.organize(&engine, &settings, 1).await.expect("organize"), 1);
+        sqlx::query("UPDATE download_task SET organized = 0, completed_at = CURRENT_TIMESTAMP WHERE id = 1")
+            .execute(&db)
+            .await
+            .expect("retry");
+        let pending = downloads.unorganized_completed().await.expect("pending");
+        assert_eq!(pending, vec![1]);
+
+        // 下载循环取到待整理任务后，取消追番先完成清理。保留源文件来验证旧任务不会重新入库。
+        downloads.remove(1).await.expect("remove");
+        assert_eq!(library.delete_anime(1, &settings.storage.library_dir).await.expect("delete anime"), 1);
+        crate::subscription::service::SubscriptionService { db: &db }
+            .unsubscribe(1)
+            .await
+            .expect("unsubscribe");
+        assert!(source.exists());
+        assert_eq!(downloads.organize(&engine, &settings, pending[0]).await.expect("skip"), 0);
+        assert_eq!(std::fs::read_dir(&settings.storage.library_dir).expect("library").count(), 0);
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_file").fetch_one(&db).await.expect("media");
+        assert_eq!(rows, 0);
+    }
+
+    #[tokio::test]
+    async fn organize_places_specials_and_tolerates_failed_files() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        let save = tmp.path().join("dl");
+        d.enqueue_selected(&save).await.expect("enqueue");
+        let save = save.join("aninest-1");
+        sqlx::query("UPDATE download_task SET info_hash = 'abc', episode = NULL, state = 'seeding', completed_at = CURRENT_TIMESTAMP, attempts = 1")
+            .execute(&db)
+            .await
+            .expect("u");
+        std::fs::create_dir_all(save.join("pack")).expect("mkdir");
+        std::fs::write(save.join("pack/[G] 某番 - 01 [1080p].mkv"), b"ep1").expect("w");
+        std::fs::write(save.join("pack/[G] 某番 - 01 [1080p].ass"), b"sub").expect("w");
+        std::fs::write(save.join("pack/[G] 某番 剧场版 [1080p].mkv"), b"movie").expect("w");
+        let file = |p: &str, size: i64| TorrentFile {
+            path: p.into(),
+            size,
+            progress: 1.0,
+        };
+        let engine = FilesEngine(vec![
+            file("pack/[G] 某番 - 01 [1080p].mkv", 3),
+            file("pack/[G] 某番 - 01 [1080p].ass", 3),
+            file("pack/[G] 某番 剧场版 [1080p].mkv", 5),
+            // 引擎报告完成但磁盘上不存在：该文件失败，不影响其他文件
+            file("pack/[G] 某番 - 02 [1080p].mkv", 3),
+        ]);
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("lib");
+
+        assert_eq!(d.organize(&engine, &settings, 1).await.expect("organize"), 2);
+        let show = settings.storage.library_dir.join("番剧");
+        assert_eq!(std::fs::read(show.join("Season 01/番剧 - S01E01.mkv")).expect("ep"), b"ep1");
+        assert_eq!(std::fs::read(show.join("Season 01/番剧 - S01E01.ass")).expect("sub"), b"sub");
+        assert_eq!(std::fs::read(show.join("Specials/番剧 - S00E01.mkv")).expect("special"), b"movie");
+
+        let t = d.get(1).await.expect("get");
+        assert!(t.organized);
+        assert!(
+            t.organize_error.as_deref().is_some_and(|e| e.starts_with("1 个文件未能整理")),
+            "{:?}",
+            t.organize_error
+        );
+        // 下载状态同步不会清掉整理结果
+        d.sync(&[torrent("aninest-1", TorrentState::Seeding, 1.0)]).await.expect("sync");
+        assert!(d.get(1).await.expect("get").organize_error.is_some());
+        // 重试后重新进入待整理
+        d.retry(1).await.expect("retry");
+        assert_eq!(d.unorganized_completed().await.expect("u"), vec![1]);
+    }
+
+    #[tokio::test]
+    async fn organize_blocks_ambiguous_tasks_and_maps_a_pack_as_one_range() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let downloads = Downloads { db: &db };
+        let download_dir = tmp.path().join("downloads");
+        let save = download_dir.join("aninest-1");
+        downloads.enqueue_selected(&download_dir).await.unwrap();
+        sqlx::raw_sql(
+            "UPDATE anime SET name_cn='Show Season 2', eps=13;
+            UPDATE subscription SET auto_offset=12, offset_source='chain';
+            UPDATE release SET episode_pending=1, title='[G] Show [13]', episode=13, alternate_episode=1 WHERE id=1;
+            UPDATE download_task SET title='[G] Show [13]', episode=13 WHERE id=1",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        std::fs::create_dir_all(&save).unwrap();
+        for name in ["[G] Show [13].mkv", "[G] Show [14].mkv"] {
+            std::fs::write(save.join(name), b"video").unwrap();
+        }
+        let engine = FilesEngine(
+            [13, 14]
+                .into_iter()
+                .map(|n| TorrentFile {
+                    path: format!("[G] Show [{n}].mkv"),
+                    size: 5,
+                    progress: 1.0,
+                })
+                .collect(),
+        );
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("library");
+        assert!(downloads.organize(&engine, &settings, 1).await.is_err());
+        assert!(!settings.storage.library_dir.exists());
+
+        sqlx::raw_sql(
+            "UPDATE release SET episode_pending=0, episode=1, ep_to=2, is_batch=1, title='[G] Show [13–14]' WHERE id=1;
+            UPDATE download_task SET title='[G] Show [13–14]' WHERE id=1",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(downloads.organize(&engine, &settings, 1).await.unwrap(), 2);
+        let episodes: Vec<i64> = sqlx::query_scalar("SELECT episode FROM media_file ORDER BY episode")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(episodes, [1, 2]);
+    }
+
+    #[tokio::test]
+    async fn pack_keeps_imported_episodes_and_fills_the_rest() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let downloads = Downloads { db: &db };
+        let download_dir = tmp.path().join("downloads");
+        let save = download_dir.join("aninest-1");
+        downloads.enqueue_selected(&download_dir).await.unwrap();
+        sqlx::raw_sql(
+            "UPDATE release SET episode=1, ep_to=2, is_batch=1, title='[G] Show [01-02]' WHERE id=1;
+            UPDATE download_task SET title='[G] Show [01-02]', episode=NULL WHERE id=1;
+            INSERT INTO media_file (anime_id, title, episode, path, size, source)
+                SELECT anime_id, 't', 1, '/old/1.mkv', 3, 'import' FROM download_task WHERE id=1",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        std::fs::create_dir_all(&save).unwrap();
+        for name in ["[G] Show [01].mkv", "[G] Show [02].mkv"] {
+            std::fs::write(save.join(name), b"video").unwrap();
+        }
+        let engine = FilesEngine(
+            ["01", "02"]
+                .into_iter()
+                .map(|n| TorrentFile {
+                    path: format!("[G] Show [{n}].mkv"),
+                    size: 5,
+                    progress: 1.0,
+                })
+                .collect(),
+        );
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("library");
+        assert_eq!(downloads.organize(&engine, &settings, 1).await.unwrap(), 1);
+        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT episode, source FROM media_file ORDER BY episode")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows, [(1, "import".to_owned()), (2, "download".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn slow_tasks_are_switched_to_the_given_release() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(&tmp.path().join("dl")).await.expect("enqueue");
+        sqlx::query("UPDATE download_task SET state = 'downloading', attempts = 1, tag = 'aninest-1'")
+            .execute(&db)
+            .await
+            .expect("u");
+        let limit = 6 * 3600;
+        let slow = |eta: Option<i64>| {
+            let mut t = torrent("aninest-1", TorrentState::Downloading, 0.2);
+            t.eta = eta;
+            t
+        };
+        // 排队中不算
+        let mut queued = slow(None);
+        queued.queued = true;
+        d.add_active_time(&[queued], 3600, limit).await.expect("queued");
+        assert!(d.stalled(1800).await.expect("stalled").is_empty());
+        // 预计还要超过设定时长（或速度为零）才累计；速度恢复正常即清零
+        d.add_active_time(&[slow(Some(limit + 1))], 1200, limit).await.expect("slow");
+        assert!(d.stalled(1800).await.expect("stalled").is_empty());
+        d.add_active_time(&[slow(Some(600))], 60, limit).await.expect("fast");
+        d.add_active_time(&[slow(None)], 1200, limit).await.expect("stuck");
+        assert!(d.stalled(1800).await.expect("stalled").is_empty());
+        d.add_active_time(&[slow(None)], 1200, limit).await.expect("stuck");
+        let stalled = d.stalled(1800).await.expect("stalled");
+        assert_eq!(stalled.len(), 1);
+        assert_eq!(stalled[0].subscription_id, Some(1));
+
+        // 换源：旧版本忽略、任务记为失败，替代版本在同一事务里选上
+        d.supersede(stalled[0].id, Some((3, "降级换源 · 1080p"))).await.expect("supersede");
+        let t = d.get(stalled[0].id).await.expect("get");
+        assert!(t.superseded && t.state == "error");
+        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, status FROM release WHERE id IN (1, 3) ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .expect("r");
+        assert_eq!(rows, [(1, "ignored".to_owned()), (3, "selected".to_owned())]);
+        assert!(d.stalled(1800).await.expect("again").is_empty());
+        // 启动时清零；用户仍可重试
+        d.reset_active_time().await.expect("reset");
+        d.retry(t.id).await.expect("retry");
+        let t = d.get(t.id).await.expect("get");
+        assert!(!t.superseded && t.state == "queued");
+    }
+}

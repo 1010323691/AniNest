@@ -1,0 +1,124 @@
+import { type QueryClient, type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { ipc } from "@/services/ipc";
+import { queryKeys } from "@/services/queryClient";
+import { toast } from "@/stores/toast";
+import type { AppError } from "@/types/app";
+import { displayName, type AnimeDetail, type AnimeSummary, type Subscription, type SubscriptionPatch } from "@/types/anime";
+import { useTauriEvent } from "./useTauriEvent";
+
+export function useSubscriptions() {
+  return useQuery<Subscription[], AppError>({ queryKey: queryKeys.subscriptions, queryFn: ipc.listSubscriptions, staleTime: 10_000 });
+}
+
+/** 已追番剧 ID 集合，用于在卡片上显示「已追」。 */
+export function useFollowedIds(): Set<number> {
+  const { data } = useSubscriptions();
+  return new Set(data?.map((s) => s.animeId) ?? []);
+}
+
+/**
+ * 失效并重新读取。先取消在途请求：首次加载还没返回时收到变更事件，
+ * TanStack Query 会复用那次（变更前发出的）请求，结果是旧的。
+ */
+export function refetchFresh(qc: QueryClient, queryKey: QueryKey) {
+  void qc.cancelQueries({ queryKey }).then(() => qc.invalidateQueries({ queryKey }));
+}
+
+/** 后端刷新订阅后自动更新相关数据。挂在应用根部一次即可。 */
+export function useSubscriptionEvents() {
+  const qc = useQueryClient();
+  useTauriEvent("subscriptions-changed", () => {
+    refetchFresh(qc, queryKeys.subscriptions);
+    refetchFresh(qc, ["anime"]);
+    refetchFresh(qc, ["releases"]);
+    refetchFresh(qc, ["release-groups"]);
+    // 集数偏移变化时已入库文件会改名
+    refetchFresh(qc, queryKeys.library);
+    refetchFresh(qc, ["library-files"]);
+  });
+  // 下载进行中每两秒一次：不取消在途请求，否则慢的读取会被反复打断
+  useTauriEvent("downloads-changed", () => void qc.invalidateQueries({ queryKey: queryKeys.downloads }));
+  useTauriEvent("library-changed", () => {
+    refetchFresh(qc, queryKeys.library);
+    refetchFresh(qc, ["library-files"]);
+    refetchFresh(qc, queryKeys.continueWatching);
+  });
+  // 播放器事件在根部处理：离开剧集页时关闭播放器，回来也不会显示过时的「正在播放」
+  useTauriEvent("player-changed", () => refetchFresh(qc, ["player"]));
+}
+
+function useInvalidateSubscriptionData() {
+  const qc = useQueryClient();
+  return (animeId?: number, sub?: Subscription | null) => {
+    // 先就地更新详情页，避免等待网络往返
+    if (animeId != null && sub !== undefined) {
+      qc.setQueryData<AnimeDetail>(queryKeys.anime(animeId), (old) => (old ? { ...old, subscription: sub } : old));
+    }
+    void qc.invalidateQueries({ queryKey: queryKeys.subscriptions });
+    if (animeId != null) void qc.invalidateQueries({ queryKey: queryKeys.anime(animeId) });
+    // 偏好改变会重新选源，资源列表、字幕组和下载任务都可能变化
+    if (sub) {
+      void qc.invalidateQueries({ queryKey: queryKeys.releases(sub.id) });
+      void qc.invalidateQueries({ queryKey: ["release-groups", sub.id] });
+    }
+    void qc.invalidateQueries({ queryKey: queryKeys.downloads });
+  };
+}
+
+export function useSubscribe() {
+  const { t } = useTranslation();
+  const invalidate = useInvalidateSubscriptionData();
+  return useMutation<Subscription, AppError, AnimeSummary>({
+    mutationFn: (anime) => ipc.subscribe(anime.id),
+    onSuccess: (sub, anime) => {
+      invalidate(anime.id, sub);
+      toast.success(t("follow.followed", { name: displayName(sub.anime) }), t("follow.followedDesc"));
+    },
+    onError: (e) => toast.error(t("follow.failed"), e.message),
+  });
+}
+
+export function useUnsubscribe() {
+  const { t } = useTranslation();
+  const invalidate = useInvalidateSubscriptionData();
+  return useMutation<void, AppError, Subscription>({
+    mutationFn: (sub) => ipc.unsubscribe(sub.id),
+    onSuccess: (_, sub) => {
+      invalidate(sub.animeId, null);
+      toast.info(t("follow.unfollowed", { name: displayName(sub.anime) }));
+    },
+    onError: (e) => toast.error(t("common.errorTitle"), e.message),
+  });
+}
+
+export function useUpdateSubscription() {
+  const { t } = useTranslation();
+  const invalidate = useInvalidateSubscriptionData();
+  return useMutation<Subscription, AppError, { id: number; patch: SubscriptionPatch }>({
+    mutationFn: ({ id, patch }) => ipc.updateSubscription(id, patch),
+    // 订阅修改串行提交：连续改偏移和排除词时，后一个请求基于前一个的结果
+    scope: { id: "subscription-update" },
+    onSuccess: (sub) => invalidate(sub.animeId, sub),
+    onError: (e) => {
+      if (e.code !== "validation") toast.error(t("common.errorTitle"), e.message);
+    },
+  });
+}
+
+export function useRefreshSubscription() {
+  const { t } = useTranslation();
+  const invalidate = useInvalidateSubscriptionData();
+  return useMutation<{ newReleases: number; selected: number }, AppError, Subscription>({
+    mutationFn: (sub) => ipc.refreshSubscription(sub.id),
+    onSuccess: (o, sub) => {
+      invalidate(sub.animeId);
+      toast.success(t("follow.refreshed"), o.selected > 0 ? t("follow.refreshedNew", { count: o.selected }) : t("follow.refreshedNone"));
+    },
+    onError: (e, sub) => {
+      // 失败原因已写入订阅（上次检查时间、错误），重新读取以显示
+      invalidate(sub.animeId);
+      toast.error(t("follow.refreshFailed"), e.message);
+    },
+  });
+}

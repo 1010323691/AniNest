@@ -1,0 +1,25 @@
+# 第三方组件声明
+
+本文件说明主要组件的用途与分发方式。全部第三方组件及许可证全文由 `npm run licenses`（scripts/third-party-licenses.mjs）在打包时生成为 `THIRD_PARTY_LICENSES.txt`，不入库；安装包（`LICENSE.txt`、`THIRD_PARTY_LICENSES.txt`）与 Docker 镜像（`/usr/share/doc/aninest/`）都会附带。
+
+## 随应用分发的运行组件
+
+| 组件 | 用途 | 许可证 | 源码 | 状态 |
+| --- | --- | --- | --- | --- |
+| libtorrent-rasterbar 2.0.16 | 内嵌下载内核（与 qBittorrent 同一内核），静态链接 | BSD-3-Clause | https://github.com/arvidn/libtorrent | 已接入（ADR 0003） |
+| try_signal | libtorrent 依赖（磁盘映射错误处理），静态链接 | BSD-3-Clause | https://github.com/arvidn/try_signal | 已接入 |
+| Boost 1.89（仅头文件） | libtorrent 依赖 | BSL-1.0 | https://www.boost.org/ | 已接入 |
+| mpv | 播放器 | GPL-2.0+ 或 LGPL-2.1+（取决于构建选项） | https://github.com/mpv-player/mpv | Windows 构建时由 scripts/fetch-mpv.ps1 下载固定版本并校验 SHA-256，同时放入 mpv 与 libass 的许可证全文（`mpv/licenses/`）；macOS 由用户自行安装 |
+| FFmpeg | mpv 解码 | LGPL-2.1+ / GPL（取决于构建选项） | https://github.com/FFmpeg/FFmpeg | 随 mpv 构建 |
+| libass | ASS 字幕渲染 | ISC | https://github.com/libass/libass | 随 mpv 构建 |
+| Vulkan 加载器（vulkan-1.dll） | mpv 的 Windows 构建硬依赖；没有显卡 Vulkan 驱动的电脑上也能让 mpv 启动 | Apache-2.0 / MIT | https://github.com/KhronosGroup/Vulkan-Loader | Windows 构建时由 scripts/fetch-mpv.ps1 从 LunarG 运行时组件包取固定版本并校验 SHA-256，许可证全文在 `mpv/licenses/vulkan-runtime-LICENSE.txt` |
+
+## 主要开发依赖
+
+fast2s（MIT，繁体转简体）、Tauri（MIT/Apache-2.0）、React（MIT）、Vite（MIT）、axum（MIT）、SQLite（公有领域）、Tailwind CSS（MIT）、Radix UI（MIT）、Lucide（ISC）、TanStack Query（MIT）、Zustand（MIT）、i18next（MIT）、SQLx（MIT/Apache-2.0）、cxx（MIT/Apache-2.0）、Tokio（MIT）、Reqwest（MIT/Apache-2.0）、quick-xml（MIT）、Tracing（MIT）、keyring（MIT/Apache-2.0）。
+
+## 外部服务
+
+- Bangumi 番组计划 API（https://bangumi.github.io/api/）：番剧元数据，遵循其 API 使用规范。
+- bangumi-data（https://github.com/bangumi-data/bangumi-data）：放送时刻、完结时间、简繁英译名、资源站搜索词等补充数据，CC BY 4.0（https://creativecommons.org/licenses/by/4.0/），版权归 bangumi-data 贡献者。运行时按月从 jsDelivr 或 GitHub 获取单月数据文件，经筛选、与 Bangumi 资料核对后使用，不随应用分发；资源站只取数据里的番剧 ID 与搜索词，不使用其中的站点地址。
+- 资源站：AniNest 不内置任何资源站地址，由用户自行添加公开的 RSS 订阅源。AniNest 不托管、不分发任何内容。

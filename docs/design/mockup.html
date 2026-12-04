@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AniNest 界面设计稿</title>
+<style>
+/*
+VOICE  精致克制的桌面产品，萌只出现在吉祥物与空状态
+IDEA   一份设计评审板：同一界面深浅两套并排，下方是可交互的无位移规范
+PICTURE 两个真实比例的应用窗口（浅色 / 深色），各自展示带插画的空状态与浮层 toast
+COLOUR 沿用应用 token：玫粉 #e5406a 主色，樱粉/薄荷/天青/杏黄仅作点缀
+TYPE   系统中文无衬线，4 个字号；数字等宽
+LAYOUT 标题 → 双窗口 → 插画清单 → 无位移交互演示 → 色板
+*/
+:root{color-scheme:light dark;--page:light-dark(#efedf2,#08090d);--ink:light-dark(#14161c,#eceef3);--muted:light-dark(#586073,#9aa1b3)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page);color:var(--ink);font:15px/1.55 "Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,56px) max(5vw,16px);max-width:1320px;margin:0 auto}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.08;margin:0 0 8px;text-wrap:balance;letter-spacing:-.01em}
+h2{font-size:22px;margin:0 0 6px}
+.lead{color:var(--muted);max-width:68ch;margin:0}
+.num{font-variant-numeric:tabular-nums}
+
+/* 应用 token（与 src/styles/globals.css 一致，含本方案新增项） */
+.app{--bg:#f6f5f8;--surface:#fff;--surface-2:#fff;--surface-3:#eef0f4;--overlay:rgb(255 255 255/.92);--border:rgb(16 19 28/.08);--border-strong:rgb(16 19 28/.14);--fg:#14161c;--fg-muted:#586073;--fg-subtle:#8a91a2;--accent:#e5406a;--accent-soft:rgb(229 64 106/.1);--danger:#dc3a3a;--success:#12a46b;--shadow-card:0 1px 2px rgb(16 19 28/.04),0 4px 16px rgb(16 19 28/.05);--shadow-pop:0 8px 32px rgb(16 19 28/.16);--illust-filter:none;
+  color:var(--fg);background:var(--bg);border-radius:14px;overflow:hidden;box-shadow:0 30px 60px -20px rgb(20 10 40/.35),0 0 0 1px var(--border-strong);display:grid;grid-template-columns:184px minmax(0,1fr);height:500px;position:relative;font-size:13px}
+.app.dark{--bg:#0b0d12;--surface:#10131a;--surface-2:#161a23;--surface-3:#1e232e;--overlay:rgb(22 26 35/.94);--border:rgb(255 255 255/.06);--border-strong:rgb(255 255 255/.12);--fg:#eceef3;--fg-muted:#9aa1b3;--fg-subtle:#646b7d;--accent:#ff5c7f;--accent-soft:rgb(255 92 127/.14);--danger:#ff6161;--success:#34d399;--shadow-card:0 1px 2px rgb(0 0 0/.3);--shadow-pop:0 12px 40px rgb(0 0 0/.5);--illust-filter:brightness(.92) saturate(.95)}
+.windows{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:28px;margin-top:28px}
+.cap{font-size:13px;color:var(--muted);margin:10px 2px 0}
+.side{background:var(--surface);border-right:1px solid var(--border);display:flex;flex-direction:column;padding:0 10px 10px}
+.brand{display:flex;align-items:center;gap:8px;height:56px;padding:0 6px}
+.brand img{width:30px;height:30px;filter:var(--illust-filter)}
+.brand b{font-size:15px}.brand small{color:var(--fg-subtle);font-size:11px}
+.nav{display:flex;flex-direction:column;gap:2px;flex:1}
+.nav a{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:8px;color:var(--fg-muted);text-decoration:none;position:relative}
+.nav a.on{background:var(--surface-3);color:var(--fg);font-weight:500}
+.nav a.on::before{content:"";position:absolute;left:0;top:50%;width:3px;height:14px;margin-top:-7px;border-radius:3px;background:var(--accent)}
+.nav svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+.nav a.on svg{color:var(--accent)}
+.main{display:flex;flex-direction:column;overflow:hidden}
+.bar{height:34px;display:flex;justify-content:flex-end;gap:16px;padding:0 14px;align-items:center;color:var(--fg-subtle);font-size:12px}
+.pg{padding:2px 24px 24px;flex:1;display:flex;flex-direction:column}
+.pg h3{font-size:20px;margin:0}.pg .sub{color:var(--fg-muted);font-size:12px;margin-top:2px}
+.seg{display:inline-flex;background:var(--surface-3);border-radius:7px;padding:2px;margin-top:14px;align-self:flex-start}
+.seg span{padding:3px 12px;border-radius:5px;color:var(--fg-muted);font-size:12px}.seg span.on{background:var(--surface-2);color:var(--fg);box-shadow:var(--shadow-card)}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+.ill{width:150px;height:150px;border-radius:20px;background:radial-gradient(closest-side,var(--accent-soft),transparent);display:grid;place-items:center;margin-bottom:10px}
+.ill img{width:100%;height:100%;filter:var(--illust-filter)}
+.empty h4{font-size:15px;margin:0}.empty p{color:var(--fg-muted);font-size:12px;margin:6px 0 0;max-width:30ch}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 14px;border-radius:7px;border:0;font:inherit;font-weight:500;cursor:pointer;position:relative}
+.btn.pri{background:var(--accent);color:#fff}.btn.out{background:transparent;color:var(--fg);box-shadow:inset 0 0 0 1px var(--border-strong)}
+.empty .btn{margin-top:14px}
+.toast{position:absolute;right:14px;bottom:14px;width:244px;display:flex;gap:10px;align-items:flex-start;padding:11px;border-radius:9px;background:var(--overlay);box-shadow:var(--shadow-pop),inset 0 0 0 1px var(--border-strong);backdrop-filter:blur(16px)}
+.toast img{width:26px;height:26px;filter:var(--illust-filter)}
+.toast b{display:block;font-size:12.5px}.toast span{font-size:11.5px;color:var(--fg-muted)}
+
+/* 插画清单 */
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px;margin-top:22px}
+.card{border-radius:16px;padding:14px 12px 12px;text-align:center}
+.card:nth-child(odd){background:#fbfafc;color:#14161c}.card:nth-child(even){background:#10131a;color:#eceef3}
+.card img{width:100%;aspect-ratio:1;object-fit:contain}
+.card:nth-child(even) img{filter:brightness(.92) saturate(.95)}
+.card b{display:block;font-size:14px;margin-top:6px}.card span{font-size:12.5px;opacity:.7}
+
+/* 无位移演示 */
+.demo{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:22px;margin-top:22px}
+.panel{border-radius:14px;padding:18px}
+.panel h3{font-size:15px;margin:0 0 4px}.panel>p{font-size:13px;color:var(--fg-muted);margin:0 0 14px}
+.row{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;padding:12px 16px;border-radius:12px;background:var(--surface-2);box-shadow:var(--shadow-card),inset 0 0 0 1px var(--border)}
+.row label{font-size:14px;display:block}
+.msg{position:relative;height:18px;font-size:12px;margin-top:2px}
+.msg i{position:absolute;inset:0;font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity .15s}
+.msg .hint{color:var(--fg-subtle)}.msg .err{color:var(--danger);opacity:0}
+.row.bad .msg .hint{opacity:0}.row.bad .msg .err{opacity:1}
+.row input{width:110px;height:32px;border-radius:7px;border:1px solid var(--border-strong);background:var(--surface-2);color:var(--fg);font:inherit;font-size:14px;padding:0 10px;text-align:right}
+.row.bad input{border-color:var(--danger)}
+.btn .spin{position:absolute;inset:0;display:grid;place-items:center;opacity:0}
+.btn.busy .lbl{opacity:0}.btn.busy .spin{opacity:1}.btn.busy{pointer-events:none}
+.spin svg{width:16px;height:16px;animation:r .8s linear infinite}
+@keyframes r{to{transform:rotate(360deg)}}
+.meter{font-size:12px;color:var(--fg-muted);margin-top:12px}.meter b{color:var(--success)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--fg-subtle);vertical-align:middle;margin-right:6px}
+.dot.bad{background:var(--danger)}
+.ctl{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.stack{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:8px;width:300px;z-index:9;pointer-events:none}
+.stack .t{pointer-events:auto;padding:12px 14px;border-radius:10px;background:var(--overlay);box-shadow:var(--shadow-pop),inset 0 0 0 1px var(--border-strong);backdrop-filter:blur(16px);font-size:13px;animation:up .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes up{from{opacity:0;transform:translateY(8px)}}
+.sw{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px;margin-top:20px}
+.sw div{height:74px;border-radius:12px;padding:10px;font-size:12px;display:flex;align-items:flex-end;color:#14161c}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+@media(max-width:600px){.app{grid-template-columns:56px minmax(0,1fr)}.brand b,.brand small,.nav a span{display:none}.toast{width:200px}}
+</style>
+</head>
+<body>
+<main>
+<section class="band">
+  <h1>AniNest 美化方案：克制的萌</h1>
+  <p class="lead">界面主体保持精致中性，吉祥物「小巢」只出现在品牌位、空状态、错误页和少量微交互里。下方两个窗口用的是应用里同一套设计 token，分别是浅色与深色主题。</p>
+  <div class="windows" id="windows"></div>
+</section>
+
+<section class="band">
+  <h2>插画清单</h2>
+  <p class="lead">7 张透明底插画，单张约 30KB（480px webp），深浅两色交替展示以检查可读性；深色下统一降 8% 亮度。</p>
+  <div class="gallery" id="gallery"></div>
+</section>
+
+<section class="band app-tokens">
+  <h2>无位移规范演示</h2>
+  <p class="lead">提示、校验、加载出现或消失时，已有元素的位置和尺寸不变。下面每个演示都实时测量布局位移，数值应始终为 0。</p>
+  <div class="demo">
+    <div class="panel app" style="display:block;height:auto;grid-template-columns:none" id="p1">
+      <h3>字段消息预留槽</h3>
+      <p>hint 和 error 共用一个 18px 槽位，交叉淡入，不新增行。</p>
+      <div class="row" id="fieldRow">
+        <div><label for="rate">最大下载速度</label><div class="msg"><i class="hint">0 表示不限速，单位 KiB/s</i><i class="err">请输入 0 到 10000000 之间的整数</i></div></div>
+        <input id="rate" value="abc" aria-describedby="rate">
+      </div>
+      <div class="ctl"><button class="btn out" id="tgErr" type="button">切换校验错误</button></div>
+      <div class="meter num">累计位移：<b data-m>0.000</b></div>
+    </div>
+    <div class="panel app" style="display:block;height:auto;grid-template-columns:none">
+      <h3>按钮加载态锁定宽度</h3>
+      <p>文案不变，文字透明，spinner 叠在中间。</p>
+      <div class="ctl" style="margin-top:0">
+        <button class="btn out" id="more" type="button"><span class="lbl">加载更多</span><span class="spin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.2-8.6"/></svg></span></button>
+        <button class="btn pri" type="button">右侧按钮不动</button>
+      </div>
+      <div class="meter num">累计位移：<b data-m>0.000</b></div>
+    </div>
+    <div class="panel app" style="display:block;height:auto;grid-template-columns:none">
+      <h3>状态点与浮层提示</h3>
+      <p>订阅错误用固定 8px 状态点；toast 在右下浮层叠放，最多 3 条。</p>
+      <div class="row"><div><label><span class="dot" id="sdot"></span>葬送的芙莉莲 第二季</label><div class="msg"><i class="hint" id="stext">上次刷新 5 分钟前</i></div></div></div>
+      <div class="ctl"><button class="btn out" id="tgSub" type="button">模拟刷新失败</button><button class="btn pri" id="toast" type="button">弹出 toast</button></div>
+      <div class="meter num">累计位移：<b data-m>0.000</b></div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <h2>新增辅助色</h2>
+  <p class="lead">只用于标签、星期色点和插画衬底，不用于按钮与正文。</p>
+  <div class="sw">
+    <div style="background:#e5406a;color:#fff">主色 #e5406a</div>
+    <div style="background:#f7c6d3">樱粉 #f7c6d3</div>
+    <div style="background:#9fdcc4">薄荷 #9fdcc4</div>
+    <div style="background:#a9cdf2">天青 #a9cdf2</div>
+    <div style="background:#f6d49a">杏黄 #f6d49a</div>
+  </div>
+</section>
+</main>
+<div class="stack" id="stack" aria-live="polite"></div>
+<script>
+{
+const A='../../src/assets/illustrations/';
+const icons={compass:'<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',cal:'<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',heart:'<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',dl:'<path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"/>',lib:'<path d="M5 4v16M10 4v16M14.5 4.5l4.5 15"/>',set:'<circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>'};
+const nav=[['compass','发现'],['cal','番表'],['heart','订阅'],['dl','下载',1],['lib','媒体库']];
+const win=(dark)=>`<div><div class="app${dark?' dark':''}">
+<aside class="side"><div class="brand"><img src="../../src/assets/app-icon.png" alt=""><b>AniNest</b><small>番巢</small></div>
+<nav class="nav">${nav.map(([i,l,on])=>`<a class="${on?'on':''}"><svg viewBox="0 0 24 24">${icons[i]}</svg><span>${l}</span></a>`).join('')}</nav>
+<nav class="nav" style="flex:none;border-top:1px solid var(--border);padding-top:8px"><a><svg viewBox="0 0 24 24">${icons.set}</svg><span>设置</span></a></nav></aside>
+<div class="main"><div class="bar"><span>—</span><span>☐</span><span>✕</span></div>
+<div class="pg"><h3>下载</h3><div class="sub">内置下载内核，任务完成后自动整理进媒体库</div>
+<div class="seg"><span class="on">进行中</span><span>已完成</span></div>
+<div class="empty"><div class="ill"><img src="${A}download.webp" alt=""></div><h4>还没有下载任务</h4><p>订阅番剧后，新剧集会自动出现在这里</p><button class="btn pri" type="button">去发现</button></div></div></div>
+<div class="toast"><img src="${A}subscription.webp" alt=""><div><b>已订阅</b><span>有新剧集时会自动下载</span></div></div>
+</div><p class="cap">${dark?'深色主题':'浅色主题'} · 下载页空状态 + toast 浮层</p></div>`;
+document.getElementById('windows').innerHTML=win(false)+win(true);
+const items=[['search','发现 · 无搜索结果'],['schedule','番表 · 今日无更新'],['subscription','订阅 · 空'],['download','下载 · 空'],['library','媒体库 · 空'],['error','错误页 · 加载失败'],['goodbye','托盘确认弹窗']];
+document.getElementById('gallery').innerHTML=items.map(([n,l])=>`<div class="card"><img src="${A}${n}.webp" alt="${l}插画"><b>${n}</b><span>${l}</span></div>`).join('');
+
+const meters=[...document.querySelectorAll('[data-m]')];let cls=0;
+try{const po=new PerformanceObserver(l=>{for(const e of l.getEntries()){if(!e.hadRecentInput)cls+=e.value}meters.forEach(m=>m.textContent=cls.toFixed(3))});po.observe({type:'layout-shift',buffered:true})}catch(e){meters.forEach(m=>m.textContent='浏览器不支持测量')}
+document.getElementById('tgErr').onclick=()=>document.getElementById('fieldRow').classList.toggle('bad');
+const more=document.getElementById('more');more.onclick=()=>{more.classList.add('busy');setTimeout(()=>more.classList.remove('busy'),1400)};
+let bad=false;document.getElementById('tgSub').onclick=()=>{bad=!bad;document.getElementById('sdot').classList.toggle('bad',bad);document.getElementById('stext').textContent=bad?'刷新失败：网络超时，悬停查看详情':'上次刷新 5 分钟前'};
+const st=document.getElementById('stack');let n=0;
+document.getElementById('toast').onclick=()=>{const t=document.createElement('div');t.className='t';t.textContent=`已加入下载队列（第 ${++n} 条）`;st.append(t);while(st.children.length>3)st.firstChild.remove();setTimeout(()=>t.remove(),2500)};
+}
+</script>
+</body>
+</html>

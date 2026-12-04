@@ -1,0 +1,392 @@
+import { useState } from "react";
+import { Collapsible } from "radix-ui";
+import { ChevronDown, FileText, FolderCog, RotateCcw, Trash2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { Page } from "@/components/page";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { Segmented } from "@/components/ui/segmented";
+import { Select } from "@/components/ui/select";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { ErrorState } from "@/components/feedback/error-state";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useResetSettings, useSettings, useUpdateSettings } from "@/hooks/useSettings";
+import { chooseDirectory } from "@/components/directory-picker";
+import { ipc } from "@/services/ipc";
+import { isTauri } from "@/services/runtime";
+import { queryKeys } from "@/services/queryClient";
+import { toast } from "@/stores/toast";
+import type { AppError, Location } from "@/types/app";
+import { ALL_SITES, type Settings } from "@/types/settings";
+import { Input } from "@/components/ui/input";
+import { CommitInput, DirectoryField, SettingRow, SettingsSection } from "./components";
+import { cn } from "@/lib/utils";
+
+export function SettingsPage() {
+  const { t } = useTranslation();
+  const { data, error, refetch, isPending } = useSettings();
+
+  return (
+    <Page title={t("settings.title")} subtitle={t("settings.subtitle")}>
+      {isPending ? (
+        <SettingsSkeleton />
+      ) : error || !data ? (
+        <ErrorState title={t("settings.loadFailed")} message={error?.message} onRetry={() => void refetch()} />
+      ) : (
+        <SettingsForm settings={data} />
+      )}
+    </Page>
+  );
+}
+
+/** 资源站：粘贴链接自动识别格式后添加，程序不内置任何站点地址 */
+function SitesSection({ settings: s, patch }: { settings: Settings; patch: ReturnType<typeof useUpdateSettings>["patch"] }) {
+  const { t } = useTranslation();
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [result, setResult] = useState<string>();
+  const sites = s.subscription.sites;
+
+  const add = async () => {
+    const link = input.trim();
+    if (!link || busy) return;
+    setBusy(true);
+    setError(undefined);
+    setResult(undefined);
+    try {
+      const found = await ipc.detectSite(link);
+      // 同一站点重复添加时以新识别的格式为准
+      const saved = await patch("subscription", { sites: [...sites.filter((x) => x.id !== found.site.id), found.site] });
+      if (saved) {
+        setInput("");
+        setResult(t("settings.sites.added", { name: found.site.name, keyword: found.keyword, count: found.items }));
+      }
+    } catch (e) {
+      setError((e as AppError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SettingsSection title={t("settings.sections.sites")}>
+      {sites.length === 0 ? (
+        <div className="flex min-h-14 items-center px-5 py-3 text-[13px] text-fg-muted">{t("settings.sites.empty")}</div>
+      ) : (
+        sites.map((site) => (
+          <SettingRow key={site.id} label={site.name} hint={`${site.kind === "bangumiPage" ? t("settings.sites.kindPage") : t("settings.sites.kindSearch")} · ${site.url}`}>
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={t("settings.sites.remove")}
+              title={t("settings.sites.remove")}
+              onClick={() => void patch("subscription", { sites: sites.filter((x) => x.id !== site.id) })}
+            >
+              <Trash2 />
+            </Button>
+          </SettingRow>
+        ))
+      )}
+      <SettingRow stacked label={t("settings.sites.add")} hint={result ?? t("settings.sites.addHint")} error={error} htmlFor="add-site">
+        <div className="flex w-full items-center gap-2">
+          <Input
+            id="add-site"
+            className="min-w-0 flex-1 font-mono"
+            placeholder="https://"
+            value={input}
+            invalid={!!error}
+            disabled={busy}
+            onChange={(e) => {
+              setInput(e.target.value);
+              setError(undefined);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void add();
+            }}
+          />
+          {/* 固定宽度：「识别中…」与「识别并添加」切换时不挤动输入框 */}
+          <Button size="sm" className="w-28" disabled={busy || !input.trim()} onClick={() => void add()}>
+            {busy ? t("settings.sites.detecting") : t("settings.sites.detect")}
+          </Button>
+        </div>
+      </SettingRow>
+    </SettingsSection>
+  );
+}
+
+function SettingsSkeleton() {
+  return (
+    <div className="flex max-w-3xl flex-col gap-8">
+      {[3, 2, 2].map((rows, i) => (
+        <div key={i}>
+          <Skeleton className="mb-3 h-4 w-24" />
+          <div className="flex flex-col gap-px overflow-hidden rounded-xl">
+            {Array.from({ length: rows }, (_, j) => (
+              <Skeleton key={j} className="h-14 rounded-none" />
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function SettingsForm({ settings: s }: { settings: Settings }) {
+  const { t } = useTranslation();
+  const { patch, error } = useUpdateSettings();
+  const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
+  const fieldError = (field: string) => localErrors[field] ?? (error?.code === "validation" && error.field === field ? error.message : undefined);
+  // 目录冲突（两个目录相同或互相包含）由后端归到下载目录；显示在用户刚改的那一行，
+  // 否则在常用设置里改媒体库目录时，错误落在折叠的高级设置下看不到
+  const [pickedDir, setPickedDir] = useState<"downloadDir" | "libraryDir">();
+  const dirError = (key: "downloadDir" | "libraryDir") => {
+    if (error?.code !== "validation" || !error.field?.startsWith("storage.")) return undefined;
+    return pickedDir ? (pickedDir === key ? error.message : undefined) : fieldError(`storage.${key}`);
+  };
+
+  /** 整数输入：非法时保留输入并在原处提示，不提交。 */
+  const commitInt = (field: string, raw: string, min: number, max: number, save: (n: number) => void) => {
+    const n = Number(raw);
+    if (raw === "" || !Number.isInteger(n) || n < min || n > max) {
+      setLocalErrors((e) => ({ ...e, [field]: t("settings.rangeError", { min, max }) }));
+      return;
+    }
+    setLocalErrors(({ [field]: _, ...rest }) => rest);
+    save(n);
+  };
+
+  const pickDir = async (key: "downloadDir" | "libraryDir", title: string) => {
+    try {
+      const dir = await chooseDirectory(title, s.storage[key]);
+      if (dir) {
+        setPickedDir(key);
+        await patch("storage", { [key]: dir });
+      }
+    } catch (e) {
+      toast.error(t("common.errorTitle"), (e as AppError).message);
+    }
+  };
+
+  return (
+    <div className="flex max-w-3xl flex-col gap-8">
+      <SettingsSection title={t("settings.sections.storage")}>
+        <SettingRow stacked label={t("settings.storage.libraryDir")} hint={t("settings.storage.libraryDirHint")} error={dirError("libraryDir")} htmlFor="library-dir">
+          <DirectoryField id="library-dir" value={s.storage.libraryDir} onPick={() => void pickDir("libraryDir", t("settings.storage.pickTitleLibrary"))} />
+        </SettingRow>
+      </SettingsSection>
+
+      <SitesSection settings={s} patch={patch} />
+
+      <SettingsSection title={t("settings.sections.preference")}>
+        <SettingRow label={t("settings.preference.source")} hint={t("settings.preference.sourceHint")}>
+          <Select
+            aria-label={t("settings.preference.source")}
+            value={s.subscription.source}
+            onChange={(v) => void patch("subscription", { source: v })}
+            options={[{ value: ALL_SITES, label: t("sources.all") }, ...s.subscription.sites.map((site) => ({ value: site.id, label: site.name }))]}
+          />
+        </SettingRow>
+        <SettingRow label={t("settings.preference.resolution")}>
+          <Segmented
+            aria-label={t("settings.preference.resolution")}
+            value={s.subscription.preferredResolution}
+            onChange={(v) => void patch("subscription", { preferredResolution: v })}
+            options={[
+              { value: "2160p", label: "4K" },
+              { value: "1080p", label: "1080P" },
+              { value: "720p", label: "720P" },
+              { value: "any", label: t("settings.preference.resolutionAny") },
+            ]}
+          />
+        </SettingRow>
+        <SettingRow label={t("settings.preference.subtitle")}>
+          <Segmented
+            aria-label={t("settings.preference.subtitle")}
+            value={s.subscription.subtitleLanguage}
+            onChange={(v) => void patch("subscription", { subtitleLanguage: v })}
+            options={[
+              { value: "zh-Hans", label: t("settings.preference.subtitleHans") },
+              { value: "zh-Hant", label: t("settings.preference.subtitleHant") },
+              { value: "any", label: t("settings.preference.subtitleAny") },
+            ]}
+          />
+        </SettingRow>
+      </SettingsSection>
+
+      <SettingsSection title={t("settings.sections.appearance")}>
+        <SettingRow label={t("settings.appearance.theme")}>
+          <Segmented
+            aria-label={t("settings.appearance.theme")}
+            value={s.general.theme}
+            onChange={(v) => void patch("general", { theme: v })}
+            options={[
+              { value: "system", label: t("settings.appearance.themeSystem") },
+              { value: "light", label: t("settings.appearance.themeLight") },
+              { value: "dark", label: t("settings.appearance.themeDark") },
+            ]}
+          />
+        </SettingRow>
+        <SettingRow label={t("settings.appearance.language")}>
+          <Select
+            aria-label={t("settings.appearance.language")}
+            value={s.general.language}
+            onChange={(v) => void patch("general", { language: v })}
+            options={[
+              { value: "zh-CN", label: "简体中文" },
+              { value: "en-US", label: "English" },
+            ]}
+          />
+        </SettingRow>
+      </SettingsSection>
+
+      {/* 开机启动与托盘只对桌面版有意义；服务端版随 Docker 容器启动 */}
+      {isTauri && <SettingsSection title={t("settings.sections.startup")}>
+        <SettingRow label={t("settings.startup.launchAtLogin")} hint={t("settings.startup.launchAtLoginHint")} htmlFor="launch-at-login">
+          <Switch id="launch-at-login" checked={s.general.launchAtLogin} onCheckedChange={(v) => void patch("general", { launchAtLogin: v })} />
+        </SettingRow>
+        <SettingRow label={t("settings.startup.minimizeToTray")} hint={t("settings.startup.minimizeToTrayHint")} htmlFor="minimize-to-tray">
+          <Switch id="minimize-to-tray" checked={s.general.minimizeToTray} onCheckedChange={(v) => void patch("general", { minimizeToTray: v })} />
+        </SettingRow>
+      </SettingsSection>}
+
+      <AdvancedSettings s={s} patch={patch} fieldError={fieldError} dirError={dirError} commitInt={commitInt} pickDir={pickDir} />
+    </div>
+  );
+}
+
+interface AdvancedProps {
+  s: Settings;
+  patch: ReturnType<typeof useUpdateSettings>["patch"];
+  fieldError: (field: string) => string | undefined;
+  dirError: (key: "downloadDir" | "libraryDir") => string | undefined;
+  commitInt: (field: string, raw: string, min: number, max: number, save: (n: number) => void) => void;
+  pickDir: (key: "downloadDir" | "libraryDir", title: string) => Promise<void>;
+}
+
+/** 非必要配置统一收纳于此，默认折叠。 */
+function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }: AdvancedProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const reset = useResetSettings();
+  const appInfo = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity });
+
+  const openLocation = (loc: Location) => ipc.openLocation(loc).catch((e: AppError) => toast.error(t("common.errorTitle"), e.message));
+
+  return (
+    <Collapsible.Root open={open} onOpenChange={setOpen}>
+      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none">
+        <div>
+          <div className="text-[14px] font-medium">{t("settings.advanced.title")}</div>
+          <div className="mt-0.5 text-xs text-fg-subtle">{t("settings.advanced.hint")}</div>
+        </div>
+        <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
+      </Collapsible.Trigger>
+
+      <Collapsible.Content className="flex flex-col gap-8 rounded-b-xl border border-t-0 border-border bg-surface/50 px-4 pt-6 pb-5">
+        <SettingsSection title={t("settings.advanced.download")}>
+          <SettingRow stacked label={t("settings.storage.downloadDir")} hint={t("settings.storage.downloadDirHint")} error={dirError("downloadDir")} htmlFor="download-dir">
+            <DirectoryField id="download-dir" value={s.storage.downloadDir} onPick={() => void pickDir("downloadDir", t("settings.storage.pickTitleDownload"))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.maxDownload")} hint={t("settings.advanced.speedHint")} error={fieldError("download.maxDownloadKib")} htmlFor="max-dl">
+            <CommitInput id="max-dl" type="number" min={0} className="w-28 text-right" invalid={!!fieldError("download.maxDownloadKib")} value={s.download.maxDownloadKib} onCommit={(r) => commitInt("download.maxDownloadKib", r, 0, 10_000_000, (n) => void patch("download", { maxDownloadKib: n }))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.maxUpload")} hint={t("settings.advanced.speedHint")} error={fieldError("download.maxUploadKib")} htmlFor="max-ul">
+            <CommitInput id="max-ul" type="number" min={0} className="w-28 text-right" invalid={!!fieldError("download.maxUploadKib")} value={s.download.maxUploadKib} onCommit={(r) => commitInt("download.maxUploadKib", r, 0, 10_000_000, (n) => void patch("download", { maxUploadKib: n }))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.maxActive")} error={fieldError("download.maxActiveDownloads")} htmlFor="max-active">
+            <CommitInput id="max-active" type="number" min={1} max={20} className="w-28 text-right" invalid={!!fieldError("download.maxActiveDownloads")} value={s.download.maxActiveDownloads} onCommit={(r) => commitInt("download.maxActiveDownloads", r, 1, 20, (n) => void patch("download", { maxActiveDownloads: n }))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.seed")} htmlFor="seed">
+            <Switch id="seed" checked={s.download.seedAfterComplete} onCheckedChange={(v) => void patch("download", { seedAfterComplete: v })} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.organizeMode")} hint={t("settings.advanced.organizeHint")}>
+            <Select
+              aria-label={t("settings.advanced.organizeMode")}
+              value={s.storage.organizeMode}
+              onChange={(v) => void patch("storage", { organizeMode: v })}
+              options={[
+                { value: "hardlinkFirst", label: t("settings.advanced.organizeHardlink") },
+                { value: "copy", label: t("settings.advanced.organizeCopy") },
+              ]}
+            />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.refresh")} hint={t("settings.advanced.refreshHint")} error={fieldError("subscription.refreshIntervalMinutes")} htmlFor="refresh">
+            <CommitInput id="refresh" type="number" min={10} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.refreshIntervalMinutes")} value={s.subscription.refreshIntervalMinutes} onCommit={(r) => commitInt("subscription.refreshIntervalMinutes", r, 10, 1440, (n) => void patch("subscription", { refreshIntervalMinutes: n }))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.wait")} hint={t("settings.advanced.waitHint")} error={fieldError("subscription.waitMinutes")} htmlFor="wait">
+            <CommitInput id="wait" type="number" min={0} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.waitMinutes")} value={s.subscription.waitMinutes} onCommit={(r) => commitInt("subscription.waitMinutes", r, 0, 1440, (n) => void patch("subscription", { waitMinutes: n }))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.stall")} hint={t("settings.advanced.stallHint")} error={fieldError("subscription.stallHours")} htmlFor="stall">
+            <CommitInput id="stall" type="number" min={1} max={72} className="w-28 text-right" invalid={!!fieldError("subscription.stallHours")} value={s.subscription.stallHours} onCommit={(r) => commitInt("subscription.stallHours", r, 1, 72, (n) => void patch("subscription", { stallHours: n }))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.autoUpgrade")} hint={t("settings.advanced.autoUpgradeHint")} htmlFor="auto-upgrade">
+            <Switch id="auto-upgrade" checked={s.subscription.autoUpgrade} onCheckedChange={(v) => void patch("subscription", { autoUpgrade: v })} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.unknownSub")} hint={t("settings.advanced.unknownSubHint")} htmlFor="unknown-sub">
+            <Switch id="unknown-sub" checked={s.subscription.allowUnknownSubtitle} onCheckedChange={(v) => void patch("subscription", { allowUnknownSubtitle: v })} />
+          </SettingRow>
+        </SettingsSection>
+
+        <SettingsSection title={t("settings.sections.player")}>
+          <SettingRow label={t("settings.player.autoPlayNext")} htmlFor="auto-play-next">
+            <Switch id="auto-play-next" checked={s.player.autoPlayNext} onCheckedChange={(v) => void patch("player", { autoPlayNext: v })} />
+          </SettingRow>
+          <SettingRow label={t("settings.player.resumePlayback")} htmlFor="resume">
+            <Switch id="resume" checked={s.player.resumePlayback} onCheckedChange={(v) => void patch("player", { resumePlayback: v })} />
+          </SettingRow>
+          <SettingRow label={t("settings.player.hardwareDecoding")} hint={t("settings.player.hardwareDecodingHint")} htmlFor="hwdec">
+            <Switch id="hwdec" checked={s.player.hardwareDecoding} onCheckedChange={(v) => void patch("player", { hardwareDecoding: v })} />
+          </SettingRow>
+        </SettingsSection>
+
+        <SettingsSection title={t("settings.advanced.network")}>
+          <SettingRow stacked label={t("settings.advanced.proxy")} hint={t("settings.advanced.proxyHint")} error={fieldError("network.proxyUrl")} htmlFor="proxy">
+            <CommitInput id="proxy" className="w-full font-mono" placeholder="http://127.0.0.1:7890" invalid={!!fieldError("network.proxyUrl")} value={s.network.proxyUrl} onCommit={(r) => void patch("network", { proxyUrl: r })} />
+          </SettingRow>
+        </SettingsSection>
+
+        <SettingsSection title={t("settings.advanced.diagnostics")}>
+          <SettingRow label={t("settings.advanced.logLevel")}>
+            <Select
+              aria-label={t("settings.advanced.logLevel")}
+              value={s.diagnostics.logLevel}
+              onChange={(v) => void patch("diagnostics", { logLevel: v })}
+              options={(["error", "warn", "info", "debug", "trace"] as const).map((v) => ({ value: v, label: v.toUpperCase() }))}
+            />
+          </SettingRow>
+          {isTauri && <div className="flex flex-wrap gap-2 px-5 py-3">
+            <Button size="sm" variant="outline" onClick={() => void openLocation("logs")}>
+              <FileText />
+              {t("settings.advanced.openLogs")}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void openLocation("data")}>
+              <FolderCog />
+              {t("settings.advanced.openData")}
+            </Button>
+          </div>}
+        </SettingsSection>
+
+        <div className="flex items-center justify-between px-1">
+          <span className={cn("text-xs text-fg-subtle", !appInfo.data && "invisible")}>
+            AniNest · {t("settings.advanced.version", { version: appInfo.data?.version ?? "" })}
+          </span>
+          <ConfirmDialog
+            danger
+            title={t("settings.advanced.resetConfirmTitle")}
+            description={t("settings.advanced.resetConfirmDesc")}
+            confirmLabel={t("settings.advanced.reset")}
+            onConfirm={() => reset.mutate()}
+            trigger={
+              <Button size="sm" variant="ghost" disabled={reset.isPending}>
+                <RotateCcw />
+                {t("settings.advanced.reset")}
+              </Button>
+            }
+          />
+        </div>
+      </Collapsible.Content>
+    </Collapsible.Root>
+  );
+}

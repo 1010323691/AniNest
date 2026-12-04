@@ -1,0 +1,365 @@
+//! 共享 HTTP 客户端：统一 User-Agent、超时、代理、重试与本地缓存。
+
+use std::sync::RwLock;
+use std::time::Duration;
+
+use reqwest::{Client, StatusCode};
+use sqlx::SqlitePool;
+
+use crate::config::NetworkSettings;
+use crate::core::{AppError, AppResult};
+
+pub const USER_AGENT: &str = concat!("AniNest/", env!("CARGO_PKG_VERSION"), " (https://github.com/aninest/aninest)");
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+const CACHE_KEEP_SECS: i64 = 30 * 24 * 3600;
+
+pub struct Http {
+    client: RwLock<Client>,
+    /// 下载外部来源提供的种子用：跟随重定向时拒绝跳到本机或局域网地址
+    public_client: RwLock<Client>,
+    db: SqlitePool,
+}
+
+impl Http {
+    pub fn new(network: &NetworkSettings, db: SqlitePool) -> AppResult<Self> {
+        Ok(Self {
+            client: RwLock::new(build_client(network, false)?),
+            public_client: RwLock::new(build_client(network, true)?),
+            db,
+        })
+    }
+
+    /// 只校验网络设置能否构建客户端，不替换正在使用的客户端
+    pub fn validate(network: &NetworkSettings) -> AppResult<()> {
+        build_client(network, false).map(|_| ())
+    }
+
+    /// 代理设置变更后重建客户端。
+    pub fn reconfigure(&self, network: &NetworkSettings) -> AppResult<()> {
+        let client = build_client(network, false)?;
+        let public = build_client(network, true)?;
+        if let Ok(mut guard) = self.client.write() {
+            *guard = client;
+        }
+        if let Ok(mut guard) = self.public_client.write() {
+            *guard = public;
+        }
+        Ok(())
+    }
+
+    fn client(&self) -> Client {
+        self.client.read().map(|c| c.clone()).unwrap_or_default()
+    }
+
+    /// GET 文本，失败时按指数退避重试（网络错误、429、5xx）。
+    pub async fn get_text(&self, url: &str) -> AppResult<String> {
+        self.request_text(|c| c.get(url)).await
+    }
+
+    /// GET 二进制内容（如 .torrent），带大小限制与重试。
+    /// `allow_private` 为假时（地址来自外部 RSS），拒绝访问本机与局域网地址，重定向也一样。
+    pub async fn get_bytes(&self, url: &str, allow_private: bool) -> AppResult<Vec<u8>> {
+        let client = if allow_private {
+            self.client()
+        } else {
+            ensure_public(url).await?;
+            self.public_client.read().map(|c| c.clone()).unwrap_or_default()
+        };
+        let mut last_err = None;
+        for attempt in 0..3u32 {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(500 * 3u64.pow(attempt - 1))).await;
+            }
+            match client.get(url).send().await {
+                Ok(resp) if resp.status().is_success() => return read_limited(resp, MAX_BODY_BYTES * 3).await,
+                Ok(resp) if resp.status().is_server_error() || resp.status() == StatusCode::TOO_MANY_REQUESTS => {
+                    last_err = Some(AppError::Network(format!("服务器暂时不可用（{}）", resp.status())));
+                }
+                Ok(resp) => return Err(AppError::Network(format!("请求失败（{}）", resp.status()))),
+                Err(e) => last_err = Some(network_error(e)),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| AppError::Network("请求失败".into())))
+    }
+
+    pub async fn post_json_text(&self, url: &str, body: &serde_json::Value) -> AppResult<String> {
+        self.request_text(|c| c.post(url).json(body)).await
+    }
+
+    async fn request_text(&self, build: impl Fn(&Client) -> reqwest::RequestBuilder) -> AppResult<String> {
+        let client = self.client();
+        let mut delay = Duration::from_millis(500);
+        let mut last_err = None;
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(delay).await;
+                delay *= 3;
+            }
+            match build(&client).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    if status.is_success() {
+                        let bytes = read_limited(resp, MAX_BODY_BYTES).await?;
+                        return Ok(String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+                        last_err = Some(AppError::Network(format!("服务器暂时不可用（{status}）")));
+                        continue;
+                    }
+                    if status == StatusCode::NOT_FOUND {
+                        return Err(AppError::NotFound);
+                    }
+                    return Err(AppError::Network(format!("请求失败（{status}）")));
+                }
+                Err(e) => last_err = Some(network_error(e)),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| AppError::Network("请求失败".into())))
+    }
+
+    /// 清理 30 天未更新的缓存条目（离线回退只需近期副本），启动时执行一次。
+    /// 放送日历与季度番剧列表不清理：页面总是先显示缓存，保证任何时候都有内容可看
+    pub async fn prune_cache(&self) {
+        let cutoff = chrono::Utc::now().timestamp() - CACHE_KEEP_SECS;
+        let sql = "DELETE FROM http_cache WHERE fetched_at < ? AND key NOT LIKE '%api.bgm.tv/calendar' AND key NOT LIKE '%api.bgm.tv/v0/subjects?type=2&cat=_&year=%' AND key NOT LIKE 'bangumi-data:%'";
+        if let Err(e) = sqlx::query(sql).bind(cutoff).execute(&self.db).await {
+            tracing::warn!(error = %e, "清理网络缓存失败");
+        }
+        // 旧版季度列表按排名排序，会漏掉还没有排名的番，已不再使用
+        if let Err(e) = sqlx::query("DELETE FROM http_cache WHERE key LIKE '%api.bgm.tv/v0/subjects?type=2&cat=%&sort=rank&%'")
+            .execute(&self.db)
+            .await
+        {
+            tracing::warn!(error = %e, "清理旧版番剧列表缓存失败");
+        }
+    }
+
+    /// 带缓存的 GET：TTL 内直接返回本地副本；网络失败时回退到过期缓存。
+    pub async fn get_cached(&self, url: &str, ttl: Duration) -> AppResult<String> {
+        self.cached(url, ttl, || self.get_text(url)).await
+    }
+
+    pub async fn cached<F, Fut>(&self, key: &str, ttl: Duration, fetch: F) -> AppResult<String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = AppResult<String>>,
+    {
+        Ok(self.cached_entry(key, ttl, false, fetch).await?.0)
+    }
+
+    /// 同 [`Self::cached`]，另返回内容的抓取时间（Unix 秒）。
+    /// `prefer_cache` 为真时只要有缓存（不论新旧）就直接返回，没有缓存才请求。
+    pub async fn cached_entry<F, Fut>(&self, key: &str, ttl: Duration, prefer_cache: bool, fetch: F) -> AppResult<(String, i64)>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = AppResult<String>>,
+    {
+        let now = chrono::Utc::now().timestamp();
+        let row: Option<(String, i64)> = sqlx::query_as("SELECT body, fetched_at FROM http_cache WHERE key = ?")
+            .bind(key)
+            .fetch_optional(&self.db)
+            .await?;
+        if let Some((body, at)) = &row {
+            if prefer_cache || now - at < ttl.as_secs() as i64 {
+                return Ok((body.clone(), *at));
+            }
+        }
+        match fetch().await {
+            Ok(body) => {
+                sqlx::query("INSERT INTO http_cache (key, body, fetched_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at")
+                    .bind(key)
+                    .bind(&body)
+                    .bind(now)
+                    .execute(&self.db)
+                    .await?;
+                Ok((body, now))
+            }
+            Err(e) => match row {
+                Some((body, at)) => {
+                    tracing::warn!(key, error = %e, "请求失败，使用过期缓存");
+                    Ok((body, at))
+                }
+                None => Err(e),
+            },
+        }
+    }
+}
+
+/// 边读边计数（gzip 解压后的字节），超过上限立即中止，不把超大响应整个读进内存
+async fn read_limited(mut resp: reqwest::Response, limit: usize) -> AppResult<Vec<u8>> {
+    let too_large = || AppError::Network("响应内容过大".into());
+    if resp.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(too_large());
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(network_error)? {
+        if out.len() + chunk.len() > limit {
+            return Err(too_large());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// 本机、局域网、链路本地等不应由外部来源驱动访问的地址
+pub fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast()
+                // 100.64.0.0/10 运营商级 NAT
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_private_ip(IpAddr::V4(v4)),
+            None => v6.is_loopback() || v6.is_unspecified() || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
+        },
+    }
+}
+
+fn host_is_private_literal(host: &str) -> bool {
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    h.eq_ignore_ascii_case("localhost") || h.to_ascii_lowercase().ends_with(".localhost") || h.parse().is_ok_and(is_private_ip)
+}
+
+/// 请求前解析目标主机，指向本机或局域网时拒绝（解析失败时交给请求本身报错，例如只能经代理解析的域名）
+async fn ensure_public(url: &str) -> AppResult<()> {
+    let blocked = || AppError::Network("下载地址指向本机或局域网，已拒绝".into());
+    let parsed = url::Url::parse(url).map_err(|_| AppError::Network("下载地址无效".into()))?;
+    let host = parsed.host_str().ok_or_else(|| AppError::Network("下载地址无效".into()))?;
+    if host_is_private_literal(host) {
+        return Err(blocked());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+        if addrs.into_iter().any(|a| is_private_ip(a.ip())) {
+            return Err(blocked());
+        }
+    }
+    Ok(())
+}
+
+/// 只返回公网地址的 DNS 解析器（外部来源的下载专用）
+struct PublicResolver;
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0)).await?.filter(|a| !is_private_ip(a.ip())).collect();
+            if addrs.is_empty() {
+                return Err(format!("{host} 解析到本机或局域网地址，已拒绝").into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn network_error(e: reqwest::Error) -> AppError {
+    if e.is_timeout() {
+        AppError::Network("连接超时，请检查网络或代理设置".into())
+    } else if e.is_connect() {
+        AppError::Network("无法连接服务器，请检查网络或代理设置".into())
+    } else {
+        AppError::Network(format!("网络错误：{e}"))
+    }
+}
+
+fn build_client(network: &NetworkSettings, public_only: bool) -> AppResult<Client> {
+    let mut builder = Client::builder()
+        .user_agent(USER_AGENT)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .gzip(true);
+    if public_only {
+        // 域名解析结果在实际连接时过滤：重定向到解析为内网的域名、或两次解析结果不同（DNS 重绑定）都会被拒绝
+        builder = builder.dns_resolver(PublicResolver);
+        builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 {
+                attempt.error("重定向次数过多")
+            } else if attempt.url().host_str().is_some_and(host_is_private_literal) {
+                attempt.error("重定向到本机或局域网地址，已拒绝")
+            } else {
+                attempt.follow()
+            }
+        }));
+    }
+    if !network.proxy_url.is_empty() {
+        let proxy = reqwest::Proxy::all(&network.proxy_url).map_err(|e| AppError::validation("network.proxyUrl", format!("代理地址无效：{e}")))?;
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|e| AppError::Platform(format!("初始化网络失败：{e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cache_first_returns_stale_copy_and_refresh_respects_ttl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("t.db")).await.unwrap();
+        let http = Http::new(&Default::default(), db.clone()).unwrap();
+        let old = chrono::Utc::now().timestamp() - 7 * 3600;
+        sqlx::query("INSERT INTO http_cache (key, body, fetched_at) VALUES ('k', 'old', ?)")
+            .bind(old)
+            .execute(&db)
+            .await
+            .unwrap();
+        let ttl = Duration::from_secs(6 * 3600);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let fetch = || async {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok::<_, AppError>("new".to_owned())
+        };
+
+        // 缓存优先：过期也直接返回旧内容，不请求
+        assert_eq!(http.cached_entry("k", ttl, true, fetch).await.unwrap(), ("old".to_owned(), old));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // 刷新：超过更新周期才请求
+        let (body, at) = http.cached_entry("k", ttl, false, fetch).await.unwrap();
+        assert_eq!(body, "new");
+        assert!(at > old);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // 刚更新过：再刷新也不请求
+        assert_eq!(http.cached_entry("k", ttl, false, fetch).await.unwrap().0, "new");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // 刷新失败时回退到旧缓存，抓取时间不变
+        let failing = || async { Err::<String, _>(AppError::Network("断网".into())) };
+        assert_eq!(http.cached_entry("k", Duration::ZERO, false, failing).await.unwrap(), ("new".to_owned(), at));
+    }
+
+    #[test]
+    fn private_addresses_are_detected() {
+        for h in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.3.100",
+            "172.16.0.1",
+            "169.254.1.1",
+            "[::1]",
+            "[fd00::1]",
+            "localhost",
+            "100.64.0.1",
+            "[::ffff:192.168.1.1]",
+        ] {
+            assert!(host_is_private_literal(h), "{h}");
+        }
+        for h in ["8.8.8.8", "a.example.invalid", "[2606:4700::1]"] {
+            assert!(!host_is_private_literal(h), "{h}");
+        }
+    }
+
+    #[tokio::test]
+    async fn public_resolver_drops_private_addresses() {
+        use reqwest::dns::Resolve;
+        let name: reqwest::dns::Name = "localhost".parse().expect("name");
+        assert!(PublicResolver.resolve(name).await.is_err(), "localhost 只解析到回环地址");
+    }
+
+    #[tokio::test]
+    async fn rejects_private_download_targets() {
+        assert!(ensure_public("http://127.0.0.1:8080/a.torrent").await.is_err());
+        assert!(ensure_public("http://192.168.1.2/a.torrent").await.is_err());
+    }
+}

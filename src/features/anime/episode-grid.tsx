@@ -1,0 +1,70 @@
+import { useTranslation } from "react-i18next";
+import type { Episode } from "@/types/anime";
+import type { MediaFile } from "@/types/library";
+import { EpisodeTile, OtherFiles, fileDetail, type LibraryPlayback } from "@/features/library/episodes";
+
+/**
+ * 剧集网格：媒体库里已有的集高亮并可点击播放，已找到资源的集用强调色描边，未播出的集变淡。
+ * `next`：已知精确时刻时下一集的集数，它及之后的集都还没播。
+ * 对不上剧集列表的本地文件（无集号、集号超出列表）放在下面的「其他文件」。
+ */
+export function EpisodeGrid({ episodes, found, next, pb }: { episodes: Episode[]; found: number[]; next?: number; pb: LibraryPlayback }) {
+  const { t } = useTranslation();
+  const foundSet = new Set(found);
+  // Bangumi 的放送日期是日本日期：按日本时间（UTC+9）的今天比较，不受本地时区影响
+  const todayStr = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+
+  // 同一集有多个文件时优先取存在的那个
+  const byEpisode = new Map<number, MediaFile>();
+  for (const f of pb.list) {
+    if (f.episode == null) continue;
+    const cur = byEpisode.get(f.episode);
+    if (!cur || (cur.missing && !f.missing)) byEpisode.set(f.episode, f);
+  }
+  const shown = new Set<number>();
+  const tiles = episodes.map((e) => {
+    const n = e.ep ?? e.sort;
+    const key = Math.round(n);
+    const file = byEpisode.get(key);
+    if (file) shown.add(file.id);
+    return { e, n, key, file };
+  });
+  const others = pb.list.filter((f) => !shown.has(f.id));
+
+  return (
+    <div className="flex flex-col gap-8">
+      {episodes.length > 0 && (
+        <section>
+          <h2 className="mb-3 text-[15px] font-semibold">{t("anime.episodes")}</h2>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(56px,1fr))] gap-2">
+            {tiles.map(({ e, n, key, file }) => {
+              const aired = (!e.airdate || e.airdate <= todayStr) && (next == null || e.ep == null || e.ep < next);
+              const label = e.nameCn || e.name;
+              const head = [t("anime.episodeN", { n }), label, e.airdate].filter(Boolean).join(" · ");
+              return (
+                <EpisodeTile
+                  key={e.id}
+                  label={n}
+                  tooltip={
+                    <span className="block max-w-96 break-all">
+                      {head}
+                      {file && <span className="mt-0.5 block text-fg-muted">{fileDetail(file, t)}</span>}
+                    </span>
+                  }
+                  file={file}
+                  playing={!!file && pb.playingId === file.id}
+                  isNext={!!file && pb.next?.id === file.id}
+                  canPlay={pb.canPlay}
+                  onPlay={pb.play}
+                  found={foundSet.has(key)}
+                  aired={aired || !!file}
+                />
+              );
+            })}
+          </div>
+        </section>
+      )}
+      <OtherFiles title={episodes.length ? t("library.otherFiles") : t("anime.episodes")} files={others} pb={pb} />
+    </div>
+  );
+}

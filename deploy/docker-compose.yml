@@ -1,0 +1,23 @@
+# AniNest 服务端版：NAS（绿联、群晖、威联通等）或任意装了 Docker 的 Windows / macOS / Linux 电脑。
+# 用法：复制 .env.example 为 .env 并按需修改，然后 `docker compose up -d`，浏览器打开 http://<主机地址>:8686
+services:
+  aninest:
+    image: ${IMAGE:-aninest:latest}
+    build:
+      context: ${BUILD_CONTEXT:-..}
+    container_name: aninest
+    restart: unless-stopped
+    # 以普通用户运行：生成的文件归属该用户，从 SMB / 文件管理器也能直接管理
+    user: "${PUID:-1000}:${PGID:-100}"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      ANINEST_PASSWORD: ${PASSWORD:-}
+    ports:
+      - "${WEB_PORT:-8686}:8686"
+      # BT 监听端口：路由器转发这个端口可提升下载速度（可选）
+      - "${BT_PORT:-6881}:6881/tcp"
+      - "${BT_PORT:-6881}:6881/udp"
+    volumes:
+      - ${CONFIG_DIR:-./config}:/config
+      # 下载目录（/data/Downloads）与媒体库（/data/Anime）必须在同一个挂载点下
+      - ${MEDIA_DIR:-./media}:/data

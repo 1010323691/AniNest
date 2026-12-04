@@ -1,0 +1,40 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Rust
+src-tauri/target/
+*.tsbuildinfo
+
+# 下载内核第三方源码（scripts/fetch-deps.sh 获取）
+third-party/
+
+.claude/settings.local.json
+
+# 随 Windows 安装包分发的 mpv 及其版本标记（scripts/fetch-mpv.ps1 获取）
+src-tauri/resources/mpv/
+src-tauri/resources/.mpv-source
+
+# 打包时生成的第三方许可证清单（npm run licenses）
+THIRD_PARTY_LICENSES.txt

@@ -1,0 +1,93 @@
+export type EngineStatus =
+  | { state: "unavailable"; reason: string }
+  | { state: "running"; version: string }
+  | { state: "error"; message: string };
+
+export type TaskState = "queued" | "downloading" | "paused" | "seeding" | "completed" | "error";
+
+export interface DownloadTask {
+  id: number;
+  animeId: number | null;
+  episode: number | null;
+  title: string;
+  state: TaskState;
+  progress: number;
+  size: number | null;
+  downloaded: number;
+  dlSpeed: number;
+  upSpeed: number;
+  eta: number | null;
+  error: string | null;
+  organized: boolean;
+  /** 整理到媒体库失败或部分失败的原因 */
+  organizeError: string | null;
+  /** 整理提示，例如替换了同一集的旧文件 */
+  organizeNote: string | null;
+  /** 无人做种已自动换源；重试即改回这个版本（视同手动选择） */
+  superseded: boolean;
+  createdAt: string;
+  completedAt: string | null;
+  animeTitle: string | null;
+  cover: string | null;
+}
+
+export interface DownloadOverview {
+  engine: EngineStatus;
+  tasks: DownloadTask[];
+  downloadSpeed: number;
+  uploadSpeed: number;
+  freeSpace: number | null;
+}
+
+export interface LibraryEntry {
+  animeId: number | null;
+  title: string;
+  cover: string | null;
+  episodes: number;
+  watched: number;
+  totalSize: number;
+  lastAdded: string;
+  lastPlayed: string | null;
+}
+
+export interface MediaFile {
+  id: number;
+  animeId: number | null;
+  title: string;
+  episode: number | null;
+  path: string;
+  size: number;
+  source: "download" | "import" | "scan";
+  missing: boolean;
+  addedAt: string;
+  position: number | null;
+  duration: number | null;
+  finished: boolean | null;
+}
+
+export interface DirListing {
+  path: string;
+  parent: string | null;
+  dirs: string[];
+}
+
+export interface ScanReport {
+  added: number;
+  missing: number;
+}
+
+export interface CorrectionTarget {
+  animeId: number;
+  title: string;
+  episode: number;
+  path: string;
+}
+
+export interface CorrectionPreview {
+  mediaId: number;
+  oldTitle: string;
+  oldEpisode: number;
+  oldPath: string;
+  target: CorrectionTarget | null;
+  status: "matched" | "unverified" | "insufficient";
+}

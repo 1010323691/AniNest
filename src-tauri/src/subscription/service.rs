@@ -1,0 +1,2517 @@
+//! 追番：订阅的增删改查、资源刷新与自动选集。
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, SqlitePool};
+
+use chrono::{Datelike, Duration, NaiveDate, Utc};
+
+use super::groups::{self, GroupSummary};
+use super::matching::{TitleMatch, has_season_marker, same_series, strip_season, title_matches};
+use super::numbering::Numbering;
+use super::rules::{self, Candidate, Chosen, Prefs};
+use crate::config::{Resolution, Settings, SubtitleLanguage};
+use crate::core::{AppError, AppResult};
+use crate::models::anime::{AnimeSummary, Episode};
+use crate::providers::bangumi::{Bangumi, direct_offset};
+use crate::providers::page_site::PageSite;
+use crate::providers::release_parser::{PARSER_VERSION, parse_title};
+use crate::providers::rss::FeedItem;
+use crate::providers::sites::{Site, SiteKind, SiteSearch};
+use crate::providers::source::{CustomRss, FeedLocator, SourceProvider, validate_feed_url};
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct Subscription {
+    pub id: i64,
+    pub anime_id: i64,
+    pub status: String,
+    pub feed_url: Option<String>,
+    pub custom_feed_url: Option<String>,
+    pub keyword: String,
+    pub group_name: Option<String>,
+    pub resolution: Option<String>,
+    pub subtitle: Option<String>,
+    pub include_words: String,
+    pub exclude_words: String,
+    pub created_at: String,
+    pub last_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    /// 需要用户留意的提示（不是错误），例如来源未确认
+    pub last_notice: Option<String>,
+    /// 手动集数偏移；None 表示自动
+    pub episode_offset: Option<i64>,
+    /// 根据 Bangumi 章节自动推算的偏移（续作按绝对集数发布时）
+    pub auto_offset: Option<i64>,
+    #[serde(skip)]
+    pub legacy_auto_offset: i64,
+    pub offset_source: Option<String>,
+    #[serde(skip)]
+    pub offset_unresolved: bool,
+}
+
+impl Subscription {
+    /// 实际生效的集数偏移：手动值优先，否则为自动推算值
+    pub fn effective_offset(&self) -> Option<i64> {
+        self.episode_offset.or(self.auto_offset)
+    }
+
+    fn needs_offset(&self, names: &[&str]) -> bool {
+        self.offset_unresolved || self.legacy_auto_offset > 0 || names.iter().any(|n| has_season_marker(n))
+    }
+
+    fn numbering(&self, eps: Option<i64>, names: &[&str]) -> Numbering {
+        Numbering::for_subject(self.effective_offset(), eps, self.auto_offset == Some(0), names)
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionView {
+    #[serde(flatten)]
+    pub subscription: Subscription,
+    pub anime: AnimeSummary,
+    pub release_count: i64,
+    pub selected_episodes: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseView {
+    pub id: i64,
+    pub title: String,
+    pub group_name: Option<String>,
+    pub episode: Option<i64>,
+    pub resolution: Option<String>,
+    pub subtitle: Option<String>,
+    pub size: Option<i64>,
+    pub published_at: Option<String>,
+    pub status: String,
+    pub is_batch: bool,
+    /// 合集的结束集
+    pub ep_to: Option<i64>,
+    pub sub_format: Option<String>,
+    pub codec: Option<String>,
+    pub source: Option<String>,
+    pub version: i64,
+    /// 用户手动选择的版本，自动规则不会替换
+    pub locked: bool,
+    pub select_reason: Option<String>,
+    /// 关键字搜索得到、番名未完全确认的资源不会自动下载
+    pub trusted: bool,
+    /// 资源来自哪个站点（`Site::id`）；自定义 RSS 为空
+    pub site: Option<String>,
+    pub alternate_episode: Option<i64>,
+    pub alternate_ep_to: Option<i64>,
+    pub episode_pending: bool,
+}
+
+const RELEASE_COLUMNS: &str = "id, title, group_name, episode, resolution, subtitle, size, published_at, status, is_batch, ep_to, sub_format, codec, source, version, locked, select_reason, trusted, site, alternate_episode, alternate_ep_to, episode_pending";
+
+/// 单个站点搜索的时限：全部来源时，个别站点卡住不拖累整次刷新
+const SITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 一个来源返回的资源
+struct Batch {
+    /// 资源站 ID；None 表示自定义 RSS
+    site: Option<String>,
+    items: Vec<FeedItem>,
+    /// 按番剧条目精确定位（番剧页 RSS）：全部可信
+    verified: bool,
+}
+
+/// 已确认番剧的资源标题里的番名写法（繁体、罗马音等），用来识别其他站点上同一部番
+fn title_aliases(title: &str) -> Vec<String> {
+    let p = parse_title(title);
+    let Some(t) = p.title else { return Vec::new() };
+    let suffix = p.season.filter(|s| *s > 1).map(|s| format!(" Season {s}")).unwrap_or_default();
+    t.split(['/', '|', '／'])
+        .map(str::trim)
+        .filter(|part| {
+            let n = super::matching::normalize(part);
+            // 过短的英文片段（如 TV、BD）容易误配，不作为番名
+            n.chars().count() >= 2 && !(n.is_ascii() && n.len() < 4)
+        })
+        .map(|part| format!("{part}{suffix}"))
+        .collect()
+}
+
+/// 已确认资源（番剧页 RSS、条目 ID 一致）里的番名写法，作为其他站点关键字结果的补充番名
+fn confirmed_aliases(batches: &[Batch], anime_id: i64, offset: i64, own_names: &[&str]) -> Vec<String> {
+    // 续作：章节推算出偏移，或订阅自己的番名带季数（偏移可能因章节请求失败、章节重新编号而为 0）
+    let sequel = offset > 0 || own_names.iter().any(|n| has_season_marker(n));
+    let mut aliases: Vec<String> = Vec::new();
+    for b in batches {
+        for item in b.items.iter().filter(|i| b.verified || i.bgm_id == Some(anime_id)) {
+            for a in title_aliases(&item.title) {
+                // 续作的已确认资源也常不写季数，这样的写法会把前几季的资源当成本番，只取带季数的
+                if sequel && !has_season_marker(&a) {
+                    continue;
+                }
+                if aliases.len() < 30 && !aliases.contains(&a) {
+                    aliases.push(a);
+                }
+            }
+        }
+    }
+    aliases
+}
+
+/// 补充数据给订阅刷新的提示；没有数据时全部为空，行为与没有补充数据时一致
+#[derive(Default)]
+struct Hints {
+    /// 番剧页型站点上的番剧 ID
+    page_id: Option<String>,
+    /// 按站点路径格式区分的搜索词
+    terms: Vec<(crate::providers::bangumi_data::SearchDialect, String)>,
+    /// 繁体中文名：译名与简体中文名不同时，另按它搜一次
+    hant: Option<String>,
+    aliases: Vec<String>,
+    /// 数据表明是第二季以后
+    sequel: bool,
+}
+
+impl Hints {
+    fn new(entry: Option<&crate::providers::bangumi_data::Entry>) -> Self {
+        let Some(e) = entry else { return Self::default() };
+        Self {
+            page_id: e.page_id.clone(),
+            terms: e.search_terms.clone(),
+            hant: e.hant.clone(),
+            aliases: e.aliases.clone(),
+            sequel: e.season.is_some(),
+        }
+    }
+
+    /// 某个搜索型站点要搜的关键字：订阅关键字（及原名），加上适用于该站的搜索词；
+    /// 续作有搜索词时用它代替系列名（搜索词本来就按系列整理，不写季数），请求数不增加
+    fn keywords<'a>(&'a self, site: &Site, keyword: &'a str, original: &'a str, series: Option<&'a str>) -> Vec<&'a str> {
+        let mut list = site.keywords(keyword, original);
+        let term = site.dialect().and_then(|d| self.terms.iter().find(|(t, _)| *t == d)).map(|(_, t)| t.as_str());
+        match (term, series) {
+            (Some(t), _) => list.push(t),
+            (None, Some(s)) => list.push(s),
+            (None, None) => {}
+        }
+        // 繁体译名与简体中文名只是字形不同时（转简体后相同）不必再搜
+        if let Some(h) = self.hant.as_deref() {
+            if super::matching::normalize(h) != super::matching::normalize(keyword) && term.is_none() {
+                list.push(h);
+            }
+        }
+        let mut seen = Vec::new();
+        list.retain(|k| {
+            let n = super::matching::normalize(k);
+            !k.trim().is_empty() && !seen.contains(&n) && {
+                seen.push(n);
+                true
+            }
+        });
+        list
+    }
+}
+
+/// 条目自己的别名（Bangumi 信息框等）：续作只取带季数的写法，不带季数的多半是系列名，会把前几季的资源当成本番
+fn subject_aliases<'a>(aliases: impl IntoIterator<Item = &'a str>, offset: i64, own_names: &[&str]) -> Vec<&'a str> {
+    let sequel = offset > 0 || own_names.iter().any(|n| has_season_marker(n));
+    aliases
+        .into_iter()
+        .map(str::trim)
+        .filter(|a| !a.is_empty() && (!sequel || has_season_marker(a)))
+        .collect()
+}
+
+/// 跨站去重：同一个种子（哈希相同），或不同站点上标题相同且至少一方不知道哈希
+#[derive(Default)]
+struct Seen {
+    by_hash: std::collections::HashMap<String, String>,
+    /// 规范化标题 → (guid, 站点, 哈希)
+    by_title: std::collections::HashMap<String, (String, Option<String>, Option<String>)>,
+}
+
+impl Seen {
+    fn find(&self, hash: Option<&str>, title: &str, site: Option<&str>) -> Option<&str> {
+        if let Some(g) = hash.and_then(|h| self.by_hash.get(h)) {
+            return Some(g);
+        }
+        let (guid, seen_site, seen_hash) = self.by_title.get(&super::matching::normalize(title))?;
+        (seen_site.as_deref() != site && (seen_hash.is_none() || hash.is_none())).then_some(guid.as_str())
+    }
+
+    fn add(&mut self, guid: &str, hash: Option<&str>, title: &str, site: Option<&str>) {
+        if let Some(h) = hash {
+            self.by_hash.entry(h.to_owned()).or_insert_with(|| guid.to_owned());
+        }
+        self.by_title
+            .entry(super::matching::normalize(title))
+            .or_insert_with(|| (guid.to_owned(), site.map(str::to_owned), hash.map(str::to_owned)));
+    }
+}
+
+/// 前端可修改的订阅字段；未提供的字段保持不变。
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionPatch {
+    pub status: Option<String>,
+    pub keyword: Option<String>,
+    pub custom_feed_url: Option<String>,
+    pub group_name: Option<String>,
+    pub resolution: Option<String>,
+    pub subtitle: Option<String>,
+    pub include_words: Option<String>,
+    pub exclude_words: Option<String>,
+    /// 手动集数偏移；负数表示恢复自动
+    pub episode_offset: Option<i64>,
+}
+
+impl SubscriptionPatch {
+    /// 是否修改了影响选源的偏好（修改后需要重新评估尚未开始下载的集）
+    pub fn affects_selection(&self) -> bool {
+        self.group_name.is_some()
+            || self.resolution.is_some()
+            || self.subtitle.is_some()
+            || self.include_words.is_some()
+            || self.exclude_words.is_some()
+            || self.episode_offset.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshOutcome {
+    pub new_releases: usize,
+    pub selected: usize,
+    /// 洗版后被替换版本的下载任务，由调用方从内核移除
+    #[serde(skip)]
+    pub replaced_tasks: Vec<i64>,
+}
+
+/// 资源记录 → 选择规则的候选
+fn candidate(r: &ReleaseView) -> Candidate {
+    let ep = |e: Option<i64>| e.and_then(|e| u32::try_from(e).ok());
+    Candidate {
+        id: r.id,
+        title: r.title.clone(),
+        group: r.group_name.clone(),
+        episode: ep(r.episode),
+        ep_to: ep(r.ep_to),
+        resolution: r.resolution.clone(),
+        subtitle: r.subtitle.clone(),
+        is_batch: r.is_batch,
+        sub_format: r.sub_format.clone(),
+        source: r.source.clone(),
+        version: u32::try_from(r.version).unwrap_or(1),
+        size: r.size,
+        published_at: r.published_at.clone(),
+    }
+}
+
+/// 下载太慢时的处理
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Switch {
+    /// 换成这个版本
+    To { release: i64, reason: String },
+    /// 放弃当前版本，按正常规则重新选（没有进度的合集）
+    Reselect,
+    /// 没有可换的版本，继续下载
+    Keep,
+}
+
+/// 洗版的时限：发布一周内的集
+const UPGRADE_DAYS: i64 = 7;
+
+/// 解析后写入 release 表的字段
+struct ReleaseFields {
+    group: Option<String>,
+    episode: Option<i64>,
+    ep_to: Option<i64>,
+    resolution: Option<&'static str>,
+    subtitle: Option<&'static str>,
+    is_batch: bool,
+    sub_format: Option<&'static str>,
+    codec: Option<&'static str>,
+    source: Option<&'static str>,
+    version: i64,
+    alternate_episode: Option<i64>,
+    alternate_ep_to: Option<i64>,
+    episode_pending: bool,
+    proven_absolute: bool,
+}
+
+/// RSS 原始时间与逐集放送日对照，只接受条目级已核实的当周单集首发。
+fn absolute_by_airdate(episodes: &[Episode], relative: i64, absolute: i64, published: chrono::DateTime<Utc>) -> bool {
+    let airdate = |ep| {
+        episodes
+            .iter()
+            .find(|e| e.ep == Some(ep as f64))
+            .and_then(|e| NaiveDate::parse_from_str(e.airdate.as_deref()?, "%Y-%m-%d").ok())
+    };
+    let (Some(early), Some(late)) = (airdate(absolute), airdate(relative)) else {
+        return false;
+    };
+    let day = (published + Duration::hours(9)).date_naive();
+    (early..=early + Duration::days(3)).contains(&day) && day <= late - Duration::days(3)
+}
+
+/// 本季编号的证据：发布时间不能单独证明（用系列编号的字幕组也可能在本季该集播出当周补发系列第 N 集），
+/// 还要同一字幕组在本季发过只能按本季编号理解的集号（不大于偏移，减去偏移就小于 1），且没发过只能按系列编号理解的集号。
+/// `group_numbers` 是该组在本订阅里单集资源的原始编号。
+fn relative_by_group_and_airdate(
+    episodes: &[Episode],
+    numbering: Numbering,
+    group_numbers: &[i64],
+    relative: i64,
+    absolute: i64,
+    published: chrono::DateTime<Utc>,
+) -> bool {
+    let Some(offset) = numbering.offset.filter(|o| *o > 0) else {
+        return false;
+    };
+    let total = numbering.total.filter(|t| *t > 0);
+    let local_only = group_numbers.iter().any(|n| (1..=offset).contains(n));
+    let series_only = total.is_some_and(|t| group_numbers.iter().any(|n| *n > t));
+    if !local_only || series_only {
+        return false;
+    }
+    let airdate = |ep| {
+        episodes
+            .iter()
+            .find(|e| e.ep == Some(ep as f64))
+            .and_then(|e| NaiveDate::parse_from_str(e.airdate.as_deref()?, "%Y-%m-%d").ok())
+    };
+    let (Some(early), Some(late)) = (airdate(absolute), airdate(relative)) else {
+        return false;
+    };
+    let day = (published + Duration::hours(9)).date_naive();
+    // 两种解释的播出日相隔足够远，发布日落在本季该集播出后一周内
+    late - early >= Duration::days(28) && (late - Duration::days(1)..=late + Duration::days(7)).contains(&day)
+}
+
+fn release_fields(title: &str, numbering: Numbering, sequel: bool, airing: Option<(&[Episode], chrono::DateTime<Utc>)>) -> ReleaseFields {
+    let p = parse_title(title);
+    let [relative, absolute] = numbering.interpretations(&p);
+    let proven_absolute = relative.zip(absolute).zip(airing).is_some_and(|((r, a), (episodes, published))| {
+        !p.is_batch && p.version == 1 && p.source != Some("bdrip") && absolute_by_airdate(episodes, r.first, a.first, published)
+    });
+    let range = if proven_absolute { absolute } else { relative.or(absolute) };
+    let alternate = if relative.is_some() && !proven_absolute { absolute } else { None };
+    let unknown_sequel = sequel && numbering.offset.is_none() && p.season.is_none();
+    let episode_pending = p.numbered_range().is_some() && (range.is_none() || alternate.is_some() || unknown_sequel);
+    ReleaseFields {
+        group: p.group,
+        // 偏移未知的续作：按标题编号给出候选，待用户确认
+        episode: range.map(|r| r.first),
+        ep_to: range.filter(|_| p.is_batch).map(|r| r.last),
+        alternate_episode: alternate.map(|r| r.first),
+        alternate_ep_to: alternate.filter(|_| p.is_batch).map(|r| r.last),
+        episode_pending,
+        proven_absolute,
+        resolution: p.resolution.map(|r| r.as_str()),
+        subtitle: p.subtitle.map(|s| s.as_str()),
+        is_batch: p.is_batch,
+        sub_format: p.sub_format.map(|f| f.as_str()),
+        codec: p.codec,
+        source: p.source,
+        version: i64::from(p.version),
+    }
+}
+
+/// 版本 `old` 被 `new` 替换：`old` 已完成的任务在 `new` 整理入库后移除；
+/// 原先等着 `old` 入库再清理的更早版本，改为等 `new`（连续换版时不丢清理）
+async fn mark_replaced(tx: &mut sqlx::SqliteConnection, old: i64, new: i64) -> AppResult<()> {
+    sqlx::query("UPDATE download_task SET replaced_by = ? WHERE (release_id = ? AND completed_at IS NOT NULL) OR replaced_by = ?")
+        .bind(new)
+        .bind(old)
+        .bind(old)
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+/// 资源标题与番名比较；`S02E03` 里的季号不在番名中，补成季数标记一并核对
+/// 资源标题中用于比对的番名：`S2E05` 这类写法的季数并入番名
+fn release_name(title: &str) -> String {
+    let p = parse_title(title);
+    let mut t = p.title.unwrap_or_default();
+    if let Some(season) = p.season.filter(|s| *s > 1) {
+        t = format!("{t} Season {season}");
+    }
+    t
+}
+
+fn release_title_match(title: &str, names: &[&str]) -> TitleMatch {
+    title_matches(&release_name(title), names)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SeasonFit {
+    This,
+    /// 集数与前几季重合、只凭发布时间推断属于本季（也可能是前几季的 BD 等后发资源）
+    Probable,
+    Other,
+    Unknown,
+}
+
+/// 本季在系列中的位置：Bangumi 章节推算的偏移（本季第一集的绝对序号 - 1）、本季集数与开播日期
+#[derive(Debug, Clone, Copy)]
+struct SeasonSpan {
+    offset: i64,
+    eps: Option<i64>,
+    air_date: Option<NaiveDate>,
+}
+
+impl SeasonSpan {
+    /// 没写季数的资源按集数判断属于哪一季。续作常按系列绝对集数发布（第二季第 1 集写作 29），
+    /// 第一季的订阅不能把它当成第 29 集，第二季的订阅也不能因为标题没写「第二季」就丢掉它。
+    fn fit(&self, title: &str, published: Option<chrono::DateTime<Utc>>) -> SeasonFit {
+        let p = parse_title(title);
+        let Some(raw) = p.numbered_range() else { return SeasonFit::Unknown };
+        let [relative, absolute] = (Numbering {
+            offset: Some(self.offset),
+            total: self.eps,
+            season: None,
+        })
+        .interpretations(&p);
+        if absolute.is_some() {
+            return SeasonFit::This;
+        }
+        if relative.is_none() {
+            return SeasonFit::Other;
+        }
+        if self.offset > 0 && raw.first <= self.offset {
+            let after_air = match (published, self.air_date) {
+                (Some(p), Some(d)) => p.date_naive() >= d - Duration::days(14),
+                _ => false,
+            };
+            return if after_air { SeasonFit::Probable } else { SeasonFit::Other };
+        }
+        SeasonFit::Unknown
+    }
+}
+
+/// 关键字搜索结果的番名判断，再按集数修正季度：标题没写季数时，集数不在本季范围内的不是本番
+fn keyword_match(item: &FeedItem, names: &[&str], span: &SeasonSpan) -> TitleMatch {
+    let name = release_name(&item.title);
+    let m = title_matches(&name, names);
+    if has_season_marker(&name) {
+        return m;
+    }
+    match span.fit(&item.title, item.published_at) {
+        SeasonFit::Other => TitleMatch::No,
+        SeasonFit::This if m == TitleMatch::No && same_series(&name, names) => TitleMatch::Exact,
+        // 只凭发布时间判断的入库供手动选择，不自动下载
+        SeasonFit::Probable if m == TitleMatch::Exact || same_series(&name, names) => TitleMatch::Likely,
+        // 续作订阅里不写季数、也无法按集数确认的资源（如不带集数的全集）可能是前几季的：不自动下载
+        SeasonFit::Unknown if span.offset > 0 && m == TitleMatch::Exact => TitleMatch::Likely,
+        _ => m,
+    }
+}
+
+/// 已完结判断：已知完结时刻（补充数据）已过；否则按开播日期 + 总集数周 + 一周缓冲推算
+fn is_completed(air_date: Option<&str>, eps: Option<i64>, ended_at: Option<i64>, now: chrono::DateTime<Utc>) -> bool {
+    if ended_at.is_some_and(|e| e <= now.timestamp()) {
+        return true;
+    }
+    let today = now.date_naive();
+    let (Some(date), Some(eps)) = (air_date.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()), eps.filter(|e| *e > 0)) else {
+        return false;
+    };
+    today > date + Duration::weeks(eps + 1)
+}
+
+#[derive(FromRow)]
+struct AnimeRow {
+    id: i64,
+    name: String,
+    name_cn: String,
+    cover: Option<String>,
+    air_date: Option<String>,
+    air_weekday: Option<i64>,
+    eps: Option<i64>,
+    score: Option<f64>,
+    platform: Option<String>,
+}
+
+impl From<AnimeRow> for AnimeSummary {
+    fn from(r: AnimeRow) -> Self {
+        AnimeSummary {
+            id: r.id,
+            name: r.name,
+            name_cn: r.name_cn,
+            cover: r.cover,
+            air_date: r.air_date,
+            air_weekday: r.air_weekday.and_then(|w| u8::try_from(w).ok()),
+            score: r.score,
+            rank: None,
+            eps: r.eps,
+            platform: r.platform,
+            popularity: 0,
+            airing: None,
+        }
+    }
+}
+
+pub struct SubscriptionService<'a> {
+    pub db: &'a SqlitePool,
+}
+
+impl SubscriptionService<'_> {
+    pub async fn upsert_anime(&self, a: &AnimeSummary) -> AppResult<()> {
+        sqlx::query(
+            "INSERT INTO anime (id, name, name_cn, cover, air_date, air_weekday, eps, score, platform) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, name_cn = excluded.name_cn, cover = excluded.cover, air_date = excluded.air_date,
+             air_weekday = excluded.air_weekday, eps = excluded.eps, score = excluded.score, platform = excluded.platform, updated_at = CURRENT_TIMESTAMP",
+        )
+        .bind(a.id)
+        .bind(&a.name)
+        .bind(&a.name_cn)
+        .bind(&a.cover)
+        .bind(&a.air_date)
+        .bind(a.air_weekday.map(i64::from))
+        .bind(a.eps)
+        .bind(a.score)
+        .bind(&a.platform)
+        .execute(self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// 记下补充数据里的完结时刻与每周放送时刻：用于判断能否下合集、安排检查节奏。
+    /// 没有数据时保留原值（数据暂时取不到不等于不再有效）
+    async fn save_schedule(&self, anime_id: i64, entry: Option<&crate::providers::bangumi_data::Entry>) -> AppResult<()> {
+        let Some(e) = entry else { return Ok(()) };
+        sqlx::query("UPDATE anime SET ended_at = ?, weekly_at = ? WHERE id = ? AND (ended_at IS NOT ? OR weekly_at IS NOT ?)")
+            .bind(e.end)
+            .bind(e.weekly)
+            .bind(anime_id)
+            .bind(e.end)
+            .bind(e.weekly)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 记下条目别名（打开详情页、追番时取得，不额外请求）
+    pub async fn save_aliases(&self, anime_id: i64, aliases: &[String]) -> AppResult<()> {
+        sqlx::query("UPDATE anime SET aliases = ? WHERE id = ? AND aliases <> ?")
+            .bind(aliases.join("\n"))
+            .bind(anime_id)
+            .bind(aliases.join("\n"))
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 追番。已追则直接返回现有订阅（幂等）。
+    pub async fn subscribe(&self, bangumi: &Bangumi, anime_id: i64) -> AppResult<SubscriptionView> {
+        if let Some(existing) = self.find_by_anime(anime_id).await? {
+            return Ok(existing);
+        }
+        let detail = bangumi.detail(anime_id).await?;
+        self.upsert_anime(&detail.base).await?;
+        self.save_aliases(anime_id, &detail.aliases).await?;
+        sqlx::query("INSERT INTO subscription (anime_id, keyword) VALUES (?, ?) ON CONFLICT(anime_id) DO NOTHING")
+            .bind(anime_id)
+            .bind(detail.base.display_name())
+            .execute(self.db)
+            .await?;
+        self.find_by_anime(anime_id).await?.ok_or(AppError::NotFound)
+    }
+
+    pub async fn unsubscribe(&self, id: i64) -> AppResult<()> {
+        // 只删除订阅记录与候选资源；下载任务与媒体文件由调用方先行清理
+        sqlx::query("DELETE FROM subscription WHERE id = ?").bind(id).execute(self.db).await?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub async fn update(&self, id: i64, patch: SubscriptionPatch) -> AppResult<SubscriptionView> {
+        Ok(self.update_with_delta(id, patch).await?.0)
+    }
+
+    /// 手动集数偏移改变 `delta` 后，媒体库中已整理文件的集数整体平移并按新集数改名
+    pub async fn relabel_library(&self, id: i64, delta: i64, library_dir: &std::path::Path) -> AppResult<bool> {
+        let lib = crate::library::service::Library { db: self.db };
+        if delta == 0 || lib.shift_episodes(id, delta).await? == 0 {
+            return Ok(false);
+        }
+        lib.migrate_layout(library_dir).await?;
+        Ok(true)
+    }
+
+    /// 修改订阅，同时返回手动集数偏移的变化量（读取与写入在同一个写事务里，并发保存不会互相覆盖）。
+    pub async fn update_with_delta(&self, id: i64, patch: SubscriptionPatch) -> AppResult<(SubscriptionView, i64)> {
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let mut sub = sqlx::query_as::<_, Subscription>("SELECT * FROM subscription WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let offset_before = sub.effective_offset();
+        let patch_offset_changed = patch.episode_offset.is_some();
+        let opt = |v: String| Some(v.trim().to_owned()).filter(|v| !v.is_empty());
+        if let Some(s) = patch.status {
+            if !matches!(s.as_str(), "active" | "paused") {
+                return Err(AppError::validation("status", "状态无效"));
+            }
+            sub.status = s;
+        }
+        if let Some(k) = patch.keyword {
+            let k = k.trim().to_owned();
+            if k.is_empty() || k.chars().count() > 100 {
+                return Err(AppError::validation("keyword", "搜索关键字需为 1 到 100 个字符"));
+            }
+            if k != sub.keyword {
+                sub.feed_url = None; // 关键字变化后重新定位
+            }
+            sub.keyword = k;
+        }
+        if let Some(u) = patch.custom_feed_url {
+            let u = opt(u);
+            if let Some(url) = &u {
+                validate_feed_url(url)?;
+            }
+            sub.custom_feed_url = u;
+        }
+        if let Some(g) = patch.group_name {
+            sub.group_name = opt(g);
+        }
+        if let Some(r) = patch.resolution {
+            let r = opt(r);
+            if r.as_deref().is_some_and(|r| !matches!(r, "2160p" | "1080p" | "720p" | "any")) {
+                return Err(AppError::validation("resolution", "清晰度无效"));
+            }
+            sub.resolution = r;
+        }
+        if let Some(s) = patch.subtitle {
+            let s = opt(s);
+            if s.as_deref().is_some_and(|s| !matches!(s, "zh-Hans" | "zh-Hant" | "any")) {
+                return Err(AppError::validation("subtitle", "字幕语言无效"));
+            }
+            sub.subtitle = s;
+        }
+        if let Some(w) = patch.include_words {
+            sub.include_words = w.trim().to_owned();
+        }
+        if let Some(w) = patch.exclude_words {
+            sub.exclude_words = w.trim().to_owned();
+        }
+        if let Some(o) = patch.episode_offset {
+            if o > 2000 {
+                return Err(AppError::validation("episodeOffset", "集数偏移需在 0 到 2000 之间"));
+            }
+            sub.episode_offset = (o >= 0).then_some(o);
+        }
+        sqlx::query(
+            "UPDATE subscription SET status = ?, keyword = ?, feed_url = ?, custom_feed_url = ?, group_name = ?, resolution = ?, subtitle = ?, include_words = ?, exclude_words = ?, episode_offset = ? WHERE id = ?",
+        )
+        .bind(&sub.status)
+        .bind(&sub.keyword)
+        .bind(&sub.feed_url)
+        .bind(&sub.custom_feed_url)
+        .bind(&sub.group_name)
+        .bind(&sub.resolution)
+        .bind(&sub.subtitle)
+        .bind(&sub.include_words)
+        .bind(&sub.exclude_words)
+        .bind(sub.episode_offset)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        if patch_offset_changed {
+            Self::invalidate_numbering(&mut tx, id).await?;
+        }
+        tx.commit().await?;
+        if patch_offset_changed {
+            self.reparse(&sub).await?;
+        }
+        // 只在新旧偏移都已知时平移已入库文件
+        let delta = offset_before.zip(sub.effective_offset()).map_or(0, |(before, after)| after - before);
+        Ok((self.view(sub).await?, delta))
+    }
+
+    async fn invalidate_numbering(tx: &mut sqlx::SqliteConnection, id: i64) -> AppResult<()> {
+        sqlx::query("UPDATE release SET parser_version = 0, episode_pending = 1 WHERE subscription_id = ? AND episode_confirmed = 0")
+            .bind(id)
+            .execute(tx)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get(&self, id: i64) -> AppResult<Subscription> {
+        sqlx::query_as::<_, Subscription>("SELECT * FROM subscription WHERE id = ?")
+            .bind(id)
+            .fetch_optional(self.db)
+            .await?
+            .ok_or(AppError::NotFound)
+    }
+
+    pub async fn find_by_anime(&self, anime_id: i64) -> AppResult<Option<SubscriptionView>> {
+        match sqlx::query_as::<_, Subscription>("SELECT * FROM subscription WHERE anime_id = ?")
+            .bind(anime_id)
+            .fetch_optional(self.db)
+            .await?
+        {
+            Some(s) => Ok(Some(self.view(s).await?)),
+            None => Ok(None),
+        }
+    }
+
+    pub async fn list(&self) -> AppResult<Vec<SubscriptionView>> {
+        let subs = sqlx::query_as::<_, Subscription>("SELECT * FROM subscription ORDER BY status ASC, created_at DESC")
+            .fetch_all(self.db)
+            .await?;
+        let mut out = Vec::with_capacity(subs.len());
+        for s in subs {
+            out.push(self.view(s).await?);
+        }
+        Ok(out)
+    }
+
+    async fn view(&self, subscription: Subscription) -> AppResult<SubscriptionView> {
+        let anime: AnimeRow = sqlx::query_as("SELECT id, name, name_cn, cover, air_date, air_weekday, eps, score, platform FROM anime WHERE id = ?")
+            .bind(subscription.anime_id)
+            .fetch_one(self.db)
+            .await?;
+        let (release_count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM release WHERE subscription_id = ?")
+            .bind(subscription.id)
+            .fetch_one(self.db)
+            .await?;
+        let ranges: Vec<(i64, Option<i64>)> = sqlx::query_as(
+            "SELECT episode, ep_to FROM release WHERE subscription_id = ? AND status = 'selected' AND episode IS NOT NULL AND episode_pending = 0",
+        )
+        .bind(subscription.id)
+        .fetch_all(self.db)
+        .await?;
+        let selected: std::collections::BTreeSet<i64> = ranges.into_iter().flat_map(|(a, b)| a..=b.unwrap_or(a).min(a + 500)).collect();
+        Ok(SubscriptionView {
+            subscription,
+            anime: anime.into(),
+            release_count,
+            selected_episodes: selected.into_iter().collect(),
+        })
+    }
+
+    pub async fn releases(&self, subscription_id: i64) -> AppResult<Vec<ReleaseView>> {
+        Ok(sqlx::query_as::<_, ReleaseView>(sqlx::AssertSqlSafe(format!(
+            "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? ORDER BY episode_pending DESC, episode DESC, published_at DESC LIMIT 300"
+        )))
+        .bind(subscription_id)
+        .fetch_all(self.db)
+        .await?)
+    }
+
+    /// 刷新单个订阅：拉取 RSS → 入库新资源 → 为缺失的集数自动选择最佳资源。
+    /// 失败原因写入 `last_error`，需要用户留意的提示（例如来源未确认）写入 `last_notice`。
+    pub async fn refresh(&self, custom: &CustomRss, sites: &SiteSearch, bangumi: &Bangumi, settings: &Settings, id: i64) -> AppResult<RefreshOutcome> {
+        let mut sub = self.get(id).await?;
+        let result = self.refresh_inner(custom, sites, bangumi, settings, &mut sub).await;
+        let (error, notice) = match &result {
+            Ok((_, notice)) => (None, notice.clone()),
+            Err(e) => (Some(e.to_string()), None),
+        };
+        // 刷新期间用户改了关键字或自定义 RSS 时，不把按旧设置定位到的地址写回
+        sqlx::query(
+            "UPDATE subscription SET last_checked_at = CURRENT_TIMESTAMP, last_error = ?, last_notice = ?,
+             feed_url = CASE WHEN keyword = ? AND custom_feed_url IS ? THEN ? ELSE feed_url END WHERE id = ?",
+        )
+        .bind(&error)
+        .bind(&notice)
+        .bind(&sub.keyword)
+        .bind(&sub.custom_feed_url)
+        .bind(&sub.feed_url)
+        .bind(id)
+        .execute(self.db)
+        .await?;
+        result.map(|(o, _)| o)
+    }
+
+    /// 刷新超时被取消时记下结果，界面才能看到上次检查时间与原因
+    pub async fn mark_timeout(&self, id: i64) {
+        if let Err(e) = sqlx::query("UPDATE subscription SET last_checked_at = CURRENT_TIMESTAMP, last_error = ? WHERE id = ?")
+            .bind("刷新超时，请检查网络或代理设置")
+            .bind(id)
+            .execute(self.db)
+            .await
+        {
+            tracing::warn!(id, error = %e, "记录刷新超时失败");
+        }
+    }
+
+    /// Bangumi 现已登记的正篇集数多于本地记录时更新总集数（只增不减），返回更新后的值
+    async fn raise_eps(&self, anime_id: i64, eps: Option<i64>, registered: usize) -> AppResult<Option<i64>> {
+        let Some(count) = i64::try_from(registered).ok().filter(|n| *n > eps.unwrap_or(0)) else {
+            return Ok(eps);
+        };
+        sqlx::query("UPDATE anime SET eps = ? WHERE id = ? AND COALESCE(eps, 0) < ?")
+            .bind(count)
+            .bind(anime_id)
+            .bind(count)
+            .execute(self.db)
+            .await?;
+        Ok(Some(count))
+    }
+
+    async fn anime_info(&self, anime_id: i64) -> AppResult<(String, String, Option<String>, Option<i64>, String, Option<i64>)> {
+        Ok(sqlx::query_as("SELECT name, name_cn, air_date, eps, aliases, ended_at FROM anime WHERE id = ?")
+            .bind(anime_id)
+            .fetch_one(self.db)
+            .await?)
+    }
+
+    /// 番剧页型资源站：按番剧页定位的 RSS（可信）或退化为关键字搜索
+    async fn page_items(&self, page: &PageSite, sub: &mut Subscription, names: &[&str], hint: Option<&str>) -> AppResult<(Vec<FeedItem>, bool)> {
+        // 换了番剧页型资源站后，旧站点的 RSS 地址作废，重新定位
+        if sub.feed_url.as_deref().is_some_and(|u| !page.owns(u)) {
+            sub.feed_url = None;
+        }
+        let located_now = sub.feed_url.is_none();
+        let locator = match &sub.feed_url {
+            Some(url) => FeedLocator::Feed(url.clone()),
+            None => page.locate(sub.anime_id, names, hint).await?,
+        };
+        let (locator, items) = match page.fetch(&locator).await {
+            // 已保存的番剧 RSS 失效（站点改版、番剧页合并）：重新定位一次
+            Err(AppError::NotFound) if !located_now => {
+                let located = page.locate(sub.anime_id, names, hint).await?;
+                let items = page.fetch(&located).await?;
+                (located, items)
+            }
+            other => (locator, other?),
+        };
+        sub.feed_url = match &locator {
+            FeedLocator::Feed(url) => Some(url.clone()),
+            FeedLocator::Keyword(_) => None,
+        };
+        Ok((items, matches!(locator, FeedLocator::Feed(_))))
+    }
+
+    /// 从选中的资源站拉取资源：多个站点并发搜索，单个站点失败只记下站点名一并返回；全部失败才报错。
+    /// 第一个番剧页型站点按番剧页定位，其余站点按关键字搜索。
+    async fn fetch_sources(
+        &self,
+        search: &SiteSearch,
+        list: &[&Site],
+        sub: &mut Subscription,
+        original: &str,
+        names: &[&str],
+        hints: &Hints,
+    ) -> AppResult<(Vec<Batch>, Vec<String>)> {
+        let page_site = list.iter().position(|s| s.kind == SiteKind::BangumiPage);
+        let mut failed = Vec::new();
+        let keyword = sub.keyword.clone();
+        // 续作再按系列名搜一次：不写季数、按绝对集数发布的资源搜「某某 第二季」搜不到，取回后按集数判断季度
+        let series = strip_season(&keyword);
+        let series = (!series.is_empty() && series != keyword.trim()).then_some(series);
+        let mut set = tokio::task::JoinSet::new();
+        for (index, site) in list.iter().enumerate().filter(|(i, _)| Some(*i) != page_site) {
+            for kw in hints.keywords(site, &keyword, original, series.as_deref()) {
+                let (search, site, kw) = (search.clone(), (*site).clone(), kw.to_owned());
+                set.spawn(async move {
+                    let result = match tokio::time::timeout(SITE_TIMEOUT, search.search(&site, &kw)).await {
+                        Ok(r) => r,
+                        Err(_) => Err(AppError::Network("请求超时".into())),
+                    };
+                    (index, result)
+                });
+            }
+        }
+
+        let mut batches = Vec::new();
+        let mut last_err = None;
+        if let Some(i) = page_site {
+            let site = list[i];
+            match self.page_items(&search.page_site(site), sub, names, hints.page_id.as_deref()).await {
+                Ok((items, verified)) => batches.push(Batch {
+                    site: Some(site.id.clone()),
+                    items,
+                    verified,
+                }),
+                Err(e) => {
+                    tracing::debug!(site = %site.id, error = %e, "番剧页型资源站获取失败");
+                    failed.push(site.name.clone());
+                    last_err = Some(e);
+                }
+            }
+        }
+        let mut results = Vec::new();
+        while let Some(joined) = set.join_next().await {
+            if let Ok(r) = joined {
+                results.push(r);
+            }
+        }
+        // 按资源站顺序合并，结果与完成先后无关
+        results.sort_by_key(|(index, _)| *index);
+        for (index, result) in results {
+            let site = list[index];
+            match result {
+                Ok(items) => match batches.iter_mut().find(|b| b.site.as_deref() == Some(site.id.as_str())) {
+                    Some(b) => b.items.extend(items),
+                    None => batches.push(Batch {
+                        site: Some(site.id.clone()),
+                        items,
+                        verified: false,
+                    }),
+                },
+                Err(e) => {
+                    tracing::debug!(site = %site.id, error = %e, "资源站搜索失败");
+                    if !failed.contains(&site.name) {
+                        failed.push(site.name.clone());
+                    }
+                    last_err = Some(e);
+                }
+            }
+        }
+        match last_err {
+            Some(e) if batches.is_empty() => Err(e),
+            _ => Ok((batches, failed)),
+        }
+    }
+
+    async fn refresh_inner(
+        &self,
+        custom: &CustomRss,
+        sites: &SiteSearch,
+        bangumi: &Bangumi,
+        settings: &Settings,
+        sub: &mut Subscription,
+    ) -> AppResult<(RefreshOutcome, Option<String>)> {
+        let (name, name_cn, air_date, mut eps, known_aliases, _) = self.anime_info(sub.anime_id).await?;
+        let extra = bangumi.data.entry(sub.anime_id, air_date.as_deref(), Utc::now().timestamp());
+        self.save_schedule(sub.anime_id, extra.as_ref()).await?;
+        // 媒体库里已有这部番的目录时写上信息文件，媒体服务器按 ID 刮削
+        let title = if name_cn.trim().is_empty() { name.as_str() } else { name_cn.as_str() };
+        let year = air_date.as_deref().and_then(|d| d.get(..4)).and_then(|y| y.parse::<i32>().ok());
+        let show = crate::library::fsutil::show_dir(&settings.storage.library_dir, title, year);
+        let info = crate::library::sidecar::ShowInfo {
+            bangumi_id: sub.anime_id,
+            title,
+            original: &name,
+            air_date: air_date.as_deref(),
+            tmdb: extra.as_ref().and_then(|e| e.tmdb_show),
+        };
+        if let Err(e) = crate::library::sidecar::write(&crate::library::fsutil::long_path(&show), &info) {
+            tracing::warn!(id = sub.anime_id, error = %e, "写入番剧信息文件失败");
+        }
+        let hints = Hints::new(extra.as_ref());
+        let selected = settings.subscription.selected_sites();
+        let (batches, failed) = if let Some(url) = &sub.custom_feed_url {
+            let batch = Batch {
+                site: None,
+                items: custom.fetch(url).await?,
+                verified: false,
+            };
+            (vec![batch], Vec::new())
+        } else {
+            let keyword = sub.keyword.clone();
+            let names = [keyword.as_str(), name_cn.as_str(), name.as_str()];
+            if selected.is_empty() {
+                return Err(AppError::validation("subscription.sites", "还没有添加资源站：请到设置里粘贴资源站链接添加"));
+            }
+            self.fetch_sources(sites, &selected, sub, &name, &names, &hints).await?
+        };
+
+        let registered = tokio::time::timeout(std::time::Duration::from_secs(20), bangumi.episodes(sub.anime_id))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        // 追番后 Bangumi 才补登的集数（例如先登记 12 集、播出后改成 24 集）：总集数只增不减，
+        // 否则后面的集会被当成续作的资源而不选
+        if let Some(list) = registered.as_deref() {
+            eps = self.raise_eps(sub.anime_id, eps, list.len()).await?;
+        }
+        // 手动把集数偏移设为 0 时不用章节推算偏移与集号
+        let chapters = if sub.episode_offset == Some(0) { None } else { registered };
+        if sub.episode_offset.is_none() {
+            // 章节或前传链请求失败时沿用已有偏移，不把已知偏移改成未知
+            let resolved = match chapters.as_deref().map(direct_offset) {
+                None => None,
+                Some(Some(0)) => match tokio::time::timeout(std::time::Duration::from_secs(15), bangumi.chain_offset(sub.anime_id)).await {
+                    Ok(Ok(found)) => Some((found, true)),
+                    _ => None,
+                },
+                Some(direct) => Some((direct, false)),
+            };
+            if let Some((offset, chained)) = resolved {
+                let source = offset.map(|n| if chained && n > 0 { "chain" } else { "direct" });
+                // 章节从 1 编号、前传链又推不出偏移的 TV 番可能是续作：集号一律待确认
+                let unresolved = if chained && offset.is_none() {
+                    sqlx::query_scalar::<_, bool>("SELECT COALESCE(platform = 'TV', 0) FROM anime WHERE id = ?")
+                        .bind(sub.anime_id)
+                        .fetch_one(self.db)
+                        .await?
+                } else {
+                    offset.is_none() && sub.offset_unresolved
+                };
+                if sub.auto_offset != offset || sub.offset_source.as_deref() != source || sub.offset_unresolved != unresolved {
+                    let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+                    sqlx::query(
+                        "UPDATE subscription SET auto_offset = ?, offset_source = ?, offset_unresolved = ?,
+                    legacy_auto_offset = MAX(legacy_auto_offset, COALESCE(auto_offset, 0)) WHERE id = ?",
+                    )
+                    .bind(offset)
+                    .bind(source)
+                    .bind(unresolved)
+                    .bind(sub.id)
+                    .execute(&mut *tx)
+                    .await?;
+                    Self::invalidate_numbering(&mut tx, sub.id).await?;
+                    tx.commit().await?;
+                    sub.legacy_auto_offset = sub.legacy_auto_offset.max(sub.auto_offset.unwrap_or(0));
+                    sub.offset_unresolved = unresolved;
+                    sub.auto_offset = offset;
+                    sub.offset_source = source.map(str::to_owned);
+                }
+            }
+        }
+        let offset = sub.effective_offset().unwrap_or(0);
+        let anime_id = sub.anime_id;
+        let confirmed_item = |b: &Batch, i: &FeedItem| b.verified || i.bgm_id == Some(anime_id);
+        let own_names = [name_cn.as_str(), name.as_str(), sub.keyword.as_str()];
+        let numbering = sub.numbering(eps, &own_names);
+        let sequel = sub.needs_offset(&own_names);
+        // 补充数据说是第二季以后的，别名同样按续作处理
+        let alias_offset = if hints.sequel { offset.max(1) } else { offset };
+        let aliases = confirmed_aliases(&batches, anime_id, alias_offset, &own_names);
+        let mut names = own_names.to_vec();
+        names.extend(aliases.iter().map(String::as_str));
+        names.extend(subject_aliases(
+            known_aliases.lines().chain(hints.aliases.iter().map(String::as_str)),
+            alias_offset,
+            &own_names,
+        ));
+
+        let span = SeasonSpan {
+            offset,
+            eps,
+            air_date: air_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+        };
+        // 逐条判断是否可信：番剧页 RSS 与条目 ID 一致的直接可信；关键字搜索结果按番名与集数范围校验
+        let mut accepted: Vec<(&FeedItem, Option<&str>, bool, bool)> = Vec::new();
+        let (mut exact, mut likely) = (0, 0);
+        for b in &batches {
+            let matches: Vec<TitleMatch> = b
+                .items
+                .iter()
+                .map(|i| match b.site {
+                    Some(_) if !b.verified => keyword_match(i, &names, &span),
+                    _ => release_title_match(&i.title, &names),
+                })
+                .collect();
+            // 自定义 RSS 里同时有本番和其他番剧时只信任番名一致的条目；全都对不上则视为本番专用 feed（命名方式不同）
+            let custom_mixed = b.site.is_none() && matches.contains(&TitleMatch::Exact) && matches.iter().any(|m| *m != TitleMatch::Exact);
+            for (item, m) in b.items.iter().zip(&matches) {
+                let trusted = match (b.site.as_deref(), item.bgm_id) {
+                    (None, _) => !custom_mixed || *m == TitleMatch::Exact,
+                    _ if confirmed_item(b, item) => {
+                        exact += 1;
+                        true
+                    }
+                    // 站点明确标注为其他番剧
+                    (Some(_), Some(_)) => continue,
+                    // 关键字搜索的结果混有续作、剧场版、同名番：番名不符的丢弃，不完全一致的只入库不自动下载
+                    (Some(_), None) => match m {
+                        TitleMatch::Exact => {
+                            exact += 1;
+                            true
+                        }
+                        TitleMatch::Likely => {
+                            likely += 1;
+                            false
+                        }
+                        TitleMatch::No => continue,
+                    },
+                };
+                accepted.push((item, b.site.as_deref(), trusted, confirmed_item(b, item)));
+            }
+        }
+
+        let mut seen = Seen::default();
+        let existing: Vec<(String, Option<String>, String, Option<String>)> =
+            sqlx::query_as("SELECT guid, info_hash, title, site FROM release WHERE subscription_id = ?")
+                .bind(sub.id)
+                .fetch_all(self.db)
+                .await?;
+        for (guid, hash, title, site) in &existing {
+            seen.add(guid, hash.as_deref(), title, site.as_deref());
+        }
+
+        let mut tx = self.db.begin().await?;
+        let mut new_releases = 0;
+        for (item, site, trusted, verified) in accepted {
+            // 其他站点已收录的同一资源：不重复入库，只按新证据提升可信度
+            let duplicate = seen.find(item.info_hash.as_deref(), &item.title, site).map(str::to_owned);
+            let airing = if verified { chapters.as_deref().zip(item.published_at) } else { None };
+            let f = release_fields(&item.title, numbering, sequel, airing);
+            let inserted = match &duplicate {
+                Some(_) => 0,
+                None => {
+                    let res = sqlx::query(
+                        "INSERT INTO release (subscription_id, guid, title, torrent_url, info_hash, size, published_at, group_name, episode, ep_to, resolution, subtitle,
+                         is_batch, sub_format, codec, source, version, parser_version, trusted, site, alternate_episode, alternate_ep_to, episode_pending)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(subscription_id, guid) DO NOTHING",
+                    )
+                    .bind(sub.id)
+                    .bind(&item.guid)
+                    .bind(&item.title)
+                    .bind(&item.torrent_url)
+                    .bind(&item.info_hash)
+                    .bind(item.size.and_then(|s| i64::try_from(s).ok()))
+                    // 没有发布日期时以首次入库时间代替，等待窗口才能到期
+                    .bind(item.published_at.unwrap_or_else(Utc::now).to_rfc3339())
+                    .bind(&f.group)
+                    .bind(f.episode)
+                    .bind(f.ep_to)
+                    .bind(f.resolution)
+                    .bind(f.subtitle)
+                    .bind(f.is_batch)
+                    .bind(f.sub_format)
+                    .bind(f.codec)
+                    .bind(f.source)
+                    .bind(f.version)
+                    .bind(PARSER_VERSION)
+                    .bind(trusted)
+                    .bind(site)
+                    .bind(f.alternate_episode).bind(f.alternate_ep_to).bind(f.episode_pending)
+                    .execute(&mut *tx)
+                    .await?;
+                    seen.add(&item.guid, item.info_hash.as_deref(), &item.title, site);
+                    res.rows_affected()
+                }
+            };
+            new_releases += inserted as usize;
+            if inserted == 0 && trusted {
+                // 先由搜索结果以不可信入库、后由确认过的来源再次返回：按新证据改为可信
+                sqlx::query("UPDATE release SET trusted = 1 WHERE subscription_id = ? AND guid = ? AND trusted = 0")
+                    .bind(sub.id)
+                    .bind(duplicate.as_deref().unwrap_or(&item.guid))
+                    .execute(&mut *tx)
+                    .await?;
+                if f.proven_absolute {
+                    // 同标题的镜像补齐原始发布时间证据，人工确认优先。
+                    sqlx::query(
+                        "UPDATE release SET episode = ?, ep_to = NULL, alternate_episode = NULL, alternate_ep_to = NULL,
+                        episode_pending = 0, parser_version = ? WHERE subscription_id = ? AND guid = ?
+                        AND title = ? AND episode_pending = 1 AND episode_confirmed = 0",
+                    )
+                    .bind(f.episode)
+                    .bind(PARSER_VERSION)
+                    .bind(sub.id)
+                    .bind(duplicate.as_deref().unwrap_or(&item.guid))
+                    .bind(&item.title)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+        }
+        tx.commit().await?;
+        self.reparse(sub).await?;
+        if let Some(episodes) = chapters.as_deref() {
+            self.resolve_local_numbers(sub.id, numbering, episodes).await?;
+        }
+
+        // 没有按番剧页定位到的来源、也没有确认过番名的资源时提示用户
+        let keyword_only = !batches.iter().any(|b| b.site.is_none() || b.verified);
+        let mut notices = Vec::new();
+        if keyword_only && exact == 0 {
+            let single = (selected.len() == 1).then(|| selected[0]);
+            let page_only = single.is_some_and(|s| s.kind == SiteKind::BangumiPage);
+            let label = match single {
+                Some(s) if page_only => format!("{}未找到对应番剧页，", s.name),
+                _ => String::new(),
+            };
+            notices.push(if likely > 0 {
+                format!("需确认来源：{label}按关键字找到的资源番名不完全一致，未自动下载。可在资源列表中手动选择版本")
+            } else {
+                format!("{}暂无这部番的资源", single.map_or("已添加的资源站", |s| s.name.as_str()))
+            });
+        }
+        if !failed.is_empty() {
+            notices.push(format!("部分来源暂时无法访问：{}", failed.join("、")));
+        }
+        let notice = (!notices.is_empty()).then(|| notices.join("；"));
+        let mut outcome = RefreshOutcome {
+            new_releases,
+            ..Default::default()
+        };
+        // 按最新的订阅设置选源：刷新期间可能已被暂停或改了偏好
+        let latest = self.get(sub.id).await?;
+        let unchanged = latest.keyword == sub.keyword && latest.custom_feed_url == sub.custom_feed_url;
+        if latest.status == "active" && unchanged {
+            let sub = &latest;
+            outcome.selected = self.auto_select(sub, settings).await?;
+            if settings.subscription.auto_upgrade {
+                let (n, tasks) = self.upgrade(sub, settings).await?;
+                outcome.selected += n;
+                outcome.replaced_tasks = tasks;
+            }
+        }
+        Ok((outcome, notice))
+    }
+
+    /// 待确认的单集里，同组证据与播出日都指向本季编号的，确认为本季编号。人工确认的不动。
+    async fn resolve_local_numbers(&self, sub_id: i64, numbering: Numbering, episodes: &[Episode]) -> AppResult<usize> {
+        if numbering.offset.is_none_or(|o| o <= 0) {
+            return Ok(0);
+        }
+        /// id、字幕组、本季编号、系列编号换算后的集号、发布时间
+        type Pending = (i64, Option<String>, i64, i64, Option<String>);
+        let pending: Vec<Pending> = sqlx::query_as(
+            "SELECT id, group_name, episode, alternate_episode, published_at FROM release
+             WHERE subscription_id = ? AND episode_pending = 1 AND episode_confirmed = 0 AND is_batch = 0 AND trusted = 1
+               AND version = 1 AND COALESCE(source, '') <> 'bdrip' AND episode IS NOT NULL AND alternate_episode IS NOT NULL",
+        )
+        .bind(sub_id)
+        .fetch_all(self.db)
+        .await?;
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT group_name, title FROM release WHERE subscription_id = ? AND trusted = 1 AND is_batch = 0 AND group_name IS NOT NULL")
+                .bind(sub_id)
+                .fetch_all(self.db)
+                .await?;
+        let mut by_group: std::collections::HashMap<String, Vec<i64>> = std::collections::HashMap::new();
+        for (group, title) in rows {
+            if let Some(n) = parse_title(&title).episode {
+                by_group.entry(group.to_lowercase()).or_default().push(i64::from(n));
+            }
+        }
+        let mut resolved = 0;
+        for (id, group, relative, absolute, published) in pending {
+            let (Some(group), Some(published)) = (group, published.and_then(|p| chrono::DateTime::parse_from_rfc3339(&p).ok())) else {
+                continue;
+            };
+            let numbers = by_group.get(&group.to_lowercase()).map(Vec::as_slice).unwrap_or_default();
+            if relative_by_group_and_airdate(episodes, numbering, numbers, relative, absolute, published.with_timezone(&Utc)) {
+                resolved += sqlx::query(
+                    "UPDATE release SET alternate_episode = NULL, alternate_ep_to = NULL, episode_pending = 0
+                     WHERE id = ? AND episode_pending = 1 AND episode_confirmed = 0 AND episode = ?",
+                )
+                .bind(id)
+                .bind(relative)
+                .execute(self.db)
+                .await?
+                .rows_affected() as usize;
+            }
+        }
+        Ok(resolved)
+    }
+
+    /// 解析规则或集数偏移变化后，重新解析已入库的资源
+    pub(crate) async fn reparse(&self, sub: &Subscription) -> AppResult<()> {
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let Some(sub) = sqlx::query_as::<_, Subscription>("SELECT * FROM subscription WHERE id = ?")
+            .bind(sub.id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            return Ok(());
+        };
+        let rows: Vec<(i64, String, Option<i64>, Option<i64>)> =
+            sqlx::query_as("SELECT id, title, episode, ep_to FROM release WHERE subscription_id = ? AND parser_version < ? AND episode_confirmed = 0")
+                .bind(sub.id)
+                .bind(PARSER_VERSION)
+                .fetch_all(&mut *tx)
+                .await?;
+        if rows.is_empty() {
+            tx.commit().await?;
+            return Ok(());
+        }
+        let (name, name_cn, eps): (String, String, Option<i64>) = sqlx::query_as("SELECT name, name_cn, eps FROM anime WHERE id = ?")
+            .bind(sub.anime_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        let names = [name.as_str(), name_cn.as_str(), sub.keyword.as_str()];
+        let numbering = sub.numbering(eps, &names);
+        let sequel = sub.needs_offset(&names);
+        for (id, title, before, before_end) in rows {
+            let f = release_fields(&title, numbering, sequel, None);
+            if !f.episode_pending && (f.episode, f.ep_to) != (before, before_end) {
+                sqlx::query(
+                    "UPDATE release SET status = 'available', select_reason = NULL
+                    WHERE id = ? AND status = 'selected' AND locked = 0
+                    AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.release_id = ? AND (t.attempts > 0 OR t.state <> 'queued'))",
+                )
+                .bind(id)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query(
+                    "DELETE FROM download_task WHERE release_id = ? AND state = 'queued' AND attempts = 0
+                    AND EXISTS (SELECT 1 FROM release WHERE id = ? AND status = 'available')",
+                )
+                .bind(id)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            sqlx::query(
+                "UPDATE release SET group_name = ?, episode = ?, ep_to = ?, resolution = ?, subtitle = ?, is_batch = ?, sub_format = ?, codec = ?, source = ?,
+                 version = ?, parser_version = ?, alternate_episode = ?, alternate_ep_to = ?, episode_pending = ? WHERE id = ?",
+            )
+            .bind(&f.group)
+            .bind(f.episode)
+            .bind(f.ep_to)
+            .bind(f.resolution)
+            .bind(f.subtitle)
+            .bind(f.is_batch)
+            .bind(f.sub_format)
+            .bind(f.codec)
+            .bind(f.source)
+            .bind(f.version)
+            .bind(PARSER_VERSION)
+            .bind(f.alternate_episode)
+            .bind(f.alternate_ep_to)
+            .bind(f.episode_pending)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn prefs(&self, sub: &Subscription, settings: &Settings) -> AppResult<Prefs> {
+        let resolution = match sub.resolution.as_deref() {
+            Some("2160p") => Resolution::P2160,
+            Some("1080p") => Resolution::P1080,
+            Some("720p") => Resolution::P720,
+            Some("any") => Resolution::Any,
+            _ => settings.subscription.preferred_resolution,
+        };
+        let subtitle = match sub.subtitle.as_deref() {
+            Some("zh-Hans") => SubtitleLanguage::ZhHans,
+            Some("zh-Hant") => SubtitleLanguage::ZhHant,
+            Some("any") => SubtitleLanguage::Any,
+            _ => settings.subscription.subtitle_language,
+        };
+        let (_, _, air_date, eps, _, ended_at) = self.anime_info(sub.anime_id).await?;
+        Ok(Prefs {
+            resolution,
+            subtitle,
+            group: sub.group_name.clone(),
+            include: rules::split_words(&sub.include_words),
+            exclude: rules::split_words(&sub.exclude_words),
+            allow_unknown_subtitle: settings.subscription.allow_unknown_subtitle,
+            wait: Duration::minutes(i64::from(settings.subscription.wait_minutes)),
+            completed: is_completed(air_date.as_deref(), eps, ended_at, Utc::now()),
+            total_eps: eps.and_then(|e| u32::try_from(e).ok()),
+        })
+    }
+
+    /// 为缺失的集数自动选择资源（不受资源列表的展示上限影响）。
+    pub async fn auto_select(&self, sub: &Subscription, settings: &Settings) -> AppResult<usize> {
+        let prefs = self.prefs(sub, settings).await?;
+        // 读取已选状态与写入新选择在同一个写事务里，避免与手动选源、洗版交错时同一集选出两个版本
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let rows: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? AND episode_pending = 0 AND status IN ('available', 'selected')"
+        )))
+        .bind(sub.id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let ep = |e: Option<i64>| e.and_then(|e| u32::try_from(e).ok());
+        let mut chosen: Vec<Chosen> = rows
+            .iter()
+            .filter(|r| r.status == "selected")
+            .filter_map(|r| {
+                let from = ep(r.episode)?;
+                Some(Chosen {
+                    from,
+                    to: ep(r.ep_to).unwrap_or(from).max(from),
+                    group: r.group_name.clone(),
+                    locked: r.locked,
+                })
+            })
+            .collect();
+        // 媒体库里已有的集（导入、扫描或旧任务留下的文件）视同已选：不再单独下载，也不洗版。
+        // 不锁定：已完结的番仍可用合集补缺集，合集里已有的集整理时保留原文件
+        let have: Vec<(i64,)> = sqlx::query_as("SELECT DISTINCT episode FROM media_file WHERE anime_id = ? AND missing = 0 AND episode IS NOT NULL")
+            .bind(sub.anime_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        for e in have.into_iter().filter_map(|(e,)| ep(Some(e))) {
+            chosen.push(Chosen {
+                from: e,
+                to: e,
+                group: None,
+                locked: false,
+            });
+        }
+        let candidates: Vec<Candidate> = rows.iter().filter(|r| r.status == "available" && r.trusted).map(candidate).collect();
+        let picks = rules::select(&prefs, &candidates, &chosen, Utc::now());
+        for pick in &picks {
+            sqlx::query("UPDATE release SET status = 'selected', select_reason = ? WHERE id = ? AND status = 'available'")
+                .bind(&pick.reason)
+                .bind(pick.id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(picks.len())
+    }
+
+    /// 下载太慢的版本该换成什么：单集按 [`rules::fallback`] 挑同一集的替代版本（必要时降级），
+    /// 找不到就返回 `None`，继续下载原版本。合集已有进度时不换，没有进度时放弃后按正常规则重选。
+    pub async fn switch_target(&self, sub: &Subscription, settings: &Settings, release_id: i64, downloaded: i64) -> AppResult<Switch> {
+        let Some(stuck) = sqlx::query_as::<_, ReleaseView>(sqlx::AssertSqlSafe(format!("SELECT {RELEASE_COLUMNS} FROM release WHERE id = ?")))
+            .bind(release_id)
+            .fetch_optional(self.db)
+            .await?
+        else {
+            return Ok(Switch::Keep);
+        };
+        let episode = stuck.episode.and_then(|e| u32::try_from(e).ok());
+        let (true, Some(episode)) = (!stuck.is_batch, episode) else {
+            return Ok(if downloaded == 0 { Switch::Reselect } else { Switch::Keep });
+        };
+        let rows: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? AND episode_pending = 0 AND id <> ?
+             AND ((status = 'available' AND trusted = 1 AND is_batch = 0 AND episode = ?) OR status = 'selected')"
+        )))
+        .bind(sub.id)
+        .bind(release_id)
+        .bind(i64::from(episode))
+        .fetch_all(self.db)
+        .await?;
+        // 同组连贯：其他集最常用的字幕组
+        let mut groups: HashMap<&str, usize> = HashMap::new();
+        for g in rows.iter().filter(|r| r.status == "selected").filter_map(|r| r.group_name.as_deref()) {
+            *groups.entry(g).or_default() += 1;
+        }
+        let continuity = groups.into_iter().max_by_key(|(g, n)| (*n, std::cmp::Reverse(*g))).map(|(g, _)| g);
+        let candidates: Vec<Candidate> = rows.iter().filter(|r| r.status == "available").map(candidate).collect();
+        let prefs = self.prefs(sub, settings).await?;
+        Ok(match rules::fallback(&prefs, episode, &candidates, continuity) {
+            Some((pick, _)) => Switch::To {
+                release: pick.id,
+                reason: pick.reason,
+            },
+            None => Switch::Keep,
+        })
+    }
+
+    /// 洗版：一周内发布、尚未观看、非手动选择的单集，出现同组修正版或明显更好的版本时替换。
+    /// 每集最多洗版一次（修正版不计）。返回被替换且未完成的下载任务 ID，由调用方立即移除；
+    /// 已完成的旧任务标记 `replaced_by`，新版本整理入库（旧文件移入回收站）后再移除。
+    pub async fn upgrade(&self, sub: &Subscription, settings: &Settings) -> AppResult<(usize, Vec<i64>)> {
+        let since = (Utc::now() - chrono::Duration::days(UPGRADE_DAYS)).to_rfc3339();
+        let current: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {RELEASE_COLUMNS} FROM release r WHERE r.subscription_id = ? AND r.status = 'selected' AND r.locked = 0
+             AND r.episode_pending = 0 AND r.episode_confirmed = 0 AND r.is_batch = 0 AND r.episode IS NOT NULL AND r.published_at >= ?
+             AND NOT EXISTS (SELECT 1 FROM media_file m JOIN playback_history h ON h.media_file_id = m.id
+                             WHERE m.anime_id = ? AND m.episode = r.episode AND (h.finished = 1 OR h.position > 5))"
+        )))
+        .bind(sub.id)
+        .bind(&since)
+        .bind(sub.anime_id)
+        .fetch_all(self.db)
+        .await?;
+        if current.is_empty() {
+            return Ok((0, Vec::new()));
+        }
+        let pool: Vec<Candidate> = sqlx::query_as::<_, ReleaseView>(sqlx::AssertSqlSafe(format!(
+            "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? AND status = 'available' AND trusted = 1 AND is_batch = 0 AND episode_pending = 0"
+        )))
+        .bind(sub.id)
+        .fetch_all(self.db)
+        .await?
+        .iter()
+        .map(candidate)
+        .collect();
+        let prefs = self.prefs(sub, settings).await?;
+        let mut count = 0;
+        let mut tasks = Vec::new();
+        for r in &current {
+            let (washed,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM release WHERE subscription_id = ? AND episode = ? AND select_reason LIKE '洗版%'")
+                .bind(sub.id)
+                .bind(r.episode)
+                .fetch_one(self.db)
+                .await?;
+            let Some(pick) = rules::upgrade(&prefs, &candidate(r), &pool, washed == 0) else {
+                continue;
+            };
+            let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+            // 两边都要确实改到（并发刷新时可能已被处理），否则整体放弃，避免这一集落空
+            let old = sqlx::query("UPDATE release SET status = 'ignored' WHERE id = ? AND status = 'selected' AND locked = 0 AND episode_pending = 0 AND episode_confirmed = 0 AND episode IS ?")
+                .bind(r.id)
+                .bind(r.episode)
+                .execute(&mut *tx)
+                .await?;
+            let new = sqlx::query(
+                "UPDATE release SET status = 'selected', select_reason = ? WHERE id = ? AND status = 'available' AND episode_pending = 0 AND episode IS ?",
+            )
+            .bind(&pick.reason)
+            .bind(pick.id)
+            .bind(r.episode)
+            .execute(&mut *tx)
+            .await?;
+            if old.rows_affected() != 1 || new.rows_affected() != 1 {
+                tx.rollback().await?;
+                continue;
+            }
+            // 未完成的旧任务立即移除；已完成的保留到新版本整理入库后再移除，期间媒体库始终有一份可看
+            let ids: Vec<(i64,)> = sqlx::query_as("SELECT id FROM download_task WHERE release_id = ? AND completed_at IS NULL")
+                .bind(r.id)
+                .fetch_all(&mut *tx)
+                .await?;
+            mark_replaced(&mut tx, r.id, pick.id).await?;
+            tx.commit().await?;
+            tracing::info!(subscription = sub.id, episode = r.episode, from = r.id, to = pick.id, reason = %pick.reason, "洗版");
+            tasks.extend(ids.into_iter().map(|(i,)| i));
+            count += 1;
+        }
+        Ok((count, tasks))
+    }
+
+    /// 偏好变化后重新评估：尚未开始下载的自动选择退回候选，再按新偏好选择。
+    /// 已开始下载或已完成的集保持不变（避免浪费已下载的数据），手动选择的版本也不变。
+    pub async fn reevaluate(&self, id: i64, settings: &Settings) -> AppResult<usize> {
+        let sub = self.get(id).await?;
+        let pending = "SELECT r.id FROM release r WHERE r.subscription_id = ? AND r.status = 'selected' AND r.locked = 0
+             AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.release_id = r.id AND (t.attempts > 0 OR t.state <> 'queued'))";
+        let mut tx = self.db.begin().await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM download_task WHERE release_id IN ({pending})")))
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE release SET status = 'available', select_reason = NULL WHERE id IN ({pending})"
+        )))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        if sub.status != "active" {
+            return Ok(0);
+        }
+        self.auto_select(&sub, settings).await
+    }
+
+    /// 手动「改用此版本」：选中并锁定该资源；同集的其他已选版本改为忽略。
+    /// 返回被替换版本的下载任务 ID（由调用方从下载内核中移除未完成的任务）。
+    pub async fn choose_release(&self, release_id: i64, episode: Option<i64>) -> AppResult<Vec<i64>> {
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let (sub_id, first, end, alternate, alternate_end, pending): (i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>, bool) =
+            sqlx::query_as("SELECT subscription_id, episode, ep_to, alternate_episode, alternate_ep_to, episode_pending FROM release WHERE id = ?")
+                .bind(release_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(AppError::NotFound)?;
+        let (from, end) = match (pending, episode) {
+            (false, None) => (first, end),
+            (true, Some(ep)) if first == Some(ep) => (first, end),
+            (true, Some(ep)) if alternate == Some(ep) => (alternate, alternate_end),
+            _ => return Err(AppError::validation("release", "请确认该资源的本季集号")),
+        };
+        let Some(from) = from else {
+            return Err(AppError::validation("release", "无法识别该资源的集数，不能用于替换"));
+        };
+        let to = end.unwrap_or(from);
+        if pending {
+            sqlx::query(
+                "UPDATE release SET episode = ?, ep_to = ?, alternate_episode = NULL, alternate_ep_to = NULL,
+                episode_pending = 0, episode_confirmed = 1, parser_version = ? WHERE id = ?",
+            )
+            .bind(from)
+            .bind(end)
+            .bind(PARSER_VERSION)
+            .bind(release_id)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE download_task SET episode = ?, organized = CASE WHEN organize_error IS NOT NULL THEN 0 ELSE organized END
+                WHERE release_id = ? AND NOT EXISTS (SELECT 1 FROM media_file WHERE task_id = download_task.id)",
+            )
+            .bind(from)
+            .bind(release_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let overlapping: Vec<(i64,)> = sqlx::query_as(
+            "SELECT id FROM release WHERE subscription_id = ? AND id <> ? AND status = 'selected' AND episode IS NOT NULL AND episode_pending = 0
+             AND episode <= ? AND COALESCE(ep_to, episode) >= ?",
+        )
+        .bind(sub_id)
+        .bind(release_id)
+        .bind(to)
+        .bind(from)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut tasks = Vec::new();
+        // 改回曾被替换的版本：撤销它的待清理标记
+        sqlx::query("UPDATE download_task SET replaced_by = NULL WHERE release_id = ?")
+            .bind(release_id)
+            .execute(&mut *tx)
+            .await?;
+        for (rid,) in &overlapping {
+            sqlx::query("UPDATE release SET status = 'ignored', locked = 0 WHERE id = ?")
+                .bind(rid)
+                .execute(&mut *tx)
+                .await?;
+            let ids: Vec<(i64,)> = sqlx::query_as("SELECT id FROM download_task WHERE release_id = ? AND completed_at IS NULL")
+                .bind(rid)
+                .fetch_all(&mut *tx)
+                .await?;
+            tasks.extend(ids.into_iter().map(|(i,)| i));
+            mark_replaced(&mut tx, *rid, release_id).await?;
+        }
+        sqlx::query("UPDATE release SET status = 'selected', locked = 1, select_reason = '手动选择' WHERE id = ?")
+            .bind(release_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(tasks)
+    }
+
+    /// 某部番的字幕组概况（字幕组下拉框）
+    pub async fn groups(&self, subscription_id: i64) -> AppResult<Vec<GroupSummary>> {
+        let rows: Vec<groups::GroupRow> = sqlx::query_as(
+            "SELECT group_name, COALESCE(ep_to, episode), published_at, resolution, subtitle FROM release
+             WHERE subscription_id = ? AND group_name IS NOT NULL AND group_name <> '' AND trusted = 1",
+        )
+        .bind(subscription_id)
+        .fetch_all(self.db)
+        .await?;
+        Ok(groups::summarize(&rows))
+    }
+
+    /// 已追番剧的开播月份（前后各多取一个月）：补充数据按开播月份分文件，窗口外的老番也要读到
+    pub async fn air_months(&self) -> AppResult<Vec<(i32, u32)>> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT DISTINCT a.air_date FROM subscription s JOIN anime a ON a.id = s.anime_id WHERE a.air_date IS NOT NULL")
+                .fetch_all(self.db)
+                .await?;
+        let mut out = Vec::new();
+        for date in rows.iter().filter_map(|(d,)| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
+            let n = date.year() * 12 + date.month0() as i32;
+            for m in [n - 1, n, n + 1] {
+                let month = (m.div_euclid(12), m.rem_euclid(12) as u32 + 1);
+                if !out.contains(&month) {
+                    out.push(month);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// 进行中的订阅及决定检查节奏所需的信息
+    pub async fn poll_infos(&self) -> AppResult<Vec<crate::scheduler::cadence::PollInfo>> {
+        type Row = (i64, Option<String>, Option<String>, Option<i64>, Option<i64>, Option<i64>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT s.id, s.last_checked_at, a.air_date, a.eps, a.ended_at, a.weekly_at FROM subscription s JOIN anime a ON a.id = s.anime_id
+             WHERE s.status = 'active' ORDER BY s.id",
+        )
+        .fetch_all(self.db)
+        .await?;
+        let ranges: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT r.subscription_id, r.episode, r.ep_to FROM release r JOIN subscription s ON s.id = r.subscription_id
+             WHERE s.status = 'active' AND r.status = 'selected' AND r.episode IS NOT NULL AND r.episode_pending = 0",
+        )
+        .fetch_all(self.db)
+        .await?;
+        let mut selected: std::collections::HashMap<i64, std::collections::BTreeSet<i64>> = std::collections::HashMap::new();
+        for (sub, from, to) in ranges {
+            selected.entry(sub).or_default().extend(from..=to.unwrap_or(from).min(from + 500));
+        }
+        Ok(rows
+            .into_iter()
+            .map(|(id, checked, air_date, eps, end, weekly)| crate::scheduler::cadence::PollInfo {
+                id,
+                // SQLite 的 CURRENT_TIMESTAMP 是 UTC
+                last_checked: checked
+                    .as_deref()
+                    .and_then(|t| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").ok())
+                    .map(|t| t.and_utc()),
+                air_date: air_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+                eps,
+                selected: selected.get(&id).map_or(0, |s| i64::try_from(s.len()).unwrap_or(i64::MAX)),
+                end,
+                weekly,
+            })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database;
+
+    #[test]
+    fn hints_add_site_search_terms_and_traditional_title() {
+        use crate::providers::bangumi_data::SearchDialect;
+        let topics = Site {
+            id: "a".into(),
+            name: "a".into(),
+            kind: SiteKind::Search,
+            url: "https://a.example.invalid/topics/rss/rss.xml?keyword={keyword}".into(),
+            original_name: false,
+        };
+        let other = Site {
+            url: "https://b.example.invalid/rss/search/{keyword}".into(),
+            ..topics.clone()
+        };
+        let hints = Hints {
+            terms: vec![(SearchDialect::Topics, "轉生 劍|魔劍".into())],
+            hant: Some("轉生成為魔劍".into()),
+            ..Hints::default()
+        };
+        // 适用的站点用整理好的搜索词，续作时代替系列名
+        assert_eq!(
+            hints.keywords(&topics, "转生就是剑 第二季", "", Some("转生就是剑")),
+            vec!["转生就是剑 第二季", "轉生 劍|魔劍"]
+        );
+        // 其他站点：系列名照搜；繁体译名与简体名用字不同，另搜一次
+        assert_eq!(
+            hints.keywords(&other, "转生就是剑 第二季", "", Some("转生就是剑")),
+            vec!["转生就是剑 第二季", "转生就是剑", "轉生成為魔劍"]
+        );
+        // 繁体名只是简体名的繁体写法：不重复搜索
+        let same = Hints {
+            hant: Some("轉生就是劍 第二季".into()),
+            ..Hints::default()
+        };
+        assert_eq!(same.keywords(&other, "转生就是剑 第二季", "", None), vec!["转生就是剑 第二季"]);
+        // 没有补充数据：与原来完全一样
+        assert_eq!(Hints::default().keywords(&topics, "芙莉莲", "", None), vec!["芙莉莲"]);
+    }
+
+    #[test]
+    fn sequels_only_use_aliases_with_season_markers() {
+        let aliases = "轉生就是劍\n转生成为魔剑 第二季\nTensei Shitara Ken Deshita 2nd Season";
+        assert_eq!(subject_aliases(aliases.lines(), 0, &["转生就是剑"]).len(), 3);
+        assert_eq!(
+            subject_aliases(aliases.lines(), 0, &["转生就是剑 第二季"]),
+            vec!["转生成为魔剑 第二季", "Tensei Shitara Ken Deshita 2nd Season"]
+        );
+        assert_eq!(subject_aliases(aliases.lines(), 12, &["转生就是剑"]).len(), 2, "章节推算出偏移的也算续作");
+    }
+
+    #[test]
+    fn aliases_come_from_confirmed_titles() {
+        let a = title_aliases("[喵萌奶茶屋] 葬送的芙莉蓮 / Sousou no Frieren [29][1080p][繁日雙語]");
+        assert!(a.iter().any(|x| x == "葬送的芙莉蓮"), "{a:?}");
+        assert!(a.iter().any(|x| x == "Sousou no Frieren"), "{a:?}");
+        // 罗马音写法的资源可借此确认
+        let names = ["葬送的芙莉莲", a[0].as_str(), a[1].as_str()];
+        assert_eq!(release_title_match("[SubsPlease] Sousou no Frieren - 38 (1080p)", &names), TitleMatch::Exact);
+        assert_eq!(release_title_match("[SubsPlease] Sousou no Frieren S2 - 05 (1080p)", &names), TitleMatch::No);
+    }
+
+    fn item(title: &str, published: &str) -> FeedItem {
+        FeedItem {
+            guid: title.into(),
+            title: title.into(),
+            link: None,
+            torrent_url: "magnet:?xt=urn:btih:x".into(),
+            info_hash: None,
+            size: None,
+            published_at: chrono::DateTime::parse_from_rfc3339(published).ok().map(|d| d.with_timezone(&Utc)),
+            bgm_id: None,
+        }
+    }
+
+    #[test]
+    fn sequels_only_take_aliases_with_season() {
+        let batch = Batch {
+            site: Some("page.example.invalid".into()),
+            items: vec![
+                item("[北宇治字幕组] 葬送的芙莉莲 / Sousou no Frieren [38][WebRip]", "2026-03-20T00:00:00Z"),
+                item("[桜都字幕组] 葬送的芙莉莲 第二季 / Sousou no Frieren S2 [10][1080P]", "2026-03-20T00:00:00Z"),
+            ],
+            verified: true,
+        };
+        let s2 = ["葬送的芙莉莲 第二季", "葬送的芙莉莲 第二季", "葬送のフリーレン 第2期"];
+        // 偏移推算失败（为 0）时，也按订阅番名自带的季数认定为续作
+        for offset in [0, 28] {
+            let aliases = confirmed_aliases(std::slice::from_ref(&batch), 515759, offset, &s2);
+            assert!(!aliases.iter().any(|a| a == "葬送的芙莉莲" || a == "Sousou no Frieren"), "{aliases:?}");
+            assert!(aliases.iter().any(|a| a.contains("第二季")), "{aliases:?}");
+        }
+        // 第一季订阅照常收录不写季数的写法
+        let s1 = ["葬送的芙莉莲", "葬送的芙莉莲", "葬送のフリーレン"];
+        assert!(
+            confirmed_aliases(std::slice::from_ref(&batch), 400602, 0, &s1)
+                .iter()
+                .any(|a| a == "Sousou no Frieren")
+        );
+    }
+
+    #[test]
+    fn absolute_episode_numbers_decide_the_season() {
+        let date = |d: &str| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok();
+        // 第一季 28 集
+        let s1 = SeasonSpan {
+            offset: 0,
+            eps: Some(28),
+            air_date: date("2023-09-29"),
+        };
+        let s1_names = ["葬送的芙莉莲", "葬送のフリーレン"];
+        let new = "2026-01-20T00:00:00Z";
+        assert_eq!(keyword_match(&item("[组] 葬送的芙莉莲 [28][1080p]", new), &s1_names, &s1), TitleMatch::Exact);
+        assert_eq!(
+            keyword_match(&item("[组] 葬送的芙莉莲 [29][1080p]", new), &s1_names, &s1),
+            TitleMatch::No,
+            "第二季按绝对集数发布"
+        );
+        assert_eq!(
+            keyword_match(&item("[组][葬送的芙莉莲][第29-38话][1080p][合集]", new), &s1_names, &s1),
+            TitleMatch::No
+        );
+        assert_eq!(
+            keyword_match(&item("[组] 葬送的芙莉莲 [01-28 Fin][1080p]", new), &s1_names, &s1),
+            TitleMatch::Exact
+        );
+
+        // 第二季：系列第 29–38 集，2026-01 开播
+        let s2 = SeasonSpan {
+            offset: 28,
+            eps: Some(10),
+            air_date: date("2026-01-16"),
+        };
+        let s2_names = ["葬送的芙莉莲 第二季", "葬送のフリーレン 第2期"];
+        assert_eq!(
+            keyword_match(&item("[组] 葬送的芙莉莲 [38][1080p]", new), &s2_names, &s2),
+            TitleMatch::Exact,
+            "未写季数的绝对集数"
+        );
+        assert_eq!(
+            keyword_match(&item("[组] 葬送的芙莉莲 [05][1080p]", new), &s2_names, &s2),
+            TitleMatch::Likely,
+            "本季开播后发布的相对集数：可能是前几季的后发资源，只入库不自动下载"
+        );
+        assert_eq!(
+            keyword_match(&item("[组] 葬送的芙莉莲 [05][1080p]", "2023-11-01T00:00:00Z"), &s2_names, &s2),
+            TitleMatch::No,
+            "开播前发布的是第一季"
+        );
+        assert_eq!(
+            keyword_match(&item("[组] 葬送的芙莉莲 [20][1080p]", new), &s2_names, &s2),
+            TitleMatch::No,
+            "第一季的集"
+        );
+        assert_eq!(
+            keyword_match(&item("[组] 葬送的芙莉莲 第二季 [05][1080p]", new), &s2_names, &s2),
+            TitleMatch::Exact
+        );
+        assert_eq!(keyword_match(&item("[组] 剧场版 葬送的芙莉莲 [01]", new), &s2_names, &s2), TitleMatch::No);
+        // 用户把关键字改成不带季数的番名：第一季的旧资源同样排除
+        let plain = ["葬送的芙莉莲"];
+        assert_eq!(
+            keyword_match(&item("[组] 葬送的芙莉莲 [12][1080p]", "2023-12-01T00:00:00Z"), &plain, &s2),
+            TitleMatch::No
+        );
+        assert_eq!(keyword_match(&item("[组] 葬送的芙莉莲 [33][1080p]", new), &plain, &s2), TitleMatch::Exact);
+        assert_eq!(
+            keyword_match(&item("[组] 葬送的芙莉莲 BDRip 1080p", new), &plain, &s2),
+            TitleMatch::Likely,
+            "无集数的全集无法确认季度"
+        );
+        // 绝对集数入库时换算成本季集数
+        assert_eq!(
+            release_fields(
+                "[组] 葬送的芙莉莲 [33][1080p]",
+                Numbering {
+                    offset: Some(28),
+                    total: Some(10),
+                    season: Some(2)
+                },
+                true,
+                None
+            )
+            .episode,
+            Some(5)
+        );
+    }
+
+    #[test]
+    fn duplicates_across_sites_are_merged() {
+        let mut seen = Seen::default();
+        seen.add("g1", Some("aa"), "【喵萌奶茶屋】[番名][01][1080p]", Some("site-a"));
+        seen.add("g2", None, "[组B] 番名 - 02", Some("site-b"));
+        // 同一种子
+        assert_eq!(seen.find(Some("aa"), "完全不同的标题", Some("site-d")), Some("g1"));
+        // 不同站点、标题相同（括号写法不同）、一方无哈希
+        assert_eq!(seen.find(None, "[喵萌奶茶屋][番名][01][1080p]", Some("site-c")), Some("g1"));
+        assert_eq!(seen.find(Some("bb"), "[组B] 番名 - 02", Some("site-c")), Some("g2"));
+        // 哈希都已知且不同：是不同的种子
+        assert_eq!(seen.find(Some("cc"), "【喵萌奶茶屋】[番名][01][1080p]", Some("site-c")), None);
+        // 同一站点的同名资源（重新发布）不合并
+        assert_eq!(seen.find(None, "[组B] 番名 - 02", Some("site-b")), None);
+    }
+
+    #[test]
+    fn legacy_site_ids_still_match_duplicates_from_host_ids() {
+        let mut seen = Seen::default();
+        let site = Some("page.example.invalid:8443");
+        seen.add("hashed", Some("aa"), "[组] 番名 - 01", Some("mikan"));
+        seen.add("hashless", None, "[组] 番名 - 02", Some("mikan"));
+
+        // 旧记录按哈希或标题命中，新条目可以沿用原记录的 GUID。
+        assert_eq!(seen.find(Some("aa"), "改过的标题", site), Some("hashed"));
+        assert_eq!(seen.find(None, "【组】番名 - 01", site), Some("hashed"));
+        assert_eq!(seen.find(Some("bb"), "【组】番名 - 02", site), Some("hashless"));
+        assert_eq!(seen.find(Some("bb"), "【组】番名 - 01", site), None);
+    }
+
+    fn anime(id: i64) -> AnimeSummary {
+        AnimeSummary {
+            id,
+            name: "生徒会にも穴はある！".into(),
+            name_cn: "学生会也有洞！".into(),
+            cover: None,
+            air_date: Some("2026-10-03".into()),
+            air_weekday: Some(6),
+            score: Some(7.8),
+            rank: None,
+            eps: Some(12),
+            platform: Some("TV".into()),
+            popularity: 0,
+            airing: None,
+        }
+    }
+
+    async fn setup() -> (tempfile::TempDir, SqlitePool, i64) {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        let svc = SubscriptionService { db: &db };
+        svc.upsert_anime(&anime(1)).await.expect("anime");
+        sqlx::query("INSERT INTO subscription (anime_id, keyword) VALUES (1, '学生会也有洞！')")
+            .execute(&db)
+            .await
+            .expect("sub");
+        (tmp, db, 1)
+    }
+
+    /// 只写入原始字段，解析由 reparse() 完成（与真实流程一致）
+    async fn insert(db: &SqlitePool, sub: i64, guid: &str, title: &str, at: &str) {
+        sqlx::query("INSERT INTO release (subscription_id, guid, title, torrent_url, published_at) VALUES (?, ?, ?, 'https://x/a.torrent', ?)")
+            .bind(sub)
+            .bind(guid)
+            .bind(title)
+            .bind(at)
+            .execute(db)
+            .await
+            .expect("insert");
+        let svc = SubscriptionService { db };
+        let s = svc.get(sub).await.expect("sub");
+        svc.reparse(&s).await.expect("reparse");
+    }
+
+    fn quick_settings() -> Settings {
+        let mut s = Settings::default();
+        s.subscription.wait_minutes = 0;
+        s
+    }
+
+    async fn selected(db: &SqlitePool, sub: i64) -> Vec<String> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT guid FROM release WHERE subscription_id = ? AND status = 'selected' ORDER BY guid")
+            .bind(sub)
+            .fetch_all(db)
+            .await
+            .expect("selected");
+        rows.into_iter().map(|(g,)| g).collect()
+    }
+
+    /// 真实标题：同一集有简繁内封、简体内嵌、繁体内嵌、生肉、v2 等多个版本，只选一个
+    #[tokio::test]
+    async fn ambiguous_release_never_autoselects_or_upgrades_and_confirmation_survives_reparse() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        sqlx::query("UPDATE anime SET eps=13; UPDATE subscription SET auto_offset=12, offset_source='chain'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let now = Utc::now().to_rfc3339();
+        insert(&db, id, "original", "[G] 学生会也有洞！ S02E13 [1080p][简体]", &now).await;
+        insert(&db, id, "ambiguous", "[G] 学生会也有洞！ [13v2][1080p][简体]", &now).await;
+        let r = svc.releases(id).await.unwrap().into_iter().find(|r| r.episode_pending).unwrap();
+        assert_eq!((r.episode, r.alternate_episode), (Some(13), Some(1)));
+        assert!(r.trusted);
+
+        let sub = svc.get(id).await.unwrap();
+        assert_eq!(svc.auto_select(&sub, &quick_settings()).await.unwrap(), 1);
+        assert_eq!(svc.upgrade(&sub, &quick_settings()).await.unwrap().0, 0);
+        assert_eq!(selected(&db, id).await, vec!["original"]);
+        assert!(svc.choose_release(r.id, None).await.is_err());
+        assert!(svc.choose_release(r.id, Some(2)).await.is_err());
+        svc.choose_release(r.id, Some(1)).await.unwrap();
+
+        let sub = svc
+            .update(
+                id,
+                SubscriptionPatch {
+                    episode_offset: Some(0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(sub.subscription.effective_offset(), Some(0));
+        let r = svc.releases(id).await.unwrap().into_iter().find(|entry| entry.id == r.id).unwrap();
+        assert_eq!(r.episode, Some(1));
+        assert!(!r.episode_pending);
+        assert!(r.locked);
+        assert_eq!(r.status, "selected");
+    }
+
+    #[tokio::test]
+    async fn unknown_sequel_release_can_be_confirmed() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        sqlx::query("UPDATE subscription SET offset_unresolved=1").execute(&db).await.unwrap();
+        insert(&db, id, "a", "[G] 学生会也有洞！ [05][1080p][简体]", &Utc::now().to_rfc3339()).await;
+        let r = svc.releases(id).await.unwrap().pop().unwrap();
+        assert!(r.episode_pending);
+        assert_eq!((r.episode, r.alternate_episode), (Some(5), None));
+        svc.choose_release(r.id, Some(5)).await.unwrap();
+        let r = svc.releases(id).await.unwrap().pop().unwrap();
+        assert!(!r.episode_pending && r.locked);
+    }
+
+    #[test]
+    fn local_numbers_need_group_evidence_and_airdate() {
+        let numbering = Numbering {
+            offset: Some(12),
+            total: Some(13),
+            season: Some(2),
+        };
+        let ep = |ep, day: &str| Episode {
+            id: ep,
+            sort: ep as f64,
+            ep: Some(ep as f64),
+            name: String::new(),
+            name_cn: String::new(),
+            airdate: Some(day.into()),
+            duration: None,
+        };
+        let chapters = [ep(1, "2021-01-07"), ep(13, "2021-04-01")];
+        let at = |s: &str| s.parse::<chrono::DateTime<Utc>>().unwrap();
+        let check = |numbers: &[i64], published| relative_by_group_and_airdate(&chapters, numbering, numbers, 13, 1, at(published));
+        // 同组发过 1–12（只能是本季编号），第 13 集播出当周发布 → 本季第 13 集
+        assert!(check(&[1, 5, 12, 13], "2021-04-01T16:00:00Z"));
+        assert!(check(&[3, 13], "2021-04-07T12:00:00Z"), "播出后一周内的延迟发布");
+        // 没有同组证据：发布时间也可能是系列编号字幕组补发第 1 集
+        assert!(!check(&[13], "2021-04-01T16:00:00Z"));
+        // 同组发过超出本季集数的编号：该组用系列编号
+        assert!(!check(&[5, 14, 25], "2021-04-01T16:00:00Z"));
+        // 发布时间不在本季第 13 集播出周
+        assert!(!check(&[1, 5], "2021-01-07T16:00:00Z"));
+        assert!(!check(&[1, 5], "2021-05-20T00:00:00Z"));
+        // 偏移未知时不推断
+        let unknown = Numbering { offset: None, ..numbering };
+        assert!(!relative_by_group_and_airdate(&chapters, unknown, &[1, 5], 13, 1, at("2021-04-01T16:00:00Z")));
+    }
+
+    #[test]
+    fn episode_dates_only_disambiguate_with_nearby_early_publication() {
+        let numbering = Numbering {
+            offset: Some(12),
+            total: Some(13),
+            season: Some(2),
+        };
+        let ep = |ep, day: &str| Episode {
+            id: ep,
+            sort: ep as f64,
+            ep: Some(ep as f64),
+            name: String::new(),
+            name_cn: String::new(),
+            airdate: Some(day.into()),
+            duration: None,
+        };
+        let chapters = [ep(1, "2021-01-07"), ep(13, "2021-04-01")];
+        for (published, expected) in [("2021-01-07T16:00:00Z", Some(1)), ("2021-04-01T16:00:00Z", None)] {
+            let date = published.parse().unwrap();
+            let f = release_fields("[G] Show [13]", numbering, true, Some((&chapters, date)));
+            assert_eq!((!f.episode_pending).then_some(f.episode.unwrap()), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn picks_exactly_one_best_version_per_episode() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        let at = "2026-11-20T00:00:00+00:00";
+        for (g, t) in [
+            ("a", "[桜都字幕组] FX战士久留美 / FX Senshi Kurumi-chan [09][1080P][简繁内封]"),
+            ("b", "[桜都字幕组] FX战士久留美 / FX Senshi Kurumi-chan [09][1080P][繁体内嵌]"),
+            ("c", "[桜都字幕组] FX战士久留美 / FX Senshi Kurumi-chan [09][1080P][简体内嵌]"),
+            ("d", "[黒ネズミたち] FX 战士久留美 / FX Senshi Kurumi-chan - 09 (CR 1920x1080 AVC AAC MKV)"),
+            ("e", "[ANi] FX Senshi KURUMICHAN /  FX 战士久留美 - 09 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]"),
+            ("f", "[绿茶字幕组] FX战士久留美 [10][WebRip][1080p][简日内嵌]"),
+            ("g", "[绿茶字幕组] FX战士久留美 [10v2][WebRip][1080p][简日内嵌]"),
+            ("h", "[绿茶字幕组] FX战士久留美 [10][WebRip][1080p][繁日内嵌]"),
+            ("i", "[黒ネズミたち] FX 战士久留美 - 11 (CR 1920x1080 AVC AAC MKV)"),
+        ] {
+            insert(&db, id, g, t, at).await;
+        }
+        let sub = svc.get(id).await.expect("get");
+        svc.auto_select(&sub, &quick_settings()).await.expect("select");
+        // 第 9 集简繁内封；第 10 集 v2；第 11 集只有生肉，不下载
+        assert_eq!(selected(&db, id).await, vec!["a", "g"]);
+        assert_eq!(svc.auto_select(&sub, &quick_settings()).await.expect("again"), 0, "不重复选择");
+        // 偏好繁体：重新评估后第 9 集改选繁体版本，同组连贯优先于其他繁体组
+        let patch = SubscriptionPatch {
+            subtitle: Some("zh-Hant".into()),
+            ..Default::default()
+        };
+        svc.update(id, patch).await.expect("update");
+        svc.reevaluate(id, &quick_settings()).await.expect("reevaluate");
+        assert_eq!(selected(&db, id).await, vec!["a", "h"], "简繁版本同时满足繁体偏好，保留；第 10 集改为繁体");
+    }
+
+    #[tokio::test]
+    async fn manual_choice_locks_and_replaces() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        insert(&db, id, "a", "[A] 学生会也有洞！ [01][1080p][简体]", "2026-11-01T00:00:00+00:00").await;
+        insert(&db, id, "b", "[B] 学生会也有洞！ [01][1080p][简体]", "2026-11-02T00:00:00+00:00").await;
+        let sub = svc.get(id).await.expect("get");
+        svc.auto_select(&sub, &quick_settings()).await.expect("select");
+        assert_eq!(selected(&db, id).await, vec!["a"]);
+        let (b_id,): (i64,) = sqlx::query_as("SELECT id FROM release WHERE guid = 'b'").fetch_one(&db).await.expect("b");
+        svc.choose_release(b_id, None).await.expect("choose");
+        assert_eq!(selected(&db, id).await, vec!["b"]);
+        // 重新评估不会动手动选择
+        svc.reevaluate(id, &quick_settings()).await.expect("reevaluate");
+        assert_eq!(selected(&db, id).await, vec!["b"]);
+    }
+
+    #[tokio::test]
+    async fn upgrades_recent_unwatched_episodes_only() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        let ago = |d: i64| (Utc::now() - chrono::Duration::days(d)).to_rfc3339();
+        insert(&db, id, "a1", "[A] 学生会也有洞！ [01][1080p][中文]", &ago(2)).await;
+        insert(&db, id, "a2", "[A] 学生会也有洞！ [02][1080p][中文]", &ago(2)).await;
+        insert(&db, id, "a3", "[A] 学生会也有洞！ [03][1080p][中文]", &ago(10)).await;
+        let sub = svc.get(id).await.expect("get");
+        svc.reparse(&sub).await.expect("parse");
+        svc.auto_select(&sub, &quick_settings()).await.expect("select");
+        assert_eq!(selected(&db, id).await, vec!["a1", "a2", "a3"]);
+        // 第 2 集已看过
+        sqlx::query("INSERT INTO media_file (id, anime_id, title, episode, path, size, source) VALUES (1, 1, 't', 2, '/x/2.mkv', 1, 'download')")
+            .execute(&db)
+            .await
+            .expect("m");
+        sqlx::query("INSERT INTO playback_history (media_file_id, position) VALUES (1, 600)")
+            .execute(&db)
+            .await
+            .expect("h");
+        insert(&db, id, "b1", "[B] 学生会也有洞！ [01][1080p][简体]", &ago(1)).await;
+        insert(&db, id, "b2", "[B] 学生会也有洞！ [02][1080p][简体]", &ago(1)).await;
+        insert(&db, id, "b3", "[B] 学生会也有洞！ [03][1080p][简体]", &ago(1)).await;
+        insert(&db, id, "a1v2", "[A] 学生会也有洞！ [01v2][1080p][中文]", &ago(1)).await;
+        svc.reparse(&sub).await.expect("parse");
+        let (n, _) = svc.upgrade(&sub, &quick_settings()).await.expect("upgrade");
+        assert_eq!(n, 1);
+        assert_eq!(selected(&db, id).await, vec!["a1v2", "a2", "a3"], "只替换一周内未看的第 1 集；同组修正版优先");
+        // 修正版不计入洗版次数：明显更好的版本仍可替换一次
+        insert(&db, id, "c1", "[C] 学生会也有洞！ [01][1080p][简体][v2]", &ago(0)).await;
+        svc.reparse(&sub).await.expect("parse");
+        assert_eq!(svc.upgrade(&sub, &quick_settings()).await.expect("wash").0, 1);
+        assert_eq!(selected(&db, id).await, vec!["a2", "a3", "c1"]);
+        // 已洗过一次，不再因其他组更好而替换
+        insert(&db, id, "d1", "[D] 学生会也有洞！ [01][1080p][简体][v3]", &ago(0)).await;
+        svc.reparse(&sub).await.expect("parse");
+        assert_eq!(svc.upgrade(&sub, &quick_settings()).await.expect("again").0, 0);
+    }
+
+    #[tokio::test]
+    async fn replacement_cleanup_follows_version_switches() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        let ago = (Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+        insert(&db, id, "a", "[A] 学生会也有洞！ [01][1080p][简体]", &ago).await;
+        insert(&db, id, "b", "[B] 学生会也有洞！ [01][1080p][简体]", &ago).await;
+        insert(&db, id, "c", "[C] 学生会也有洞！ [01][1080p][简体]", &ago).await;
+        let sub = svc.get(id).await.expect("get");
+        svc.reparse(&sub).await.expect("parse");
+        let rid = |g: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_as::<_, (i64,)>("SELECT id FROM release WHERE guid = ?")
+                    .bind(g)
+                    .fetch_one(&db)
+                    .await
+                    .expect("id")
+                    .0
+            }
+        };
+        let (a, b, c) = (rid("a").await, rid("b").await, rid("c").await);
+        // A 已下载完成
+        svc.choose_release(a, None).await.expect("a");
+        sqlx::query("INSERT INTO download_task (release_id, subscription_id, title, torrent_url, tag, save_path, completed_at) VALUES (?, ?, 't', 'x', 'ta', '/d', CURRENT_TIMESTAMP)")
+            .bind(a)
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("task");
+        let pointer = || {
+            let db = db.clone();
+            async move {
+                sqlx::query_as::<_, (Option<i64>,)>("SELECT replaced_by FROM download_task WHERE tag = 'ta'")
+                    .fetch_one(&db)
+                    .await
+                    .expect("p")
+                    .0
+            }
+        };
+        svc.choose_release(b, None).await.expect("b");
+        assert_eq!(pointer().await, Some(b));
+        // B 未完成就换成 C：A 改为等 C 入库后清理
+        svc.choose_release(c, None).await.expect("c");
+        assert_eq!(pointer().await, Some(c));
+        // 改回 A：撤销 A 的清理
+        svc.choose_release(a, None).await.expect("back");
+        assert_eq!(pointer().await, None);
+    }
+
+    #[tokio::test]
+    async fn auto_select_is_idempotent_and_respects_prefs() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        insert(&db, id, "a", "[云光字幕组] 学生会也有洞！ [08][简体双语][1080p]", "2026-12-03T05:56:00+00:00").await;
+        insert(&db, id, "b", "【喵萌奶茶屋】[学生会也有洞][08][1080p][繁日双语]", "2026-11-30T14:45:00+00:00").await;
+        insert(&db, id, "c", "【喵萌奶茶屋】[学生会也有洞][07][1080p][简日双语]", "2026-11-23T14:45:00+00:00").await;
+        insert(&db, id, "d", "[LoliHouse] 学生会也有洞 [01-06][1080p][简繁]", "2026-11-10T00:00:00+00:00").await;
+
+        let sub = svc.get(id).await.expect("get");
+        let settings = quick_settings();
+        assert_eq!(svc.auto_select(&sub, &settings).await.expect("select"), 2);
+        assert_eq!(svc.auto_select(&sub, &settings).await.expect("select again"), 0, "idempotent");
+
+        let view = svc.find_by_anime(1).await.expect("view").expect("exists");
+        assert_eq!(view.selected_episodes, vec![7, 8]);
+        let rel = svc.releases(id).await.expect("releases");
+        let ep8 = rel.iter().find(|r| r.episode == Some(8) && r.status == "selected").expect("ep8");
+        assert_eq!(ep8.group_name.as_deref(), Some("云光字幕组"), "繁体版本被排除");
+    }
+
+    #[tokio::test]
+    async fn episodes_already_in_library_are_not_downloaded() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        insert(&db, id, "a", "[云光字幕组] 学生会也有洞！ [08][简体双语][1080p]", "2026-12-03T05:56:00+00:00").await;
+        insert(&db, id, "c", "【喵萌奶茶屋】[学生会也有洞][07][1080p][简日双语]", "2026-11-23T14:45:00+00:00").await;
+        // 第 7 集是导入的旧文件；第 8 集的文件已丢失，仍要下载
+        sqlx::query("INSERT INTO media_file (anime_id, title, episode, path, size, source) VALUES (1, 't', 7, '/lib/7.mkv', 1, 'scan'), (1, 't', 8, '/lib/8.mkv', 1, 'scan')")
+            .execute(&db)
+            .await
+            .expect("media");
+        sqlx::query("UPDATE media_file SET missing = 1 WHERE episode = 8")
+            .execute(&db)
+            .await
+            .expect("missing");
+        let sub = svc.get(id).await.expect("get");
+        assert_eq!(svc.auto_select(&sub, &quick_settings()).await.expect("select"), 1);
+        assert_eq!(selected(&db, id).await, vec!["a".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn completed_show_fills_gaps_with_a_pack_that_overlaps_the_library() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        sqlx::query("UPDATE anime SET air_date = '2025-01-01' WHERE id = 1")
+            .execute(&db)
+            .await
+            .expect("completed");
+        insert(&db, id, "d", "[LoliHouse] 学生会也有洞 [01-12][1080p][简繁]", "2025-04-01T00:00:00+00:00").await;
+        sqlx::query("INSERT INTO media_file (anime_id, title, episode, path, size, source) VALUES (1, 't', 3, '/lib/3.mkv', 1, 'import')")
+            .execute(&db)
+            .await
+            .expect("media");
+        let sub = svc.get(id).await.expect("get");
+        assert_eq!(svc.auto_select(&sub, &quick_settings()).await.expect("select"), 1);
+        assert_eq!(selected(&db, id).await, vec!["d".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn slow_download_switches_to_another_version_or_degrades() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        insert(&db, id, "a", "[云光字幕组] 学生会也有洞！ [08][简体双语][1080p]", "2026-12-03T05:56:00+00:00").await;
+        insert(&db, id, "d", "[LoliHouse] 学生会也有洞 [01-06][1080p][简繁]", "2026-11-10T00:00:00+00:00").await;
+        let sub = svc.get(id).await.expect("get");
+        let settings = quick_settings();
+        svc.auto_select(&sub, &settings).await.expect("select");
+        let guid_id = |g: &'static str| {
+            let db = db.clone();
+            async move {
+                let (i,): (i64,) = sqlx::query_as("SELECT id FROM release WHERE guid = ?")
+                    .bind(g)
+                    .fetch_one(&db)
+                    .await
+                    .expect("id");
+                i
+            }
+        };
+        let a = guid_id("a").await;
+        // 同一集没有别的版本：继续下载
+        assert_eq!(svc.switch_target(&sub, &settings, a, 100).await.expect("keep"), Switch::Keep);
+        // 只有不符合要求（繁体）的版本：降级换源
+        insert(&db, id, "b", "【喵萌奶茶屋】[学生会也有洞][08][1080p][繁日双语]", "2026-11-30T14:45:00+00:00").await;
+        let b = guid_id("b").await;
+        match svc.switch_target(&sub, &settings, a, 100).await.expect("degrade") {
+            Switch::To { release, reason } => {
+                assert_eq!(release, b);
+                assert!(reason.starts_with("降级换源"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // 合集：已有进度不换，没有进度放弃后重选
+        let d = guid_id("d").await;
+        assert_eq!(svc.switch_target(&sub, &settings, d, 100).await.expect("batch"), Switch::Keep);
+        assert_eq!(svc.switch_target(&sub, &settings, d, 0).await.expect("batch"), Switch::Reselect);
+    }
+
+    #[tokio::test]
+    async fn update_validates_and_resets_locator() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        sqlx::query("UPDATE subscription SET feed_url = 'https://page.example.invalid/RSS/Bangumi?bangumiId=1' WHERE id = ?")
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("set");
+        let bad = svc
+            .update(
+                id,
+                SubscriptionPatch {
+                    custom_feed_url: Some("file:///etc/passwd".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(matches!(bad, Err(AppError::Validation { .. })));
+        let v = svc
+            .update(
+                id,
+                SubscriptionPatch {
+                    keyword: Some("学生会".into()),
+                    status: Some("paused".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("update");
+        assert_eq!(v.subscription.status, "paused");
+        assert!(v.subscription.feed_url.is_none());
+    }
+
+    #[tokio::test]
+    async fn raises_episode_count_registered_after_subscribing() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        let anime_id: i64 = sqlx::query_scalar("SELECT anime_id FROM subscription WHERE id = ?")
+            .bind(id)
+            .fetch_one(&db)
+            .await
+            .expect("anime");
+        sqlx::query("UPDATE anime SET eps = 12 WHERE id = ?")
+            .bind(anime_id)
+            .execute(&db)
+            .await
+            .expect("eps");
+        let stored = || async {
+            sqlx::query_scalar::<_, Option<i64>>("SELECT eps FROM anime WHERE id = ?")
+                .bind(anime_id)
+                .fetch_one(&db)
+                .await
+                .expect("eps")
+        };
+
+        // 追番后 Bangumi 补登到 24 集：总集数跟着变大
+        assert_eq!(svc.raise_eps(anime_id, Some(12), 24).await.expect("raise"), Some(24));
+        assert_eq!(stored().await, Some(24));
+        // 章节列表暂时变少（接口不完整等）：不改小
+        assert_eq!(svc.raise_eps(anime_id, Some(24), 10).await.expect("keep"), Some(24));
+        assert_eq!(stored().await, Some(24));
+        // 原来不知道集数
+        sqlx::query("UPDATE anime SET eps = 0 WHERE id = ?")
+            .bind(anime_id)
+            .execute(&db)
+            .await
+            .expect("eps");
+        assert_eq!(svc.raise_eps(anime_id, Some(0), 52).await.expect("unknown"), Some(52));
+        assert_eq!(stored().await, Some(52));
+        assert_eq!(svc.raise_eps(anime_id, None, 0).await.expect("empty"), None);
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_cascades_releases() {
+        let (_tmp, db, id) = setup().await;
+        insert(&db, id, "a", "[A] X [01][1080p][简体]", "2026-10-01T00:00:00+00:00").await;
+        SubscriptionService { db: &db }.unsubscribe(id).await.expect("unsub");
+        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM release").fetch_one(&db).await.expect("count");
+        assert_eq!(n, 0);
+    }
+
+    /// 真实网络：全部来源刷新一部番，看各站入库、可信、去重与季度判断。
+    /// `LIVE_SITES=<站点链接,...> LIVE_BGM=<条目 ID> cargo test --lib -- --ignored live_all_sources --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_all_sources() {
+        use crate::providers::http::Http;
+        use std::sync::Arc;
+        let id: i64 = std::env::var("LIVE_BGM").ok().and_then(|v| v.parse().ok()).unwrap_or(400602);
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        let svc = SubscriptionService { db: &db };
+        let http = Arc::new(Http::new(&crate::config::NetworkSettings::default(), db.clone()).expect("http"));
+        let bangumi = Bangumi::new(http.clone());
+        let detail = bangumi.detail(id).await.expect("detail");
+        svc.upsert_anime(&detail.base).await.expect("anime");
+        let keyword = if detail.base.name_cn.is_empty() {
+            detail.base.name.clone()
+        } else {
+            detail.base.name_cn.clone()
+        };
+        sqlx::query("INSERT INTO subscription (anime_id, keyword, status) VALUES (?, ?, 'paused')")
+            .bind(id)
+            .bind(&keyword)
+            .execute(&db)
+            .await
+            .expect("sub");
+        // 资源站由环境变量给出（逗号分隔的站点链接），仓库里不写站点地址
+        let search = SiteSearch::new(http.clone());
+        let mut settings = Settings::default();
+        for link in std::env::var("LIVE_SITES").expect("LIVE_SITES").split(',') {
+            settings.subscription.sites.push(search.detect(link).await.expect("detect").site);
+        }
+        let page_sites: Vec<String> = settings
+            .subscription
+            .sites
+            .iter()
+            .filter(|s| s.kind == SiteKind::BangumiPage)
+            .map(|s| s.id.clone())
+            .collect();
+        let out = svc
+            .refresh(&CustomRss::new(http.clone()), &search, &bangumi, &settings, 1)
+            .await
+            .expect("refresh");
+        let sub = svc.get(1).await.expect("sub");
+        println!(
+            "{} eps={:?} air={:?} offset={:?} new={} notice={:?}",
+            keyword, detail.base.eps, detail.base.air_date, sub.auto_offset, out.new_releases, sub.last_notice
+        );
+        type Row = (Option<String>, bool, Option<i64>, Option<i64>, String);
+        let rows: Vec<Row> = sqlx::query_as("SELECT site, trusted, episode, ep_to, CASE WHEN episode_pending = 1 THEN '[待确认] ' ELSE '' END || title FROM release ORDER BY trusted DESC, episode DESC")
+            .fetch_all(&db)
+            .await
+            .expect("rows");
+        for r in &rows {
+            println!("{:?} {} ep={:?}-{:?} {}", r.0, r.1, r.2, r.3, r.4.chars().take(90).collect::<String>());
+        }
+        let eps = detail.base.eps.unwrap_or(0);
+        let beyond: Vec<_> = rows
+            .iter()
+            .filter(|r| r.1 && eps > 0 && !r.0.as_ref().is_some_and(|s| page_sites.contains(s)) && r.2.is_some_and(|e| e > eps))
+            .collect();
+        assert!(beyond.is_empty(), "可信资源的集数超出本季：{beyond:?}");
+    }
+}

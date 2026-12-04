@@ -1,0 +1,93 @@
+import { NavLink } from "react-router";
+import { useTranslation } from "react-i18next";
+import { CalendarDays, Compass, Download, Heart, Library, PanelLeftClose, PanelLeftOpen, Settings, type LucideIcon } from "lucide-react";
+import { LogoMark } from "@/components/logo";
+import { Tooltip } from "@/components/ui/tooltip";
+import { useUiStore } from "@/stores/ui";
+import { cn } from "@/lib/utils";
+
+type NavKey = "discovery" | "schedule" | "subscription" | "download" | "library" | "settings";
+
+const primary: { to: string; key: NavKey; icon: LucideIcon }[] = [
+  { to: "/discovery", key: "discovery", icon: Compass },
+  { to: "/schedule", key: "schedule", icon: CalendarDays },
+  { to: "/subscription", key: "subscription", icon: Heart },
+  { to: "/download", key: "download", icon: Download },
+  { to: "/library", key: "library", icon: Library },
+];
+
+function NavItem({ to, label, icon: Icon, collapsed }: { to: string; label: string; icon: LucideIcon; collapsed: boolean }) {
+  const link = (
+    <NavLink
+      to={to}
+      aria-label={collapsed ? label : undefined}
+      className={({ isActive }) =>
+        cn(
+          "group relative flex h-10 items-center gap-3 rounded-lg px-3 text-[14px] transition-colors duration-150",
+          collapsed && "justify-center px-0",
+          isActive ? "bg-surface-3 font-medium text-fg" : "text-fg-muted hover:bg-surface-3/60 hover:text-fg",
+        )
+      }
+    >
+      {({ isActive }) => (
+        <>
+          <span
+            aria-hidden
+            className={cn(
+              "absolute top-1/2 left-0 h-4 w-[3px] -translate-y-1/2 rounded-full bg-accent transition-opacity duration-150",
+              isActive ? "opacity-100" : "opacity-0",
+            )}
+          />
+          <Icon className={cn("size-[18px] shrink-0", isActive && "text-accent")} strokeWidth={isActive ? 2.1 : 1.8} />
+          {!collapsed && <span className="truncate">{label}</span>}
+        </>
+      )}
+    </NavLink>
+  );
+  return collapsed ? <Tooltip content={label}>{link}</Tooltip> : link;
+}
+
+export function Sidebar() {
+  const { t } = useTranslation();
+  const { sidebarCollapsed: collapsed, toggleSidebar } = useUiStore();
+
+  return (
+    <aside
+      className={cn(
+        "flex h-full shrink-0 flex-col border-r border-border bg-surface transition-[width] duration-200 ease-out",
+        collapsed ? "w-[68px]" : "w-[224px]",
+      )}
+    >
+      <div data-tauri-drag-region className={cn("flex h-16 shrink-0 items-center gap-2.5 px-5", collapsed && "justify-center px-0")}>
+        <LogoMark className="pointer-events-none size-8 shrink-0" />
+        {!collapsed && (
+          <div className="pointer-events-none flex items-baseline gap-1.5">
+            <span className="text-[16px] font-semibold tracking-tight">{t("app.name")}</span>
+            <span className="text-xs text-fg-subtle">{t("app.nameLocal")}</span>
+          </div>
+        )}
+      </div>
+
+      <nav aria-label="Main" className="flex flex-1 flex-col gap-1 px-3 pt-2">
+        {primary.map((item) => (
+          <NavItem key={item.key} to={item.to} label={t(`nav.${item.key}`)} icon={item.icon} collapsed={collapsed} />
+        ))}
+      </nav>
+
+      <div className="flex flex-col gap-1 border-t border-border px-3 py-3">
+        <NavItem to="/settings" label={t("nav.settings")} icon={Settings} collapsed={collapsed} />
+        <button
+          onClick={toggleSidebar}
+          aria-label={collapsed ? t("nav.expand") : t("nav.collapse")}
+          className={cn(
+            "flex h-10 items-center gap-3 rounded-lg px-3 text-[14px] text-fg-subtle transition-colors hover:bg-surface-3/60 hover:text-fg",
+            collapsed && "justify-center px-0",
+          )}
+        >
+          {collapsed ? <PanelLeftOpen className="size-[18px]" strokeWidth={1.8} /> : <PanelLeftClose className="size-[18px]" strokeWidth={1.8} />}
+          {!collapsed && <span>{t("nav.collapse")}</span>}
+        </button>
+      </div>
+    </aside>
+  );
+}

@@ -1,0 +1,1196 @@
+//! Bangumi 番组计划 API 客户端（https://bangumi.github.io/api/）。
+//! 只使用公开、无需登录的只读接口；带本地缓存与请求间隔限制。
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use chrono::{Datelike, NaiveDate, Utc};
+use quick_xml::escape::{resolve_xml_entity, unescape_with};
+use regex::Regex;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::json;
+use tokio::sync::Mutex;
+
+use super::http::Http;
+use crate::core::{AppError, AppResult};
+use crate::models::anime::{AnimeDetail, AnimeSummary, CalendarDay, Episode, Page};
+
+const API: &str = "https://api.bgm.tv";
+const MIN_INTERVAL: Duration = Duration::from_millis(300);
+const SUBJECT_TYPE_ANIME: i64 = 2;
+/// 动画分类：TV 与 WEB（Bangumi 的 cat 参数）
+const CAT_TV: u8 = 1;
+pub const CAT_WEB: u8 = 5;
+/// 放送日历与当季、未来季度番剧列表的更新周期
+pub const LIST_TTL: Duration = Duration::from_secs(6 * 3600);
+/// 已结束季度的番剧列表很少变化，一周更新一次
+const PAST_SEASON_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+
+/// 缓存优先返回的列表：`stale` 表示已超过更新周期，界面可以先显示再请求最新
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cached<T> {
+    pub data: T,
+    /// 抓取时间（Unix 秒）
+    pub fetched_at: i64,
+    pub stale: bool,
+}
+
+impl<T> Cached<T> {
+    fn new(data: T, fetched_at: i64, ttl: Duration) -> Self {
+        let stale = Utc::now().timestamp() - fetched_at >= ttl.as_secs() as i64;
+        Self { data, fetched_at, stale }
+    }
+}
+
+/// 今天所在的季度（年，1 冬 4 春 7 夏 10 秋 对应 1..=4），按本地时间
+pub fn current_season() -> (u16, u8) {
+    let today = chrono::Local::now().date_naive();
+    (today.year() as u16, ((today.month() - 1) / 3 + 1) as u8)
+}
+
+/// 当前季度之前的 `n` 个季度，由近到远
+pub fn previous_seasons(n: usize) -> Vec<(u16, u8)> {
+    let (mut year, mut season) = current_season();
+    (0..n)
+        .map(|_| {
+            if season == 1 {
+                year -= 1;
+                season = 4;
+            } else {
+                season -= 1;
+            }
+            (year, season)
+        })
+        .collect()
+}
+
+/// 放送表只收当季开播的番：半年番、年番跨季后要从前几个季度的列表里补回来。
+/// 往前看三季，覆盖一年以内的长篇；更长的老番（柯南、航海王等）放送表本身就有。
+pub const CARRYOVER_SEASONS: usize = 3;
+/// 推算完结日的宽限：停播周、延期不至于让还在播的番提前消失
+const CARRYOVER_GRACE_DAYS: i64 = 21;
+
+/// 按开播日与总集数（每周一集）推算今天是否还在播；集数未知的不推算。
+/// 已知完结时刻（bangumi-data）的以它为准：完结前的日子照常推算，完结后立即不再算在播
+fn still_airing(anime: &AnimeSummary, today: NaiveDate) -> bool {
+    let ended = anime.airing.as_ref().and_then(|a| a.end).and_then(|e| chrono::DateTime::from_timestamp(e, 0));
+    if ended.is_some_and(|e| e.date_naive() < today) {
+        return false;
+    }
+    let (Some(date), Some(eps)) = (anime.air_date.as_deref(), anime.eps) else {
+        return false;
+    };
+    let Ok(start) = NaiveDate::parse_from_str(date, "%Y-%m-%d") else {
+        return false;
+    };
+    let last = start + chrono::Duration::weeks(eps - 1) + chrono::Duration::days(CARRYOVER_GRACE_DAYS);
+    start <= today && today <= last
+}
+
+/// 把往季开播、推算仍在播的番并入放送表对应的星期，已在表中的不重复
+fn merge_carryover(days: &mut Vec<CalendarDay>, earlier: impl IntoIterator<Item = AnimeSummary>, today: NaiveDate) {
+    let mut seen: HashSet<i64> = days.iter().flat_map(|d| d.items.iter().map(|a| a.id)).collect();
+    for anime in earlier {
+        let Some(weekday) = anime.air_weekday else { continue };
+        if !still_airing(&anime, today) || !seen.insert(anime.id) {
+            continue;
+        }
+        match days.iter_mut().find(|d| d.weekday == weekday) {
+            Some(day) => day.items.push(anime),
+            None => days.push(CalendarDay { weekday, items: vec![anime] }),
+        }
+    }
+    days.sort_by_key(|d| d.weekday);
+    for day in days.iter_mut() {
+        day.items.sort_by_key(|a| std::cmp::Reverse(a.popularity));
+    }
+}
+
+/// 列表怎么取
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fetch {
+    /// 有缓存就直接用（不论新旧），没有才请求
+    Cached,
+    /// 缓存超过更新周期才请求
+    Refresh,
+    /// 用户手动更新：缓存超过 [`FORCE_MIN_AGE`] 就请求
+    Force,
+}
+
+impl Fetch {
+    fn ttl(self, normal: Duration) -> Duration {
+        if self == Fetch::Force { FORCE_MIN_AGE.min(normal) } else { normal }
+    }
+}
+
+/// 手动更新的最短间隔：刚更新过就不再请求，连续点击也不会增加访问量
+const FORCE_MIN_AGE: Duration = Duration::from_secs(5 * 60);
+
+/// 放送表条目缺类型、集数时用列表里同一条目的补上
+fn fill_from_lists(days: &mut [CalendarDay], known: &HashMap<i64, AnimeSummary>) {
+    for item in days.iter_mut().flat_map(|d| d.items.iter_mut()) {
+        if let Some(k) = known.get(&item.id) {
+            item.platform = item.platform.take().or_else(|| k.platform.clone());
+            item.eps = item.eps.or(k.eps);
+        }
+    }
+}
+
+/// 季度列表怎么取：联网，或只读本地缓存
+#[derive(Clone, Copy)]
+enum Load {
+    Network(Fetch),
+    CacheOnly,
+}
+
+/// 列表获取进度（按请求页数），供界面在首次获取等较慢的场景显示
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListProgress {
+    /// 已取得的页数
+    pub done: u32,
+    /// 预计总页数：每月第一页返回后才知道该月有几页，之前按一页估计
+    pub total: u32,
+    /// 已取得的番剧数
+    pub items: u32,
+}
+
+/// 进度表的键：界面按同样的规则查询
+pub fn season_progress_key(year: u16, season: u8) -> String {
+    format!("season:{year}-{season}")
+}
+pub const CALENDAR_PROGRESS_KEY: &str = "calendar";
+
+/// 一次获取结束（含出错提前返回）时撤下自己的进度；同一列表被并发获取时不误删别人的
+struct ProgressGuard<'a> {
+    map: &'a StdMutex<HashMap<String, (u64, ListProgress)>>,
+    key: String,
+    id: u64,
+}
+
+impl ProgressGuard<'_> {
+    fn set(&self, progress: ListProgress) {
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).insert(self.key.clone(), (self.id, progress));
+    }
+}
+
+impl Drop for ProgressGuard<'_> {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(&self.key).is_some_and(|(id, _)| *id == self.id) {
+            map.remove(&self.key);
+        }
+    }
+}
+
+fn season_ttl(year: u16, season: u8) -> Duration {
+    if (year, season) < current_season() { PAST_SEASON_TTL } else { LIST_TTL }
+}
+
+pub struct Bangumi {
+    http: Arc<Http>,
+    /// 补充数据（放送时刻、完结、别名等）
+    pub data: super::bangumi_data::BangumiData,
+    last_request: Mutex<Option<Instant>>,
+    progress: StdMutex<HashMap<String, (u64, ListProgress)>>,
+    next_progress_id: AtomicU64,
+}
+
+#[derive(Deserialize, Default)]
+struct RawImages {
+    large: Option<String>,
+    common: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawRating {
+    score: Option<f64>,
+    rank: Option<i64>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawCollection {
+    doing: Option<i64>,
+    wish: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct RawTag {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct RawSubject {
+    id: i64,
+    #[serde(default, deserialize_with = "deserialize_text")]
+    name: String,
+    #[serde(default, deserialize_with = "deserialize_text")]
+    name_cn: String,
+    #[serde(default, deserialize_with = "deserialize_text")]
+    summary: String,
+    images: Option<RawImages>,
+    /// v0 接口
+    date: Option<String>,
+    /// 旧版 calendar 接口
+    air_date: Option<String>,
+    air_weekday: Option<u8>,
+    platform: Option<String>,
+    rating: Option<RawRating>,
+    collection: Option<RawCollection>,
+    eps: Option<i64>,
+    total_episodes: Option<i64>,
+    #[serde(default)]
+    tags: Vec<RawTag>,
+    #[serde(default)]
+    infobox: Vec<RawInfo>,
+}
+
+/// 条目信息框的一项；值可能是字符串，也可能是 `[{"v": …}]` 列表
+#[derive(Deserialize)]
+struct RawInfo {
+    key: String,
+    #[serde(default)]
+    value: serde_json::Value,
+}
+
+/// 别名最多取这么多个
+const MAX_ALIASES: usize = 12;
+
+impl RawSubject {
+    /// 信息框里的别名：用来确认按关键字搜到的资源是不是这部番（简繁异写、罗马音等）
+    fn aliases(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for info in self.infobox.iter().filter(|i| i.key.trim() == "别名") {
+            let values: Vec<&str> = match &info.value {
+                serde_json::Value::String(v) => vec![v.as_str()],
+                serde_json::Value::Array(list) => list.iter().filter_map(|v| v.get("v").and_then(|v| v.as_str())).collect(),
+                _ => Vec::new(),
+            };
+            for v in values.into_iter().map(normalize_text).map(|v| v.trim().to_owned()) {
+                if usable_alias(&v) && !out.contains(&v) && v != self.name && v != self.name_cn && out.len() < MAX_ALIASES {
+                    out.push(v);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 过短的别名（尤其是英文缩写）容易误配其他番，不用
+pub fn usable_alias(s: &str) -> bool {
+    let n = crate::subscription::matching::normalize(s);
+    n.chars().count() >= 2 && !(n.is_ascii() && n.len() < 4)
+}
+
+impl RawSubject {
+    fn summary(&self) -> AnimeSummary {
+        let images = self.images.as_ref();
+        let cover = images
+            .and_then(|i| i.large.clone().or_else(|| i.common.clone()))
+            .filter(|s| !s.is_empty())
+            .map(|u| card_cover(&https(u)));
+        let air_date = self
+            .date
+            .clone()
+            .or_else(|| self.air_date.clone())
+            .filter(|d| !d.is_empty() && d != "0000-00-00");
+        let air_weekday = self
+            .air_weekday
+            .filter(|w| (1..=7).contains(w))
+            .or_else(|| air_date.as_deref().and_then(weekday_of));
+        let rating = self.rating.as_ref();
+        let collection = self.collection.as_ref();
+        AnimeSummary {
+            id: self.id,
+            name: self.name.clone(),
+            name_cn: self.name_cn.clone(),
+            cover,
+            air_date,
+            air_weekday,
+            score: rating.and_then(|r| r.score).filter(|s| *s > 0.0),
+            rank: rating.and_then(|r| r.rank).filter(|r| *r > 0),
+            eps: self.eps.filter(|e| *e > 0).or(self.total_episodes.filter(|e| *e > 0)),
+            platform: self.platform.clone().filter(|p| !p.is_empty()),
+            popularity: collection.map(|c| c.doing.unwrap_or(0) + c.wish.unwrap_or(0) / 4).unwrap_or(0),
+            airing: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawPage<T> {
+    data: Vec<T>,
+    total: i64,
+    offset: i64,
+}
+
+#[derive(Deserialize)]
+struct RawCalendarDay {
+    weekday: RawWeekday,
+    items: Vec<RawSubject>,
+}
+
+#[derive(Deserialize)]
+struct RawWeekday {
+    id: u8,
+}
+
+#[derive(Deserialize)]
+struct RawEpisode {
+    id: i64,
+    sort: f64,
+    ep: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_text")]
+    name: String,
+    #[serde(default, deserialize_with = "deserialize_text")]
+    name_cn: String,
+    airdate: Option<String>,
+    duration: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Relation {
+    id: i64,
+    #[serde(rename = "type")]
+    kind: i64,
+    relation: String,
+}
+
+fn neighbors(relations: &[Relation], label: &str) -> Vec<i64> {
+    relations
+        .iter()
+        .filter(|r| r.relation == label && r.kind == SUBJECT_TYPE_ANIME)
+        .map(|r| r.id)
+        .collect()
+}
+
+pub fn direct_offset(episodes: &[Episode]) -> Option<i64> {
+    let difference = |episode: &Episode| {
+        let local = episode.ep?;
+        let absolute = episode.sort;
+        (local.fract() == 0.0 && absolute.fract() == 0.0 && local >= 1.0 && absolute >= local && absolute <= 4000.0).then_some((absolute - local) as i64)
+    };
+    let offset = difference(episodes.first()?)?;
+    let complete = episodes
+        .iter()
+        .enumerate()
+        .all(|(i, ep)| ep.ep == Some((i + 1) as f64) && difference(ep) == Some(offset));
+    complete.then_some(offset)
+}
+
+fn date(value: Option<&str>) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(value?, "%Y-%m-%d").ok()
+}
+
+fn is_regular_tv(subject: &RawSubject) -> bool {
+    subject.platform.as_deref() == Some("TV")
+        && ![subject.name.as_str(), subject.name_cn.as_str()]
+            .into_iter()
+            .chain(subject.tags.iter().map(|tag| tag.name.as_str()))
+            .any(|s| {
+                let lower = s.to_lowercase();
+                // 英文标记按整词比较，避免「ROAD」「NOVA」这类番名被误判
+                ["総集編", "总集篇", "總集篇", "总集编", "特別編", "特别篇", "劇場版", "剧场版"]
+                    .iter()
+                    .any(|tag| lower.contains(tag))
+                    || lower
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|word| ["recap", "compilation", "ova", "oad"].contains(&word))
+            })
+}
+
+fn full_tv(subject: &RawSubject, episodes: &[Episode]) -> Option<(i64, NaiveDate, NaiveDate)> {
+    let eps = i64::try_from(episodes.len()).ok()?;
+    if !is_regular_tv(subject) || subject.eps != Some(eps) {
+        return None;
+    }
+    direct_offset(episodes)?;
+    let start = date(subject.date.as_deref())?;
+    let mut end = start;
+    for episode in episodes {
+        end = end.max(date(episode.airdate.as_deref())?);
+    }
+    Some((eps, start, end))
+}
+
+/// lain.bgm.tv 同时支持 https，统一升级以满足 CSP 和隐私要求。
+fn https(url: String) -> String {
+    match url.strip_prefix("http://") {
+        Some(rest) => format!("https://{rest}"),
+        None => url,
+    }
+}
+
+/// 统一使用 Bangumi 图片缩放服务的 400px 宽版本：清晰度足够且体积小。
+/// `https://lain.bgm.tv/pic/cover/l/xx.jpg` → `https://lain.bgm.tv/r/400/pic/cover/l/xx.jpg`
+fn card_cover(url: &str) -> String {
+    const HOST: &str = "https://lain.bgm.tv/";
+    match url.strip_prefix(HOST) {
+        Some(rest) if rest.starts_with("pic/cover/") => {
+            // 旧版接口给出的是 c/m/s 等尺寸目录，换成原图目录 l 再交给缩放服务
+            let path = rest["pic/cover/".len()..].split_once('/').map(|x| x.1).unwrap_or_default();
+            format!("{HOST}r/400/pic/cover/l/{path}")
+        }
+        _ => url.to_owned(),
+    }
+}
+
+fn weekday_of(date: &str) -> Option<u8> {
+    use chrono::Datelike;
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .ok()
+        .map(|d| d.weekday().number_from_monday() as u8)
+}
+
+fn deserialize_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let text = String::deserialize(deserializer)?;
+    Ok(match decode_html_entities(&text) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(decoded) => decoded,
+    })
+}
+
+pub(crate) fn decode_html_entities(text: &str) -> Cow<'_, str> {
+    static ENTITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"&(?:amp|lt|gt|quot|apos|nbsp|#[0-9]+|#[xX][0-9a-fA-F]+);").expect("regex"));
+
+    // 逐个解码，保留裸写的 &、未知实体和无效数字引用。解码结果不再参与匹配。
+    ENTITY.replace_all(text, |m: &regex::Captures<'_>| {
+        let entity = &m[0];
+        let input = if entity.starts_with("&#X") {
+            Cow::Owned(entity.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(entity)
+        };
+        unescape_with(&input, |name| if name == "nbsp" { Some("\u{a0}") } else { resolve_xml_entity(name) })
+            .unwrap_or(Cow::Borrowed(entity))
+            .into_owned()
+    })
+}
+
+/// 统一换行并合并多余空行。
+fn normalize_text(s: &str) -> String {
+    let s = s.replace("\r\n", "\n").replace('\r', "\n");
+    let mut out = String::with_capacity(s.len());
+    let mut blank = 0;
+    for line in s.lines() {
+        if line.trim().is_empty() {
+            blank += 1;
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(if blank > 0 { "\n\n" } else { "\n" });
+        }
+        blank = 0;
+        out.push_str(line.trim_end());
+    }
+    out
+}
+
+/// 季度起始月：1 冬、4 春、7 夏、10 秋。
+pub fn season_start_month(season: u8) -> Option<u8> {
+    match season {
+        1 => Some(1),
+        2 => Some(4),
+        3 => Some(7),
+        4 => Some(10),
+        _ => None,
+    }
+}
+
+impl Bangumi {
+    pub fn new(http: Arc<Http>) -> Self {
+        Self {
+            data: super::bangumi_data::BangumiData::new(http.clone()),
+            http,
+            last_request: Mutex::new(None),
+            progress: StdMutex::new(HashMap::new()),
+            next_progress_id: AtomicU64::new(0),
+        }
+    }
+
+    async fn throttle(&self) {
+        let mut last = self.last_request.lock().await;
+        if let Some(at) = *last {
+            let elapsed = at.elapsed();
+            if elapsed < MIN_INTERVAL {
+                tokio::time::sleep(MIN_INTERVAL - elapsed).await;
+            }
+        }
+        *last = Some(Instant::now());
+    }
+
+    /// 正在获取的列表的进度；不在获取中时为 `None`
+    pub fn progress(&self, key: &str) -> Option<ListProgress> {
+        self.progress.lock().unwrap_or_else(|e| e.into_inner()).get(key).map(|(_, p)| *p)
+    }
+
+    fn track(&self, key: String) -> ProgressGuard<'_> {
+        let id = self.next_progress_id.fetch_add(1, Ordering::Relaxed);
+        ProgressGuard { map: &self.progress, key, id }
+    }
+
+    /// `refresh` 为假时缓存优先（有缓存就直接用）；为真时超过 `ttl` 才请求，请求失败回退到旧缓存
+    async fn get_entry(&self, path: &str, ttl: Duration, refresh: bool) -> AppResult<(String, i64)> {
+        let url = format!("{API}{path}");
+        self.http
+            .cached_entry(&url, ttl, !refresh, || async {
+                self.throttle().await;
+                self.http.get_text(&url).await
+            })
+            .await
+    }
+
+    /// 只取本地缓存（不论新旧），没有就返回 `None`，不发请求
+    async fn cache_only(&self, path: &str) -> Option<(String, i64)> {
+        let url = format!("{API}{path}");
+        let none = || async { Err(AppError::Network("无缓存".into())) };
+        self.http.cached_entry(&url, Duration::ZERO, true, none).await.ok()
+    }
+
+    async fn get(&self, path: &str, ttl: Duration) -> AppResult<String> {
+        Ok(self.get_entry(path, ttl, true).await?.0)
+    }
+
+    pub async fn calendar(&self, fetch: Fetch) -> AppResult<Cached<Vec<CalendarDay>>> {
+        let guard = self.track(CALENDAR_PROGRESS_KEY.to_owned());
+        guard.set(ListProgress { done: 0, total: 1, items: 0 });
+        let (body, fetched_at) = self.get_entry("/calendar", fetch.ttl(LIST_TTL), fetch != Fetch::Cached).await?;
+        drop(guard);
+        let days: Vec<RawCalendarDay> = serde_json::from_str(&body)?;
+        let mut data: Vec<CalendarDay> = days
+            .into_iter()
+            .map(|d| CalendarDay {
+                weekday: d.weekday.id,
+                items: d.items.iter().map(RawSubject::summary).collect(),
+            })
+            .collect();
+        // 往季列表只读缓存，由后台预加载每周更新：打开时间表不会因此多发请求或变慢
+        let mut earlier = Vec::new();
+        for (year, season) in previous_seasons(CARRYOVER_SEASONS) {
+            if let Ok(Some((list, _))) = self.load_season(year, season, CAT_TV, Load::CacheOnly).await {
+                earlier.extend(list);
+            }
+        }
+        self.data.annotate(&mut earlier);
+        merge_carryover(&mut data, earlier, chrono::Local::now().date_naive());
+        // 放送表接口不给类型与集数：从当季 TV、WEB 列表的缓存里补，界面据此标出 WEB 短片等非 TV 条目
+        let (year, season) = current_season();
+        let mut known = HashMap::new();
+        for cat in [CAT_TV, CAT_WEB] {
+            if let Ok(Some((list, _))) = self.load_season(year, season, cat, Load::CacheOnly).await {
+                known.extend(list.into_iter().map(|a| (a.id, a)));
+            }
+        }
+        fill_from_lists(&mut data, &known);
+        for day in &mut data {
+            self.data.annotate(&mut day.items);
+        }
+        Ok(Cached::new(data, fetched_at, LIST_TTL))
+    }
+
+    /// 某季度的 TV 动画，按热度排序。
+    pub async fn season(&self, year: u16, season: u8, fetch: Fetch) -> AppResult<Cached<Vec<AnimeSummary>>> {
+        let ttl = season_ttl(year, season);
+        let (mut data, fetched_at) = self.load_season(year, season, CAT_TV, Load::Network(fetch)).await?.expect("联网读取总有结果");
+        self.data.annotate(&mut data);
+        Ok(Cached::new(data, fetched_at, ttl))
+    }
+
+    /// 某季度某分类（如 [`CAT_WEB`]）的列表，只供后台预加载补全放送表用
+    pub async fn warm_category(&self, year: u16, season: u8, cat: u8) -> AppResult<()> {
+        self.load_season(year, season, cat, Load::Network(Fetch::Refresh)).await.map(|_| ())
+    }
+
+    /// 只读缓存时，缺任何一页就返回 `None`
+    async fn load_season(&self, year: u16, season: u8, cat: u8, load: Load) -> AppResult<Option<(Vec<AnimeSummary>, i64)>> {
+        let month = season_start_month(season).ok_or_else(|| AppError::validation("season", "季度无效"))?;
+        if !(1990..=2100).contains(&year) {
+            return Err(AppError::validation("year", "年份无效"));
+        }
+        let ttl = season_ttl(year, season);
+        let guard = (cat == CAT_TV && matches!(load, Load::Network(_))).then(|| self.track(season_progress_key(year, season)));
+        // 每月的页数：第一页返回后才知道，之前按一页估计
+        let mut month_pages = [None::<u32>; 3];
+        let mut done = 0u32;
+        let report = |month_pages: &[Option<u32>; 3], done: u32, items: usize| {
+            if let Some(g) = &guard {
+                let total = month_pages.iter().map(|p| p.unwrap_or(1)).sum::<u32>().max(done);
+                g.set(ListProgress {
+                    done,
+                    total,
+                    items: items as u32,
+                });
+            }
+        };
+        report(&month_pages, 0, 0);
+        let mut all: Vec<AnimeSummary> = Vec::new();
+        // 由多页拼成：以最旧的一页为准
+        let mut fetched_at = i64::MAX;
+        // 接口按开播月份筛选：季度内三个月都要取
+        for (i, month) in (month..month + 3).enumerate() {
+            let mut offset = 0;
+            // 一个月通常不超过 200 部，设置上限防止异常数据导致无限翻页
+            while offset < 300 {
+                // 不能按排名排序：Bangumi 会只返回已有排名的条目，新番、短片大多还没有排名；热度排序在本地做
+                let path = format!("/v0/subjects?type={SUBJECT_TYPE_ANIME}&cat={cat}&year={year}&month={month}&sort=date&limit=50&offset={offset}");
+                let (body, at) = match load {
+                    Load::Network(fetch) => self.get_entry(&path, fetch.ttl(ttl), fetch != Fetch::Cached).await?,
+                    Load::CacheOnly => match self.cache_only(&path).await {
+                        Some(entry) => entry,
+                        None => return Ok(None),
+                    },
+                };
+                fetched_at = fetched_at.min(at);
+                let page: RawPage<RawSubject> = serde_json::from_str(&body)?;
+                let n = page.data.len() as i64;
+                for s in page.data.iter().map(RawSubject::summary) {
+                    if !all.iter().any(|a| a.id == s.id) {
+                        all.push(s);
+                    }
+                }
+                offset += n;
+                done += 1;
+                // 与翻页上限一致：一个月最多 6 页
+                month_pages[i].get_or_insert(((page.total.max(1) + 49) / 50).min(6) as u32);
+                report(&month_pages, done, all.len());
+                if n == 0 || offset >= page.total {
+                    break;
+                }
+            }
+        }
+        all.sort_by_key(|a| std::cmp::Reverse(a.popularity));
+        Ok(Some((all, fetched_at)))
+    }
+
+    pub async fn search(&self, keyword: &str, offset: i64) -> AppResult<Page<AnimeSummary>> {
+        let keyword = keyword.trim();
+        if keyword.is_empty() || keyword.chars().count() > 100 {
+            return Err(AppError::validation("keyword", "请输入 1 到 100 个字符"));
+        }
+        let url = format!("{API}/v0/search/subjects?limit=30&offset={}", offset.max(0));
+        let body = json!({ "keyword": keyword, "sort": "match", "filter": { "type": [SUBJECT_TYPE_ANIME], "nsfw": false } });
+        let key = format!("{url}#{body}");
+        let text = self
+            .http
+            .cached(&key, Duration::from_secs(3600), || async {
+                self.throttle().await;
+                self.http.post_json_text(&url, &body).await
+            })
+            .await?;
+        let page: RawPage<RawSubject> = serde_json::from_str(&text)?;
+        Ok(Page {
+            items: page.data.iter().map(RawSubject::summary).collect(),
+            total: page.total,
+            offset: page.offset,
+        })
+    }
+
+    pub async fn detail(&self, id: i64) -> AppResult<AnimeDetail> {
+        let subject = self.subject(id).await?;
+        let episodes = self.episodes(id).await.unwrap_or_else(|e| {
+            tracing::warn!(id, error = %e, "获取剧集列表失败");
+            Vec::new()
+        });
+        let mut base = [subject.summary()];
+        self.data.annotate(&mut base);
+        let [base] = base;
+        Ok(AnimeDetail {
+            base,
+            summary: normalize_text(&subject.summary),
+            tags: subject.tags.iter().take(12).map(|t| t.name.clone()).collect(),
+            aliases: subject.aliases(),
+            episodes,
+        })
+    }
+
+    async fn subject(&self, id: i64) -> AppResult<RawSubject> {
+        let body = self.get(&format!("/v0/subjects/{id}"), Duration::from_secs(24 * 3600)).await?;
+        Ok(serde_json::from_str(&body)?)
+    }
+
+    async fn relations(&self, id: i64) -> AppResult<Vec<Relation>> {
+        let body = self.get(&format!("/v0/subjects/{id}/subjects"), Duration::from_secs(24 * 3600)).await?;
+        Ok(serde_json::from_str(&body)?)
+    }
+
+    pub async fn episodes(&self, id: i64) -> AppResult<Vec<Episode>> {
+        self.episode_pages(id, 10).await
+    }
+
+    async fn episode_pages(&self, id: i64, max_pages: usize) -> AppResult<Vec<Episode>> {
+        let (mut episodes, mut ids, mut total) = (Vec::new(), HashSet::new(), None);
+        for _ in 0..max_pages {
+            let body = self
+                .get(
+                    &format!("/v0/episodes?subject_id={id}&type=0&limit=200&offset={}", episodes.len()),
+                    Duration::from_secs(6 * 3600),
+                )
+                .await?;
+            let page: RawPage<RawEpisode> = serde_json::from_str(&body)?;
+            if page.offset != episodes.len() as i64 || total.is_some_and(|n| n != page.total) {
+                break;
+            }
+            total = Some(page.total);
+            let empty = page.data.is_empty();
+            for e in page.data {
+                if !ids.insert(e.id) {
+                    return Err(AppError::Network("Bangumi 章节分页重复".into()));
+                }
+                episodes.push(Episode {
+                    id: e.id,
+                    sort: e.sort,
+                    ep: e.ep,
+                    name: e.name,
+                    name_cn: e.name_cn,
+                    airdate: e.airdate.filter(|d| !d.is_empty()),
+                    duration: e.duration.filter(|d| !d.is_empty()),
+                });
+            }
+            if episodes.len() as i64 == page.total {
+                episodes.sort_by(|a, b| a.sort.total_cmp(&b.sort));
+                return Ok(episodes);
+            }
+            if empty || episodes.len() as i64 > page.total {
+                break;
+            }
+        }
+        Err(AppError::Network("Bangumi 章节分页不完整".into()))
+    }
+
+    /// 已重编号的 TV 季度沿唯一且互相印证的关系追溯，每跳最多请求三个页面。
+    pub async fn chain_offset(&self, id: i64) -> AppResult<Option<i64>> {
+        const MAX_HOPS: usize = 4;
+        let today = Utc::now().date_naive();
+        let subject = self.subject(id).await?;
+        let Some(mut before) = date(subject.date.as_deref()).filter(|_| is_regular_tv(&subject)) else {
+            return Ok(None);
+        };
+        let (mut current, mut child, mut offset) = (id, None, 0);
+        let mut visited = HashSet::from([id]);
+        for depth in 0..=MAX_HOPS {
+            let relations = self.relations(current).await?;
+            let next = neighbors(&relations, "续集");
+            if next.len() > 1 || child.is_some_and(|child| next.as_slice() != [child]) {
+                return Ok(None);
+            }
+            match neighbors(&relations, "前传").as_slice() {
+                [] => return Ok(Some(offset)),
+                [previous] if depth < MAX_HOPS && visited.insert(*previous) => {
+                    let subject = self.subject(*previous).await?;
+                    let episodes = self.episode_pages(*previous, 1).await?;
+                    let Some((eps, start, end)) = full_tv(&subject, &episodes) else {
+                        return Ok(None);
+                    };
+                    if end >= today || end >= before || start >= before {
+                        return Ok(None);
+                    }
+                    offset += eps;
+                    before = start;
+                    child = Some(current);
+                    current = *previous;
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    /// 审核旧库时只检查紧邻的唯一续作，同时要求原条目正篇数量已经核实。
+    pub async fn audit_sequel(&self, id: i64) -> AppResult<Option<(i64, AnimeSummary, i64, i64)>> {
+        let subject = self.subject(id).await?;
+        let episodes = self.episode_pages(id, 1).await?;
+        let Some((total, _, end)) = full_tv(&subject, &episodes) else {
+            return Ok(None);
+        };
+        let relations = self.relations(id).await?;
+        let successors = neighbors(&relations, "续集");
+        let [next] = successors.as_slice() else { return Ok(None) };
+        if *next == id {
+            return Ok(None);
+        }
+        let base_offset = match direct_offset(&episodes) {
+            Some(0) => self.chain_offset(id).await?,
+            other => other,
+        };
+        let Some(base_offset) = base_offset else { return Ok(None) };
+        let target = self.subject(*next).await?;
+        let chapters = self.episode_pages(*next, 1).await?;
+        let Some((target_total, start, _)) = full_tv(&target, &chapters) else {
+            return Ok(None);
+        };
+        if start <= end || end >= Utc::now().date_naive() || neighbors(&self.relations(*next).await?, "前传").as_slice() != [id] {
+            return Ok(None);
+        }
+        let offset = match direct_offset(&chapters) {
+            Some(n) if n > 0 && n == base_offset + total => n,
+            Some(0) if self.chain_offset(*next).await? == Some(base_offset + total) => base_offset + total,
+            _ => return Ok(None),
+        };
+        Ok(Some((total, target.summary(), offset, target_total)))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    #[test]
+    fn infobox_aliases() {
+        let raw: RawSubject = serde_json::from_str(
+            r#"{"id":1,"name":"転生したら剣でした","name_cn":"转生就是剑","infobox":[
+                {"key":"中文名","value":"转生就是剑"},
+                {"key":"别名","value":[{"v":"轉生就是劍"},{"v":"TV"},{"v":"转生就是剑"},{"k":"罗马字","v":"Tensei Shitara Ken Deshita"},{"v":"轉生就是劍"}]},
+                {"key":"别名","value":"转生成为魔剑"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(raw.aliases(), vec!["轉生就是劍", "Tensei Shitara Ken Deshita", "转生成为魔剑"]);
+    }
+
+    use sqlx::SqlitePool;
+
+    pub(crate) async fn cache(db: &SqlitePool, path: &str, response: serde_json::Value) {
+        sqlx::query("INSERT OR REPLACE INTO http_cache (key, body, fetched_at) VALUES (?, ?, ?)")
+            .bind(format!("{API}{path}"))
+            .bind(response.to_string())
+            .bind(Utc::now().timestamp())
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    pub(crate) async fn subject(db: &SqlitePool, id: i64, name: &str, date: &str, eps: i64) {
+        cache(
+            db,
+            &format!("/v0/subjects/{id}"),
+            json!({"id": id, "name": name, "date": date, "eps": eps, "platform": "TV"}),
+        )
+        .await;
+    }
+
+    pub(crate) async fn chapters(db: &SqlitePool, id: i64, total: i64, offset: i64, date: &str) {
+        let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
+        let data: Vec<_> = (1..=total)
+            .map(|e| {
+                json!({"id": id * 100 + e, "sort": e + offset,
+            "ep": e, "type": 0, "airdate": (day + chrono::Duration::weeks(e - 1)).to_string()})
+            })
+            .collect();
+        cache(
+            db,
+            &format!("/v0/episodes?subject_id={id}&type=0&limit=200&offset=0"),
+            json!({"data": data, "total": total, "offset": 0}),
+        )
+        .await;
+    }
+
+    #[test]
+    fn decodes_supported_entities_once_and_preserves_other_text() {
+        assert_eq!(
+            decode_html_entities("&amp;&lt;&gt;&quot;&apos;&nbsp;&#39;&#x4E2D;&#X1F600;"),
+            "&<>\"'\u{a0}'中😀"
+        );
+        assert_eq!(
+            decode_html_entities("甲 & 乙; &unknown; &#0; &#xD800; &#1114112; &#xZ; &amp; &amp;amp; &lt"),
+            "甲 & 乙; &unknown; &#0; &#xD800; &#1114112; &#xZ; & &amp; &lt"
+        );
+    }
+
+    #[tokio::test]
+    async fn decodes_bangumi_detail_and_matches_release_title() {
+        use crate::subscription::matching::{TitleMatch, title_matches};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        cache(
+            &db,
+            "/v0/subjects/1",
+            json!({"id": 1, "name": "A &amp; B", "name_cn": "甲 &#38; 乙", "summary": "&quot;简介&quot;&#13;&#10;&lt;内容&gt;"}),
+        )
+        .await;
+        cache(
+            &db,
+            "/v0/episodes?subject_id=1&type=0&limit=200&offset=0",
+            json!({"data": [{"id": 1, "sort": 1, "name": "A&#39;s Story", "name_cn": "甲 &amp; 乙"}], "total": 1, "offset": 0}),
+        )
+        .await;
+
+        let detail = bangumi.detail(1).await.unwrap();
+        assert_eq!(detail.base.name, "A & B");
+        assert_eq!(detail.base.name_cn, "甲 & 乙");
+        assert_eq!(detail.summary, "\"简介\"\n<内容>");
+        assert_eq!(detail.episodes[0].name, "A's Story");
+        assert_eq!(detail.episodes[0].name_cn, "甲 & 乙");
+        let names = [detail.base.name.as_str(), detail.base.name_cn.as_str()];
+        assert_eq!(title_matches("A & B", &names), TitleMatch::Exact);
+        assert_eq!(title_matches("甲 & 乙", &names), TitleMatch::Exact);
+        assert_eq!(title_matches("A & B Season 2", &names), TitleMatch::No);
+    }
+
+    #[test]
+    fn special_markers_match_whole_words() {
+        let tv = |name: &str| serde_json::from_value::<RawSubject>(json!({"id": 1, "name": name, "platform": "TV"})).unwrap();
+        assert!(is_regular_tv(&tv("弱虫ペダル GRANDE ROAD")));
+        assert!(is_regular_tv(&tv("兽装机攻断空我NOVA")));
+        assert!(!is_regular_tv(&tv("Show OVA")));
+        assert!(!is_regular_tv(&tv("Show 総集編")));
+    }
+
+    #[tokio::test]
+    async fn predecessor_chain_requires_complete_consistent_tv_seasons() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        for (id, eps, day) in [
+            (207195, 12, "2018-01-04"),
+            (262897, 13, "2021-01-07"),
+            (405785, 12, "2024-04-04"),
+            (1424, 14, "2009-04-02"),
+            (3774, 26, "2010-04-06"),
+        ] {
+            subject(&db, id, "TV series", day, eps).await;
+            chapters(&db, id, if id == 1424 { 13 } else { eps }, 0, day).await;
+        }
+        for (id, previous, next) in [
+            (207195, 0, 262897),
+            (262897, 207195, 405785),
+            (405785, 262897, 0),
+            (1424, 0, 3774),
+            (3774, 1424, 0),
+        ] {
+            let mut relations = vec![json!({"id":1, "type":2, "relation":"番外篇"})];
+            if previous != 0 {
+                relations.push(json!({"id":previous, "type":2, "relation":"前传"}));
+            }
+            if next != 0 {
+                relations.push(json!({"id":next, "type":2, "relation":"续集"}));
+            }
+            cache(&db, &format!("/v0/subjects/{id}/subjects"), json!(relations)).await;
+        }
+        assert_eq!(bangumi.chain_offset(262897).await.unwrap(), Some(12));
+        assert_eq!(bangumi.chain_offset(405785).await.unwrap(), Some(25));
+        assert_eq!(bangumi.chain_offset(3774).await.unwrap(), None);
+
+        cache(
+            &db,
+            "/v0/subjects/207195/subjects",
+            json!([{"id":262897,"type":2,"relation":"续集"}, {"id":405785,"type":2,"relation":"续集"}]),
+        )
+        .await;
+        assert_eq!(bangumi.chain_offset(262897).await.unwrap(), None);
+        cache(
+            &db,
+            "/v0/subjects/207195/subjects",
+            json!([{"id":262897,"type":2,"relation":"续集"}, {"id":405785,"type":2,"relation":"前传"}]),
+        )
+        .await;
+        assert_eq!(bangumi.chain_offset(405785).await.unwrap(), None);
+        cache(
+            &db,
+            "/v0/episodes?subject_id=207195&type=0&limit=200&offset=0",
+            json!({"total":12,"offset":0,"data":[]}),
+        )
+        .await;
+        assert!(bangumi.chain_offset(262897).await.is_err());
+    }
+
+    #[test]
+    fn maps_calendar_subject() {
+        let raw: RawSubject = serde_json::from_str(
+            r#"{"id":390200,"name":"列女战纪","name_cn":"列女战纪：女娲石记","summary":"","air_date":"2026-10-05","air_weekday":1,
+            "rating":{"total":9,"score":3.9},"images":{"large":"http://lain.bgm.tv/pic/cover/l/x.jpg","common":"http://lain.bgm.tv/pic/cover/c/x.jpg"},"collection":{"doing":6}}"#,
+        )
+        .expect("parse");
+        let s = raw.summary();
+        assert_eq!(s.cover.as_deref(), Some("https://lain.bgm.tv/r/400/pic/cover/l/x.jpg"));
+        assert_eq!(s.air_weekday, Some(1));
+        assert_eq!(s.popularity, 6);
+        assert_eq!(s.rank, None);
+    }
+
+    #[test]
+    fn maps_v0_subject_and_derives_weekday() {
+        let raw: RawSubject = serde_json::from_str(
+            r#"{"date":"2026-10-03","platform":"TV","images":{"large":"https://lain.bgm.tv/pic/cover/l/17/c7/554779_oPitO.jpg"},"name":"生徒会","name_cn":"学生会也有洞！",
+            "rating":{"rank":404,"score":7.8},"collection":{"doing":20027,"wish":4316},"id":554779,"eps":12,"tags":[{"name":"喜剧","count":1}]}"#,
+        )
+        .expect("parse");
+        let s = raw.summary();
+        assert_eq!(s.air_weekday, Some(6), "2026-10-03 is Saturday");
+        assert_eq!(s.eps, Some(12));
+        assert_eq!(s.popularity, 20027 + 4316 / 4);
+        assert_eq!(s.display_name(), "学生会也有洞！");
+        assert_eq!(s.cover.as_deref(), Some("https://lain.bgm.tv/r/400/pic/cover/l/17/c7/554779_oPitO.jpg"));
+    }
+
+    #[test]
+    fn normalizes_summary() {
+        assert_eq!(normalize_text("a\r\n\r\n\r\n\r\nb\r\nc  \n"), "a\n\nb\nc");
+    }
+
+    #[test]
+    fn previous_seasons_wrap_across_years() {
+        let (year, season) = current_season();
+        let prev = previous_seasons(4);
+        assert_eq!(prev.len(), 4);
+        assert_eq!(prev[3], (year - 1, season));
+        assert!(prev.windows(2).all(|w| w[0] > w[1]) && prev[0] < (year, season));
+    }
+
+    #[tokio::test]
+    async fn calendar_adds_earlier_shows_still_airing_from_cached_seasons() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        let today = chrono::Local::now().date_naive();
+        let ago = |weeks: i64| (today - chrono::Duration::weeks(weeks)).to_string();
+        let days: Vec<_> = (1..=7)
+            .map(|id| json!({"weekday": {"id": id}, "items": if id == 1 { json!([{"id": 1, "name": "本季新番", "air_date": today.to_string()}]) } else { json!([]) }}))
+            .collect();
+        cache(&db, "/calendar", json!(days)).await;
+        // 上一季：一部还在播的年番、一部已完结的番、一部集数未知的番，以及已在放送表中的番
+        let (year, season) = previous_seasons(1)[0];
+        let first = season_start_month(season).unwrap();
+        let list = json!({"data": [
+            {"id": 2, "name": "年番", "date": ago(20), "eps": 48, "collection": {"doing": 10}},
+            {"id": 3, "name": "已完结", "date": ago(20), "eps": 12},
+            {"id": 4, "name": "集数未知", "date": ago(20)},
+            {"id": 1, "name": "本季新番", "date": ago(20), "eps": 48}
+        ], "total": 4, "offset": 0});
+        cache(
+            &db,
+            &format!("/v0/subjects?type=2&cat=1&year={year}&month={first}&sort=date&limit=50&offset=0"),
+            list,
+        )
+        .await;
+        for month in first + 1..first + 3 {
+            cache(
+                &db,
+                &format!("/v0/subjects?type=2&cat=1&year={year}&month={month}&sort=date&limit=50&offset=0"),
+                json!({"data": [], "total": 0, "offset": 0}),
+            )
+            .await;
+        }
+
+        let cal = bangumi.calendar(Fetch::Cached).await.unwrap().data;
+        let ids: Vec<i64> = cal.iter().flat_map(|d| d.items.iter().map(|a| a.id)).collect();
+        assert_eq!(ids.iter().filter(|id| **id == 1).count(), 1);
+        assert!(ids.contains(&2) && !ids.contains(&3) && !ids.contains(&4));
+        let weekday = weekday_of(&ago(20)).unwrap();
+        assert!(cal.iter().find(|d| d.weekday == weekday).unwrap().items.iter().any(|a| a.id == 2));
+    }
+
+    #[test]
+    fn calendar_items_take_type_and_eps_from_lists() {
+        let item = |id, platform: Option<&str>, eps| AnimeSummary {
+            id,
+            name: String::new(),
+            name_cn: String::new(),
+            cover: None,
+            air_date: None,
+            air_weekday: Some(1),
+            score: None,
+            rank: None,
+            eps,
+            platform: platform.map(Into::into),
+            popularity: 0,
+            airing: None,
+        };
+        let mut days = vec![CalendarDay {
+            weekday: 1,
+            items: vec![item(1, None, None), item(2, None, None), item(3, None, Some(12))],
+        }];
+        let known: HashMap<_, _> = [item(1, Some("WEB"), None), item(3, Some("TV"), Some(24))]
+            .into_iter()
+            .map(|a| (a.id, a))
+            .collect();
+        fill_from_lists(&mut days, &known);
+        let got: Vec<_> = days[0].items.iter().map(|a| (a.platform.as_deref(), a.eps)).collect();
+        // 放送表已有的集数不被覆盖；列表里没有的条目保持未知
+        assert_eq!(got, vec![(Some("WEB"), None), (None, None), (Some("TV"), Some(12))]);
+    }
+
+    #[test]
+    fn manual_update_uses_short_min_age() {
+        assert_eq!(Fetch::Force.ttl(LIST_TTL), FORCE_MIN_AGE);
+        assert_eq!(Fetch::Refresh.ttl(LIST_TTL), LIST_TTL);
+        assert_eq!(Fetch::Force.ttl(Duration::from_secs(60)), Duration::from_secs(60));
+    }
+
+    #[tokio::test]
+    async fn progress_is_reported_during_fetch_and_cleared_after() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        let key = season_progress_key(2025, 1);
+        // 并发获取同一列表：先结束的一方不撤下仍在进行的那一方的进度
+        let a = bangumi.track(key.clone());
+        let b = bangumi.track(key.clone());
+        b.set(ListProgress { done: 1, total: 3, items: 50 });
+        drop(a);
+        assert_eq!(bangumi.progress(&key), Some(ListProgress { done: 1, total: 3, items: 50 }));
+        drop(b);
+        assert_eq!(bangumi.progress(&key), None);
+
+        let page = json!({"data": [{"id": 1, "name": "A"}], "total": 1, "offset": 0});
+        for month in 1..=3 {
+            cache(
+                &db,
+                &format!("/v0/subjects?type=2&cat=1&year=2025&month={month}&sort=date&limit=50&offset=0"),
+                page.clone(),
+            )
+            .await;
+        }
+        assert_eq!(bangumi.season(2025, 1, Fetch::Cached).await.unwrap().data.len(), 1);
+        assert_eq!(bangumi.progress(&key), None);
+    }
+
+    #[test]
+    fn airing_estimate_allows_breaks() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let show = |date: &str, eps| AnimeSummary {
+            id: 1,
+            name: String::new(),
+            name_cn: String::new(),
+            cover: None,
+            air_date: Some(date.into()),
+            air_weekday: None,
+            score: None,
+            rank: None,
+            eps,
+            platform: None,
+            popularity: 0,
+            airing: None,
+        };
+        // 51 集、2 月开播：12 月仍在播
+        assert!(still_airing(&show("2026-02-01", Some(51)), today));
+        // 24 集、7 月开播：最后一集 12 月中旬
+        assert!(still_airing(&show("2026-07-03", Some(24)), today));
+        // 24 集、4 月开播：9 月已完结，超过宽限期
+        assert!(!still_airing(&show("2026-04-12", Some(24)), today));
+        // 最后一集刚过两周，仍在宽限期内（可能停播过）
+        assert!(still_airing(&show("2026-07-10", Some(20)), today));
+        assert!(!still_airing(&show("2026-12-10", Some(12)), today));
+        assert!(!still_airing(&show("2026-07-03", None), today));
+        // 已知完结时刻：完结后立即不算在播，不等宽限期
+        let mut ended = show("2026-07-03", Some(24));
+        ended.airing = Some(crate::providers::bangumi_data::Airing {
+            start: 0,
+            weekly: false,
+            end: Some(chrono::DateTime::parse_from_rfc3339("2026-12-01T15:00:00Z").unwrap().timestamp()),
+        });
+        assert!(!still_airing(&ended, today));
+        ended.airing.as_mut().unwrap().end = Some(chrono::DateTime::parse_from_rfc3339("2026-12-04T15:00:00Z").unwrap().timestamp());
+        assert!(still_airing(&ended, today), "完结当天仍算");
+    }
+
+    #[test]
+    fn season_months() {
+        assert_eq!(season_start_month(4), Some(10));
+        assert_eq!(season_start_month(0), None);
+    }
+}

@@ -1,0 +1,5 @@
+# Windows（MSVC）静态链接 C/C++ 运行库：libtorrent 等 C++ 依赖默认 /MD，会让 exe 依赖 VC++ 运行库
+# （MSVCP140.dll、VCRUNTIME140.dll），没装过该运行库的电脑无法启动。开启 crt-static 后 cc 统一用 /MT 编译，
+# 只剩 Windows 10 起系统自带的 UCRT。放在仓库根目录，从根目录或 src-tauri/ 运行 cargo 都会生效。
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,205 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ───────── 设计 Token ─────────
+ * 所有颜色、圆角、阴影、动效均从这里取值，组件内不写死色值。
+ */
+:root {
+  --bg: #f6f5f8;
+  --surface: #ffffff;
+  --surface-2: #ffffff;
+  --surface-3: #eef0f4;
+  --overlay: rgb(255 255 255 / 0.92);
+  --border: rgb(16 19 28 / 0.08);
+  --border-strong: rgb(16 19 28 / 0.14);
+  --fg: #14161c;
+  --fg-muted: #586073;
+  --fg-subtle: #8a91a2;
+  --accent: #e5406a;
+  --accent-hover: #d43460;
+  --accent-fg: #ffffff;
+  --accent-soft: rgb(229 64 106 / 0.1);
+  --danger: #dc3a3a;
+  --danger-soft: rgb(220 58 58 / 0.1);
+  --success: #12a46b;
+  --warning: #c98a07;
+  --ring: rgb(229 64 106 / 0.45);
+  --shadow-card: 0 1px 2px rgb(16 19 28 / 0.04), 0 4px 16px rgb(16 19 28 / 0.05);
+  --shadow-pop: 0 8px 32px rgb(16 19 28 / 0.16);
+  /* 柔和辅助色：只用于标签、色点与插画衬底，不用于按钮和正文 */
+  --sakura: #f7c6d3;
+  --sakura-soft: rgb(247 198 211 / 0.35);
+  --mint: #9fdcc4;
+  --mint-soft: rgb(159 220 196 / 0.3);
+  --sky: #a9cdf2;
+  --sky-soft: rgb(169 205 242 / 0.3);
+  --apricot: #f6d49a;
+  --apricot-soft: rgb(246 212 154 / 0.32);
+  --illust-filter: none;
+}
+
+.dark {
+  --bg: #0b0d12;
+  --surface: #10131a;
+  --surface-2: #161a23;
+  --surface-3: #1e232e;
+  --overlay: rgb(22 26 35 / 0.94);
+  --border: rgb(255 255 255 / 0.06);
+  --border-strong: rgb(255 255 255 / 0.12);
+  --fg: #eceef3;
+  --fg-muted: #9aa1b3;
+  --fg-subtle: #646b7d;
+  --accent: #ff5c7f;
+  --accent-hover: #ff7592;
+  --accent-fg: #ffffff;
+  --accent-soft: rgb(255 92 127 / 0.14);
+  --danger: #ff6161;
+  --danger-soft: rgb(255 97 97 / 0.12);
+  --success: #34d399;
+  --warning: #fbbf24;
+  --ring: rgb(255 92 127 / 0.5);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.3);
+  --shadow-pop: 0 12px 40px rgb(0 0 0 / 0.5);
+  --sakura-soft: rgb(247 198 211 / 0.14);
+  --mint-soft: rgb(159 220 196 / 0.12);
+  --sky-soft: rgb(169 205 242 / 0.12);
+  --apricot-soft: rgb(246 212 154 / 0.12);
+  --illust-filter: brightness(0.92) saturate(0.95);
+}
+
+@theme inline {
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "SF Mono", Consolas, ui-monospace, monospace;
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-overlay: var(--overlay);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--fg);
+  --color-fg-muted: var(--fg-muted);
+  --color-fg-subtle: var(--fg-subtle);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-ring: var(--ring);
+  --color-sakura: var(--sakura);
+  --color-sakura-soft: var(--sakura-soft);
+  --color-mint: var(--mint);
+  --color-mint-soft: var(--mint-soft);
+  --color-sky: var(--sky);
+  --color-sky-soft: var(--sky-soft);
+  --color-apricot: var(--apricot);
+  --color-apricot-soft: var(--apricot-soft);
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-2xl: 20px;
+
+  --shadow-card: var(--shadow-card);
+  --shadow-pop: var(--shadow-pop);
+
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --animate-fade-in: fade-in 180ms var(--ease-out);
+  --animate-pop-in: pop-in 180ms var(--ease-out);
+  --animate-slide-up: slide-up 220ms var(--ease-out);
+  --animate-heart-pop: heart-pop 360ms var(--ease-out);
+}
+
+@keyframes heart-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.25); }
+  100% { transform: scale(1); }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: scale(1); }
+}
+@keyframes slide-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@utility illust {
+  filter: var(--illust-filter);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-bg text-fg font-sans antialiased;
+    font-size: 14px;
+    line-height: 1.5;
+    overflow: hidden;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+  }
+  input,
+  textarea,
+  [data-selectable] {
+    user-select: text;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  /* 滚动条出现时不挤压内容 */
+  .overflow-y-auto,
+  .overflow-auto {
+    scrollbar-gutter: stable;
+  }
+  /* 仅在切换主题的瞬间启用颜色过渡，避免首屏和日常交互带动画 */
+  html.theme-transition,
+  html.theme-transition *,
+  html.theme-transition *::before,
+  html.theme-transition *::after {
+    transition:
+      background-color 150ms var(--ease-out),
+      border-color 150ms var(--ease-out),
+      color 150ms var(--ease-out) !important;
+  }
+  ::selection {
+    background: var(--accent-soft);
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 999px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}

@@ -1,0 +1,93 @@
+//! 原生播放：以独立窗口运行随应用分发的 mpv，并通过 JSON IPC 控制与回读进度。
+//! 选择独立窗口而非嵌入 WebView 的原因见 docs/adr/0004-player.md。
+
+pub mod ipc;
+pub mod session;
+
+use std::path::{Path, PathBuf};
+
+pub const BIN_ENV: &str = "ANINEST_MPV_BIN";
+
+/// 查找 mpv：环境变量 → 随应用分发的资源目录 → PATH。
+pub fn locate(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(BIN_ENV).map(PathBuf::from).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    let name = if cfg!(windows) { "mpv.exe" } else { "mpv" };
+    if let Some(p) = resource_dir.map(|d| d.join("mpv").join(name)).filter(|p| p.is_file()) {
+        return Some(p);
+    }
+    if let Some(p) = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())) {
+        return Some(p);
+    }
+    // macOS 从访达启动的应用拿不到终端的 PATH：检查 mpv.app 与 Homebrew 的常见位置
+    if cfg!(target_os = "macos") {
+        let home_app = dirs::home_dir().map(|h| h.join("Applications/mpv.app/Contents/MacOS/mpv"));
+        return [
+            Some(PathBuf::from("/Applications/mpv.app/Contents/MacOS/mpv")),
+            home_app,
+            Some(PathBuf::from("/opt/homebrew/bin/mpv")),
+            Some(PathBuf::from("/usr/local/bin/mpv")),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_file());
+    }
+    None
+}
+
+pub struct LaunchOptions<'a> {
+    pub file: &'a Path,
+    pub title: &'a str,
+    pub start: Option<f64>,
+    pub hardware_decoding: bool,
+    pub ipc_path: &'a str,
+    pub config_dir: &'a Path,
+}
+
+/// mpv 启动参数（独立配置目录，不读取用户已有的 mpv 配置）。
+pub fn launch_args(o: &LaunchOptions<'_>) -> Vec<String> {
+    let mut args = vec![
+        format!("--config-dir={}", o.config_dir.display()),
+        format!("--input-ipc-server={}", o.ipc_path),
+        "--force-window=yes".into(),
+        // 播完不自行退出：由应用决定加载下一集或发送 quit，避免自动连播时播放器先退出
+        "--idle=yes".into(),
+        "--keep-open=no".into(),
+        "--save-position-on-quit=no".into(),
+        "--osc=yes".into(),
+        format!("--hwdec={}", if o.hardware_decoding { "auto-safe" } else { "no" }),
+        "--sub-auto=fuzzy".into(),
+        "--slang=chs,sc,zh-Hans,zh-CN,zh,chi,cht,tc,zh-Hant".into(),
+        "--alang=jpn,ja,jp".into(),
+        format!("--force-media-title={}", o.title),
+        "--autofit-larger=90%x90%".into(),
+    ];
+    if let Some(s) = o.start.filter(|s| *s > 1.0) {
+        args.push(format!("--start={s:.1}"));
+    }
+    args.push("--".into());
+    args.push(o.file.to_string_lossy().into_owned());
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_args_with_resume_and_separator() {
+        let args = launch_args(&LaunchOptions {
+            file: Path::new("/lib/番剧/Season 01/Episode 01.mkv"),
+            title: "番剧 · 第 1 集",
+            start: Some(123.456),
+            hardware_decoding: false,
+            ipc_path: "/tmp/x.sock",
+            config_dir: Path::new("/cfg"),
+        });
+        assert!(args.contains(&"--start=123.5".to_owned()));
+        assert!(args.contains(&"--hwdec=no".to_owned()));
+        assert_eq!(args[args.len() - 2], "--", "文件路径前必须有 -- 防止被解析为参数");
+        assert_eq!(args.last().map(String::as_str), Some("/lib/番剧/Season 01/Episode 01.mkv"));
+    }
+}

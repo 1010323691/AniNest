@@ -1,0 +1,76 @@
+//! 界面可调用的全部命令。桌面版经 Tauri IPC、服务端版经 HTTP 调用同一个 [`dispatch`]。
+
+pub mod app;
+pub mod discovery;
+pub mod downloads;
+pub mod library;
+pub mod player;
+pub mod settings;
+pub mod subscription;
+
+use serde_json::Value;
+
+use crate::core::host::Host;
+use crate::core::{AppError, AppResult};
+
+/// 按命令名分发：参数是界面传来的 camelCase 对象，返回值序列化为 JSON
+macro_rules! routes {
+    ($host:ident, $cmd:ident, $args:ident; $( $name:literal => $f:path $(, $p:ident : $t:ty)* ; )*) => {
+        match $cmd {
+            $(
+                $name => {
+                    #[derive(serde::Deserialize)]
+                    #[serde(rename_all = "camelCase")]
+                    #[allow(dead_code)]
+                    struct Args { $( $p: $t, )* }
+                    #[allow(unused_variables)]
+                    let Args { $( $p, )* } = serde_json::from_value::<Args>($args)?;
+                    Ok(serde_json::to_value($f($host $(, $p)*).await?)?)
+                }
+            )*
+            _ => Err(AppError::NotFound),
+        }
+    };
+}
+
+pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
+    let args = if args.is_null() { Value::Object(Default::default()) } else { args };
+    routes! { host, cmd, args;
+        "get_app_info" => app::get_app_info;
+        "list_dirs" => app::list_dirs, path: Option<std::path::PathBuf>;
+        "get_settings" => settings::get_settings;
+        "update_settings" => settings::update_settings, patch: Value;
+        "reset_settings" => settings::reset_settings;
+        "detect_site" => settings::detect_site, input: String;
+        "get_calendar" => discovery::get_calendar, refresh: Option<bool>, force: Option<bool>;
+        "get_season" => discovery::get_season, year: u16, season: u8, refresh: Option<bool>, force: Option<bool>;
+        "get_list_progress" => discovery::get_list_progress, key: String;
+        "search_anime" => discovery::search_anime, keyword: String, offset: Option<i64>;
+        "get_anime" => discovery::get_anime, id: i64;
+        "list_subscriptions" => subscription::list_subscriptions;
+        "subscribe" => subscription::subscribe, anime_id: i64;
+        "unsubscribe" => subscription::unsubscribe, id: i64;
+        "update_subscription" => subscription::update_subscription, id: i64, patch: crate::subscription::service::SubscriptionPatch;
+        "choose_release" => subscription::choose_release, release_id: i64, episode: Option<i64>;
+        "list_release_groups" => subscription::list_release_groups, subscription_id: i64;
+        "list_releases" => subscription::list_releases, subscription_id: i64;
+        "refresh_subscription" => subscription::refresh_subscription, id: i64;
+        "refresh_all_subscriptions" => subscription::refresh_all_subscriptions;
+        "get_downloads" => downloads::get_downloads;
+        "pause_download" => downloads::pause_download, id: i64;
+        "resume_download" => downloads::resume_download, id: i64;
+        "retry_download" => downloads::retry_download, id: i64;
+        "remove_download" => downloads::remove_download, id: i64, delete_files: bool;
+        "list_library" => library::list_library;
+        "list_library_files" => library::list_library_files, anime_id: Option<i64>, title: String;
+        "continue_watching" => library::continue_watching;
+        "scan_library" => library::scan_library;
+        "audit_season_corrections" => library::audit_season_corrections;
+        "import_folder" => library::import_folder, path: std::path::PathBuf;
+        "delete_media_file" => library::delete_media_file, id: i64;
+        "save_playback" => library::save_playback, id: i64, position: f64, duration: Option<f64>, finished: bool;
+        "play_media" => player::play_media, id: i64;
+        "stop_player" => player::stop_player;
+        "get_player_state" => player::get_player_state;
+    }
+}

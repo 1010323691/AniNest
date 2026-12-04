@@ -1,0 +1,413 @@
+//! 应用设置。所有字段都有默认值（`#[serde(default)]`），新增字段不会破坏旧数据。
+//! 前端只把「常用」字段放在主设置页，其余位于默认折叠的「高级」区域。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::core::{AppError, AppResult};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub general: GeneralSettings,
+    pub storage: StorageSettings,
+    pub download: DownloadSettings,
+    pub subscription: SubscriptionSettings,
+    pub player: PlayerSettings,
+    pub network: NetworkSettings,
+    pub diagnostics: DiagnosticsSettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Language {
+    #[default]
+    #[serde(rename = "zh-CN")]
+    ZhCn,
+    #[serde(rename = "en-US")]
+    EnUs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    Dark,
+    Light,
+    #[default]
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GeneralSettings {
+    pub language: Language,
+    pub theme: Theme,
+    pub launch_at_login: bool,
+    /// 关闭窗口时最小化到托盘，继续在后台追番。
+    pub minimize_to_tray: bool,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            language: Language::ZhCn,
+            theme: Theme::System,
+            launch_at_login: false,
+            minimize_to_tray: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum OrganizeMode {
+    /// 优先硬链接，跨磁盘时安全复制；不影响做种。
+    #[default]
+    HardlinkFirst,
+    /// 始终复制。
+    Copy,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StorageSettings {
+    pub download_dir: PathBuf,
+    pub library_dir: PathBuf,
+    pub organize_mode: OrganizeMode,
+}
+
+impl Default for StorageSettings {
+    fn default() -> Self {
+        // NAS / Docker 用 `ANINEST_MEDIA_DIR` 指定媒体根目录（下载与媒体库放在同一挂载点下，才能用硬链接整理）
+        let base = match std::env::var_os("ANINEST_MEDIA_DIR").filter(|d| !d.is_empty()) {
+            Some(dir) => std::path::PathBuf::from(dir),
+            None => dirs::video_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir).join("AniNest"),
+        };
+        Self {
+            download_dir: base.join("Downloads"),
+            library_dir: base.join("Anime"),
+            organize_mode: OrganizeMode::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DownloadSettings {
+    /// KiB/s，0 表示不限速。
+    pub max_download_kib: u32,
+    /// KiB/s，0 表示不限速。
+    pub max_upload_kib: u32,
+    pub max_active_downloads: u32,
+    pub seed_after_complete: bool,
+}
+
+impl Default for DownloadSettings {
+    fn default() -> Self {
+        Self {
+            max_download_kib: 0,
+            max_upload_kib: 0,
+            max_active_downloads: 3,
+            seed_after_complete: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Resolution {
+    #[serde(rename = "2160p")]
+    P2160,
+    #[default]
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "any")]
+    Any,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SubtitleLanguage {
+    #[default]
+    #[serde(rename = "zh-Hans")]
+    ZhHans,
+    #[serde(rename = "zh-Hant")]
+    ZhHant,
+    #[serde(rename = "any")]
+    Any,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SubscriptionSettings {
+    pub preferred_resolution: Resolution,
+    pub subtitle_language: SubtitleLanguage,
+    pub refresh_interval_minutes: u32,
+    /// 资源来源：某个资源站的 ID，或 `all` 表示全部资源站（去重合并）
+    pub source: String,
+    /// 用户添加的资源站
+    pub sites: Vec<crate::providers::sites::Site>,
+    /// 新集首次出现后等待更好版本的时间（分钟），0 表示立即选择
+    pub wait_minutes: u32,
+    /// 某集等待 24 小时仍无中文字幕资源时，允许选择未标注字幕的资源
+    pub allow_unknown_subtitle: bool,
+    /// 下载太慢自动换源的阈值（小时）：按当前速度预计还要超过这个时长时换成同一集的其他版本
+    pub stall_hours: u32,
+    /// 自动洗版：一周内且尚未观看的集，出现修正版或明显更好的版本时自动替换
+    pub auto_upgrade: bool,
+}
+
+impl SubscriptionSettings {
+    /// 本次要搜索的资源站：选中的单个站点，或全部资源站（番剧页型在前，其余按添加顺序）
+    pub fn selected_sites(&self) -> Vec<&crate::providers::sites::Site> {
+        use crate::providers::sites::SiteKind;
+        if let Some(one) = self.sites.iter().find(|s| s.id == self.source) {
+            return vec![one];
+        }
+        let mut list: Vec<_> = self.sites.iter().collect();
+        list.sort_by_key(|s| s.kind != SiteKind::BangumiPage);
+        list
+    }
+
+    pub const MIN_REFRESH_MINUTES: u32 = 10;
+    pub const MAX_REFRESH_MINUTES: u32 = 24 * 60;
+    pub const MAX_WAIT_MINUTES: u32 = 24 * 60;
+    pub const MIN_STALL_HOURS: u32 = 1;
+    pub const MAX_STALL_HOURS: u32 = 72;
+}
+
+impl Default for SubscriptionSettings {
+    fn default() -> Self {
+        Self {
+            preferred_resolution: Resolution::P1080,
+            subtitle_language: SubtitleLanguage::ZhHans,
+            refresh_interval_minutes: 30,
+            source: crate::providers::sites::ALL.to_owned(),
+            sites: Vec::new(),
+            wait_minutes: 60,
+            allow_unknown_subtitle: false,
+            stall_hours: 6,
+            auto_upgrade: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PlayerSettings {
+    pub auto_play_next: bool,
+    pub resume_playback: bool,
+    pub hardware_decoding: bool,
+}
+
+impl Default for PlayerSettings {
+    fn default() -> Self {
+        Self {
+            auto_play_next: true,
+            resume_playback: true,
+            hardware_decoding: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NetworkSettings {
+    /// 空字符串表示直连。支持 http / https / socks5 / socks5h。
+    pub proxy_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+    Trace,
+}
+
+impl LogLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DiagnosticsSettings {
+    pub log_level: LogLevel,
+}
+
+impl Settings {
+    /// 规范化（去除首尾空白）并校验，返回可安全持久化的设置。
+    pub fn normalized(mut self) -> AppResult<Self> {
+        self.network.proxy_url = self.network.proxy_url.trim().to_owned();
+        let sub = &mut self.subscription;
+        for site in &mut sub.sites {
+            site.name = site.name.trim().to_owned();
+            if site.name.is_empty() {
+                site.name = site.id.clone();
+            }
+            site.url = site.url.trim().to_owned();
+        }
+        // 选中的资源站被删掉后回到全部资源站
+        if !sub.sites.iter().any(|s| s.id == sub.source) {
+            sub.source = crate::providers::sites::ALL.to_owned();
+        }
+        self.validate()?;
+        Ok(self)
+    }
+
+    pub fn validate(&self) -> AppResult<()> {
+        validate_dir("storage.downloadDir", &self.storage.download_dir)?;
+        validate_dir("storage.libraryDir", &self.storage.library_dir)?;
+        let (dl, lib) = (comparable_path(&self.storage.download_dir), comparable_path(&self.storage.library_dir));
+        let (dl, lib) = (&dl, &lib);
+        if dl == lib {
+            return Err(AppError::validation("storage.downloadDir", "下载目录与媒体库目录不能相同"));
+        }
+        if dl.starts_with(lib) || lib.starts_with(dl) {
+            return Err(AppError::validation("storage.downloadDir", "下载目录与媒体库目录不能互相包含"));
+        }
+
+        if self.subscription.wait_minutes > SubscriptionSettings::MAX_WAIT_MINUTES {
+            return Err(AppError::validation("subscription.waitMinutes", "等待时间需在 0 到 1440 分钟之间"));
+        }
+        if !(SubscriptionSettings::MIN_STALL_HOURS..=SubscriptionSettings::MAX_STALL_HOURS).contains(&self.subscription.stall_hours) {
+            return Err(AppError::validation("subscription.stallHours", "换源等待需在 1 到 72 小时之间"));
+        }
+
+        let r = &self.subscription.refresh_interval_minutes;
+        if !(SubscriptionSettings::MIN_REFRESH_MINUTES..=SubscriptionSettings::MAX_REFRESH_MINUTES).contains(r) {
+            return Err(AppError::validation(
+                "subscription.refreshIntervalMinutes",
+                format!(
+                    "刷新间隔需在 {} 到 {} 分钟之间",
+                    SubscriptionSettings::MIN_REFRESH_MINUTES,
+                    SubscriptionSettings::MAX_REFRESH_MINUTES
+                ),
+            ));
+        }
+
+        if !(1..=20).contains(&self.download.max_active_downloads) {
+            return Err(AppError::validation("download.maxActiveDownloads", "同时下载数需在 1 到 20 之间"));
+        }
+
+        for (i, site) in self.subscription.sites.iter().enumerate() {
+            use crate::providers::sites::{KEYWORD, SiteKind};
+            let ok = site.host().is_some()
+                && matches!(site.url.split_once("://").map(|(s, _)| s), Some("http" | "https"))
+                && (site.kind == SiteKind::BangumiPage) != site.url.contains(KEYWORD);
+            if !ok {
+                return Err(AppError::validation("subscription.sites", format!("资源站「{}」的地址无效", site.name)));
+            }
+            if self.subscription.sites[..i].iter().any(|s| s.id == site.id) {
+                return Err(AppError::validation("subscription.sites", format!("资源站「{}」重复添加", site.name)));
+            }
+        }
+
+        if !self.network.proxy_url.is_empty() {
+            let parsed = url::Url::parse(&self.network.proxy_url)
+                .map_err(|_| AppError::validation("network.proxyUrl", "代理地址格式无效，例如 http://127.0.0.1:7890"))?;
+            if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h") || parsed.host_str().is_none() {
+                return Err(AppError::validation("network.proxyUrl", "仅支持 http、https、socks5 代理"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_dir(field: &str, path: &Path) -> AppResult<()> {
+    if path.as_os_str().is_empty() {
+        return Err(AppError::validation(field, "请选择目录"));
+    }
+    if !path.is_absolute() {
+        return Err(AppError::validation(field, "请使用完整路径"));
+    }
+    if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        return Err(AppError::validation(field, "路径不能包含 \"..\""));
+    }
+    Ok(())
+}
+
+/// 用于比较目录的路径：Windows 文件系统不区分大小写，且忽略分隔符差异
+fn comparable_path(p: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(p.to_string_lossy().replace('/', "\\").to_lowercase())
+    } else {
+        p.to_path_buf()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid() {
+        Settings::default().validate().expect("defaults must validate");
+    }
+
+    #[test]
+    fn missing_fields_fall_back_to_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"general":{"theme":"light"}}"#).expect("parse");
+        assert_eq!(s.general.theme, Theme::Light);
+        assert!(s.general.minimize_to_tray);
+        assert_eq!(s.subscription.refresh_interval_minutes, 30);
+    }
+
+    #[test]
+    fn rejects_bad_proxy() {
+        let mut s = Settings::default();
+        s.network.proxy_url = "ftp://x".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation { ref field, .. }) if field == "network.proxyUrl"));
+        s.network.proxy_url = "  socks5://127.0.0.1:1080 ".into();
+        assert!(s.normalized().is_ok());
+    }
+
+    #[test]
+    fn rejects_relative_or_traversal_dirs() {
+        let mut s = Settings::default();
+        s.storage.library_dir = PathBuf::from("anime");
+        assert!(s.validate().is_err());
+        let mut s = Settings::default();
+        s.storage.download_dir = s.storage.download_dir.join("..").join("x");
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_same_or_nested_dirs() {
+        let mut s = Settings::default();
+        s.storage.download_dir = s.storage.library_dir.clone();
+        assert!(s.validate().is_err());
+        let mut s = Settings::default();
+        s.storage.download_dir = s.storage.library_dir.join("dl");
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_out_of_range_numbers() {
+        let mut s = Settings::default();
+        s.subscription.refresh_interval_minutes = 1;
+        assert!(s.validate().is_err());
+        let mut s = Settings::default();
+        s.download.max_active_downloads = 0;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn serializes_camel_case() {
+        let json = serde_json::to_value(Settings::default()).expect("serialize");
+        assert_eq!(json["general"]["minimizeToTray"], true);
+        assert_eq!(json["subscription"]["preferredResolution"], "1080p");
+        assert_eq!(json["general"]["language"], "zh-CN");
+    }
+}

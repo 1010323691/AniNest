@@ -1,0 +1,139 @@
+use serde::Serialize;
+
+use crate::core::host::Host;
+use crate::core::state::AppState;
+use crate::core::{AppError, AppResult};
+use crate::downloader::engine::EngineStatus;
+use crate::downloader::runner::EVENT_DOWNLOADS_CHANGED;
+use crate::downloader::service::{DownloadTask, Downloads};
+use crate::subscription::service::SubscriptionService;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadOverview {
+    pub engine: EngineStatus,
+    pub tasks: Vec<DownloadTask>,
+    pub download_speed: i64,
+    pub upload_speed: i64,
+    /// 下载目录所在磁盘的剩余空间（字节），无法获取时为空
+    pub free_space: Option<u64>,
+}
+
+pub async fn get_downloads(state: &Host) -> AppResult<DownloadOverview> {
+    let tasks = Downloads { db: &state.db }.list().await?;
+    let dir = state.settings.read().await.storage.download_dir.clone();
+    let free_space = tokio::task::spawn_blocking(move || {
+        let mut p = dir.as_path();
+        // 目录尚未创建时向上查找已存在的父目录
+        while !p.exists() {
+            p = p.parent()?;
+        }
+        fs4::available_space(p).ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    Ok(DownloadOverview {
+        engine: state.engine.status().await,
+        download_speed: tasks.iter().map(|t| t.dl_speed).sum(),
+        upload_speed: tasks.iter().map(|t| t.up_speed).sum(),
+        tasks,
+        free_space,
+    })
+}
+
+async fn with_hash(state: &AppState, id: i64) -> AppResult<String> {
+    Downloads { db: &state.db }
+        .get(id)
+        .await?
+        .info_hash
+        .ok_or_else(|| AppError::Platform("任务尚未开始".into()))
+}
+
+pub async fn pause_download(state: &Host, id: i64) -> AppResult<()> {
+    let hash = with_hash(state, id).await?;
+    state.engine.pause(&hash).await?;
+    state.download_notify.notify_one();
+    state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(())
+}
+
+pub async fn resume_download(state: &Host, id: i64) -> AppResult<()> {
+    let hash = with_hash(state, id).await?;
+    state.engine.resume(&hash).await?;
+    state.download_notify.notify_one();
+    state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(())
+}
+
+pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
+    // 可能移除自动换上的版本，同样与下载整理互斥
+    let _guard = state.download_cleanup_lock.lock().await;
+    let downloads = Downloads { db: &state.db };
+    let task = downloads.get(id).await?;
+    // 已自动换源的版本：用户坚持要这个版本时，视同手动选择（锁定），并取消自动换上的版本
+    if task.superseded {
+        if let Some(release) = task.release_id {
+            for other in (SubscriptionService { db: &state.db }).choose_release(release, None).await? {
+                if other != id {
+                    remove_task(state, other, true).await?;
+                }
+            }
+        }
+    }
+    // 内核里仍有该任务（例如磁盘写入失败后报错）：清除内核错误并继续，不重新派发
+    if let (false, Some(hash), "error") = (task.superseded, task.info_hash.as_deref(), task.state.as_str()) {
+        let in_engine = state
+            .engine
+            .torrents()
+            .await
+            .is_ok_and(|list| list.iter().any(|t| t.hash.eq_ignore_ascii_case(hash)));
+        if in_engine {
+            state.engine.resume(hash).await?;
+            downloads.resume_errored(id).await?;
+            state.download_notify.notify_one();
+            return Ok(());
+        }
+    }
+    downloads.retry(id).await?;
+    state.download_notify.notify_one();
+    Ok(())
+}
+
+/// 删除任务。`delete_files` 为真时同时删除下载目录中的文件（媒体库中的硬链接/副本不受影响）。
+pub async fn remove_download(state: &Host, id: i64, delete_files: bool) -> AppResult<()> {
+    // 与下载整理互斥：避免整理写完文件后才发现任务已删除，留下未登记的媒体库文件
+    let _guard = state.download_cleanup_lock.lock().await;
+    remove_task(state, id, delete_files).await?;
+    state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(())
+}
+
+/// 从下载内核与任务列表中移除任务；对应资源标记为忽略，避免被重新下载。
+pub async fn remove_task(state: &AppState, id: i64, delete_files: bool) -> AppResult<()> {
+    let task = Downloads { db: &state.db }.get(id).await?;
+    // 已提交给内核的任务必须先从内核移除，否则内核恢复后会在后台继续下载
+    if task.attempts > 0 {
+        if let Some(hash) = &task.info_hash {
+            if !matches!(state.engine.status().await, EngineStatus::Running { .. }) {
+                return Err(AppError::Conflict("下载内核未运行，暂时无法删除该任务".into()));
+            }
+            match state.engine.remove(hash, delete_files).await {
+                Ok(()) => {}
+                // 内核中已不存在（例如之前已被移除）时继续删除记录
+                Err(e)
+                    if state
+                        .engine
+                        .torrents()
+                        .await
+                        .is_ok_and(|list| !list.iter().any(|t| t.hash.eq_ignore_ascii_case(hash))) =>
+                {
+                    tracing::debug!(error = %e, "内核中已无该任务");
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Downloads { db: &state.db }.remove(id).await?;
+    Ok(())
+}

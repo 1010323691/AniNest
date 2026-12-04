@@ -1,0 +1,647 @@
+//! 内嵌 libtorrent 下载内核（ADR 0003）。
+//!
+//! - 所有 FFI 调用都可能阻塞（与内核网络线程同步往返），统一放到 `spawn_blocking` 执行；
+//! - 独立线程循环取内核事件：断点数据写盘、任务移除后清理断点文件、记录错误；
+//! - 断点数据与任务标签保存在 `runtime/torrents/`，启动时恢复。
+
+mod ffi;
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use cxx::UniquePtr;
+
+use self::ffi::bridge as lt;
+use super::engine::{DownloadEngine, EngineStatus, TorrentFile, TorrentInfo, TorrentSource, TorrentState};
+use crate::config::Settings;
+use crate::core::{AppError, AppResult};
+
+const RESUME_EXT: &str = "fastresume";
+const TAGS_FILE: &str = "tags.json";
+/// 定期保存有变化的断点数据
+const SAVE_INTERVAL: Duration = Duration::from_secs(60);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// 做种队列名额（参考 qBittorrent 默认值）
+const ACTIVE_SEEDS: i32 = 5;
+
+struct Inner {
+    session: UniquePtr<lt::Session>,
+    resume_dir: PathBuf,
+    tags: Mutex<HashMap<String, String>>,
+    closed: AtomicBool,
+}
+
+pub struct LibtorrentEngine {
+    inner: Arc<Inner>,
+    version: String,
+    pump: Mutex<Option<JoinHandle<()>>>,
+    pump_stop: Arc<AtomicBool>,
+}
+
+fn ffi_err(e: cxx::Exception) -> AppError {
+    AppError::Platform(e.what().to_owned())
+}
+
+impl LibtorrentEngine {
+    pub fn start(resume_dir: PathBuf, settings: &Settings) -> AppResult<Self> {
+        fs::create_dir_all(&resume_dir)?;
+        let session = lt::new_session(&to_lt_settings(settings)).map_err(ffi_err)?;
+        let tags = load_tags(&resume_dir);
+        let inner = Arc::new(Inner {
+            session,
+            resume_dir,
+            tags: Mutex::new(tags),
+            closed: AtomicBool::new(false),
+        });
+        let restored = inner.restore();
+        let version = format!("libtorrent {}", lt::lt_version());
+        tracing::info!(%version, restored, port = inner.session.listen_port().unwrap_or(0), "下载内核已启动");
+
+        let pump_stop = Arc::new(AtomicBool::new(false));
+        let pump = {
+            let inner = inner.clone();
+            let stop = pump_stop.clone();
+            std::thread::Builder::new()
+                .name("aninest-lt-pump".into())
+                .spawn(move || pump_loop(&inner, &stop))?
+        };
+        Ok(Self {
+            inner,
+            version,
+            pump: Mutex::new(Some(pump)),
+            pump_stop,
+        })
+    }
+
+    async fn call<T, F>(&self, f: F) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Inner) -> AppResult<T> + Send + 'static,
+    {
+        if self.inner.closed.load(Ordering::Acquire) {
+            return Err(AppError::Platform("下载内核已关闭".into()));
+        }
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || f(&inner))
+            .await
+            .map_err(|e| AppError::Platform(format!("下载内核调用失败：{e}")))?
+    }
+}
+
+impl Inner {
+    fn resume_file(&self, hash: &str) -> PathBuf {
+        self.resume_dir.join(format!("{hash}.{RESUME_EXT}"))
+    }
+
+    /// 从断点文件恢复任务，返回恢复数量。损坏的文件改名保留，便于排查。
+    fn restore(&self) -> usize {
+        let Ok(entries) = fs::read_dir(&self.resume_dir) else { return 0 };
+        let mut restored = 0;
+        for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+            if path.extension().is_none_or(|x| x != RESUME_EXT) {
+                continue;
+            }
+            match fs::read(&path)
+                .map_err(AppError::from)
+                .and_then(|b| self.session.add_resume_data(&b).map_err(ffi_err))
+            {
+                Ok(_) => restored += 1,
+                Err(e) => {
+                    tracing::warn!(file = %path.display(), error = %e, "断点数据无法恢复");
+                    let _ = fs::rename(&path, path.with_extension("corrupt"));
+                }
+            }
+        }
+        restored
+    }
+
+    fn handle_events(&self, events: Vec<lt::LtEvent>) {
+        for e in events {
+            match e.kind {
+                1 => {
+                    if let Err(err) = write_atomic(&self.resume_file(&e.hash), &e.data) {
+                        tracing::warn!(hash = %e.hash, error = %err, "保存断点数据失败");
+                    }
+                }
+                2 => {
+                    let _ = fs::remove_file(self.resume_file(&e.hash));
+                    let mut tags = self.tags.lock().unwrap_or_else(|p| p.into_inner());
+                    if tags.remove(&e.hash).is_some() {
+                        save_tags(&self.resume_dir, &tags);
+                    }
+                }
+                _ => tracing::debug!(message = %e.message, "下载内核"),
+            }
+        }
+    }
+
+    fn set_tag(&self, hash: &str, tag: &str) {
+        let mut tags = self.tags.lock().unwrap_or_else(|p| p.into_inner());
+        if tags.get(hash).map(String::as_str) != Some(tag) {
+            tags.insert(hash.to_owned(), tag.to_owned());
+            save_tags(&self.resume_dir, &tags);
+        }
+    }
+
+    /// 仅有 v2 hash 的磁力取得元数据后改用 v1 标识：标签随之迁移；
+    /// 新标识的断点已写好时删除旧标识的断点，避免删除任务后旧断点在下次启动时复活
+    fn migrate_tag(&self, old: &str, new: &str) -> String {
+        let mut tags = self.tags.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(tag) = tags.remove(old) else { return String::new() };
+        tags.insert(new.to_owned(), tag.clone());
+        save_tags(&self.resume_dir, &tags);
+        drop(tags);
+        if self.resume_file(new).exists() {
+            let _ = fs::remove_file(self.resume_file(old));
+        }
+        tag
+    }
+
+    fn tag_of(&self, hash: &str) -> String {
+        self.tags.lock().unwrap_or_else(|p| p.into_inner()).get(hash).cloned().unwrap_or_default()
+    }
+}
+
+fn pump_loop(inner: &Inner, stop: &AtomicBool) {
+    let mut last_save = Instant::now();
+    while !stop.load(Ordering::Acquire) {
+        match inner.session.pump(500) {
+            Ok(events) => inner.handle_events(events),
+            Err(e) => tracing::warn!(error = %e.what(), "读取下载内核事件失败"),
+        }
+        if last_save.elapsed() >= SAVE_INTERVAL {
+            last_save = Instant::now();
+            if let Err(e) = inner.session.save_resume(false) {
+                tracing::warn!(error = %e.what(), "请求保存断点数据失败");
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl DownloadEngine for LibtorrentEngine {
+    async fn status(&self) -> EngineStatus {
+        if self.inner.closed.load(Ordering::Acquire) {
+            EngineStatus::Error {
+                message: "下载内核已关闭".into(),
+            }
+        } else {
+            EngineStatus::Running { version: self.version.clone() }
+        }
+    }
+
+    async fn add(&self, source: TorrentSource<'_>, save_path: &Path, tag: &str) -> AppResult<String> {
+        enum Owned {
+            File(Vec<u8>),
+            Magnet(String),
+        }
+        let source = match source {
+            TorrentSource::File(b) => Owned::File(b.to_vec()),
+            TorrentSource::Magnet(m) => Owned::Magnet(m.to_owned()),
+        };
+        let save_path = save_path
+            .to_str()
+            .ok_or_else(|| AppError::validation("savePath", "保存路径包含无法识别的字符"))?
+            .to_owned();
+        let tag = tag.to_owned();
+        self.call(move |inner| {
+            let hash = match &source {
+                Owned::File(b) => inner.session.add_torrent_file(b, &save_path),
+                Owned::Magnet(m) => inner.session.add_magnet(m, &save_path),
+            }
+            .map_err(ffi_err)?;
+            // 同一种子已由其他任务添加时保留原标签，不改变它的归属
+            if inner.tag_of(&hash).is_empty() {
+                inner.set_tag(&hash, &tag);
+            }
+            Ok(hash)
+        })
+        .await
+    }
+
+    async fn torrents(&self) -> AppResult<Vec<TorrentInfo>> {
+        self.call(|inner| {
+            let list = inner.session.torrents().map_err(ffi_err)?;
+            Ok(list.into_iter().map(|t| to_info(inner, t)).collect())
+        })
+        .await
+    }
+
+    async fn files(&self, hash: &str) -> AppResult<Vec<TorrentFile>> {
+        let hash = hash.to_ascii_lowercase();
+        self.call(move |inner| {
+            let files = inner.session.files(&hash).map_err(ffi_err)?;
+            Ok(files
+                .into_iter()
+                .map(|f| TorrentFile {
+                    progress: if f.size > 0 { f.done as f64 / f.size as f64 } else { 1.0 },
+                    path: f.path,
+                    size: f.size,
+                })
+                .collect())
+        })
+        .await
+    }
+
+    async fn pause(&self, hash: &str) -> AppResult<()> {
+        let hash = hash.to_ascii_lowercase();
+        self.call(move |inner| inner.session.pause(&hash).map_err(ffi_err)).await
+    }
+
+    async fn resume(&self, hash: &str) -> AppResult<()> {
+        let hash = hash.to_ascii_lowercase();
+        self.call(move |inner| inner.session.resume(&hash).map_err(ffi_err)).await
+    }
+
+    async fn remove(&self, hash: &str, delete_files: bool) -> AppResult<()> {
+        let hash = hash.to_ascii_lowercase();
+        self.call(move |inner| {
+            inner.session.remove(&hash, delete_files).map_err(ffi_err)?;
+            // 断点与标签立即清掉，不等内核的移除事件：删除后马上退出时，旧断点不会在下次启动复活
+            let _ = fs::remove_file(inner.resume_file(&hash));
+            let mut tags = inner.tags.lock().unwrap_or_else(|p| p.into_inner());
+            if tags.remove(&hash).is_some() {
+                save_tags(&inner.resume_dir, &tags);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn apply_settings(&self, settings: &Settings) -> AppResult<()> {
+        let s = to_lt_settings(settings);
+        self.call(move |inner| inner.session.apply_settings(&s).map_err(ffi_err)).await
+    }
+
+    async fn shutdown(&self) {
+        if self.inner.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.pump_stop.store(true, Ordering::Release);
+        let pump = self.pump.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let inner = self.inner.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            if let Some(handle) = pump {
+                let _ = handle.join();
+            }
+            if let Err(e) = inner.session.pause_session() {
+                tracing::warn!(error = %e.what(), "暂停下载内核失败");
+            }
+            if let Err(e) = inner.session.save_resume(true) {
+                tracing::warn!(error = %e.what(), "退出时请求保存断点数据失败");
+            }
+            let deadline = Instant::now() + SHUTDOWN_TIMEOUT;
+            let pending = |inner: &Inner| inner.session.outstanding().unwrap_or(0);
+            while pending(&inner) > 0 && Instant::now() < deadline {
+                match inner.session.pump(200) {
+                    Ok(events) => inner.handle_events(events),
+                    Err(_) => break,
+                }
+            }
+            pending(&inner)
+        })
+        .await;
+        match done {
+            Ok(0) => tracing::info!("下载内核已保存断点数据并停止"),
+            Ok(n) => tracing::warn!(pending = n, "下载内核停止时仍有断点数据未保存"),
+            Err(e) => tracing::warn!(error = %e, "下载内核停止失败"),
+        }
+    }
+}
+
+fn to_info(inner: &Inner, t: lt::LtTorrent) -> TorrentInfo {
+    let state = if !t.error.is_empty() {
+        TorrentState::Error(t.error)
+    } else if t.paused {
+        TorrentState::Paused
+    } else {
+        match t.state {
+            0 => TorrentState::Checking,
+            2 => TorrentState::Finished,
+            3 => TorrentState::Seeding,
+            _ => TorrentState::Downloading,
+        }
+    };
+    let remaining = (t.total_wanted - t.total_wanted_done).max(0);
+    let mut tag = inner.tag_of(&t.hash);
+    if tag.is_empty() && !t.hash_v2.is_empty() && t.hash_v2 != t.hash {
+        tag = inner.migrate_tag(&t.hash_v2, &t.hash);
+    }
+    TorrentInfo {
+        tag,
+        finished: t.finished && t.has_metadata,
+        hash: t.hash,
+        name: t.name,
+        state,
+        progress: t.progress.clamp(0.0, 1.0),
+        total_size: t.total_wanted,
+        downloaded: t.total_wanted_done,
+        dl_speed: t.download_rate,
+        up_speed: t.upload_rate,
+        eta: (t.download_rate > 0 && t.has_metadata).then(|| remaining / t.download_rate),
+        save_path: t.save_path,
+        queued: t.queued,
+    }
+}
+
+fn kib_to_rate(kib: u32) -> i32 {
+    i32::try_from(u64::from(kib) * 1024).unwrap_or(i32::MAX)
+}
+
+fn to_lt_settings(settings: &Settings) -> lt::LtSettings {
+    let d = &settings.download;
+    let active_downloads = i32::try_from(d.max_active_downloads).unwrap_or(3).max(1);
+    let mut s = lt::LtSettings {
+        download_rate: kib_to_rate(d.max_download_kib),
+        upload_rate: kib_to_rate(d.max_upload_kib),
+        active_downloads,
+        active_seeds: ACTIVE_SEEDS,
+        active_limit: active_downloads + ACTIVE_SEEDS,
+        proxy_type: 0,
+        proxy_host: String::new(),
+        proxy_port: 0,
+        proxy_username: String::new(),
+        proxy_password: String::new(),
+        proxy_peers: false,
+    };
+    apply_proxy(&mut s, &settings.network.proxy_url);
+    s
+}
+
+/// 代理：socks5 同时代理 tracker 与 peer 连接；http 代理只用于 tracker（peer 连接经 HTTP CONNECT 不可靠）。
+fn apply_proxy(s: &mut lt::LtSettings, proxy_url: &str) {
+    let Ok(url) = url::Url::parse(proxy_url.trim()) else { return };
+    let Some(host) = url.host_str() else { return };
+    let auth = !url.username().is_empty();
+    let (kind, peers, default_port) = match url.scheme() {
+        "socks5" | "socks5h" => (if auth { 3 } else { 2 }, true, 1080),
+        "http" => (if auth { 5 } else { 4 }, false, 8080),
+        // libtorrent 不支持 HTTPS 代理（未链接 OpenSSL），下载内核直连，其余网络请求仍走代理
+        _ => {
+            tracing::warn!(scheme = url.scheme(), "下载内核不支持该代理类型，BT 连接将直连");
+            return;
+        }
+    };
+    s.proxy_type = kind;
+    s.proxy_host = host.trim_matches(['[', ']']).to_owned();
+    s.proxy_port = url.port().unwrap_or(default_port);
+    s.proxy_username = percent_decode(url.username());
+    s.proxy_password = percent_decode(url.password().unwrap_or_default());
+    s.proxy_peers = peers;
+}
+
+fn percent_decode(s: &str) -> String {
+    percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()
+}
+
+fn load_tags(dir: &Path) -> HashMap<String, String> {
+    fs::read(dir.join(TAGS_FILE))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_tags(dir: &Path, tags: &HashMap<String, String>) {
+    let result = serde_json::to_vec_pretty(tags)
+        .map_err(AppError::from)
+        .and_then(|b| write_atomic(&dir.join(TAGS_FILE), &b));
+    if let Err(e) = result {
+        tracing::warn!(error = %e, "保存任务标签失败");
+    }
+}
+
+/// 先写临时文件再改名，避免中途断电留下半个文件
+fn write_atomic(path: &Path, data: &[u8]) -> AppResult<()> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, data)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_settings_and_proxy() {
+        let mut settings = Settings::default();
+        settings.download.max_download_kib = 512;
+        settings.download.max_active_downloads = 2;
+        settings.network.proxy_url = "socks5h://user:p%40s+s@127.0.0.1:7890".into();
+        let s = to_lt_settings(&settings);
+        assert_eq!(s.download_rate, 512 * 1024);
+        assert_eq!(s.upload_rate, 0);
+        assert_eq!((s.active_downloads, s.active_limit), (2, 7));
+        assert_eq!((s.proxy_type, s.proxy_host.as_str(), s.proxy_port), (3, "127.0.0.1", 7890));
+        assert_eq!((s.proxy_username.as_str(), s.proxy_password.as_str()), ("user", "p@s+s"));
+        assert!(s.proxy_peers);
+
+        settings.network.proxy_url = "http://proxy.lan".into();
+        let s = to_lt_settings(&settings);
+        assert_eq!((s.proxy_type, s.proxy_port, s.proxy_peers), (4, 8080, false));
+
+        settings.network.proxy_url = "https://proxy.lan".into();
+        assert_eq!(to_lt_settings(&settings).proxy_type, 0, "HTTPS 代理不交给内核");
+
+        settings.network.proxy_url = String::new();
+        assert_eq!(to_lt_settings(&settings).proxy_type, 0);
+    }
+
+    /// 构造单文件种子（bencode），用于本机互传测试
+    fn make_torrent(name: &str, data: &[u8], piece_len: usize) -> Vec<u8> {
+        use sha1::{Digest, Sha1};
+        let mut pieces = Vec::new();
+        for chunk in data.chunks(piece_len) {
+            pieces.extend_from_slice(&Sha1::digest(chunk));
+        }
+        let mut t = Vec::new();
+        t.extend_from_slice(
+            format!(
+                "d4:infod6:lengthi{}e4:name{}:{}12:piece lengthi{}e6:pieces{}:",
+                data.len(),
+                name.len(),
+                name,
+                piece_len,
+                pieces.len()
+            )
+            .as_bytes(),
+        );
+        t.extend_from_slice(&pieces);
+        t.extend_from_slice(b"ee");
+        t
+    }
+
+    /// 两个内核会话在本机互传一个文件：验证做种、下载、进度、文件列表全链路，不依赖外网。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transfers_file_between_local_sessions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seed_dir = dir.path().join("seed");
+        let leech_dir = dir.path().join("leech");
+        fs::create_dir_all(&seed_dir).expect("mkdir");
+        let data: Vec<u8> = (0..(2 * 1024 * 1024 + 123)).map(|i: u32| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+        fs::write(seed_dir.join("Episode 01.mkv"), &data).expect("write");
+        let torrent = make_torrent("Episode 01.mkv", &data, 32 * 1024);
+        let settings = Settings::default();
+
+        let seeder = LibtorrentEngine::start(dir.path().join("rs"), &settings).expect("seeder");
+        let leecher = LibtorrentEngine::start(dir.path().join("rl"), &settings).expect("leecher");
+        let hash = seeder.add(TorrentSource::File(&torrent), &seed_dir, "seed").await.expect("seed add");
+        assert_eq!(
+            leecher.add(TorrentSource::File(&torrent), &leech_dir, "aninest-7").await.expect("leech add"),
+            hash
+        );
+
+        let port = seeder.inner.session.listen_port().expect("port");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut seeding = false;
+        let mut done = false;
+        while Instant::now() < deadline {
+            if !seeding {
+                seeding = seeder.torrents().await.expect("seed list").iter().any(|t| t.state == TorrentState::Seeding);
+            }
+            if seeding {
+                let _ = leecher.inner.session.connect_peer(&hash, "127.0.0.1", port);
+            }
+            let t = leecher.torrents().await.expect("leech list").remove(0);
+            assert!(!matches!(t.state, TorrentState::Error(_)), "下载出错：{:?}", t.state);
+            if t.progress >= 1.0 && matches!(t.state, TorrentState::Seeding | TorrentState::Finished) {
+                assert_eq!(t.tag, "aninest-7");
+                assert_eq!(t.total_size, data.len() as i64);
+                done = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        assert!(seeding, "做种端应完成校验进入做种");
+        assert!(done, "下载端应在超时前完成");
+        let files = leecher.files(&hash).await.expect("files");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "Episode 01.mkv");
+        assert!((files[0].progress - 1.0).abs() < f64::EPSILON);
+        assert_eq!(fs::read(leech_dir.join("Episode 01.mkv")).expect("read"), data);
+        seeder.shutdown().await;
+        leecher.shutdown().await;
+    }
+
+    /// 应用层全链路：订阅选中的资源 → 入队 → 派发到真实内核（磁力）→ 同步进度 → 完成后整理进媒体库。
+    /// 资源由本机另一个会话做种，不依赖外网。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pipeline_downloads_magnet_and_organizes_into_library() {
+        use crate::database;
+        use crate::downloader::service::Downloads;
+        use crate::providers::http::Http;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let seed_dir = dir.path().join("seed");
+        fs::create_dir_all(&seed_dir).expect("mkdir");
+        let data: Vec<u8> = (0..(1024 * 1024 + 7)).map(|i: u32| (i.wrapping_mul(40_503) >> 7) as u8).collect();
+        fs::write(seed_dir.join("[Group] Show - 01 [1080p].mkv"), &data).expect("write");
+        let torrent = make_torrent("[Group] Show - 01 [1080p].mkv", &data, 16 * 1024);
+
+        let mut settings = Settings::default();
+        settings.storage.download_dir = dir.path().join("downloads");
+        settings.storage.library_dir = dir.path().join("library");
+
+        let seeder = LibtorrentEngine::start(dir.path().join("rs"), &settings).expect("seeder");
+        let hash = seeder.add(TorrentSource::File(&torrent), &seed_dir, "seed").await.expect("seed add");
+        let engine = LibtorrentEngine::start(dir.path().join("rl"), &settings).expect("engine");
+
+        let db = database::connect(&dir.path().join("t.db")).await.expect("db");
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (1, 'Show', '测试番')")
+            .execute(&db)
+            .await
+            .expect("anime");
+        sqlx::query("INSERT INTO subscription (id, anime_id, keyword) VALUES (1, 1, 'k')")
+            .execute(&db)
+            .await
+            .expect("sub");
+        sqlx::query(
+            "INSERT INTO release (id, subscription_id, guid, title, torrent_url, info_hash, episode, status) VALUES (1, 1, 'g1', 't', ?, ?, 1, 'selected')",
+        )
+        .bind(format!("magnet:?xt=urn:btih:{hash}"))
+        .bind(&hash)
+        .execute(&db)
+        .await
+        .expect("release");
+
+        let downloads = Downloads { db: &db };
+        let http = Http::new(&settings.network, db.clone()).expect("http");
+        assert_eq!(downloads.enqueue_selected(&settings.storage.download_dir).await.expect("enqueue"), 1);
+        assert_eq!(downloads.dispatch(&engine, &http, &[]).await.expect("dispatch"), 1);
+
+        let port = seeder.inner.session.listen_port().expect("port");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut completed = Vec::new();
+        while completed.is_empty() && Instant::now() < deadline {
+            let _ = engine.inner.session.connect_peer(&hash, "127.0.0.1", port);
+            let torrents = engine.torrents().await.expect("torrents");
+            completed = downloads.sync(&torrents).await.expect("sync");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        assert_eq!(completed, vec![1], "任务应在超时前完成");
+        assert_eq!(downloads.unorganized_completed().await.expect("unorganized"), vec![1]);
+        assert_eq!(downloads.organize(&engine, &settings, 1).await.expect("organize"), 1);
+
+        let placed = settings.storage.library_dir.join("测试番").join("Season 01").join("测试番 - S01E01.mkv");
+        assert_eq!(fs::read(&placed).expect("library file"), data);
+        let task = downloads.get(1).await.expect("task");
+        assert!(matches!(task.state.as_str(), "seeding" | "completed"), "state = {}", task.state);
+        seeder.shutdown().await;
+        engine.shutdown().await;
+    }
+
+    /// 真实内核：启动会话、添加磁力任务、查询、暂停、退出保存断点、重启恢复、删除。
+    /// 不访问网络之外的资源；只验证内核接入，不等待真实下载完成。
+    #[tokio::test(flavor = "multi_thread")]
+    async fn session_lifecycle_persists_resume_data() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let resume = dir.path().join("torrents");
+        let save = dir.path().join("downloads");
+        let settings = Settings::default();
+        // Big Buck Bunny（公开测试用种子）
+        let magnet = "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny";
+
+        let engine = LibtorrentEngine::start(resume.clone(), &settings).expect("start");
+        assert!(matches!(engine.status().await, EngineStatus::Running { .. }));
+        let hash = engine.add(TorrentSource::Magnet(magnet), &save, "aninest-1").await.expect("add");
+        assert_eq!(hash, "dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c");
+        // 重复添加返回同一个 hash
+        assert_eq!(engine.add(TorrentSource::Magnet(magnet), &save, "aninest-1").await.expect("re-add"), hash);
+        let list = engine.torrents().await.expect("torrents");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].tag, "aninest-1");
+        engine.pause(&hash).await.expect("pause");
+        assert!(engine.add(TorrentSource::File(b"not a torrent"), &save, "x").await.is_err());
+        engine.shutdown().await;
+        assert!(resume.join(format!("{hash}.{RESUME_EXT}")).exists());
+        assert!(engine.torrents().await.is_err());
+
+        let engine = LibtorrentEngine::start(resume.clone(), &settings).expect("restart");
+        let mut list = Vec::new();
+        for _ in 0..50 {
+            list = engine.torrents().await.expect("torrents");
+            if !list.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(list.len(), 1, "断点数据应恢复任务");
+        assert_eq!(list[0].tag, "aninest-1");
+        assert_eq!(list[0].state, TorrentState::Paused);
+        engine.remove(&hash, true).await.expect("remove");
+        for _ in 0..50 {
+            if !resume.join(format!("{hash}.{RESUME_EXT}")).exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!resume.join(format!("{hash}.{RESUME_EXT}")).exists(), "删除任务后应清理断点文件");
+        engine.shutdown().await;
+    }
+}
