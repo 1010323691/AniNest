@@ -15,7 +15,7 @@ use crate::providers::release_parser::parse_title;
 use crate::subscription::numbering::{EpisodeRange, Numbering};
 
 const MAX_ATTEMPTS: i64 = 5;
-/// 派发时发现与另一条任务是同一个种子：内容已由那条任务下载，不算种子拿不到
+/// 派发时发现与另一条任务是同一个种子：内容已由那条任务下载
 const DUPLICATE_TORRENT: &str = "与另一个下载任务是同一个种子，无需重复下载";
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -84,8 +84,9 @@ pub struct DownloadTask {
     pub episode_pending: Option<bool>,
 }
 
-/// 种子始终拿不到：派发重试用尽、从未进入内核（依次绑定 MAX_ATTEMPTS、DUPLICATE_TORRENT）
-const UNDISPATCHABLE: &str = "t.state = 'error' AND t.superseded = 0 AND t.info_hash IS NULL AND t.attempts >= ? AND COALESCE(t.error, '') <> ?";
+/// 种子始终拿不到：派发重试用尽、从未进入内核（绑定 MAX_ATTEMPTS）。
+/// 最近一次失败须是确定性的（`dispatch_fatal`）：断网等临时故障重试用尽不算
+const UNDISPATCHABLE: &str = "t.state = 'error' AND t.superseded = 0 AND t.info_hash IS NULL AND t.attempts >= ? AND t.dispatch_fatal = 1";
 
 const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state, t.progress, t.size, t.downloaded, t.dl_speed, t.up_speed, t.eta, t.error,
     t.organized, t.organize_error, t.organize_note, t.superseded, t.racing, t.engine_queued AS queued, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover, substr(a.air_date, 1, 4) AS anime_year, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
@@ -254,6 +255,12 @@ impl Downloads<'_> {
                 Err(e) => {
                     let state = if t.attempts + 1 >= MAX_ATTEMPTS { "error" } else { "queued" };
                     self.set_error(t.id, state, &e.to_string()).await?;
+                    // 地址 4xx、不是有效种子等确定性失败才可能自动换源，网络故障不算
+                    sqlx::query("UPDATE download_task SET dispatch_fatal = ? WHERE id = ?")
+                        .bind(matches!(e, AppError::Validation { .. }))
+                        .bind(t.id)
+                        .execute(self.db)
+                        .await?;
                 }
             }
         }
@@ -622,7 +629,6 @@ impl Downloads<'_> {
             "{TASK_SELECT} WHERE {UNDISPATCHABLE} AND t.racing = 0 AND r.status = 'selected' AND r.locked = 0 AND r.episode_pending = 0"
         )))
         .bind(MAX_ATTEMPTS)
-        .bind(DUPLICATE_TORRENT)
         .fetch_all(self.db)
         .await?)
     }
@@ -682,7 +688,6 @@ impl Downloads<'_> {
             )))
             .bind(id)
             .bind(MAX_ATTEMPTS)
-            .bind(DUPLICATE_TORRENT)
             .fetch_optional(&mut *tx)
             .await?;
             if still.is_none() {
@@ -1535,7 +1540,7 @@ mod tests {
             .await
             .expect("id");
         let fail = |attempts: i64| {
-            sqlx::query("UPDATE download_task SET state = 'error', attempts = ?, error = '下载到的不是有效的种子文件' WHERE id = ?")
+            sqlx::query("UPDATE download_task SET state = 'error', attempts = ?, error = '下载到的不是有效的种子文件', dispatch_fatal = 1 WHERE id = ?")
                 .bind(attempts)
                 .bind(id)
                 .execute(&db)
@@ -1562,8 +1567,8 @@ mod tests {
 
         // 换源：保留为「已换源」记录，替代版本选上，不再列出
         {
-            // 与另一条任务是同一个种子的不算
-            sqlx::query("UPDATE download_task SET error = ? WHERE id = ?")
+            // 最近一次是网络故障（断网等）、与另一条任务是同一个种子的都不算
+            sqlx::query("UPDATE download_task SET error = ?, dispatch_fatal = 0 WHERE id = ?")
                 .bind(DUPLICATE_TORRENT)
                 .bind(id)
                 .execute(&db)
