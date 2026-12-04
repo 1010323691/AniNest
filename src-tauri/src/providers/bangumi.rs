@@ -920,7 +920,7 @@ impl Bangumi {
     ///   （衍生作品不计入季数）；前传不唯一、番名主体对不上、开播日期不早于后一部，
     ///   或本作是另起名字的独立作品（「龙珠超」之于「龙珠Z」，见 `independent_title`）时停止。
     /// - 剧场版、OVA、OAD、SP、总集篇等：沿关联条目（前传、续集、番外篇等）找同系列的正篇，归入其系列；
-    ///   找到多个系列时取开播最早的；找不到时单独成目录（第 1 季）。
+    ///   优先关联层级最近的正篇，同一层有多个系列时取开播最早的；找不到时单独成目录（第 1 季）。
     pub async fn series_root(&self, id: i64) -> AppResult<(AnimeSummary, u32, bool)> {
         let me = self.subject(id).await?;
         if is_series_season(&me) {
@@ -1002,15 +1002,17 @@ impl Bangumi {
                 // 只要求最终找到的正篇与本作番名同系列；途经的衍生作品（如前一部剧场版）副标题各不相同，不比番名
                 if is_series_season(&subject) {
                     if crate::subscription::matching::same_franchise(&[subject.name.as_str(), subject.name_cn.as_str()], &names) {
-                        seasons.push(subject);
+                        seasons.push((depth, subject));
                     }
                 } else if depth < 2 {
                     queue.push_back((subject.id, depth + 1));
                 }
             }
         }
+        // 优先直接关联的正篇（如「龙珠超 布罗利」→ 龙珠超），同一层有多个系列时取开播最早的
+        let nearest = seasons.iter().map(|(d, _)| *d).min();
         let mut roots: Vec<RawSubject> = Vec::new();
-        for s in seasons {
+        for (_, s) in seasons.into_iter().filter(|(d, _)| Some(*d) == nearest) {
             let (root, _) = self.season_chain(s).await?;
             if !roots.iter().any(|r| r.id == root.id) {
                 roots.push(root);

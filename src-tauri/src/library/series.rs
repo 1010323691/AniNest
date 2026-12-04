@@ -450,6 +450,29 @@ mod tests {
         assert_eq!(folder(&db, 3).await.unwrap().unwrap(), f("龙珠超", 2015, 1));
         assert_eq!(folder(&db, 4).await.unwrap().unwrap(), f("龙珠大魔", 2024, 1));
         assert_eq!(folder(&db, 5).await.unwrap().unwrap(), f("龙珠超", 2015, 2), "同名加篇章名仍是续季");
+
+        // 剧场版直接关联龙珠超、另经「相同世界观」关联龙珠：归入直接关联的龙珠超
+        cache(
+            &db,
+            "/v0/subjects/6",
+            json!({"id": 6, "name": "ドラゴンボール超 ブロリー", "name_cn": "龙珠超 布罗利", "date": "2018-12-14", "platform": "剧场版"}),
+        )
+        .await;
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (6, 'ドラゴンボール超 ブロリー', '龙珠超 布罗利')")
+            .execute(&db)
+            .await
+            .unwrap();
+        cache(&db, "/v0/subjects/6/subjects", rel(&[("前传", 3), ("相同世界观", 7)])).await;
+        cache(
+            &db,
+            "/v0/subjects/7",
+            json!({"id": 7, "name": "ドラゴンボール 神龍の伝説", "name_cn": "龙珠 神龙传说", "date": "1986-12-20", "platform": "剧场版"}),
+        )
+        .await;
+        cache(&db, "/v0/subjects/7/subjects", rel(&[("主线故事", 1)])).await;
+        resolve(&db, &bangumi, 6).await.unwrap();
+        let movie = folder(&db, 6).await.unwrap().unwrap();
+        assert!(movie.is_specials() && movie.title == "龙珠超", "{movie:?}");
     }
 
     #[tokio::test]
