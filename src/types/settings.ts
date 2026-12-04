@@ -77,7 +77,6 @@ export interface Settings {
     /** 一个监测周期内至少应增加的进度（百分点），不足时追加其他版本并行下载 */
     switchMinProgress: number;
     /** 已有两个来源并行下载时的监测周期（小时），周期内仍停滞才替换较差的来源 */
-    switchParallelWindowHours: number;
     autoUpgrade: boolean;
   };
   player: {

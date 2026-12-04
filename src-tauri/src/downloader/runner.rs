@@ -203,8 +203,8 @@ async fn apply_extra_slots(engine: &dyn DownloadEngine, downloads: &Downloads<'_
 
 const UNDISPATCHABLE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// 种子始终拿不到的任务（派发重试用尽）自动换成同一集的其他版本，规则与下载停滞换源相同（必要时降级）；
-/// 任务从未进入内核，没有可保留的数据，直接放弃并保留为「已换源」记录。没有替代版本时保持失败，等用户处理。
+/// 坏种（种子始终拿不到，派发重试用尽）自动清理：任务记录删除、资源忽略，换成同一集符合要求的其他版本
+/// （不受「每集只换一次」限制）；没有这样的版本时按正常规则重选这一集，等新资源出现。
 async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, settings: &Settings) -> crate::core::AppResult<usize> {
     // 没有替代版本的任务会一直留在这里：不必每轮都查，新资源随订阅刷新才出现
     static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -215,9 +215,9 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
         }
         *last = Some(std::time::Instant::now());
     }
+    let mut switched = usize::try_from(downloads.purge_bad_records().await?).unwrap_or(0);
     let svc = SubscriptionService { db: &state.db };
     let mut reselect = Vec::new();
-    let mut switched = 0;
     for t in downloads.undispatchable().await? {
         let (Some(sub_id), Some(release)) = (t.subscription_id, t.release_id) else {
             continue;
@@ -226,23 +226,15 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
         if sub.status != "active" {
             continue;
         }
-        let next = match svc.switch_target(&sub, settings, release, 0).await? {
-            Switch::Keep => continue,
+        let next = match svc.switch_target(&sub, settings, release, 0, true).await? {
             Switch::To { release, reason } => Some((release, reason)),
-            Switch::Reselect => None,
+            Switch::Keep | Switch::Reselect => None,
         };
-        let note = match t.error.as_deref() {
-            Some(e) if !e.is_empty() => format!("种子无法获取（{e}），已自动换源"),
-            _ => "种子无法获取，已自动换源".to_owned(),
-        };
-        if !downloads
-            .supersede_undispatchable(t.id, &note, next.as_ref().map(|(r, reason)| (*r, reason.as_str())))
-            .await?
-        {
+        if !downloads.discard_undispatchable(t.id, next.as_ref().map(|(r, reason)| (*r, reason.as_str()))).await? {
             continue;
         }
-        tracing::info!(id = t.id, title = %t.title, to = ?next.as_ref().map(|(r, _)| r), error = ?t.error, "种子无法获取，自动换源");
-        // 替代版本刚好已被选走或忽略、或合集需要重选时，这一集没有选中的版本：按正常规则补选
+        tracing::info!(id = t.id, title = %t.title, to = ?next.as_ref().map(|(r, _)| r), error = ?t.error, "坏种已清理并换源");
+        // 替代版本刚好已被选走或忽略、没有替代版本或是合集时，这一集没有选中的版本：按正常规则补选
         if !reselect.contains(&sub_id) {
             reselect.push(sub_id);
         }
@@ -258,10 +250,9 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
     Ok(switched)
 }
 
-/// 下载停滞自动换源：下载中的任务在一个监测周期内进度增加不足设定值时，追加同一集的其他版本并行下载
-/// （没有符合要求的就降级选用），原来源继续下载，先下完的留下（见 [`Downloads::settle_races`]）。
-/// 已在并行下载时监测周期改为更长的 `switch_parallel_window_hours`，周期内整组仍停滞才换上新的版本，替换两个来源中表现较差的一个（每集最多两个来源同时下载）。
-/// 每次换源后重新开始监测周期；已淘汰的版本不会再选（资源已忽略）；没有可换的版本时维持现状，下个周期再看。
+/// 下载停滞自动换源：下载中的任务在一个监测周期内进度增加不足设定值时，追加同一集符合要求的其他版本并行下载，
+/// 原来源继续下载，先下完的留下（见 [`Downloads::settle_races`]）。每集只换一次：已在并行下载的不再监测；
+/// 没有符合要求的版本时不降级，继续下载原来源，下个周期再看。
 async fn switch_stalled(
     state: &AppState,
     engine: &dyn DownloadEngine,
@@ -270,12 +261,11 @@ async fn switch_stalled(
     elapsed: i64,
 ) -> crate::core::AppResult<usize> {
     let window = i64::from(settings.subscription.switch_window_minutes) * 60;
-    let parallel = i64::from(settings.subscription.switch_parallel_window_hours) * 3600;
     let min_gain = f64::from(settings.subscription.switch_min_progress) / 100.0;
     let svc = SubscriptionService { db: &state.db };
     let mut reselect = Vec::new();
     let mut switched = 0;
-    for g in downloads.watch(elapsed, window, parallel, min_gain).await? {
+    for g in downloads.watch(elapsed, window, min_gain).await? {
         let t = &g.primary;
         let (Some(sub_id), Some(release)) = (t.subscription_id, t.release_id) else {
             downloads.restart_window(&g).await?;
@@ -283,8 +273,7 @@ async fn switch_stalled(
         };
         let sub = svc.get(sub_id).await?;
         let target = if sub.status == "active" {
-            svc.switch_target(&sub, settings, release, g.members().map(|m| m.downloaded).max().unwrap_or(0))
-                .await?
+            svc.switch_target(&sub, settings, release, g.primary.downloaded, false).await?
         } else {
             Switch::Keep
         };
@@ -294,21 +283,12 @@ async fn switch_stalled(
                 downloads.restart_window(&g).await?;
             }
             Switch::To { release: next, reason } => {
-                // 已有两个来源：换下表现较差的一个（换源前按本周期的数据判断）
-                let drop = (!g.racers.is_empty()).then(|| g.worst(parallel).id);
                 if !downloads.race(t.id, *next, reason).await? {
                     // 替代版本刚好已被选走或忽略：继续下载，下个周期再看
                     downloads.restart_window(&g).await?;
                     continue;
                 }
-                tracing::info!(id = t.id, title = %t.title, to = next, %reason, ?drop, "下载停滞，追加其他版本并行下载");
-                if let Some(old) = drop {
-                    match crate::commands::downloads::remove_task(state, old, true).await {
-                        Ok(()) => tracing::info!(id = old, "并行下载已有两个来源，移除表现较差的一个"),
-                        // 下载循环会按「每集最多两个来源」继续清理
-                        Err(e) => tracing::warn!(id = old, error = %e, "移除表现较差的来源失败"),
-                    }
-                }
+                tracing::info!(id = t.id, title = %t.title, to = next, %reason, "下载停滞，追加其他版本并行下载");
                 switched += 1;
             }
             Switch::Reselect => {

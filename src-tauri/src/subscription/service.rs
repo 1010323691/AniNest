@@ -1489,9 +1489,12 @@ impl SubscriptionService<'_> {
         Ok(picks.len())
     }
 
-    /// 下载停滞的版本该换成什么：单集按 [`rules::fallback`] 挑同一集的替代版本（必要时降级），
-    /// 找不到就返回 `None`，继续下载原版本。合集已有进度时不换，没有进度时放弃后按正常规则重选。
-    pub async fn switch_target(&self, sub: &Subscription, settings: &Settings, release_id: i64, downloaded: i64) -> AppResult<Switch> {
+    /// 下载停滞或种子坏了的版本该换成什么：单集按 [`rules::fallback`] 挑同一集符合要求的替代版本，
+    /// 找不到就返回 `Keep`，继续下载原版本。合集已有进度时不换，没有进度时放弃后按正常规则重选。
+    ///
+    /// 下载停滞（`bad_torrent` 为假）每集只换一次：这一集已有换源选上的版本就不再换。
+    /// 种子坏了（拿不到有效的种子文件）必须换，不受次数限制，也不占这一次。
+    pub async fn switch_target(&self, sub: &Subscription, settings: &Settings, release_id: i64, downloaded: i64, bad_torrent: bool) -> AppResult<Switch> {
         let Some(stuck) = sqlx::query_as::<_, ReleaseView>(sqlx::AssertSqlSafe(format!("SELECT {RELEASE_COLUMNS} FROM release WHERE id = ?")))
             .bind(release_id)
             .fetch_optional(self.db)
@@ -1503,6 +1506,20 @@ impl SubscriptionService<'_> {
         let (true, Some(episode)) = (!stuck.is_batch, episode) else {
             return Ok(if downloaded == 0 { Switch::Reselect } else { Switch::Keep });
         };
+        if !bad_torrent {
+            // 旧版本的换源理由为「降级换源」，一并计入
+            let (switched,): (i64,) = sqlx::query_as(
+                "SELECT COUNT(*) FROM release WHERE subscription_id = ? AND episode = ? AND is_batch = 0
+                 AND (select_reason LIKE '换源%' OR select_reason LIKE '降级换源%')",
+            )
+            .bind(sub.id)
+            .bind(i64::from(episode))
+            .fetch_one(self.db)
+            .await?;
+            if switched > 0 {
+                return Ok(Switch::Keep);
+            }
+        }
         let rows: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? AND episode_pending = 0 AND id <> ?
              AND ((status = 'available' AND trusted = 1 AND is_batch = 0 AND episode = ?
@@ -1521,17 +1538,21 @@ impl SubscriptionService<'_> {
         let continuity = groups.into_iter().max_by_key(|(g, n)| (*n, std::cmp::Reverse(*g))).map(|(g, _)| g);
         let candidates: Vec<Candidate> = rows.iter().filter(|r| r.status == "available").map(candidate).collect();
         let prefs = self.prefs(sub, settings).await?;
-        Ok(match rules::fallback(&prefs, episode, &candidates, continuity) {
-            Some((pick, _)) => Switch::To {
+        Ok(match rules::fallback(&prefs, &candidate(&stuck), &candidates, continuity) {
+            Some(pick) => Switch::To {
                 release: pick.id,
-                reason: pick.reason,
+                reason: if bad_torrent {
+                    pick.reason.replacen("换源", "坏种换源", 1)
+                } else {
+                    pick.reason
+                },
             },
             None => Switch::Keep,
         })
     }
 
-    /// 洗版：一周内发布、尚未观看、非手动选择的单集，出现同组修正版或明显更好的版本时替换。
-    /// 每集最多洗版一次（修正版、从降级档位洗回不计）。返回被替换且未完成的下载任务 ID，由调用方立即移除；
+    /// 洗版：一周内发布、尚未观看、非手动选择的单集，出现其他字幕组明显更好的版本时替换（同组修正版不洗）。
+    /// 每集最多洗版一次（从降级档位洗回不计）。返回被替换且未完成的下载任务 ID，由调用方立即移除；
     /// 已完成的旧任务标记 `replaced_by`，新版本整理入库（旧文件移入回收站）后再移除。
     pub async fn upgrade(&self, sub: &Subscription, settings: &Settings) -> AppResult<(usize, Vec<i64>)> {
         let since = (Utc::now() - chrono::Duration::days(UPGRADE_DAYS)).to_rfc3339();
@@ -2319,12 +2340,7 @@ mod tests {
         svc.reparse(&sub).await.expect("parse");
         let (n, _) = svc.upgrade(&sub, &quick_settings()).await.expect("upgrade");
         assert_eq!(n, 1);
-        assert_eq!(selected(&db, id).await, vec!["a1v2", "a2", "a3"], "只替换一周内未看的第 1 集；同组修正版优先");
-        // 修正版不计入洗版次数：明显更好的版本仍可替换一次
-        insert(&db, id, "c1", "[C] 学生会也有洞！ [01][1080p][简体][v2]", &ago(0)).await;
-        svc.reparse(&sub).await.expect("parse");
-        assert_eq!(svc.upgrade(&sub, &quick_settings()).await.expect("wash").0, 1);
-        assert_eq!(selected(&db, id).await, vec!["a2", "a3", "c1"]);
+        assert_eq!(selected(&db, id).await, vec!["a2", "a3", "b1"], "只替换一周内未看的第 1 集；同组修正版不洗");
         // 已洗过一次，不再因其他组更好而替换
         insert(&db, id, "d1", "[D] 学生会也有洞！ [01][1080p][简体][v3]", &ago(0)).await;
         svc.reparse(&sub).await.expect("parse");
@@ -2441,7 +2457,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slow_download_switches_to_another_version_or_degrades() {
+    async fn slow_download_switches_once_to_a_qualifying_version() {
         let (_tmp, db, id) = setup().await;
         let svc = SubscriptionService { db: &db };
         insert(&db, id, "a", "[云光字幕组] 学生会也有洞！ [08][简体双语][1080p]", "2026-12-03T05:56:00+00:00").await;
@@ -2462,34 +2478,51 @@ mod tests {
         };
         let a = guid_id("a").await;
         // 同一集没有别的版本：继续下载
-        assert_eq!(svc.switch_target(&sub, &settings, a, 100).await.expect("keep"), Switch::Keep);
-        // 只有不符合要求（繁体）的版本：降级换源
+        assert_eq!(svc.switch_target(&sub, &settings, a, 100, false).await.expect("keep"), Switch::Keep);
+        // 只有不符合要求（繁体）的版本：不降级，继续下载
         insert(&db, id, "b", "【喵萌奶茶屋】[学生会也有洞][08][1080p][繁日双语]", "2026-11-30T14:45:00+00:00").await;
         let b = guid_id("b").await;
-        match svc.switch_target(&sub, &settings, a, 100).await.expect("degrade") {
+        assert_eq!(svc.switch_target(&sub, &settings, a, 100, false).await.expect("strict"), Switch::Keep);
+        // 有符合要求的版本：换源；种子坏了的换源理由单独标出
+        insert(&db, id, "c", "[LoliHouse] 学生会也有洞 - 08 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕]", "2026-12-03T08:00:00+00:00").await;
+        let c = guid_id("c").await;
+        match svc.switch_target(&sub, &settings, a, 100, false).await.expect("switch") {
             Switch::To { release, reason } => {
-                assert_eq!(release, b);
-                assert!(reason.starts_with("降级换源"), "{reason}");
+                assert_eq!(release, c);
+                assert!(reason.starts_with("换源"), "{reason}");
             }
             other => panic!("{other:?}"),
         }
+        match svc.switch_target(&sub, &settings, a, 0, true).await.expect("bad torrent") {
+            Switch::To { release, reason } => assert_eq!((release, reason.starts_with("坏种换源")), (c, true), "{reason}"),
+            other => panic!("{other:?}"),
+        }
+        // 每集只换一次：已有换源选上的版本后不再换；坏种不受限制
+        sqlx::query("UPDATE release SET select_reason = '换源 · 1080p' WHERE id = ?")
+            .bind(a)
+            .execute(&db)
+            .await
+            .expect("reason");
+        assert_eq!(svc.switch_target(&sub, &settings, a, 100, false).await.expect("once"), Switch::Keep);
+        assert!(matches!(svc.switch_target(&sub, &settings, a, 0, true).await.expect("bad"), Switch::To { .. }));
         // 替代版本与已有任务是同一个种子：建不起新任务，不能换
-        sqlx::query("UPDATE release SET info_hash = 'hb' WHERE id = ?")
-            .bind(b)
+        sqlx::query("UPDATE release SET info_hash = 'hc' WHERE id = ?")
+            .bind(c)
             .execute(&db)
             .await
             .expect("hash");
-        sqlx::query("INSERT INTO download_task (release_id, subscription_id, title, torrent_url, info_hash, tag, save_path) VALUES (?, ?, 't', 'x', 'hb', 'aninest-x', '/d')")
+        sqlx::query("INSERT INTO download_task (release_id, subscription_id, title, torrent_url, info_hash, tag, save_path) VALUES (?, ?, 't', 'x', 'hc', 'aninest-x', '/d')")
             .bind(a)
             .bind(id)
             .execute(&db)
             .await
             .expect("task");
-        assert_eq!(svc.switch_target(&sub, &settings, a, 100).await.expect("same hash"), Switch::Keep);
+        assert_eq!(svc.switch_target(&sub, &settings, a, 0, true).await.expect("same hash"), Switch::Keep);
+        let _ = b;
         // 合集：已有进度不换，没有进度放弃后重选
         let d = guid_id("d").await;
-        assert_eq!(svc.switch_target(&sub, &settings, d, 100).await.expect("batch"), Switch::Keep);
-        assert_eq!(svc.switch_target(&sub, &settings, d, 0).await.expect("batch"), Switch::Reselect);
+        assert_eq!(svc.switch_target(&sub, &settings, d, 100, false).await.expect("batch"), Switch::Keep);
+        assert_eq!(svc.switch_target(&sub, &settings, d, 0, false).await.expect("batch"), Switch::Reselect);
     }
 
     #[tokio::test]
