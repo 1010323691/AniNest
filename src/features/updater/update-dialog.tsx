@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Illustration } from "@/components/illustration";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
-import { isTauri } from "@/services/runtime";
+import { isWeb } from "@/services/runtime";
 import type { UpdateProgress } from "@/types/app";
 import { useUpdateStore } from "./update-store";
 
@@ -19,13 +19,18 @@ const DOTS = ["bg-sakura", "bg-mint", "bg-sky", "bg-apricot"];
 
 const formatMb = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
 
-/** 发现新版本时的弹窗（仅桌面版）：展示更新说明，用户确认后下载、校验签名并安装，完成后应用自动重启。 */
+/** 网页版没有更新器时手动更新的命令 */
+const MANUAL_COMMAND = "docker compose pull && docker compose up -d";
+
+/**
+ * 发现新版本时的弹窗：展示更新说明，用户确认后才更新。
+ * 桌面版下载、校验签名并安装，完成后应用自动重启；网页版（Docker）由更新器拉取新镜像重建容器，服务恢复后页面自动刷新。
+ */
 export function UpdateDialog() {
   const { t, i18n } = useTranslation();
   const { info, open, phase, progress, error, check, install, setProgress, close } = useUpdateStore();
 
   useEffect(() => {
-    if (!isTauri) return;
     const first = window.setTimeout(() => void check(false), FIRST_CHECK_DELAY);
     const timer = window.setInterval(() => void check(false), CHECK_INTERVAL);
     return () => {
@@ -42,6 +47,8 @@ export function UpdateDialog() {
   const lang = i18n.language === "en-US" ? "en-US" : "zh-CN";
   const notes = info.notesI18n?.[lang] ?? info.notesI18n?.["zh-CN"] ?? (info.notes ? info.notes.split(/\r?\n/).map((s) => s.replace(/^[-*•]\s*/, "").trim()).filter(Boolean) : []);
   const busy = phase === "downloading" || phase === "installing";
+  // 网页版没有配置更新器：只能提示手动更新
+  const manual = isWeb && !info.canInstall;
   const ratio = progress?.total ? progress.downloaded / progress.total : 0;
 
   return (
@@ -82,9 +89,11 @@ export function UpdateDialog() {
           <div className="shrink-0 px-6 pt-2 pb-5">
             {busy && (
               <div className="mb-3">
-                <Progress value={phase === "installing" ? 1 : ratio} />
+                {!isWeb && <Progress value={phase === "installing" ? 1 : ratio} />}
                 <p className="mt-1.5 text-[12px] text-fg-muted tabular-nums">
-                  {phase === "installing"
+                  {isWeb
+                    ? t("updater.webInstalling")
+                    : phase === "installing"
                     ? t("updater.installing")
                     : progress?.total
                       ? t("updater.downloading", { done: formatMb(progress.downloaded), total: formatMb(progress.total) })
@@ -93,15 +102,23 @@ export function UpdateDialog() {
               </div>
             )}
             {phase === "error" && error && <p className="mb-3 text-[12px] leading-relaxed text-danger">{t("updater.failed", { message: error })}</p>}
-            {!busy && <p className="mb-3 text-[12px] leading-relaxed text-fg-subtle">{t("updater.restartHint")}</p>}
+            {!busy && manual && (
+              <div className="mb-3 text-[12px] leading-relaxed text-fg-subtle">
+                <p>{t("updater.manualHint")}</p>
+                <code className="mt-1.5 block rounded-md bg-surface-3 px-2.5 py-1.5 font-mono text-[12px] text-fg select-all">{MANUAL_COMMAND}</code>
+              </div>
+            )}
+            {!busy && !manual && <p className="mb-3 text-[12px] leading-relaxed text-fg-subtle">{t(isWeb ? "updater.webRestartHint" : "updater.restartHint")}</p>}
             <div className="flex justify-end gap-2">
-              <Button variant="ghost" disabled={busy} onClick={close}>
-                {t("updater.later")}
+              <Button variant={manual ? "primary" : "ghost"} disabled={busy} onClick={close}>
+                {manual ? t("updater.gotIt") : t("updater.later")}
               </Button>
-              <Button variant="primary" loading={busy} disabled={busy} onClick={() => void install()}>
-                <Download />
-                {phase === "error" ? t("updater.retry") : t("updater.install")}
-              </Button>
+              {!manual && (
+                <Button variant="primary" loading={busy} disabled={busy} onClick={() => void install()}>
+                  <Download />
+                  {phase === "error" ? t("updater.retry") : t("updater.install")}
+                </Button>
+              )}
             </div>
           </div>
         </Dialog.Content>

@@ -478,7 +478,7 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }
             <span className={cn("text-xs text-fg-subtle", !appInfo.data && "invisible")}>
               AniNest · {t("settings.advanced.version", { version: appInfo.data?.version ?? "" })}
             </span>
-            {isTauri && <CheckUpdateButton />}
+            <CheckUpdateButton />
           </div>
           <ConfirmDialog
             danger

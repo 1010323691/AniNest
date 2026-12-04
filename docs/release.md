@@ -66,10 +66,14 @@ npm run build:win
    node scripts/updater-manifest.mjs --platform darwin-aarch64 --file src-tauri/target/release/bundle/macos/AniNest.app.tar.gz
    ```
 
-   脚本会在同目录复制出带版本与架构的 `AniNest_<版本>_aarch64.app.tar.gz` 及其 `.sig`（Tauri 生成的 `AniNest.app.tar.gz` 不分架构，Apple 芯片与 Intel 同名会在 Release 里互相覆盖），上传的是这两个文件。Intel 版在 Intel Mac 上构建，换 `--platform darwin-x86_64`，得到 `AniNest_<版本>_x86_64.app.tar.gz`。
+   脚本会在同目录复制出带版本与架构的 `AniNest_<版本>_aarch64.app.tar.gz` 及其 `.sig`（Tauri 生成的 `AniNest.app.tar.gz` 不分架构，Apple 芯片与 Intel 同名会在 Release 里互相覆盖），上传的是这两个文件。Mac 版只提供 Apple 芯片（aarch64），不出 Intel 版。
 
    先在 Mac 上打包也行，顺序反过来：把 Mac 的 `latest.json` 拷到 Windows 的 `bundle/nsis/` 再跑一键打包，同版本会自动合并。
 4. 新建 Release（标签 `v<版本>`），上传安装包、`.sha256`、`.sig`（Mac 另传 `AniNest_<版本>_aarch64.app.tar.gz`、其 `.sig` 与 `.dmg`）和 `latest.json`，发布为 **Latest**。草稿或预发布不会被客户端看到。
+
+5. Docker 镜像（服务端版）：在 Mac 上执行 `scripts/docker-release.sh`。脚本把源码同步到 NAS（`ssh nas`，目录 `/volume1/docker/aninest/build`），在 NAS 上构建 linux/amd64 镜像，推送 `ghcr.io/1010323691/aninest:<版本>` 与 `:latest`，再删掉 NAS 上的本地标签。运行中的 AniNest 不会被直接替换，而是和其他用户一样在网页上看到新版本弹窗，点「立即更新」后由更新器从 GHCR 拉取（见 [deploy.md](deploy.md#更新)）。网页版按 GHCR 上 `latest` 镜像的版本标签判断新版本（推送即提示），更新说明取 `latest.json`，版本不一致时弹窗不带说明，所以最好先发 Release 再推镜像。只想验证 Dockerfile 加 `--no-push`。
+
+   首次使用前在 NAS 上登录 GHCR（token 只勾 `write:packages`）：`ssh -t nas 'docker login ghcr.io -u 1010323691'`；首次推送后到 GitHub 个人主页「Packages → aninest → Package settings」把可见性改为 Public。
 
 `latest.json` 的 `url` 指向 `releases/download/v<版本>/<文件名>`，上传的文件名不能改。`notes` 是中文纯文本，`notes_i18n` 是界面按语言显示的中英文条目，都由脚本从 `changelog.json` 生成；手写时格式如下：
 

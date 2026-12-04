@@ -14,6 +14,8 @@ mod providers;
 mod scheduler;
 #[cfg(feature = "server")]
 pub mod server;
+#[cfg(feature = "server")]
+mod server_update;
 mod subscription;
 
 use std::sync::Arc;

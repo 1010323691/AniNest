@@ -101,7 +101,7 @@ Anime/
 | --- | --- | --- |
 | Windows | Desktop | Download `AniNest_<version>_x64-setup.exe` from [Releases](https://github.com/1010323691/AniNest/releases) and run it. See [Windows deployment](docs/windows.md) (in Chinese) |
 | macOS (Apple silicon) | Desktop | Download `AniNest_<version>_aarch64.dmg` from [Releases](https://github.com/1010323691/AniNest/releases) and drag it into Applications |
-| NAS / Docker | Server | `docker compose up -d --build`, then open `http://<host>:8686` in a browser |
+| NAS / Docker | Server | `docker compose up -d` (image `ghcr.io/1010323691/aninest`), then open `http://<host>:8686` in a browser |
 
 Every package comes with a `.sha256` checksum file. You can also build from source: the desktop edition needs [Node.js](https://nodejs.org/) 20+, [Rust](https://rustup.rs/) 1.85+ and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/); Docker deployment only needs Docker.
 
@@ -113,10 +113,10 @@ Works on UGREEN, Synology, QNAP and other NAS devices, or any computer with Dock
 ```bash
 git clone https://github.com/1010323691/AniNest.git && cd AniNest/deploy
 cp .env.example .env    # adjust ports, access password and media folder as needed
-docker compose up -d --build
+docker compose up -d
 ```
 
-The first build compiles the download engine and takes about 10–20 minutes. For how to lay out the media folder, working with Jellyfin and other media servers, and running without Docker, see [Deployment](docs/deploy.md) (in Chinese).
+The image is pulled from GHCR (linux/amd64). All three editions update the same way: when a new version is out, a dialog shows what's new and one click on "Update now" installs it, keeping your data. For how to lay out the media folder, building from source, working with Jellyfin and other media servers, and running without Docker, see [Deployment](docs/deploy.md) (in Chinese).
 
 > [!WARNING]
 > If you need access from outside your network, always set `PASSWORD` in `.env`, and prefer a VPN or reverse proxy. Do not expose the port directly to the internet.

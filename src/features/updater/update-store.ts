@@ -1,6 +1,34 @@
 import { create } from "zustand";
 import { ipc } from "@/services/ipc";
+import i18n from "@/i18n";
+import { isWeb } from "@/services/runtime";
 import type { AppError, UpdateInfo, UpdateProgress } from "@/types/app";
+
+/** 网页版：更新器拉镜像、重建容器后页面会自动刷新；这么久还没刷新就当作失败 */
+const WEB_UPDATE_TIMEOUT = 10 * 60 * 1000;
+const WEB_POLL_INTERVAL = 3000;
+
+/**
+ * 网页版更新中：轮询服务端，版本变了就刷新页面（不只靠后台事件重连，反向代理返回 502 时浏览器会放弃重连）；
+ * 更新器后来报错就显示出来；服务重启期间请求失败是正常的，忽略即可。
+ */
+function watchWebUpdate(current: string, isActive: () => boolean, fail: (message: string) => void) {
+  const started = Date.now();
+  const tick = async () => {
+    if (!isActive()) return;
+    if (Date.now() - started > WEB_UPDATE_TIMEOUT) return fail(i18n.t("updater.webTimeout"));
+    try {
+      const { version } = await ipc.getAppInfo();
+      if (version !== current) return window.location.reload();
+      const error = await ipc.installStatus();
+      if (error) return fail(error);
+    } catch {
+      // 服务正在重启
+    }
+    window.setTimeout(() => void tick(), WEB_POLL_INTERVAL);
+  };
+  window.setTimeout(() => void tick(), WEB_POLL_INTERVAL);
+}
 
 export type UpdatePhase = "idle" | "checking" | "downloading" | "installing" | "error";
 
@@ -47,9 +75,17 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   install: async () => {
     set({ phase: "downloading", progress: null, error: null });
     try {
-      // 成功时应用会重启，这个调用不会正常返回
+      // 桌面版成功时应用会重启，这个调用不会正常返回；网页版返回表示更新器已开始更新，等服务恢复后页面自动刷新
       await ipc.installUpdate();
       set({ phase: "installing" });
+      const current = get().info?.currentVersion;
+      if (isWeb && current) {
+        watchWebUpdate(
+          current,
+          () => get().phase === "installing",
+          (message) => set({ phase: "error", error: message }),
+        );
+      }
     } catch (e) {
       set({ phase: "error", error: (e as AppError).message });
     }

@@ -11,17 +11,9 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
 
 ## Docker 部署（推荐）
 
-1. 获取源码，并在项目根目录准备下载内核源码（可省略，省略时构建过程会自动下载）：
+镜像发布在 GHCR：`ghcr.io/1010323691/aninest`（linux/amd64），不用自己编译。
 
-   ```bash
-   scripts/fetch-deps.sh
-   ```
-
-2. 进入 `deploy/`，复制配置模板并按需修改：
-
-   ```bash
-   cd deploy && cp .env.example .env
-   ```
+1. 新建一个目录，放入仓库里 `deploy/` 下的 `docker-compose.yml` 与 `.env.example`，把后者复制为 `.env` 并按需修改：
 
    | 变量 | 默认 | 说明 |
    |---|---|---|
@@ -31,16 +23,38 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
    | `PUID` / `PGID` | 1000 / 100 | 运行用户，生成的文件归属该用户 |
    | `CONFIG_DIR` | `./config` | 数据库、设置、日志 |
    | `MEDIA_DIR` | `./media` | 媒体根目录，其下自动建 `Downloads`（下载中）与 `Anime`（整理好的番剧） |
+   | `IMAGE` | `ghcr.io/1010323691/aninest:latest` | 镜像；写成带版本号的标签（如 `:0.2.0`）即固定在该版本 |
+   | `UPDATER_TOKEN` | `aninest-updater` | AniNest 调用更新器的口令，可改成任意随机字符串 |
 
-3. 构建并启动（首次构建要编译下载内核，约 10–20 分钟）：
+2. 启动：
 
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
 
-4. 浏览器打开 `http://<主机地址>:8686`，先到「设置 → 资源站」粘贴资源站链接添加（程序不内置资源站，详见 README）。
+3. 浏览器打开 `http://<主机地址>:8686`，先到「设置 → 资源站」粘贴资源站链接添加（程序不内置资源站，详见 README）。
 
-升级：拉取新源码后再执行一次 `docker compose up -d --build`；数据在 `CONFIG_DIR` 与 `MEDIA_DIR`，不受重建影响。
+### 更新
+
+和桌面版一样：网页打开后、之后每 6 小时检查一次新版本（「设置 → 高级设置」底部也能手动「检查更新」），发现新版本会弹窗展示更新内容，点「立即更新」才更新。
+
+- 一键更新靠 compose 里的更新器容器 `aninest-updater`（[Watchtower 社区维护版](https://github.com/nicholas-fedor/watchtower)，HTTP API 模式）：它不会自己定时更新，只在 AniNest 请求时拉取新镜像、按原配置重建 AniNest 容器并删除旧镜像；只管带 `aninest` 范围标签的容器，NAS 上的其他容器不受影响；不开放端口。
+- 配置与媒体都在挂载目录里，重建容器不影响数据；下载任务在重启后自动续传。服务恢复后页面自动刷新，并弹出「更新内容」。
+- 不想用更新器：删掉 compose 里的 `updater` 段与 `ANINEST_UPDATER_*` 两行，弹窗会改为提示手动执行 `docker compose pull && docker compose up -d`。群晖 Container Manager、威联通 Container Station、Unraid 等也可以直接用自带界面的「更新镜像」。
+- 检查的是 `IMAGE` 这个标签在 GHCR 上指向的镜像版本：默认 `latest` 跟随正式版。
+- 回滚：把 `.env` 的 `IMAGE` 改成旧版本号（如 `ghcr.io/1010323691/aninest:0.2.0`）后 `docker compose up -d`；固定版本号期间不会再提示更新。
+
+### 从源码构建
+
+需要改代码或在非 amd64 机器（如 ARM 的 NAS）上运行时，可以自己构建（首次要编译下载内核，约 10–20 分钟）：
+
+```bash
+scripts/fetch-deps.sh          # 可省略，省略时构建过程会自动下载
+cd deploy && cp .env.example .env
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+自己构建的镜像不检查更新、也不归更新器管；升级时拉取新源码，再执行一次上面的命令。
 
 ### 资源库目录怎么放
 

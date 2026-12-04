@@ -44,6 +44,7 @@ ENV ANINEST_DATA_DIR=/config \
     ANINEST_MEDIA_DIR=/data \
     ANINEST_WEB_DIR=/app/web \
     ANINEST_BIND=0.0.0.0:8686 \
+    ANINEST_IMAGE=ghcr.io/1010323691/aninest:latest \
     TZ=Asia/Shanghai
 VOLUME ["/config", "/data"]
 EXPOSE 8686 6881/tcp 6881/udp
