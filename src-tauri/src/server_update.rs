@@ -1,12 +1,12 @@
 //! 服务端版（Docker）的版本更新：与桌面版一样，网页弹窗提示新版本，用户点「立即更新」才更新。
 //!
-//! - 检查：查镜像仓库里当前容器所跟随的标签（默认 `ghcr.io/1010323691/aninest:latest`）现在指向的镜像，
+//! - 检查：查镜像仓库里当前容器所跟随的标签（`ANINEST_IMAGE`，默认 `ghcr.io/1010323691/aninest:latest`）现在指向的镜像，
 //!   读它的版本标签 `org.opencontainers.image.version`，比运行中的版本新就提示。固定了版本号的标签自然不会提示。
 //!   更新说明取桌面版同一份 `latest.json`（版本一致时）。
 //! - 更新：调用 compose 里的更新器容器（Watchtower 社区版，HTTP API 模式），由它拉取新镜像、
 //!   按原配置重建 AniNest 容器。AniNest 自己不接触 Docker，没有配置更新器时只提示手动更新的命令。
 //!
-//! 环境变量：`ANINEST_IMAGE`（容器所用镜像，compose 传入）、`ANINEST_UPDATER_URL`（如 `http://aninest-updater:8080`）、
+//! 环境变量：`ANINEST_IMAGE`（容器所用镜像，镜像内默认 latest、compose 按 IMAGE 覆盖；未设置时不检查更新）、`ANINEST_UPDATER_URL`（如 `http://aninest-updater:8080`）、
 //! `ANINEST_UPDATER_TOKEN`。
 
 use std::time::Duration;
@@ -20,7 +20,6 @@ pub const IMAGE_ENV: &str = "ANINEST_IMAGE";
 pub const UPDATER_URL_ENV: &str = "ANINEST_UPDATER_URL";
 pub const UPDATER_TOKEN_ENV: &str = "ANINEST_UPDATER_TOKEN";
 
-const DEFAULT_IMAGE: &str = "ghcr.io/1010323691/aninest:latest";
 const NOTES_URL: &str = "https://github.com/1010323691/AniNest/releases/latest/download/latest.json";
 const VERSION_LABEL: &str = "org.opencontainers.image.version";
 const MANIFEST_ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, \
@@ -93,6 +92,9 @@ struct UpdateReport {
 struct UpdateSummary {
     #[serde(default)]
     failed: u64,
+    /// 拉取或检查镜像出错时 Watchtower 记为 skipped
+    #[serde(default)]
+    skipped: u64,
 }
 
 /// 后台更新请求的最终错误（5 秒后才失败的也记在这里），网页在更新中轮询 [`install_status`] 取它
@@ -167,7 +169,10 @@ async fn remote_version(host: &Host, repo: &str, tag: &str) -> AppResult<Option<
 /// 有可更新的新版本时返回版本信息
 pub async fn check(host: &Host) -> AppResult<Option<UpdateInfo>> {
     let current = env!("CARGO_PKG_VERSION");
-    let image = std::env::var(IMAGE_ENV).ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| DEFAULT_IMAGE.to_owned());
+    // 没有 ANINEST_IMAGE 说明不是用官方镜像运行（如直接运行可执行文件），不检查更新
+    let Some(image) = std::env::var(IMAGE_ENV).ok().filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
     let Some((repo, tag)) = parse_image(&image) else {
         return Err(AppError::Conflict("自行构建的镜像不检查更新，升级请拉取新源码后重新构建".into()));
     };
@@ -211,9 +216,9 @@ pub async fn install() -> AppResult<()> {
         let result = match request.send().await {
             Ok(resp) if resp.status().is_success() => {
                 // 能收到响应说明本容器没被重建：要么没有新镜像，要么更新失败
-                let failed = resp.json::<UpdateReport>().await.ok().and_then(|r| r.summary).is_some_and(|s| s.failed > 0);
+                let failed = resp.json::<UpdateReport>().await.ok().and_then(|r| r.summary).is_some_and(|s| s.failed + s.skipped > 0);
                 Err(if failed {
-                    AppError::Platform("拉取或重建失败，请查看 aninest-updater 容器的日志".into())
+                    AppError::Platform("拉取镜像或重建容器失败，请查看 aninest-updater 容器的日志".into())
                 } else {
                     AppError::Conflict("更新器没有找到新镜像，请稍后再试".into())
                 })
