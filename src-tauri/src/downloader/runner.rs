@@ -96,7 +96,7 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
         }
     }
 
-    let switched = switch_stalled(state, engine, &downloads, settings).await?;
+    let switched = switch_stalled(state, engine, &downloads, settings).await? + switch_undispatchable(state, &downloads, settings).await?;
 
     yield_racing_slots(engine, &downloads, &torrents).await?;
 
@@ -192,6 +192,63 @@ async fn yield_racing_slots(engine: &dyn DownloadEngine, downloads: &Downloads<'
     Ok(())
 }
 
+const UNDISPATCHABLE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// 种子始终拿不到的任务（派发重试用尽）自动换成同一集的其他版本，规则与下载太慢换源相同（必要时降级）；
+/// 任务从未进入内核，没有可保留的数据，直接放弃并保留为「已换源」记录。没有替代版本时保持失败，等用户处理。
+async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, settings: &Settings) -> crate::core::AppResult<usize> {
+    // 没有替代版本的任务会一直留在这里：不必每轮都查，新资源随订阅刷新才出现
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|t| t.elapsed() < UNDISPATCHABLE_INTERVAL) {
+            return Ok(0);
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let svc = SubscriptionService { db: &state.db };
+    let mut reselect = Vec::new();
+    let mut switched = 0;
+    for t in downloads.undispatchable().await? {
+        let (Some(sub_id), Some(release)) = (t.subscription_id, t.release_id) else {
+            continue;
+        };
+        let sub = svc.get(sub_id).await?;
+        if sub.status != "active" {
+            continue;
+        }
+        let next = match svc.switch_target(&sub, settings, release, 0).await? {
+            Switch::Keep => continue,
+            Switch::To { release, reason } => Some((release, reason)),
+            Switch::Reselect => None,
+        };
+        let note = match t.error.as_deref() {
+            Some(e) if !e.is_empty() => format!("种子无法获取（{e}），已自动换源"),
+            _ => "种子无法获取，已自动换源".to_owned(),
+        };
+        if !downloads
+            .supersede_undispatchable(t.id, &note, next.as_ref().map(|(r, reason)| (*r, reason.as_str())))
+            .await?
+        {
+            continue;
+        }
+        tracing::info!(id = t.id, title = %t.title, to = ?next.as_ref().map(|(r, _)| r), error = ?t.error, "种子无法获取，自动换源");
+        // 替代版本刚好已被选走或忽略、或合集需要重选时，这一集没有选中的版本：按正常规则补选
+        if !reselect.contains(&sub_id) {
+            reselect.push(sub_id);
+        }
+        switched += 1;
+    }
+    for id in reselect {
+        let sub = svc.get(id).await?;
+        svc.auto_select(&sub, settings).await?;
+    }
+    if switched > 0 {
+        state.download_notify.notify_one();
+    }
+    Ok(switched)
+}
+
 /// 「下载太慢」持续多久才换源：给刚开始的任务留出找节点、拿种子信息的时间，也避免速度短暂波动就换
 const SLOW_GRACE_SECS: i64 = 30 * 60;
 
@@ -250,7 +307,7 @@ async fn switch_stalled(state: &AppState, engine: &dyn DownloadEngine, downloads
                         }
                     }
                 }
-                downloads.supersede(t.id, None).await?;
+                downloads.supersede(t.id, "下载太慢，已自动换源", None).await?;
                 tracing::info!(id = t.id, title = %t.title, "合集没有进度，放弃后重新选择");
                 if !reselect.contains(&sub_id) {
                     reselect.push(sub_id);
