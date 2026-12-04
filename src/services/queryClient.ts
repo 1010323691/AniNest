@@ -23,5 +23,4 @@ export const queryKeys = {
   downloads: ["downloads"] as const,
   library: ["library"] as const,
   libraryFiles: (animeId: number | null, title: string) => ["library-files", animeId, title] as const,
-  continueWatching: ["continue-watching"] as const,
 };

@@ -44,10 +44,14 @@ export function useSubscriptionEvents() {
     refetchFresh(qc, ["releases"]);
     refetchFresh(qc, queryKeys.library);
     refetchFresh(qc, ["library-files"]);
-    refetchFresh(qc, queryKeys.continueWatching);
   });
   // 播放器事件在根部处理：离开剧集页时关闭播放器，回来也不会显示过时的「正在播放」
-  useTauriEvent("player-changed", () => refetchFresh(qc, ["player"]));
+  // 播放进度变化影响媒体库排序（最近播放的在前）与详情页「继续」的集数
+  useTauriEvent("player-changed", () => {
+    refetchFresh(qc, ["player"]);
+    refetchFresh(qc, queryKeys.library);
+    refetchFresh(qc, ["library-files"]);
+  });
 }
 
 function useInvalidateSubscriptionData() {

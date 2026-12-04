@@ -71,6 +71,8 @@ export interface MediaFile {
   position: number | null;
   duration: number | null;
   finished: boolean | null;
+  /** 最近一次播放的时间，没播过为空 */
+  playedAt: string | null;
 }
 
 export interface DirListing {

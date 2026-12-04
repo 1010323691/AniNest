@@ -60,7 +60,7 @@ export function WebPlayer() {
     save(false);
     useWebPlayer.setState({ file: null });
     void qc.invalidateQueries({ queryKey: ["library"] });
-    void qc.invalidateQueries({ queryKey: ["continue-watching"] });
+    void qc.invalidateQueries({ queryKey: ["library-files"] });
   };
   const copy = () => {
     const url = mediaUrl(file.id);

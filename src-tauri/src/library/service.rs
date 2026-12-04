@@ -26,6 +26,8 @@ pub struct MediaFile {
     pub position: Option<f64>,
     pub duration: Option<f64>,
     pub finished: Option<bool>,
+    /// 最近一次播放（保存进度）的时间，没播过为空
+    pub played_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -50,7 +52,7 @@ pub struct ScanReport {
 }
 
 const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path, m.size, m.source, m.missing, m.added_at,
-    h.position, h.duration, h.finished FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id";
+    h.position, h.duration, h.finished, h.updated_at AS played_at FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id";
 
 /// (媒体文件 ID, 来源, 路径, 集数, 目录名, 年份, 季数, 系列第一季 ID, 位置已由系列整理确认)
 type MigrateRow = (i64, String, String, Option<i64>, String, Option<String>, Option<i64>, i64, Option<i64>, bool);
@@ -99,7 +101,7 @@ impl Library<'_> {
              FROM media_file m LEFT JOIN anime a ON a.id = m.anime_id LEFT JOIN playback_history h ON h.media_file_id = m.id
              WHERE m.missing = 0
              GROUP BY COALESCE(CAST(m.anime_id AS TEXT), 't:' || m.title)
-             ORDER BY COALESCE(MAX(h.updated_at), MAX(m.added_at)) DESC",
+             ORDER BY MAX(h.updated_at) IS NULL, MAX(h.updated_at) DESC, MAX(m.added_at) DESC",
         )
         .fetch_all(self.db)
         .await?)
@@ -157,16 +159,6 @@ impl Library<'_> {
             .filter(|f| !f.missing && f.id != cur.id && f.episode.is_some() && key(f) > here)
             .filter(|f| key(f).0 != here.0 || f.episode.is_some_and(|e| e > ep))
             .min_by_key(|f| (key(f), f.id)))
-    }
-
-    /// 最近观看且未看完的剧集（用于「继续观看」）。
-    pub async fn continue_watching(&self, limit: i64) -> AppResult<Vec<MediaFile>> {
-        Ok(sqlx::query_as::<_, MediaFile>(sqlx::AssertSqlSafe(format!(
-            "{MEDIA_SELECT} WHERE h.position > 5 AND m.missing = 0 ORDER BY h.updated_at DESC LIMIT ?"
-        )))
-        .bind(limit)
-        .fetch_all(self.db)
-        .await?)
     }
 
     /// 扫描目录并登记新文件；同时检查已登记文件是否仍存在。
@@ -846,11 +838,33 @@ mod tests {
         assert_eq!(l.next_episode(e2).await.expect("next").map(|f| f.episode), Some(Some(4)), "跳过缺失的集数");
 
         l.save_progress(e1, 300.0, Some(1400.0), false).await.expect("save");
-        assert_eq!(l.continue_watching(10).await.expect("cw").len(), 1);
+        let f = l.file(e1).await.expect("file");
+        assert_eq!(f.finished, Some(false));
+        assert!(f.played_at.is_some(), "记录最近播放时间");
         l.save_progress(e1, 1350.0, Some(1400.0), false).await.expect("save");
         let f = l.file(e1).await.expect("file");
         assert_eq!(f.finished, Some(true));
-        assert!(l.continue_watching(10).await.expect("cw").is_empty());
+    }
+
+    #[tokio::test]
+    async fn entries_put_recently_played_first() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        let l = Library { db: &db };
+        for (title, added) in [("旧番", "2026-11-01 00:00:00"), ("新番", "2026-12-04 00:00:00"), ("在看", "2026-11-15 00:00:00")] {
+            let p = tmp.path().join(format!("{title}.mkv"));
+            std::fs::write(&p, b"x").expect("w");
+            l.register(None, title, Some(1), &p, 1, "scan", None).await.expect("reg");
+            sqlx::query("UPDATE media_file SET added_at = ? WHERE title = ?").bind(added).bind(title).execute(&db).await.expect("u");
+        }
+        let old = l.files_of(None, "旧番").await.expect("files")[0].id;
+        let watching = l.files_of(None, "在看").await.expect("files")[0].id;
+        l.save_progress(old, 300.0, Some(1400.0), false).await.expect("save");
+        sqlx::query("UPDATE playback_history SET updated_at = '2026-11-02 00:00:00'").execute(&db).await.expect("u");
+        l.save_progress(watching, 300.0, Some(1400.0), false).await.expect("save");
+        let order: Vec<String> = l.entries().await.expect("entries").into_iter().map(|e| e.title).collect();
+        // 播放过的按最近播放在前，没播过的（即使最新入库）排在后面
+        assert_eq!(order, ["在看", "旧番", "新番"]);
     }
 
     #[tokio::test]
@@ -876,10 +890,11 @@ mod tests {
         let next = |id| l.next_episode(id);
         assert_eq!(next(ids[1]).await.expect("n").map(|f| f.id), Some(ids[2]), "第一季末集接第二季第 1 集");
         assert_eq!(next(ids[2]).await.expect("n").map(|f| f.id), Some(ids[3]), "不跳回上一季");
-        // 看完后重看中途关闭：仍显示在继续观看里
+        // 看完后重看中途关闭：保留看完标记，记下重看的位置
         l.save_progress(ids[0], 1400.0, Some(1400.0), true).await.expect("done");
         l.save_progress(ids[0], 200.0, Some(1400.0), false).await.expect("rewatch");
-        assert_eq!(l.continue_watching(10).await.expect("cw").len(), 1);
+        let f = l.file(ids[0]).await.expect("file");
+        assert_eq!((f.finished, f.position), (Some(true), Some(200.0)));
     }
 
     #[tokio::test]
