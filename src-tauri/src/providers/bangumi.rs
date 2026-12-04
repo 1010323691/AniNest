@@ -1269,7 +1269,10 @@ pub(crate) mod tests {
     fn mirror_body_uses_official_image_host() {
         let body = r#"{"images":{"large":"https://lain.bgm.lat/pic/cover/l/x.jpg","small":"http://lain.bgm.lat/r/200/pic/cover/l/x.jpg"}}"#.to_owned();
         let out = canonical_body(body, Some("https://lain.bgm.lat"));
-        assert_eq!(out, r#"{"images":{"large":"https://lain.bgm.tv/pic/cover/l/x.jpg","small":"http://lain.bgm.tv/r/200/pic/cover/l/x.jpg"}}"#);
+        assert_eq!(
+            out,
+            r#"{"images":{"large":"https://lain.bgm.tv/pic/cover/l/x.jpg","small":"http://lain.bgm.tv/r/200/pic/cover/l/x.jpg"}}"#
+        );
         assert_eq!(canonical_body("a".into(), None), "a");
     }
 
@@ -1290,7 +1293,10 @@ pub(crate) mod tests {
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).into_owned();
                 log.lock().unwrap().push(req.split_whitespace().nth(1).unwrap_or_default().to_owned());
-                let resp = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
                 let _ = sock.write_all(resp.as_bytes()).await;
             }
         });
@@ -1370,14 +1376,23 @@ pub(crate) mod tests {
         let expected = official.request("/v0/subjects/100", None).await.unwrap();
         let expected: serde_json::Value = serde_json::from_str(&expected).unwrap();
         for preset in [BangumiMirror::BgmLat, BangumiMirror::Anibt] {
-            let network = NetworkSettings { bangumi_mirror: preset, ..Default::default() };
+            let network = NetworkSettings {
+                bangumi_mirror: preset,
+                ..Default::default()
+            };
             let mut b = Bangumi::new(Arc::new(Http::new(&network, db.clone()).unwrap()));
             b.official_api = "http://127.0.0.1:1".into();
             let got: serde_json::Value = serde_json::from_str(&b.request("/v0/subjects/100", None).await.unwrap()).unwrap();
             assert_eq!(got["images"], expected["images"], "{preset:?}");
             assert_eq!(got["name"], expected["name"], "{preset:?}");
-            let found = b.request("/v0/search/subjects?limit=5&offset=0", Some(&json!({"keyword": "葬送的芙莉莲"}))).await.unwrap();
-            assert!(found.contains("lain.bgm.tv") && !found.contains("bgm.lat/pic") && !found.contains("anibt"), "{preset:?}");
+            let found = b
+                .request("/v0/search/subjects?limit=5&offset=0", Some(&json!({"keyword": "葬送的芙莉莲"})))
+                .await
+                .unwrap();
+            assert!(
+                found.contains("lain.bgm.tv") && !found.contains("bgm.lat/pic") && !found.contains("anibt"),
+                "{preset:?}"
+            );
         }
     }
 }

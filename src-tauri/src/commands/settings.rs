@@ -57,7 +57,8 @@ async fn apply(state: &Host, guard: &mut Settings, next: Settings) -> AppResult<
         crate::providers::http::Http::validate(&next.network)?;
     }
     // 代理也作用于 BT 流量：网络设置变化同样要同步给下载内核
-    let download_changed = guard.download != next.download || guard.storage.download_dir != next.storage.download_dir || guard.network.proxy_url != next.network.proxy_url;
+    let download_changed =
+        guard.download != next.download || guard.storage.download_dir != next.storage.download_dir || guard.network.proxy_url != next.network.proxy_url;
     // 换了资源来源或增删了资源站：立即按新来源刷新全部订阅
     let source_changed = guard.subscription.source != next.subscription.source || guard.subscription.sites != next.subscription.sites;
     save_settings(&state.db, &next).await?;

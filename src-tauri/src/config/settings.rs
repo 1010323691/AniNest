@@ -382,9 +382,13 @@ impl Settings {
 
 /// 备用源地址：http(s)，不带查询参数
 fn validate_web_url(field: &str, value: &str) -> AppResult<()> {
-    let ok = url::Url::parse(value)
-        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && u.query().is_none() && u.fragment().is_none());
-    if ok { Ok(()) } else { Err(AppError::validation(field, "地址格式无效，例如 https://api.example.com")) }
+    let ok =
+        url::Url::parse(value).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && u.query().is_none() && u.fragment().is_none());
+    if ok {
+        Ok(())
+    } else {
+        Err(AppError::validation(field, "地址格式无效，例如 https://api.example.com"))
+    }
 }
 
 fn validate_dir(field: &str, path: &Path) -> AppResult<()> {
