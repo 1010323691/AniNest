@@ -5,6 +5,8 @@ import type { DetectedSite, Settings, SettingsPatch } from "@/types/settings";
 import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
+export const REPO_URL = "https://github.com/1010323691/AniNest";
+
 const fetchArgs = (mode: FetchMode) => ({ refresh: mode !== "cached", force: mode === "force" });
 
 /** 列表获取进度的键，与后端一致 */
@@ -47,6 +49,11 @@ export const ipc = {
   getAppInfo: () => call<AppInfo>("get_app_info"),
   quitApp: () => call<void>("quit_app"),
   openLocation: (location: Location) => call<void>("open_location", { location }),
+  /** 打开项目 GitHub 主页：桌面版交给系统浏览器，网页版新开标签页 */
+  openRepo: async () => {
+    if (isTauri) return call<void>("open_repo");
+    window.open(REPO_URL, "_blank", "noopener,noreferrer");
+  },
   /** 网页版选择目录：列出服务器上的子目录 */
   listDirs: (path?: string) => call<DirListing>("list_dirs", { path: path ?? null }),
   pickDirectory: (title: string, initial?: string) =>

@@ -320,6 +320,14 @@
     "loadFailed": "Couldn’t load releases",
     "groupsFailed": "Couldn’t load groups"
   },
+  "whatsNew": {
+    "title": "AniNest just got better",
+    "subtitle": "Here's what's new in this version",
+    "supportTitle": "Enjoying AniNest?",
+    "supportDesc": "A Star on GitHub means a lot and keeps the project going~",
+    "star": "Star on GitHub",
+    "close": "Got it"
+  },
   "tray": {
     "title": "Keep running in the background?",
     "desc": "AniNest stays in the system tray to keep checking for and downloading new episodes. Reopen or quit from the tray icon.",

@@ -320,6 +320,14 @@
     "loadFailed": "资源列表读取失败",
     "groupsFailed": "字幕组读取失败"
   },
+  "whatsNew": {
+    "title": "小巢升级啦",
+    "subtitle": "这次带来了这些新变化",
+    "supportTitle": "喜欢 AniNest 吗？",
+    "supportDesc": "去 GitHub 点一颗 Star 吧，这是对开发者最大的鼓励～",
+    "star": "去点 Star",
+    "close": "知道了"
+  },
   "tray": {
     "title": "关闭窗口后继续在后台运行？",
     "desc": "AniNest 会留在系统托盘，继续检查新剧集和下载。可在托盘图标中重新打开或退出。",

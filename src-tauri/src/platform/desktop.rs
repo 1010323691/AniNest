@@ -1,5 +1,5 @@
 //! 桌面版入口：Tauri 窗口 + 托盘。界面命令统一经 [`api`] 进入 [`crate::commands::dispatch`]，
-//! 只有打开目录、系统对话框、退出这类需要窗口的操作在这里处理。
+//! 只有打开目录、打开项目主页、系统对话框、退出这类需要窗口的操作在这里处理。
 
 use std::path::PathBuf;
 
@@ -13,6 +13,9 @@ use crate::commands::app::{Location, location_path};
 use crate::core::host::{Host, Platform};
 use crate::core::state::AppState;
 use crate::core::{AppError, AppResult};
+
+/// 项目主页（「更新内容」弹窗里的求 Star 按钮）
+const REPO_URL: &str = "https://github.com/1010323691/AniNest";
 
 struct Desktop(AppHandle);
 
@@ -69,6 +72,13 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
             app.opener()
                 .open_path(path.to_string_lossy(), None::<&str>)
                 .map_err(|e| AppError::Platform(format!("无法打开目录：{e}")))?;
+            Ok(Value::Null)
+        }
+        // 只打开固定的项目主页，前端不能传入任意网址
+        "open_repo" => {
+            app.opener()
+                .open_url(REPO_URL, None::<&str>)
+                .map_err(|e| AppError::Platform(format!("无法打开网页：{e}")))?;
             Ok(Value::Null)
         }
         "pick_directory" => Ok(serde_json::to_value(pick_directory(&app, arg(&args, "title")?, arg(&args, "initial")?).await?)?),
