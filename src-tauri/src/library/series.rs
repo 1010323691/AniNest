@@ -1,5 +1,5 @@
 //! 番剧在媒体库中的归属：续作与第一季共用一个番剧目录（以第一季的名称与开播年份命名），
-//! 按在系列中的季数放进 `Season NN`：
+//! 按在系列中的季数放进 `Season NN`；分割放送的几部分（「第2部分」「第三季 反击篇」）同在一季，集号接着往下编：
 //!
 //! ```text
 //! <媒体库>/进击的巨人 (2013)/Season 01/进击的巨人 - S01E01.mkv
@@ -25,9 +25,10 @@ pub fn series_title(title: &str) -> String {
 }
 
 /// 与 `anime a` 一起查询时取目录信息：`LEFT JOIN anime_series sr ON sr.anime_id = a.id`。
-/// 根是自己或尚未解析时用本番的名称与年份；季数未解析时为空（由调用方决定默认值）。
+/// 根是自己或尚未解析时用本番的名称与年份；季数未解析时为空（由调用方决定默认值），集号偏移未解析时为 0。
 pub const FOLDER_COLUMNS: &str = "COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name) AS folder_title,
-    substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season";
+    substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season,
+    COALESCE(sr.episode_offset, 0) AS folder_offset";
 
 /// 一部番在媒体库中的位置
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,17 +37,20 @@ pub struct Folder {
     pub title: String,
     pub year: Option<i32>,
     pub season: u32,
+    /// 在这一季里的集号偏移：分割放送的后半段接着前半段编号（本部第 1 集是这一季的第 offset + 1 集）
+    pub offset: u32,
 }
 
 impl Folder {
     /// 目录名不带季数（「第二季」「Season 2」等）：季数只体现在 `Season NN`。
     /// 已解析的季数 0 表示衍生作品（放进 `Specials`）；尚未解析系列时，季数取番名里的季数标记，没有则为第 1 季。
-    pub fn from_row(title: String, year: Option<&str>, season: Option<i64>) -> Self {
+    pub fn from_row(title: String, year: Option<&str>, season: Option<i64>, offset: i64) -> Self {
         let marked = season_number(&title);
         Self {
             title: series_title(&title),
             year: year.and_then(|y| y.parse().ok()),
             season: season.and_then(|s| u32::try_from(s).ok()).or(marked).unwrap_or(1),
+            offset: u32::try_from(offset).unwrap_or(0),
         }
     }
 
@@ -68,8 +72,9 @@ impl Folder {
         show_dir(library, &self.title, self.year)
     }
 
+    /// 本部第 `episode` 集的位置（集号加上本部在这一季里的偏移）
     pub fn episode(&self, library: &Path, episode: u32, ext: &str) -> PathBuf {
-        episode_path(library, &self.title, self.year, self.season, episode, ext)
+        episode_path(library, &self.title, self.year, self.season, episode.saturating_add(self.offset), ext)
     }
 }
 
@@ -95,13 +100,13 @@ impl Root {
 
 /// 已解析的目录；番剧不在 `anime` 表时为空
 pub async fn folder(db: &SqlitePool, anime_id: i64) -> AppResult<Option<Folder>> {
-    let row: Option<(String, Option<String>, Option<i64>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let row: Option<(String, Option<String>, Option<i64>, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {FOLDER_COLUMNS} FROM anime a LEFT JOIN anime_series sr ON sr.anime_id = a.id WHERE a.id = ?"
     )))
     .bind(anime_id)
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|(title, year, season)| Folder::from_row(title, year.as_deref(), season)))
+    Ok(row.map(|(title, year, season, offset)| Folder::from_row(title, year.as_deref(), season, offset)))
 }
 
 /// 系列第一季；尚未解析时为本番自己
@@ -119,7 +124,7 @@ pub async fn root(db: &SqlitePool, anime_id: i64) -> AppResult<Option<Root>> {
 }
 
 /// 当前的解析规则版本：规则变化时加一，旧记录在后台重新解析（解析前沿用旧记录，目录不变）
-pub const RESOLVER_VERSION: i64 = 5;
+pub const RESOLVER_VERSION: i64 = 6;
 
 /// 解析并记下番剧所属系列（已按当前规则解析过的不再请求）。返回是否新记下或更新。
 pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppResult<bool> {
@@ -132,38 +137,42 @@ pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppRe
     if known.is_some() || exists.is_none() {
         return Ok(false);
     }
-    let (mut root, mut season, regular) = bangumi.series_root(anime_id).await?;
-    // 追溯停在了标着季数的一季（Bangumi 关系缺失）：季数以番名为准，并入已有的同名系列目录
+    let (mut root, place, regular) = bangumi.series_root(anime_id).await?;
+    let (mut season, mut offset) = (place.season, place.offset);
+    // 追溯停在了标着季数的一季（Bangumi 关系缺失）：季数已按番名算，并入已有的同名系列目录
     let marked = [root.name_cn.as_str(), root.name.as_str()]
         .into_iter()
         .find_map(season_number)
         .filter(|n| regular && *n > 1);
-    if let Some(n) = marked {
-        season += n - 1;
+    if marked.is_some() {
         if let Some(first) = known_first_season(db, &root.name_cn, &root.name, anime_id).await? {
             root = first;
         }
     }
-    // 这一季已归给了别的番（关系或番名有歧义）：两部番同季会互相覆盖同名集，改为独立目录。
+    // 这一季的这一段已归给了别的番（关系或番名有歧义）：两部番同季同偏移会互相覆盖同名集，改为独立目录。
     // 只看按当前规则解析的记录：旧记录稍后也会重新解析，不能挡住新的归属
-    let taken: Option<(i64,)> = sqlx::query_as("SELECT anime_id FROM anime_series WHERE root_id = ? AND season = ? AND anime_id <> ? AND version >= ? LIMIT 1")
-        .bind(root.id)
-        .bind(i64::from(season))
-        .bind(anime_id)
-        .bind(RESOLVER_VERSION)
-        .fetch_optional(db)
-        .await?
-        .filter(|_| season > 0); // 衍生作品都放 Specials，编号各取空号，不会冲突
+    let taken: Option<(i64,)> =
+        sqlx::query_as("SELECT anime_id FROM anime_series WHERE root_id = ? AND season = ? AND episode_offset = ? AND anime_id <> ? AND version >= ? LIMIT 1")
+            .bind(root.id)
+            .bind(i64::from(season))
+            .bind(i64::from(offset))
+            .bind(anime_id)
+            .bind(RESOLVER_VERSION)
+            .fetch_optional(db)
+            .await?
+            .filter(|_| season > 0); // 衍生作品都放 Specials，编号各取空号，不会冲突
     if let Some((other,)) = taken {
         tracing::warn!(anime_id, other, root = root.id, season, "系列中这一季已被占用，按独立番剧整理");
         root.id = anime_id;
         season = 1;
+        offset = 0;
     }
     let own = root.id == anime_id;
     sqlx::query(
-        "INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season, version) VALUES (?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season, episode_offset, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(anime_id) DO UPDATE SET root_id = excluded.root_id, root_name = excluded.root_name, root_name_cn = excluded.root_name_cn,
-             root_air_date = excluded.root_air_date, season = excluded.season, version = excluded.version, resolved_at = CURRENT_TIMESTAMP",
+             root_air_date = excluded.root_air_date, season = excluded.season, episode_offset = excluded.episode_offset,
+             version = excluded.version, resolved_at = CURRENT_TIMESTAMP",
     )
     .bind(anime_id)
     .bind(root.id)
@@ -171,13 +180,14 @@ pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppRe
     .bind((!own).then_some(root.name_cn.as_str()))
     .bind(if own { None } else { root.air_date.as_deref() })
     .bind(i64::from(season))
+    .bind(i64::from(offset))
     .bind(RESOLVER_VERSION)
     .execute(db)
     .await?;
     match (own, season) {
         (true, _) => {}
         (false, 0) => tracing::info!(anime_id, root = root.id, "衍生作品归入系列 Specials"),
-        (false, _) => tracing::info!(anime_id, root = root.id, season, "续作归入系列目录"),
+        (false, _) => tracing::info!(anime_id, root = root.id, season, offset, "续作归入系列目录"),
     }
     Ok(true)
 }
@@ -250,14 +260,19 @@ pub async fn resolve_pending(db: &SqlitePool, bangumi: &Bangumi) -> AppResult<us
     Ok(n)
 }
 
-/// 扫描到 `<系列目录>/Season NN/` 下的文件时，按季数找到对应的那部番
-pub async fn season_of_series(db: &SqlitePool, root_id: i64, season: i64) -> AppResult<Option<i64>> {
-    let row: Option<(i64,)> = sqlx::query_as("SELECT anime_id FROM anime_series WHERE root_id = ? AND season = ? ORDER BY anime_id LIMIT 1")
-        .bind(root_id)
-        .bind(season)
-        .fetch_optional(db)
-        .await?;
-    Ok(row.map(|(id,)| id))
+/// 扫描到 `<系列目录>/Season NN/` 下的文件时，按季数与这一季里的集号找到对应的那部番，返回（番剧，本部集号）。
+/// 一季分几部分时，集号落在哪一部的范围就是哪一部；没有集号时取这一季的第一部
+pub async fn season_of_series(db: &SqlitePool, root_id: i64, season: i64, episode: Option<i64>) -> AppResult<Option<(i64, Option<i64>)>> {
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT anime_id, episode_offset FROM anime_series WHERE root_id = ? AND season = ? AND episode_offset < ?
+         ORDER BY episode_offset DESC, anime_id LIMIT 1",
+    )
+    .bind(root_id)
+    .bind(season)
+    .bind(episode.unwrap_or(1))
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|(id, offset)| (id, episode.map(|e| e - offset))))
 }
 
 #[cfg(test)]
@@ -328,7 +343,17 @@ mod tests {
         assert_eq!(folder(&db, 2).await.unwrap().unwrap().season, 2);
         let r = root(&db, 3).await.unwrap().unwrap();
         assert_eq!((r.id, r.display_name(), r.air_date.as_deref()), (1, "进击的巨人", Some("2013-04-06")));
-        assert_eq!(season_of_series(&db, 1, 2).await.unwrap(), Some(2));
+        assert_eq!(season_of_series(&db, 1, 2, Some(5)).await.unwrap(), Some((2, Some(5))));
+        // 一季分两部分：集号落在第二部分的范围里就是第二部分，集号换回本部编号
+        named(&db, 20, "進撃の巨人 Season 3 Part.2", "进击的巨人 第三季 Part.2", "2019-04-29").await;
+        sqlx::query("INSERT INTO anime_series (anime_id, root_id, root_name, season, episode_offset, version) VALUES (20, 1, 'x', 3, 12, ?)")
+            .bind(RESOLVER_VERSION)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(season_of_series(&db, 1, 3, Some(12)).await.unwrap(), Some((3, Some(12))));
+        assert_eq!(season_of_series(&db, 1, 3, Some(13)).await.unwrap(), Some((20, Some(1))));
+        sqlx::query("DELETE FROM anime_series WHERE anime_id = 20").execute(&db).await.unwrap();
 
         // 关系缺失、但番名写了季数：季数以番名为准，并入已解析的同名第一季目录，目录名不带季数
         named(&db, 7, "進撃の巨人 The Final Season", "进击的巨人 第四季", "2020-12-07").await;
@@ -338,13 +363,13 @@ mod tests {
             folder(&db, 7).await.unwrap().unwrap().episode(lib, 2, "mkv"),
             Path::new("/lib/进击的巨人 (2013)/Season 04/进击的巨人 - S04E02.mkv")
         );
-        // 「第N部分」同样是季数：并入同名第一季目录，目录名不留残字
+        // 「第N部分」是某一季的后半段，不是季数：关系缺失时看不出属于哪一季，单独成目录，目录名不留残字
         named(&db, 13, "Shingeki Part 5", "进击的巨人 第5部分", "2023-03-04").await;
         cache(&db, "/v0/subjects/13/subjects", json!([])).await;
         resolve(&db, &bangumi, 13).await.unwrap();
         assert_eq!(
             folder(&db, 13).await.unwrap().unwrap().episode(lib, 1, "mkv"),
-            Path::new("/lib/进击的巨人 (2013)/Season 05/进击的巨人 - S05E01.mkv")
+            Path::new("/lib/进击的巨人 (2023)/Season 01/进击的巨人 - S01E01.mkv")
         );
         named(&db, 10, "Other 2", "其他番 第二季", "2022-01-01").await;
         cache(&db, "/v0/subjects/10/subjects", json!([])).await;
@@ -354,7 +379,8 @@ mod tests {
             Folder {
                 title: "其他番".into(),
                 year: Some(2022),
-                season: 2
+                season: 2,
+                offset: 0,
             }
         );
 
@@ -367,7 +393,8 @@ mod tests {
             Folder {
                 title: "进击的巨人".into(),
                 year: Some(2017),
-                season: 1
+                season: 1,
+                offset: 0,
             }
         );
 
@@ -388,7 +415,8 @@ mod tests {
             Folder {
                 title: "其他番 OVA".into(),
                 year: None,
-                season: 1
+                season: 1,
+                offset: 0,
             }
         );
 
@@ -408,7 +436,8 @@ mod tests {
             Folder {
                 title: "Show 2".into(),
                 year: Some(2020),
-                season: 1
+                season: 1,
+                offset: 0,
             }
         );
     }
@@ -453,6 +482,7 @@ mod tests {
             title: title.into(),
             year: Some(year),
             season,
+            offset: 0,
         };
         assert_eq!(folder(&db, 2).await.unwrap().unwrap(), f("龙珠Z", 1989, 1));
         assert_eq!(folder(&db, 3).await.unwrap().unwrap(), f("龙珠超", 2015, 1));
@@ -535,7 +565,11 @@ mod tests {
             Path::new("/lib/刀剑神域 (2012)/Season 03/刀剑神域 - S03E01.mkv"),
             "穿过剧场版继续追溯"
         );
-        assert_eq!(folder(&db, 5).await.unwrap().unwrap().season, 4);
+        // 异界战争接在爱丽丝篇的篇章名后面：同为第 3 季，集号接着爱丽丝篇的 12 集往下编
+        assert_eq!(
+            ep(folder(&db, 5).await.unwrap().unwrap(), 1),
+            Path::new("/lib/刀剑神域 (2012)/Season 03/刀剑神域 - S03E13.mkv")
+        );
         for movie in [3, 6, 11] {
             let f = folder(&db, movie).await.unwrap().unwrap();
             assert!(f.is_specials(), "{movie}");
@@ -547,7 +581,8 @@ mod tests {
             Folder {
                 title: "日在校园OVA 情人节".into(),
                 year: Some(2008),
-                season: 1
+                season: 1,
+                offset: 0,
             }
         );
 
@@ -563,7 +598,8 @@ mod tests {
             Folder {
                 title: "刀剑神域".into(),
                 year: Some(2012),
-                season: 4
+                season: 3,
+                offset: 12,
             }
         );
 

@@ -53,7 +53,7 @@ const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path,
     h.position, h.duration, h.finished FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id";
 
 /// (媒体文件 ID, 来源, 路径, 集数, 目录名, 年份, 季数, 系列第一季 ID, 位置已由系列整理确认)
-type MigrateRow = (i64, String, String, Option<i64>, String, Option<String>, Option<i64>, Option<i64>, bool);
+type MigrateRow = (i64, String, String, Option<i64>, String, Option<String>, Option<i64>, i64, Option<i64>, bool);
 
 pub struct Library<'a> {
     pub db: &'a SqlitePool,
@@ -186,13 +186,14 @@ impl Library<'_> {
             if known.is_some() {
                 continue;
             }
-            let (title, episode) = identify_in(&rel, &root_name);
+            let (title, mut episode) = identify_in(&rel, &root_name);
             let mut anime_id = names.get(&normalize(&title)).copied();
-            // 系列目录 `番剧 (2013)/Season 02/…`：番名对应第一季，按季数找到那一季的番剧
+            // 系列目录 `番剧 (2013)/Season 02/…`：番名对应第一季，按季数（一季分几部分时再按集号）找到那一部，集号换回本部的编号
             let season = season_of(&path);
-            if let (Some(root), true) = (anime_id, season > 1) {
-                if let Some(id) = super::series::season_of_series(self.db, root, i64::from(season)).await? {
+            if let (Some(root), true) = (anime_id, season > 1 || is_standard_layout(&path)) {
+                if let Some((id, ep)) = super::series::season_of_series(self.db, root, i64::from(season), episode).await? {
                     anime_id = Some(id);
+                    episode = ep;
                 }
             }
             self.register(anime_id, &title, episode, &path, size, source, None).await?;
@@ -331,10 +332,10 @@ impl Library<'_> {
         .await?;
         let mut own_dirs: HashMap<i64, Vec<PathBuf>> = HashMap::new();
         for (root, title, year) in members {
-            let dir = Folder::from_row(title, year.as_deref(), None).show_dir(library_dir);
+            let dir = Folder::from_row(title, year.as_deref(), None, 0).show_dir(library_dir);
             own_dirs.entry(root).or_default().push(dir);
         }
-        for (id, source, path, episode, title, year, season, root_id, managed) in rows {
+        for (id, source, path, episode, title, year, season, offset, root_id, managed) in rows {
             let old = PathBuf::from(&path);
             if !old.starts_with(library_dir) || title.trim().is_empty() {
                 continue;
@@ -345,7 +346,7 @@ impl Library<'_> {
             }
             let lib = library_dir.to_path_buf();
             let marked = crate::subscription::matching::season_number(&title);
-            let mut folder = Folder::from_row(title, year.as_deref(), season);
+            let mut folder = Folder::from_row(title, year.as_deref(), season, offset);
             if season.is_none() && marked.is_none() {
                 folder.season = season_of(&old);
             }
