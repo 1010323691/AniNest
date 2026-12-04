@@ -16,14 +16,12 @@ fn fetch_mode(refresh: Option<bool>, force: Option<bool>) -> Fetch {
 /// 放送日历：默认先返回缓存（不论新旧）；`refresh` 为真且缓存超过更新周期时才请求 Bangumi；
 /// `force`（手动更新）在缓存超过 5 分钟时就请求
 pub async fn get_calendar(state: &Host, refresh: Option<bool>, force: Option<bool>) -> AppResult<Cached<Vec<CalendarDay>>> {
-    let web = state.settings.read().await.network.bangumi_web;
-    state.bangumi.calendar(fetch_mode(refresh, force), web).await
+    state.bangumi.calendar(fetch_mode(refresh, force)).await
 }
 
 /// 季度番剧列表，缓存规则同 [`get_calendar`]
 pub async fn get_season(state: &Host, year: u16, season: u8, refresh: Option<bool>, force: Option<bool>) -> AppResult<Cached<Vec<AnimeSummary>>> {
-    let web = state.settings.read().await.network.bangumi_web;
-    state.bangumi.season(year, season, fetch_mode(refresh, force), web).await
+    state.bangumi.season(year, season, fetch_mode(refresh, force)).await
 }
 
 /// 列表获取进度：键为 `calendar` 或 `season:<年>-<季>`；不在获取中时为空
@@ -32,7 +30,8 @@ pub async fn get_list_progress(state: &Host, key: String) -> AppResult<Option<Li
 }
 
 pub async fn search_anime(state: &Host, keyword: String, offset: Option<i64>) -> AppResult<Page<AnimeSummary>> {
-    state.bangumi.search(&keyword, offset.unwrap_or(0)).await
+    let web = state.settings.read().await.network.bangumi_web;
+    state.bangumi.search(&keyword, offset.unwrap_or(0), web).await
 }
 
 #[derive(Serialize)]

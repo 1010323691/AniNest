@@ -50,10 +50,9 @@ export function useUpdateSettings() {
       if (pendingSaves(qc) <= 1) {
         qc.setQueryData(queryKeys.settings, saved);
       }
-      // 是否列出 WEB 番剧决定季度页与放送表的内容：改后重新获取
+      // 是否包含 WEB 条目决定搜索结果：改后重新搜索
       if (patch.network && "bangumiWeb" in patch.network) {
-        void qc.invalidateQueries({ queryKey: queryKeys.calendar });
-        void qc.invalidateQueries({ queryKey: ["season"] });
+        void qc.invalidateQueries({ queryKey: ["search"] });
       }
     },
   });

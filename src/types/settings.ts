@@ -92,7 +92,7 @@ export interface Settings {
     bangumiApiUrl: string;
     /** 自定义备用源的图片地址，留空则图片走官方 */
     bangumiImageUrl: string;
-    /** 季度页与放送表也获取 Bangumi 的 WEB 类番剧（国漫年番等） */
+    /** 搜索结果也包含 Bangumi 的 WEB 类条目（只在搜索里出现） */
     bangumiWeb: boolean;
   };
   diagnostics: {

@@ -61,7 +61,7 @@ The UI also comes in English; the screenshots below show the Simplified Chinese 
 
 | | |
 | --- | --- |
-| **Discover** | Weekly airing schedule (air times in your local time, shows updated today are marked), this season and past seasons (web series can be turned on in advanced settings), search by title. Show data comes from Bangumi; exact air times and end dates come from bangumi-data |
+| **Discover** | Weekly airing schedule (air times in your local time, shows updated today are marked), this season and past seasons, search by title. Show data comes from Bangumi; exact air times and end dates come from bangumi-data |
 | **Follow in one click** | New episodes are checked automatically: more often in the hours after airing, less often for shows not yet airing or already finished. Searches every source you added, merges and deduplicates results, and recognizes Traditional Chinese titles and aliases as the same show |
 | **Smart release picking** | Chooses by subtitle language (Simplified / Traditional), resolution and fixed releases (v2). When equal, it sticks with the same fansub group, then the smallest file. One release per episode; after a new episode appears it waits a little to collect candidates before choosing |
 | **No wrong downloads** | Keyword results are checked against the show title and episode range, so sequels, movies and shows with the same name are not downloaded by mistake. Anything uncertain is only listed for you to decide |
