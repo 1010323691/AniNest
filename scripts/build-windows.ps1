@@ -63,7 +63,7 @@ $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
 if (-not $sevenZip -and (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) { $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe" }
 if (-not $NoMpv -and -not $sevenZip) { $missing += "7-Zip（附带 mpv 时需要；或加 -NoMpv）" }
 if ($missing) { throw "缺少：$($missing -join '、')。安装方法见 docs/windows.md「一次性准备」" }
-# 安装包要带自动更新签名，私钥不在仓库里（打包到最后一步才报错太晚，开头就检查）
+# 安装包要带自动更新签名，私钥不在仓库里（打包到最后一步才报错太晚，开头就检查，前端依赖就绪后再验证密码）
 # 没设环境变量时默认用 %USERPROFILE%\.tauri\aninest.key，密码在这里提示输入（不回显）。
 # 两者只设在本脚本进程里，脚本结束即消失，不写进任何文件。
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
@@ -92,6 +92,24 @@ if (-not (Test-Path $lockStamp) -or (Get-Item "package-lock.json").LastWriteTime
   Invoke-Checked "npm ci" { npm ci }
 } else {
   Write-Host "node_modules 与 package-lock.json 一致，跳过 npm ci"
+}
+
+# 先用私钥签一个临时文件，密码错了当场重输（否则要等整个构建跑完才在最后一步报错）
+Write-Step "验证更新签名私钥"
+$keyArgs = if (Test-Path $env:TAURI_SIGNING_PRIVATE_KEY) { @("-f", $env:TAURI_SIGNING_PRIVATE_KEY) } else { @("-k", $env:TAURI_SIGNING_PRIVATE_KEY) }
+$probe = [IO.Path]::GetTempFileName()
+try {
+  for ($try = 1; ; $try++) {
+    $out = & npx tauri signer sign @keyArgs $probe 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0) { Write-Host "私钥与密码匹配"; break }
+    if ($out -notmatch "password" -or $try -ge 3) { throw "更新签名私钥无法使用：$($out.Trim())" }
+    Write-Warning "私钥密码不对，请重新输入（第 $($try + 1)/3 次）"
+    $secure = Read-Host "更新签名私钥密码（不回显）" -AsSecureString
+    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
+    Remove-Variable secure
+  }
+} finally {
+  Remove-Item $probe, "$probe.sig" -ErrorAction SilentlyContinue
 }
 
 # ---------------------------------------------------------------- 3. 下载内核源码
