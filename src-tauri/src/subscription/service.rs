@@ -311,6 +311,17 @@ fn candidate(r: &ReleaseView) -> Candidate {
     }
 }
 
+/// 为什么换源：决定是否受「每集只换一次」限制，以及选择理由的前缀
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchMode {
+    /// 下载停滞：每集只换一次
+    Stalled,
+    /// 坏种（拿不到有效的种子文件）：必须换，不受次数限制
+    BadTorrent,
+    /// 并行下载中某个来源几乎没有进度：轮换到还没试过的版本，不受次数限制
+    DeadSource,
+}
+
 /// 下载停滞时的处理
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Switch {
@@ -1492,9 +1503,9 @@ impl SubscriptionService<'_> {
     /// 下载停滞或种子坏了的版本该换成什么：单集按 [`rules::fallback`] 挑同一集符合要求的替代版本，
     /// 找不到就返回 `Keep`，继续下载原版本。合集已有进度时不换，没有进度时放弃后按正常规则重选。
     ///
-    /// 下载停滞（`bad_torrent` 为假）每集只换一次：这一集已有换源选上的版本就不再换。
-    /// 种子坏了（拿不到有效的种子文件）必须换，不受次数限制，也不占这一次。
-    pub async fn switch_target(&self, sub: &Subscription, settings: &Settings, release_id: i64, downloaded: i64, bad_torrent: bool) -> AppResult<Switch> {
+    /// 下载停滞（[`SwitchMode::Stalled`]）每集只换一次：这一集已有换源选上的版本就不再换。
+    /// 坏种与并行中零进度来源的轮换不受次数限制，也不占这一次；已试过的版本资源已忽略，不会再选。
+    pub async fn switch_target(&self, sub: &Subscription, settings: &Settings, release_id: i64, downloaded: i64, mode: SwitchMode) -> AppResult<Switch> {
         let Some(stuck) = sqlx::query_as::<_, ReleaseView>(sqlx::AssertSqlSafe(format!("SELECT {RELEASE_COLUMNS} FROM release WHERE id = ?")))
             .bind(release_id)
             .fetch_optional(self.db)
@@ -1506,7 +1517,7 @@ impl SubscriptionService<'_> {
         let (true, Some(episode)) = (!stuck.is_batch, episode) else {
             return Ok(if downloaded == 0 { Switch::Reselect } else { Switch::Keep });
         };
-        if !bad_torrent {
+        if mode == SwitchMode::Stalled {
             // 旧版本的换源理由为「降级换源」，一并计入
             let (switched,): (i64,) = sqlx::query_as(
                 "SELECT COUNT(*) FROM release WHERE subscription_id = ? AND episode = ? AND is_batch = 0
@@ -1541,10 +1552,10 @@ impl SubscriptionService<'_> {
         Ok(match rules::fallback(&prefs, &candidate(&stuck), &candidates, continuity) {
             Some(pick) => Switch::To {
                 release: pick.id,
-                reason: if bad_torrent {
-                    pick.reason.replacen("换源", "坏种换源", 1)
-                } else {
-                    pick.reason
+                reason: match mode {
+                    SwitchMode::Stalled => pick.reason,
+                    SwitchMode::BadTorrent => pick.reason.replacen("换源", "坏种换源", 1),
+                    SwitchMode::DeadSource => pick.reason.replacen("换源", "零进度换源", 1),
                 },
             },
             None => Switch::Keep,
@@ -1648,6 +1659,21 @@ impl SubscriptionService<'_> {
             return Ok(0);
         }
         self.auto_select(&sub, settings).await
+    }
+
+    /// 重置一集的选源：这一集的单集版本恢复为未选择（清除选择原因、换源与降级记录、锁定），
+    /// 仍有下载任务（例如已完成）的版本除外。调用方应先移除这一集未完成的下载任务，再重新自动选择。
+    pub async fn reset_episode(&self, subscription_id: i64, episode: i64) -> AppResult<u64> {
+        let done = sqlx::query(
+            "UPDATE release SET status = 'available', select_reason = NULL, locked = 0
+             WHERE subscription_id = ? AND episode = ? AND is_batch = 0 AND COALESCE(ep_to, episode) = episode
+               AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.release_id = release.id)",
+        )
+        .bind(subscription_id)
+        .bind(episode)
+        .execute(self.db)
+        .await?;
+        Ok(done.rows_affected())
     }
 
     /// 手动「改用此版本」：选中并锁定该资源；同集的其他已选版本改为忽略。
@@ -2478,22 +2504,22 @@ mod tests {
         };
         let a = guid_id("a").await;
         // 同一集没有别的版本：继续下载
-        assert_eq!(svc.switch_target(&sub, &settings, a, 100, false).await.expect("keep"), Switch::Keep);
+        assert_eq!(svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("keep"), Switch::Keep);
         // 只有不符合要求（繁体）的版本：不降级，继续下载
         insert(&db, id, "b", "【喵萌奶茶屋】[学生会也有洞][08][1080p][繁日双语]", "2026-11-30T14:45:00+00:00").await;
         let b = guid_id("b").await;
-        assert_eq!(svc.switch_target(&sub, &settings, a, 100, false).await.expect("strict"), Switch::Keep);
+        assert_eq!(svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("strict"), Switch::Keep);
         // 有符合要求的版本：换源；种子坏了的换源理由单独标出
         insert(&db, id, "c", "[LoliHouse] 学生会也有洞 - 08 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕]", "2026-12-03T08:00:00+00:00").await;
         let c = guid_id("c").await;
-        match svc.switch_target(&sub, &settings, a, 100, false).await.expect("switch") {
+        match svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("switch") {
             Switch::To { release, reason } => {
                 assert_eq!(release, c);
                 assert!(reason.starts_with("换源"), "{reason}");
             }
             other => panic!("{other:?}"),
         }
-        match svc.switch_target(&sub, &settings, a, 0, true).await.expect("bad torrent") {
+        match svc.switch_target(&sub, &settings, a, 0, SwitchMode::BadTorrent).await.expect("bad torrent") {
             Switch::To { release, reason } => assert_eq!((release, reason.starts_with("坏种换源")), (c, true), "{reason}"),
             other => panic!("{other:?}"),
         }
@@ -2503,8 +2529,13 @@ mod tests {
             .execute(&db)
             .await
             .expect("reason");
-        assert_eq!(svc.switch_target(&sub, &settings, a, 100, false).await.expect("once"), Switch::Keep);
-        assert!(matches!(svc.switch_target(&sub, &settings, a, 0, true).await.expect("bad"), Switch::To { .. }));
+        assert_eq!(svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("once"), Switch::Keep);
+        assert!(matches!(svc.switch_target(&sub, &settings, a, 0, SwitchMode::BadTorrent).await.expect("bad"), Switch::To { .. }));
+        // 并行中零进度来源的轮换同样不受限制，理由单独标出
+        match svc.switch_target(&sub, &settings, a, 100, SwitchMode::DeadSource).await.expect("dead") {
+            Switch::To { reason, .. } => assert!(reason.starts_with("零进度换源"), "{reason}"),
+            other => panic!("{other:?}"),
+        }
         // 替代版本与已有任务是同一个种子：建不起新任务，不能换
         sqlx::query("UPDATE release SET info_hash = 'hc' WHERE id = ?")
             .bind(c)
@@ -2517,12 +2548,12 @@ mod tests {
             .execute(&db)
             .await
             .expect("task");
-        assert_eq!(svc.switch_target(&sub, &settings, a, 0, true).await.expect("same hash"), Switch::Keep);
+        assert_eq!(svc.switch_target(&sub, &settings, a, 0, SwitchMode::BadTorrent).await.expect("same hash"), Switch::Keep);
         let _ = b;
         // 合集：已有进度不换，没有进度放弃后重选
         let d = guid_id("d").await;
-        assert_eq!(svc.switch_target(&sub, &settings, d, 100, false).await.expect("batch"), Switch::Keep);
-        assert_eq!(svc.switch_target(&sub, &settings, d, 0, false).await.expect("batch"), Switch::Reselect);
+        assert_eq!(svc.switch_target(&sub, &settings, d, 100, SwitchMode::Stalled).await.expect("batch"), Switch::Keep);
+        assert_eq!(svc.switch_target(&sub, &settings, d, 0, SwitchMode::Stalled).await.expect("batch"), Switch::Reselect);
     }
 
     #[tokio::test]

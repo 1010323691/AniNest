@@ -134,6 +134,37 @@ pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
     Ok(())
 }
 
+/// 重置一集的导入：移除这一集未完成的下载任务（含并行来源与已下载的部分），清除选源、换源与降级记录后按正常规则重新选择并下载。
+/// 只影响这一集，其他集的任务不受影响。
+pub async fn reset_download_episode(state: &Host, id: i64) -> AppResult<()> {
+    let _guard = state.download_cleanup_lock.lock().await;
+    let downloads = Downloads { db: &state.db };
+    let task = downloads.get(id).await?;
+    let (true, Some(sub_id), Some(episode)) = (task.resettable, task.subscription_id, task.release_episode.or(task.episode)) else {
+        return Err(AppError::Conflict("只有订阅下载的单集任务可以重置".into()));
+    };
+    // 先移除并行来源再移除主任务，否则主任务删除后其他来源会转正继续下载
+    let mut ids: Vec<i64> = downloads.group_of(id).await?.iter().rev().map(|t| t.id).collect();
+    for t in downloads.episode_tasks(sub_id, episode).await? {
+        if !ids.contains(&t.id) {
+            ids.push(t.id);
+        }
+    }
+    for t in ids {
+        remove_task(state, t, true).await?;
+    }
+    let svc = SubscriptionService { db: &state.db };
+    svc.reset_episode(sub_id, episode).await?;
+    let sub = svc.get(sub_id).await?;
+    if sub.status == "active" {
+        let settings = state.settings.read().await.clone();
+        svc.auto_select(&sub, &settings).await?;
+    }
+    state.download_notify.notify_one();
+    state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(())
+}
+
 /// 删除任务（并行下载中的连同其他来源）。`delete_files` 为真时同时删除下载目录中的文件（媒体库中的硬链接/副本不受影响）。
 pub async fn remove_download(state: &Host, id: i64, delete_files: bool) -> AppResult<()> {
     // 与下载整理互斥：避免整理写完文件后才发现任务已删除，留下未登记的媒体库文件

@@ -35,6 +35,8 @@ export interface DownloadTask {
   completedAt: string | null;
   animeTitle: string | null;
   cover: string | null;
+  /** 订阅下载的单集任务：可以「重置导入」 */
+  resettable: boolean;
 }
 
 export interface DownloadOverview {

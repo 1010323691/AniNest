@@ -51,6 +51,8 @@ pub struct DownloadTask {
     pub completed_at: Option<String>,
     pub anime_title: Option<String>,
     pub cover: Option<String>,
+    /// 订阅下载的单集任务：可以「重置导入」
+    pub resettable: bool,
     /// 媒体库目录：续作与第一季共用系列目录（见 [`crate::library::series`]）
     #[serde(skip)]
     pub folder_title: Option<String>,
@@ -101,6 +103,10 @@ pub struct DownloadTask {
     pub watch_progress: Option<f64>,
 }
 
+/// 零进度判定：一个周期内进度增加不足 1 个百分点、且总进度不足 10% 的来源视为无有效进度
+pub const DEAD_MIN_GAIN: f64 = 0.01;
+pub const DEAD_MAX_PROGRESS: f64 = 0.10;
+
 /// 种子始终拿不到：派发重试用尽、从未进入内核（绑定 MAX_ATTEMPTS）。
 /// 是否进过内核看 `dispatched_at`：`info_hash` 在入队时就可能从资源预先带上，不能用来判断
 /// 最近一次失败须是确定性的（`dispatch_fatal`）：断网等临时故障重试用尽不算
@@ -114,7 +120,9 @@ const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state,
     COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name) AS folder_title,
     substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, COALESCE(sr.episode_offset, 0) AS folder_offset, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
-    a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress
+    a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress,
+    (t.subscription_id IS NOT NULL AND COALESCE(r.is_batch, 0) = 0 AND COALESCE(r.episode, t.episode) IS NOT NULL
+      AND COALESCE(r.ep_to, r.episode, t.episode) = COALESCE(r.episode, t.episode)) AS resettable
     FROM download_task t LEFT JOIN anime a ON a.id = t.anime_id LEFT JOIN anime_series sr ON sr.anime_id = t.anime_id LEFT JOIN release r ON r.id = t.release_id
     LEFT JOIN subscription s ON s.id = t.subscription_id";
 
@@ -697,6 +705,68 @@ impl Downloads<'_> {
             due.push(g);
         }
         Ok(due)
+    }
+
+    /// 并行下载中几乎没有进度的来源（每集只换一次之外的零进度轮换）：每个来源单独计时，
+    /// 正在下载（未暂停、未在内核队列中等待）满 `window_secs` 时，本周期增量不足 [`DEAD_MIN_GAIN`]
+    /// 且总进度不足 [`DEAD_MAX_PROGRESS`] 即视为无有效进度；否则重新开始该来源的周期。
+    /// 每组一次只返回一个，换掉后组的构成会变，下一轮再看其他来源。
+    pub async fn dead_sources(&self, elapsed: i64, window_secs: i64) -> AppResult<Vec<(SourceGroup, i64)>> {
+        let mut dead = Vec::new();
+        for g in self.groups().await? {
+            if g.racers.is_empty() {
+                continue;
+            }
+            let mut found = None;
+            for t in g.members() {
+                if t.state != "downloading" || t.queued || t.watch_progress.is_none() {
+                    if t.active_secs != 0 || t.watch_progress != Some(t.progress) {
+                        self.restart_member(t.id).await?;
+                    }
+                    continue;
+                }
+                let secs = t.active_secs + elapsed;
+                if secs < window_secs {
+                    sqlx::query("UPDATE download_task SET active_secs = ? WHERE id = ?")
+                        .bind(secs)
+                        .bind(t.id)
+                        .execute(self.db)
+                        .await?;
+                    continue;
+                }
+                let gain = t.progress - t.watch_progress.unwrap_or(t.progress);
+                if found.is_none() && gain < DEAD_MIN_GAIN && t.progress < DEAD_MAX_PROGRESS {
+                    found = Some(t.id);
+                } else {
+                    self.restart_member(t.id).await?;
+                }
+            }
+            if let Some(id) = found {
+                dead.push((g, id));
+            }
+        }
+        Ok(dead)
+    }
+
+    /// 订阅某一集（单集版本）尚未完成的全部下载任务，并行下载的其他来源排在主任务之前
+    pub async fn episode_tasks(&self, subscription_id: i64, episode: i64) -> AppResult<Vec<DownloadTask>> {
+        Ok(sqlx::query_as::<_, DownloadTask>(sqlx::AssertSqlSafe(format!(
+            "{TASK_SELECT} WHERE t.subscription_id = ? AND COALESCE(r.episode, t.episode) = ? AND COALESCE(r.is_batch, 0) = 0
+             AND t.completed_at IS NULL AND t.state <> 'completed' ORDER BY t.racing DESC, t.id DESC"
+        )))
+        .bind(subscription_id)
+        .bind(episode)
+        .fetch_all(self.db)
+        .await?)
+    }
+
+    /// 重新开始单个来源的零进度计时
+    pub async fn restart_member(&self, id: i64) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET active_secs = 0, watch_progress = progress WHERE id = ?")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
     }
 
     /// 重新开始监测周期：各来源以当前进度为起点
@@ -1621,6 +1691,55 @@ mod tests {
             .await
             .expect("u");
         (tmp, db, old, new)
+    }
+
+    #[tokio::test]
+    async fn dead_sources_in_a_race_are_found_one_at_a_time() {
+        let (_tmp, db, old, new) = racing_setup().await;
+        let d = Downloads { db: &db };
+        let window = 600;
+        // 原来源已下 50%，新来源 0%
+        set_progress(&db, old, 0.5).await;
+        // 第一轮只开始计时
+        assert!(d.dead_sources(2, window).await.expect("start").is_empty());
+        assert!(d.dead_sources(window - 10, window).await.expect("not yet").is_empty());
+        // 满一个周期：新来源增量不足 1% 且总进度不足 10%，判为零进度；原来源总进度已过 10%，不算
+        let dead = d.dead_sources(10, window).await.expect("due");
+        assert_eq!(dead.iter().map(|(_, id)| *id).collect::<Vec<_>>(), [new]);
+        // 有进度（增量达到 1%）的来源不算，并重新开始计时
+        d.restart_member(new).await.expect("restart");
+        set_progress(&db, new, 0.02).await;
+        assert!(d.dead_sources(window, window).await.expect("moving").is_empty());
+        // 两个来源都没进度时，一组一次只返回一个
+        set_progress(&db, old, 0.05).await;
+        d.restart_member(old).await.expect("restart");
+        assert_eq!(d.dead_sources(window, window).await.expect("both").len(), 1);
+        // 暂停的来源不计时
+        sqlx::query("UPDATE download_task SET state = 'paused'").execute(&db).await.expect("u");
+        assert!(d.dead_sources(window * 10, window).await.expect("paused").is_empty());
+    }
+
+    #[tokio::test]
+    async fn reset_episode_clears_only_that_episode() {
+        let (_tmp, db, old, new) = racing_setup().await;
+        let d = Downloads { db: &db };
+        // 两个来源属于同一集
+        sqlx::query("UPDATE release SET episode = 1, locked = 1 WHERE id = 3").execute(&db).await.expect("u");
+        let tasks: Vec<i64> = d.episode_tasks(1, 1).await.expect("tasks").iter().map(|t| t.id).collect();
+        assert_eq!(tasks, [old, new], "并行来源（换下的旧版本）排在主任务（新选的版本）之前");
+        assert!(d.episode_tasks(1, 2).await.expect("other").is_empty());
+        for id in tasks {
+            d.remove(id).await.expect("remove");
+        }
+        let svc = crate::subscription::service::SubscriptionService { db: &db };
+        assert_eq!(svc.reset_episode(1, 1).await.expect("reset"), 2);
+        let rows: Vec<(i64, String, Option<String>, bool)> = sqlx::query_as("SELECT id, status, select_reason, locked FROM release ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .expect("r");
+        assert_eq!(rows[0], (1, "available".to_owned(), None, false));
+        assert_eq!(rows[2], (3, "available".to_owned(), None, false));
+        assert_eq!(rows[1].1, "selected", "其他集不受影响");
     }
 
     #[tokio::test]

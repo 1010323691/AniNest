@@ -7,7 +7,7 @@ use super::service::Downloads;
 use crate::config::Settings;
 use crate::core::host::Host;
 use crate::core::state::AppState;
-use crate::subscription::service::{SubscriptionService, Switch};
+use crate::subscription::service::{SubscriptionService, Switch, SwitchMode};
 
 pub const EVENT_DOWNLOADS_CHANGED: &str = "downloads-changed";
 pub const EVENT_LIBRARY_CHANGED: &str = "library-changed";
@@ -130,7 +130,10 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     }
 
     // 换源放在并行收敛之后：同一轮里刚下完的来源先定胜负，不为已经下完的一集再换源
-    let switched = switch_stalled(state, engine, &downloads, settings, elapsed).await? + switch_undispatchable(state, &downloads, settings).await?;
+    // 并行中零进度来源的轮换与停滞换源各自计时、互不阻塞
+    let switched = switch_stalled(state, engine, &downloads, settings, elapsed).await?
+        + rotate_dead_sources(state, &downloads, settings, elapsed).await?
+        + switch_undispatchable(state, &downloads, settings).await?;
 
     apply_extra_slots(engine, &downloads).await?;
 
@@ -226,7 +229,7 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
         if sub.status != "active" {
             continue;
         }
-        let next = match svc.switch_target(&sub, settings, release, 0, true).await? {
+        let next = match svc.switch_target(&sub, settings, release, 0, SwitchMode::BadTorrent).await? {
             Switch::To { release, reason } => Some((release, reason)),
             Switch::Keep | Switch::Reselect => None,
         };
@@ -248,6 +251,47 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
         state.download_notify.notify_one();
     }
     Ok(switched)
+}
+
+/// 零进度来源轮换：并行下载中某个来源一个监测周期（与停滞换源同一设置，默认 10 分钟）内几乎没有进度、总进度也很低时，
+/// 立即换成同一集还没试过的、符合要求（含用户开启的降级档位）的版本，换下的版本资源忽略、不再尝试；
+/// 直到候选版本都试过为止。正常推进的来源不受影响，也不占「每集只换一次」。
+async fn rotate_dead_sources(state: &AppState, downloads: &Downloads<'_>, settings: &Settings, elapsed: i64) -> crate::core::AppResult<usize> {
+    let window = i64::from(settings.subscription.switch_window_minutes) * 60;
+    let svc = SubscriptionService { db: &state.db };
+    let mut rotated = 0;
+    for (g, dead) in downloads.dead_sources(elapsed, window).await? {
+        let t = &g.primary;
+        let (Some(sub_id), Some(release)) = (t.subscription_id, t.release_id) else {
+            downloads.restart_member(dead).await?;
+            continue;
+        };
+        let sub = svc.get(sub_id).await?;
+        let target = if sub.status == "active" {
+            svc.switch_target(&sub, settings, release, t.downloaded, SwitchMode::DeadSource).await?
+        } else {
+            Switch::Keep
+        };
+        let Switch::To { release: next, reason } = target else {
+            // 候选都试过了：保留这个来源继续下载，下个周期再看（可能出现新资源）
+            downloads.restart_member(dead).await?;
+            continue;
+        };
+        if !downloads.race(t.id, next, &reason).await? {
+            downloads.restart_member(dead).await?;
+            continue;
+        }
+        tracing::info!(id = dead, title = %t.title, to = next, %reason, "并行来源几乎没有进度，换成其他版本");
+        if let Err(e) = crate::commands::downloads::remove_task(state, dead, true).await {
+            // 下载循环会按「每集最多两个来源」继续清理
+            tracing::warn!(id = dead, error = %e, "移除零进度来源失败");
+        }
+        rotated += 1;
+    }
+    if rotated > 0 {
+        state.download_notify.notify_one();
+    }
+    Ok(rotated)
 }
 
 /// 下载停滞自动换源：下载中的任务在一个监测周期内进度增加不足设定值时，追加同一集符合要求的其他版本并行下载，
@@ -273,7 +317,7 @@ async fn switch_stalled(
         };
         let sub = svc.get(sub_id).await?;
         let target = if sub.status == "active" {
-            svc.switch_target(&sub, settings, release, g.primary.downloaded, false).await?
+            svc.switch_target(&sub, settings, release, g.primary.downloaded, SwitchMode::Stalled).await?
         } else {
             Switch::Keep
         };
