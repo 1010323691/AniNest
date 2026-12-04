@@ -56,6 +56,7 @@ pub struct DownloadTask {
     pub folder_year: Option<String>,
     #[serde(skip)]
     pub folder_season: Option<i64>,
+    #[serde(skip)]
     pub folder_offset: i64,
     #[serde(skip)]
     pub tag: String,

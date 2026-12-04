@@ -437,7 +437,9 @@ fn season_places(chain: &[RawSubject]) -> Vec<SeriesPlace> {
             (Some(n), p) => p == Some(n),
             (None, _) => {
                 let (n, p, h) = (names(next), names(prev), names(head));
-                (0..2).any(|i| same_title(&n[i], &p[i]) || extends(&n[i], &h[i], &root_names[i]))
+                // 同名要求两种语言都写了的都同名：原名「Show 2」、中文名都叫「秀」时不能只看中文名
+                let both: Vec<usize> = (0..2).filter(|&i| !n[i].is_empty() && !p[i].is_empty()).collect();
+                (!both.is_empty() && both.iter().all(|&i| same_title(&n[i], &p[i]))) || (0..2).any(|i| extends(&n[i], &h[i], &root_names[i]))
             }
         };
         places.push(match eps {
@@ -1183,6 +1185,7 @@ pub(crate) mod tests {
             places(&[("オーバーロード", "", 13), ("オーバーロードII", "", 13), ("オーバーロードIII", "", 13)]),
             [(1, 0), (2, 0), (3, 0)]
         );
+        assert_eq!(places(&[("Show", "秀", 12), ("Show 2", "秀", 12)]), [(1, 0), (2, 0)]);
         assert_eq!(
             places(&[("Show", "", 12), ("Show A", "", 0), ("Show A Part 2", "", 12)]),
             [(1, 0), (2, 0), (3, 0)]
