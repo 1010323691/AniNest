@@ -244,6 +244,10 @@ struct RawTag {
     count: Option<u32>,
 }
 
+/// 搜索每页条数；隐藏 WEB 时一次最多取几页
+const SEARCH_PAGE: i64 = 30;
+const SEARCH_MAX_PAGES: usize = 3;
+
 /// 标签至少要有这么多人打才参与判断：个别用户误打的「剧场版」等标签不能把正篇当成特别篇
 const MIN_TAG_VOTES: u32 = 3;
 
@@ -866,20 +870,28 @@ impl Bangumi {
         if keyword.is_empty() || keyword.chars().count() > 100 {
             return Err(AppError::validation("keyword", "请输入 1 到 100 个字符"));
         }
-        let path = format!("/v0/search/subjects?limit=30&offset={}", offset.max(0));
         let body = json!({ "keyword": keyword, "sort": "match", "filter": { "type": [SUBJECT_TYPE_ANIME], "nsfw": false } });
-        let key = format!("{API}{path}#{body}");
-        let text = self.http.cached(&key, Duration::from_secs(3600), || self.request(&path, Some(&body))).await?;
-        let page: RawPage<RawSubject> = serde_json::from_str(&text)?;
+        let start = offset.max(0);
+        let (mut next, mut total, mut items) = (start, 0, Vec::new());
+        // 过滤掉 WEB 后一页可能所剩无几甚至为空：最多再往后取两页，凑出可显示的结果；
+        // 下一页从原始结果里实际取到的位置接着取，不重复也不遗漏
+        for _ in 0..SEARCH_MAX_PAGES {
+            let path = format!("/v0/search/subjects?limit={SEARCH_PAGE}&offset={next}");
+            let key = format!("{API}{path}#{body}");
+            let text = self.http.cached(&key, Duration::from_secs(3600), || self.request(&path, Some(&body))).await?;
+            let page: RawPage<RawSubject> = serde_json::from_str(&text)?;
+            total = page.total;
+            next += page.data.len() as i64;
+            items.extend(page.data.iter().filter(|s| web || s.platform.as_deref() != Some("WEB")).map(RawSubject::summary));
+            if !items.is_empty() || page.data.is_empty() || next >= total {
+                break;
+            }
+        }
         Ok(Page {
-            items: page
-                .data
-                .iter()
-                .filter(|s| web || s.platform.as_deref() != Some("WEB"))
-                .map(RawSubject::summary)
-                .collect(),
-            total: page.total,
-            offset: page.offset,
+            items,
+            total,
+            offset: start,
+            next_offset: (next < total && next > start).then_some(next),
         })
     }
 
@@ -1500,22 +1512,33 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
         let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
-        let path = "/v0/search/subjects?limit=30&offset=0";
         let body = json!({ "keyword": "仙逆", "sort": "match", "filter": { "type": [SUBJECT_TYPE_ANIME], "nsfw": false } });
-        let page = json!({"data": [
-            {"id": 1, "name": "仙逆", "platform": "TV"},
-            {"id": 2, "name": "仙逆 年番3", "platform": "WEB"}
-        ], "total": 2, "offset": 0});
-        sqlx::query("INSERT INTO http_cache (key, body, fetched_at) VALUES (?, ?, ?)")
-            .bind(format!("{API}{path}#{body}"))
-            .bind(page.to_string())
-            .bind(Utc::now().timestamp())
-            .execute(&db)
-            .await
-            .unwrap();
-        let ids = |p: Page<AnimeSummary>| p.items.iter().map(|a| a.id).collect::<Vec<_>>();
-        assert_eq!(ids(bangumi.search("仙逆", 0, false).await.unwrap()), [1]);
-        assert_eq!(ids(bangumi.search("仙逆", 0, true).await.unwrap()), [1, 2]);
+        // 原始结果 3 页：第 1 页全是 WEB，第 2 页有一部 TV，第 3 页又一部 TV
+        let item = |id: i64, platform: &str| json!({"id": id, "name": format!("仙逆{id}"), "platform": platform});
+        let pages = [
+            (0, vec![item(1, "WEB"), item(2, "WEB")]),
+            (2, vec![item(3, "TV"), item(4, "WEB")]),
+            (4, vec![item(5, "TV")]),
+        ];
+        for (offset, data) in &pages {
+            let path = format!("/v0/search/subjects?limit=30&offset={offset}");
+            sqlx::query("INSERT INTO http_cache (key, body, fetched_at) VALUES (?, ?, ?)")
+                .bind(format!("{API}{path}#{body}"))
+                .bind(json!({"data": data, "total": 5, "offset": offset}).to_string())
+                .bind(Utc::now().timestamp())
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let ids = |p: &Page<AnimeSummary>| p.items.iter().map(|a| a.id).collect::<Vec<_>>();
+        // 隐藏 WEB：第 1 页为空时接着取，凑出 TV 条目；下一页从原始位置 4 接着取，不重复
+        let first = bangumi.search("仙逆", 0, false).await.unwrap();
+        assert_eq!((ids(&first), first.next_offset), (vec![3], Some(4)));
+        let second = bangumi.search("仙逆", 4, false).await.unwrap();
+        assert_eq!((ids(&second), second.next_offset), (vec![5], None));
+        // 显示 WEB：照原样一页
+        let all = bangumi.search("仙逆", 0, true).await.unwrap();
+        assert_eq!((ids(&all), all.next_offset), (vec![1, 2], Some(2)));
     }
 
     #[test]

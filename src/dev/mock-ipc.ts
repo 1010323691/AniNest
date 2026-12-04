@@ -149,7 +149,7 @@ export function installMockIpc() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ keyword, filter: { type: [2] } }),
-        }).then((p) => ({ items: (p.data as Raw[]).map(summary), total: p.total, offset: p.offset }));
+        }).then((p) => { const items = (p.data as Raw[]).map(summary); const next = p.offset + p.data.length; return { items, total: p.total, offset: p.offset, nextOffset: next < p.total && p.data.length > 0 ? next : null }; });
       }
       case "get_anime": {
         const { id } = args as { id: number };

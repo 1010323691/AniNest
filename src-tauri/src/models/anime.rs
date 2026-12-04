@@ -64,4 +64,6 @@ pub struct Page<T> {
     pub items: Vec<T>,
     pub total: i64,
     pub offset: i64,
+    /// 下一页的起点（原始结果中的位置；结果经过筛选时不等于 offset + items 数）；没有更多时为空
+    pub next_offset: Option<i64>,
 }
