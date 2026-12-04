@@ -29,7 +29,10 @@ src-tauri/target/
 # 下载内核第三方源码（scripts/fetch-deps.sh 获取）
 third-party/
 
+# Claude Code 本地文件
 .claude/settings.local.json
+.claude/worktrees/
+.claude/launch.json
 
 # 随 Windows 安装包分发的 mpv 及其版本标记（scripts/fetch-mpv.ps1 获取）
 src-tauri/resources/mpv/

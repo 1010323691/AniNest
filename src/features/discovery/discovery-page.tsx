@@ -117,15 +117,20 @@ function SearchResults({ keyword }: { keyword: string }) {
   if (query.isError && !query.data) return <ErrorState title={t("discovery.searchFailed")} message={query.error.message} onRetry={() => void query.refetch()} />;
   const items = query.data.pages.flatMap((p) => p.items);
   const moreFailed = query.isFetchNextPageError;
-  if (items.length === 0) return <EmptyState illustration="search" title={t("discovery.noResult")} description={t("discovery.noResultDesc")} />;
+  // 隐藏网络动画时，前几页可能全被过滤掉但后面还有结果：仍显示「加载更多」
+  if (items.length === 0 && !query.hasNextPage) return <EmptyState illustration="search" title={t("discovery.noResult")} description={t("discovery.noResultDesc")} />;
 
   return (
     <div className="flex flex-col gap-8">
-      <AnimeGrid>
-        {items.map((a) => (
-          <AnimeCard key={a.id} anime={a} followed={followed.has(a.id)} airing={airing.has(a.id)} />
-        ))}
-      </AnimeGrid>
+      {items.length > 0 ? (
+        <AnimeGrid>
+          {items.map((a) => (
+            <AnimeCard key={a.id} anime={a} followed={followed.has(a.id)} airing={airing.has(a.id)} />
+          ))}
+        </AnimeGrid>
+      ) : (
+        <p className="text-center text-[13px] text-fg-muted">{t("discovery.noResultYet")}</p>
+      )}
       {query.hasNextPage && (
         <div className="flex items-center justify-center gap-3">
           {moreFailed && (

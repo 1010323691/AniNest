@@ -15,6 +15,8 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 
 ```bash
 bash scripts/fetch-deps.sh        # 首次或依赖版本变化时
+export TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/aninest.key"   # 见下文「自动更新签名」
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(security find-generic-password -s aninest-updater-key-password -w)"
 npx tauri build --bundles app,dmg --config src-tauri/tauri.release.conf.json
 ```
 
@@ -29,6 +31,8 @@ libtorrent 是 C++ 代码，需要 MSVC 编译；在 Mac 上交叉编译（cargo
 环境装好后（一次性准备见 [Windows 部署](windows.md#1-一次性准备)），在仓库目录的 PowerShell 中：
 
 ```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = "$HOME\.tauri\aninest.key"   # 见下文「自动更新签名」
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Read-Host "签名私钥密码"
 npm run build:win
 ```
 
@@ -37,3 +41,41 @@ npm run build:win
 产物：`src-tauri/target/release/bundle/nsis/AniNest_<版本>_x64-setup.exe` 与同名 `.sha256`。升级随包 mpv 只改 `scripts/mpv-windows.json`。
 
 安装包要能在没装过任何运行库的电脑上直接运行：仓库根目录的 `.cargo/config.toml` 让 MSVC 构建静态链接 C/C++ 运行库，一键打包会检查 `AniNest.exe` 不依赖 `MSVCP140.dll` / `VCRUNTIME140.dll`，发现依赖即报错。发布前再按 [Windows 部署](windows.md#5-发布前实机检查) 实装检查一遍。
+
+## 自动更新签名
+
+发布版会生成自动更新包并用私钥签名，应用用 `tauri.conf.json` 里 `plugins.updater.pubkey` 的公钥校验，只接受签名正确的更新。没设置私钥时发布构建会失败（Windows 一键打包会在开头就报错）；`tauri dev` 不受影响。
+
+- 私钥：`~/.tauri/aninest.key`（仓库外，权限 600），**绝不提交、不要发到聊天或网盘**。
+- 密码：随机生成，存在 macOS 钥匙串，服务名 `aninest-updater-key-password`。查看：`security find-generic-password -s aninest-updater-key-password -w`。
+- 两个环境变量：`TAURI_SIGNING_PRIVATE_KEY`（私钥文件路径或内容）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。只在构建的终端里临时设置，不要写进 shell 配置或仓库。
+
+**务必备份**：把私钥文件和密码一起存进密码管理器（或加密 U 盘）。私钥一旦丢失，已安装的用户就再也收不到更新，只能换密钥后让大家手动重装。
+
+**拷到 Windows 电脑**：用 U 盘或密码管理器的安全附件，放到 `%USERPROFILE%\.tauri\aninest.key`，用完删掉 U 盘上的副本；不要用邮件、聊天软件或公开网盘传。密码在 Windows 上构建时手动输入（见上文命令）。
+
+### 发版步骤
+
+更新端点是 `https://github.com/1010323691/AniNest/releases/latest/download/latest.json`，即最新一个 GitHub Release 里的 `latest.json`。
+
+1. 改 `src-tauri/tauri.conf.json` 的 `version`，按上文在两台电脑上分别构建。
+2. 收集产物（`<版本>` 换成实际版本号）：
+   - macOS：`bundle/macos/AniNest.app.tar.gz` 与 `.sig`（另附 `.dmg` 供首次安装）
+   - Windows：`bundle/nsis/AniNest_<版本>_x64-setup.exe` 与 `.sig`
+3. 写 `latest.json`，`signature` 填对应 `.sig` 文件的**全文**，`url` 指向该 Release 里的文件：
+
+```json
+{
+  "version": "0.2.0",
+  "notes": "本次更新说明",
+  "pub_date": "2026-12-05T00:00:00Z",
+  "platforms": {
+    "darwin-aarch64": { "signature": "<AniNest.app.tar.gz.sig 的内容>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest.app.tar.gz" },
+    "windows-x86_64": { "signature": "<setup.exe.sig 的内容>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest_0.2.0_x64-setup.exe" }
+  }
+}
+```
+
+4. 新建 Release（标签 `v<版本>`），上传安装包、`.sig`、`.sha256` 与 `latest.json`，发布为 Latest。
+
+应用内「检查更新」尚未接入（还没注册 `tauri-plugin-updater`），目前只是把签名与更新包准备好。

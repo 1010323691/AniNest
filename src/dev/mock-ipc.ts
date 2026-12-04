@@ -126,7 +126,7 @@ export function installMockIpc() {
         settings = structuredClone(defaults);
         return settings;
       case "get_app_info":
-        return { name: "AniNest", version: "0.1.0-dev", platform: "browser", mode: "desktop", dataDir: "(mock)", logDir: "(mock)" };
+        return { name: "AniNest", version: "0.1.0-dev", platform: "browser", mode: "desktop", dataDir: "(mock)", logDir: "(mock)", passwordProtected: false };
       case "get_list_progress":
         return null;
       case "get_calendar":

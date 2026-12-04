@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronsRight, Link2, Maximize, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { Button } from "@/components/ui/button";
 import { ipc } from "@/services/ipc";
+import { queryKeys } from "@/services/queryClient";
 import { mediaUrl } from "@/services/runtime";
 import { useSettings } from "@/hooks/useSettings";
 import type { MediaFile, SkipTimes } from "@/types/library";
@@ -54,6 +55,8 @@ export function WebPlayer() {
   const [failed, setFailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const autoSkip = useSettings().data?.player.autoSkip ?? false;
+  // 设了访问密码时，外部播放器打开链接要输入凭据：复制后提示一下
+  const passwordProtected = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity }).data?.passwordProtected ?? false;
   // 片头片尾：播放器读到时长后查询；每个区间只自动跳一次，往回拖进去想看时不再跳
   const [skip, setSkip] = useState<SkipTimes | null>(null);
   const [region, setRegion] = useState<SkipKind | null>(null);
@@ -76,6 +79,12 @@ export function WebPlayer() {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     else void stage.current?.requestFullscreen().catch(() => {});
   };
+
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 6000);
+    return () => clearTimeout(timer);
+  }, [copied]);
 
   useEffect(() => {
     if (!notice) return;
@@ -183,6 +192,11 @@ export function WebPlayer() {
         {notice && (
           <div role="status" className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-[13px] text-white">
             {t(notice === "op" ? "player.skippedOp" : "player.skippedEd")}
+          </div>
+        )}
+        {copied && passwordProtected && (
+          <div role="status" className="absolute inset-x-0 top-4 mx-auto w-[min(32rem,90vw)] rounded-md bg-black/70 px-3 py-1.5 text-center text-[13px] text-white">
+            {t("player.linkNeedsPassword")}
           </div>
         )}
         {failed && (

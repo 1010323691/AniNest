@@ -4,6 +4,7 @@
     "beforeBuildCommand": "npm run build && npm run licenses"
   },
   "bundle": {
+    "createUpdaterArtifacts": true,
     "resources": {
       "../LICENSE": "LICENSE.txt",
       "../THIRD_PARTY_LICENSES.txt": "THIRD_PARTY_LICENSES.txt"
