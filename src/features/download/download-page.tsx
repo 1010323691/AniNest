@@ -49,7 +49,7 @@ function toEntries(tasks: DownloadTask[]): Entry[] {
 export function DownloadPage() {
   const { t } = useTranslation();
   const [filter, setFilter] = useState<Filter>("active");
-  const query = useQuery<DownloadOverview, AppError>({ queryKey: queryKeys.downloads, queryFn: ipc.getDownloads, refetchInterval: 5000 });
+  const query = useQuery<DownloadOverview, AppError>({ queryKey: queryKeys.downloads, queryFn: ipc.getDownloads, refetchInterval: 1000 });
 
   const entries = useMemo(() => toEntries(query.data?.tasks ?? []), [query.data]);
   const list = useMemo(() => entries.filter((x) => (filter === "done" ? isDone(x.task) : !isDone(x.task))), [entries, filter]);
