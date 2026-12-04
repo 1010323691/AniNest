@@ -52,8 +52,8 @@ pub struct ScanReport {
 const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path, m.size, m.source, m.missing, m.added_at,
     h.position, h.duration, h.finished FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id";
 
-/// (媒体文件 ID, 来源, 路径, 集数, 目录名, 年份, 季数)
-type MigrateRow = (i64, String, String, Option<i64>, String, Option<String>, Option<i64>);
+/// (媒体文件 ID, 来源, 路径, 集数, 目录名, 年份, 季数, 系列第一季 ID)
+type MigrateRow = (i64, String, String, Option<i64>, String, Option<String>, Option<i64>, Option<i64>);
 
 pub struct Library<'a> {
     pub db: &'a SqlitePool,
@@ -316,14 +316,25 @@ impl Library<'_> {
     async fn migrate_pass(&self, library_dir: &Path) -> AppResult<usize> {
         let mut moved = self.finish_moves(library_dir).await?;
         let rows: Vec<MigrateRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT m.id, m.source, m.path, m.episode, {} FROM media_file m JOIN anime a ON a.id = m.anime_id
+            "SELECT m.id, m.source, m.path, m.episode, {}, sr.root_id FROM media_file m JOIN anime a ON a.id = m.anime_id
              LEFT JOIN anime_series sr ON sr.anime_id = a.id WHERE m.missing = 0
                AND (m.source = 'download' OR sr.season IS NOT NULL)",
             super::series::FOLDER_COLUMNS
         )))
         .fetch_all(self.db)
         .await?;
-        for (id, source, path, episode, title, year, season) in rows {
+        // 各系列里每部番自己的目录（旧规则或尚未归入系列时的位置）：从这些目录挪进系列目录是正常整理
+        let members: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT sr.root_id, COALESCE(NULLIF(a.name_cn, ''), a.name), substr(a.air_date, 1, 4) FROM anime_series sr JOIN anime a ON a.id = sr.anime_id",
+        )
+        .fetch_all(self.db)
+        .await?;
+        let mut own_dirs: HashMap<i64, Vec<PathBuf>> = HashMap::new();
+        for (root, title, year) in members {
+            let dir = Folder::from_row(title, year.as_deref(), None).show_dir(library_dir);
+            own_dirs.entry(root).or_default().push(dir);
+        }
+        for (id, source, path, episode, title, year, season, root_id) in rows {
             let old = PathBuf::from(&path);
             if !old.starts_with(library_dir) || title.trim().is_empty() {
                 continue;
@@ -338,13 +349,21 @@ impl Library<'_> {
             if season.is_none() && marked.is_none() {
                 folder.season = season_of(&old);
             }
-            // 扫描、导入的文件归属是按目录名猜的：系列目录 `Season 02` 下的文件在续作未入库时会被记到第一季名下。
-            // 原季号只能是特别篇（0）、旧的单季布局（1）或本来就等于目标季号，否则不动，免得改错季号
+            // 扫描、导入的文件归属是按目录名猜的：`Season 02` 下的文件在续作未入库时会被记到第一季名下。
+            // 原季号（非 0、1）与目标季号不同时，只有文件在本系列某部番自己的目录里（旧规则整理的位置，
+            // 如「刀剑神域 爱丽丝篇 (2018)/Season 02」）才挪；系列目录本身或用户自建的目录里的不动，免得改错季号
             if source != "download" {
                 let stem = old.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let old_season = standard_episode(&stem).map_or(-1, |(s, _)| s);
-                if !(old_season == 0 || old_season == 1 || old_season == i64::from(folder.season)) {
-                    continue;
+                if old_season > 1 && old_season != i64::from(folder.season) {
+                    let old_show = old.parent().and_then(Path::parent).map(Path::to_path_buf);
+                    let target = folder.show_dir(library_dir);
+                    let from_member = old_show
+                        .as_ref()
+                        .is_some_and(|d| *d != target && root_id.and_then(|r| own_dirs.get(&r)).is_some_and(|dirs| dirs.contains(d)));
+                    if !from_member {
+                        continue;
+                    }
                 }
             }
             let plan = tokio::task::spawn_blocking(move || plan_moves(&lib, &old, &folder, episode))
@@ -1155,5 +1174,30 @@ mod tests {
         l.register(Some(1), "租借女友", Some(3), &s2, 1, "scan", None).await.expect("reg");
         assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 0);
         assert!(s2.exists() && !lib.join("租借女友 (2020)/Season 01/租借女友 - S01E03.mkv").exists());
+
+        // 用户自建、目录名与系列目录不同的 `Season 02`（续作未入库、被记到第一季名下）：也不动
+        let custom = lib.join("租借女友/Season 02/租借女友 - S02E07.mkv");
+        std::fs::create_dir_all(custom.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&custom, b"v").expect("w");
+        l.register(Some(1), "租借女友", Some(7), &custom, 1, "scan", None).await.expect("reg");
+        assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 0);
+        assert!(custom.exists());
+
+        // 旧规则挪进过本系列某部番自己的目录（原季号 2）、新规则归到系列第 6 季：照常挪过去
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, name_cn, air_date) VALUES (8, 'A6', '租借女友 外传', '2027-01-01');
+             INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season) VALUES (8, 1, 'A', '租借女友', '2020-07-11', 6);",
+        )
+        .execute(&db)
+        .await
+        .expect("seed");
+        let moved_before = lib.join("租借女友 外传 (2027)/Season 02/租借女友 外传 - S02E01.mkv");
+        std::fs::create_dir_all(moved_before.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&moved_before, b"v").expect("w");
+        l.register(Some(8), "租借女友 外传", Some(1), &moved_before, 1, "scan", None)
+            .await
+            .expect("reg");
+        assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 1);
+        assert!(lib.join("租借女友 (2020)/Season 06/租借女友 - S06E01.mkv").exists());
     }
 }

@@ -119,7 +119,7 @@ pub async fn root(db: &SqlitePool, anime_id: i64) -> AppResult<Option<Root>> {
 }
 
 /// 当前的解析规则版本：规则变化时加一，旧记录在后台重新解析（解析前沿用旧记录，目录不变）
-pub const RESOLVER_VERSION: i64 = 2;
+pub const RESOLVER_VERSION: i64 = 3;
 
 /// 解析并记下番剧所属系列（已按当前规则解析过的不再请求）。返回是否新记下或更新。
 pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppResult<bool> {
@@ -451,8 +451,20 @@ mod tests {
         .await;
         cache(&db, "/v0/subjects/9/subjects", rel(&[("前传", 6)])).await;
         cache(&db, "/v0/subjects/8/subjects", rel(&[])).await;
+        // 续作剧场版只关联前一部剧场版（副标题不同），途经它找到正篇
+        cache(
+            &db,
+            "/v0/subjects/11",
+            json!({"id": 11, "name": "SAO P3", "name_cn": "剧场版 刀剑神域 进击篇 第三部", "date": "2024-01-01", "platform": "剧场版"}),
+        )
+        .await;
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (11, 'SAO P3', '剧场版 刀剑神域 进击篇 第三部')")
+            .execute(&db)
+            .await
+            .unwrap();
+        cache(&db, "/v0/subjects/11/subjects", rel(&[("前传", 9)])).await;
 
-        for id in [1, 2, 3, 4, 5, 6, 8] {
+        for id in [1, 2, 3, 4, 5, 6, 8, 11] {
             resolve(&db, &bangumi, id).await.unwrap();
         }
         let lib = Path::new("/lib");
@@ -463,7 +475,7 @@ mod tests {
             "穿过剧场版继续追溯"
         );
         assert_eq!(folder(&db, 5).await.unwrap().unwrap().season, 4);
-        for movie in [3, 6] {
+        for movie in [3, 6, 11] {
             let f = folder(&db, movie).await.unwrap().unwrap();
             assert!(f.is_specials(), "{movie}");
             assert_eq!(f.show_dir(lib), Path::new("/lib/刀剑神域 (2012)"));

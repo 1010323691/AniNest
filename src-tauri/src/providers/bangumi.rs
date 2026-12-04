@@ -970,9 +970,20 @@ impl Bangumi {
         Ok((root, season))
     }
 
-    /// 衍生作品所属系列的第一季：沿关联条目（最多两层衍生作品）找番名同系列的正篇，再追溯到第一季
+    /// 衍生作品所属系列的第一季：沿关联条目（最多穿过两层衍生作品）找与本作番名同系列的正篇，再追溯到第一季
     async fn derivative_root(&self, me: &RawSubject) -> AppResult<Option<RawSubject>> {
-        const LINKS: &[&str] = &["前传", "续集", "主线故事", "番外篇", "总集篇", "全集", "衍生", "不同演绎", "相同世界观"];
+        const LINKS: &[&str] = &[
+            "前传",
+            "续集",
+            "主线故事",
+            "番外篇",
+            "总集篇",
+            "全集",
+            "衍生",
+            "不同演绎",
+            "相同世界观",
+            "角色出演",
+        ];
         const MAX_SUBJECTS: usize = 16;
         let names = [me.name.as_str(), me.name_cn.as_str()];
         let mut visited = HashSet::from([me.id]);
@@ -984,11 +995,11 @@ impl Bangumi {
                     continue;
                 }
                 let subject = self.subject(r.id).await?;
-                if !crate::subscription::matching::same_franchise(&[subject.name.as_str(), subject.name_cn.as_str()], &names) {
-                    continue;
-                }
+                // 只要求最终找到的正篇与本作番名同系列；途经的衍生作品（如前一部剧场版）副标题各不相同，不比番名
                 if is_series_season(&subject) {
-                    seasons.push(subject);
+                    if crate::subscription::matching::same_franchise(&[subject.name.as_str(), subject.name_cn.as_str()], &names) {
+                        seasons.push(subject);
+                    }
                 } else if depth < 2 {
                     queue.push_back((subject.id, depth + 1));
                 }
