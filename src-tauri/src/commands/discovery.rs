@@ -30,7 +30,8 @@ pub async fn get_list_progress(state: &Host, key: String) -> AppResult<Option<Li
 }
 
 pub async fn search_anime(state: &Host, keyword: String, offset: Option<i64>) -> AppResult<Page<AnimeSummary>> {
-    state.bangumi.search(&keyword, offset.unwrap_or(0)).await
+    let web = state.settings.read().await.network.bangumi_web;
+    state.bangumi.search(&keyword, offset.unwrap_or(0), web).await
 }
 
 #[derive(Serialize)]

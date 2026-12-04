@@ -109,7 +109,7 @@ function SearchResults({ keyword }: { keyword: string }) {
     queryKey: queryKeys.search(keyword),
     queryFn: ({ pageParam }) => ipc.searchAnime(keyword, pageParam as number),
     initialPageParam: 0,
-    getNextPageParam: (last) => (last.offset + last.items.length < last.total && last.items.length > 0 ? last.offset + last.items.length : undefined),
+    getNextPageParam: (last) => last.nextOffset ?? undefined,
   });
 
   if (query.isPending) return <AnimeGridSkeleton />;

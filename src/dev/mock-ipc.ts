@@ -91,7 +91,7 @@ const defaults: Settings = {
     { id: "search.example.invalid", name: "示例搜索站", kind: "search", url: "https://search.example.invalid/rss.xml?keyword={keyword}", originalName: false },
   ], waitMinutes: 60, allowUnknownSubtitle: false, resolutionFallback: [], subtitleFallback: [], switchWindowMinutes: 10, switchMinProgress: 20, autoUpgrade: true },
   player: { autoPlayNext: true, resumePlayback: true, hardwareDecoding: true },
-  network: { proxyUrl: "", bangumiMirror: "off", bangumiApiUrl: "", bangumiImageUrl: "" },
+  network: { proxyUrl: "", bangumiMirror: "off", bangumiApiUrl: "", bangumiImageUrl: "", bangumiWeb: false },
   diagnostics: { logLevel: "info" },
 };
 
@@ -149,7 +149,7 @@ export function installMockIpc() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ keyword, filter: { type: [2] } }),
-        }).then((p) => ({ items: (p.data as Raw[]).map(summary), total: p.total, offset: p.offset }));
+        }).then((p) => { const items = (p.data as Raw[]).map(summary); const next = p.offset + p.data.length; return { items, total: p.total, offset: p.offset, nextOffset: next < p.total && p.data.length > 0 ? next : null }; });
       }
       case "get_anime": {
         const { id } = args as { id: number };

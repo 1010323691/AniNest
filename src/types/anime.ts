@@ -61,6 +61,8 @@ export interface Page<T> {
   items: T[];
   total: number;
   offset: number;
+  /** 下一页的起点；结果经过筛选时不等于 offset + items.length，没有更多时为空 */
+  nextOffset: number | null;
 }
 
 export type SubscriptionStatus = "active" | "paused";

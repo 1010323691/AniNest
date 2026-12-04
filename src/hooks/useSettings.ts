@@ -45,10 +45,14 @@ export function useUpdateSettings() {
       if (pendingSaves(qc) <= 1) void qc.invalidateQueries({ queryKey: queryKeys.settings });
       if (err.code !== "validation") toast.error(t("settings.saveFailed"), err.message);
     },
-    onSuccess: (saved) => {
+    onSuccess: (saved, patch) => {
       // 仍有排队中的修改时不覆盖乐观状态，避免界面闪回
       if (pendingSaves(qc) <= 1) {
         qc.setQueryData(queryKeys.settings, saved);
+      }
+      // 是否包含 WEB 条目决定搜索结果：改后重新搜索
+      if (patch.network && "bangumiWeb" in patch.network) {
+        void qc.invalidateQueries({ queryKey: ["search"] });
       }
     },
   });

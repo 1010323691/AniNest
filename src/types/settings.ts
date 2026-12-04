@@ -92,6 +92,8 @@ export interface Settings {
     bangumiApiUrl: string;
     /** 自定义备用源的图片地址，留空则图片走官方 */
     bangumiImageUrl: string;
+    /** 搜索结果也包含 Bangumi 的 WEB 类条目（只在搜索里出现） */
+    bangumiWeb: boolean;
   };
   diagnostics: {
     logLevel: LogLevel;

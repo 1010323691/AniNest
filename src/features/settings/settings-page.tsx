@@ -426,6 +426,9 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }
               </SettingRow>
             </>
           )}
+          <SettingRow label={t("settings.advanced.bangumiWeb")} hint={t("settings.advanced.bangumiWebHint")} htmlFor="bangumi-web">
+            <Switch id="bangumi-web" checked={s.network.bangumiWeb} onCheckedChange={(v) => void patch("network", { bangumiWeb: v })} />
+          </SettingRow>
         </SettingsSection>
 
         <SettingsSection title={t("settings.advanced.diagnostics")}>
