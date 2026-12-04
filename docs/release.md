@@ -66,8 +66,10 @@ npm run build:win
    node scripts/updater-manifest.mjs --platform darwin-aarch64 --file src-tauri/target/release/bundle/macos/AniNest.app.tar.gz
    ```
 
+   脚本会在同目录复制出带版本与架构的 `AniNest_<版本>_aarch64.app.tar.gz` 及其 `.sig`（Tauri 生成的 `AniNest.app.tar.gz` 不分架构，Apple 芯片与 Intel 同名会在 Release 里互相覆盖），上传的是这两个文件。Intel 版在 Intel Mac 上构建，换 `--platform darwin-x86_64`，得到 `AniNest_<版本>_x86_64.app.tar.gz`。
+
    先在 Mac 上打包也行，顺序反过来：把 Mac 的 `latest.json` 拷到 Windows 的 `bundle/nsis/` 再跑一键打包，同版本会自动合并。
-4. 新建 Release（标签 `v<版本>`），上传安装包、`.sha256`、`.sig`（Mac 另传 `AniNest.app.tar.gz`、其 `.sig` 与 `.dmg`）和 `latest.json`，发布为 **Latest**。草稿或预发布不会被客户端看到。
+4. 新建 Release（标签 `v<版本>`），上传安装包、`.sha256`、`.sig`（Mac 另传 `AniNest_<版本>_aarch64.app.tar.gz`、其 `.sig` 与 `.dmg`）和 `latest.json`，发布为 **Latest**。草稿或预发布不会被客户端看到。
 
 `latest.json` 的 `url` 指向 `releases/download/v<版本>/<文件名>`，上传的文件名不能改。`notes` 是中文纯文本，`notes_i18n` 是界面按语言显示的中英文条目，都由脚本从 `changelog.json` 生成；手写时格式如下：
 
@@ -79,9 +81,25 @@ npm run build:win
   "pub_date": "2026-12-05T00:00:00Z",
   "platforms": {
     "windows-x86_64": { "signature": "<setup.exe.sig 的全文>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest_0.2.0_x64-setup.exe" },
-    "darwin-aarch64": { "signature": "<AniNest.app.tar.gz.sig 的全文>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest.app.tar.gz" }
+    "darwin-aarch64": { "signature": "<AniNest.app.tar.gz.sig 的全文>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest_0.2.0_aarch64.app.tar.gz" }
   }
 }
 ```
+
+### 本机测试自动更新（macOS）
+
+不发 Release 也能在本机走一遍「检查→下载→验签→替换→重启→更新内容」，测试端点只放在仓库外的临时配置里，不进正式配置：
+
+1. 仓库外建一个 `updatetest.json`：`{"plugins":{"updater":{"endpoints":["http://127.0.0.1:18765/latest.json"],"dangerousInsecureTransportProtocol":true}}}`。
+2. 临时把 `Cargo.toml` 版本改低（如 `0.1.9`），`cd src-tauri && cargo update -p aninest --offline`，按上文设好签名环境变量后 `npx tauri build --bundles app --config src-tauri/tauri.release.conf.json --config <updatetest.json>`，把 `bundle/macos/AniNest.app` 拷到别处（不要覆盖 /Applications 里的正式版）。
+3. `git checkout src-tauri/Cargo.toml src-tauri/Cargo.lock` 恢复版本，同样命令再打一次，然后生成清单并起本地服务器：
+
+   ```bash
+   node scripts/updater-manifest.mjs --platform darwin-aarch64 --file src-tauri/target/release/bundle/macos/AniNest.app.tar.gz --out <测试目录>/latest.json --base-url http://127.0.0.1:18765
+   cp src-tauri/target/release/bundle/macos/AniNest_*_aarch64.app.tar.gz* <测试目录>/
+   python3 -m http.server 18765 --bind 127.0.0.1 --directory <测试目录>
+   ```
+
+4. 打开第 2 步拷出的旧版，15 秒后弹出更新，点「立即更新」，应用重启后应弹出新版本的「更新内容」。测试版与正式版共用数据目录，跑完后「更新内容」已记为看过。
 
 0.1.0 还没有自动更新功能：装了 0.1.0 的用户要手动下载安装一次新版本，之后的版本才会自动推送。
