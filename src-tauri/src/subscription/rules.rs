@@ -345,10 +345,9 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
 /// 没有就不换，不为换源放宽要求。同组的其他修正版（v1 ↔ v2）不算替代版本：内容相同，换了没有意义。
 pub fn fallback(p: &Prefs, current: &Candidate, candidates: &[Candidate], continuity: Option<&str>) -> Option<Selection> {
     let episode = current.episode?;
-    let revision = |c: &Candidate| c.version != current.version && same_group(c, current);
     let (c, (_, why)) = candidates
         .iter()
-        .filter(|c| !c.is_batch && c.episode == Some(episode) && !revision(c))
+        .filter(|c| !c.is_batch && c.episode == Some(episode) && !revision(p, c, current))
         .filter(|c| passes_filters(p, c) && subtitle_ok(p, c))
         .map(|c| (c, score(p, c, continuity)))
         .max_by(|(a, (sa, _)), (b, (sb, _))| pick_order((a, *sa), (b, *sb)))?;
@@ -358,20 +357,25 @@ pub fn fallback(p: &Prefs, current: &Candidate, candidates: &[Candidate], contin
     })
 }
 
-/// 同一字幕组发布的版本
-fn same_group(a: &Candidate, b: &Candidate) -> bool {
-    match (a.group.as_deref(), b.group.as_deref()) {
+/// `c` 是 `current` 的修正版（或反过来）：同一字幕组、版本号不同，字幕语言与清晰度都相同——内容基本一样
+fn revision(p: &Prefs, c: &Candidate, current: &Candidate) -> bool {
+    let same_group = match (c.group.as_deref(), current.group.as_deref()) {
         (Some(a), Some(b)) => a.trim().eq_ignore_ascii_case(b.trim()),
         _ => false,
-    }
+    };
+    same_group
+        && c.version != current.version
+        && c.subtitle == current.subtitle
+        && c.resolution == current.resolution
+        && tiers(p, c) == tiers(p, current)
 }
 
 /// 洗版时新版本需要比现有版本高出的分数（约等于字幕语言从「中文」升到明确的简/繁，
 /// 或小体积异常文件换成正常文件；清晰度或字幕组的小幅差异不足以触发）
 pub const WASH_MARGIN: i64 = 20;
 
-/// 洗版：已选单集出现明显更好的版本时返回替换项：其他字幕组的版本得分高出 [`WASH_MARGIN`] 才替换，理由以「洗版」开头。
-/// 同组的修正版（v1 → v2）不洗：内容基本相同，重新下载没有意义。`allow_better` 为假（这一集已洗过）时不洗。
+/// 洗版：已选单集出现明显更好的版本时返回替换项：得分高出 [`WASH_MARGIN`] 才替换，理由以「洗版」开头。
+/// 同组的修正版（v1 → v2，字幕语言与清晰度不变）不洗：内容基本相同，重新下载没有意义。`allow_better` 为假（这一集已洗过）时不洗。
 pub fn upgrade(p: &Prefs, current: &Candidate, candidates: &[Candidate], allow_better: bool) -> Option<Selection> {
     let ep = current.episode?;
     if !allow_better {
@@ -381,7 +385,7 @@ pub fn upgrade(p: &Prefs, current: &Candidate, candidates: &[Candidate], allow_b
     let base = score(p, current, None).0.core;
     candidates
         .iter()
-        .filter(|c| c.id != current.id && !c.is_batch && c.episode == Some(ep) && !same_group(c, current))
+        .filter(|c| c.id != current.id && !c.is_batch && c.episode == Some(ep) && !revision(p, c, current))
         .filter(|c| passes_filters(p, c) && subtitle_ok(p, c))
         .filter_map(|c| {
             let (s, why) = score(p, c, None);
@@ -579,6 +583,12 @@ mod tests {
         // 同组同版本的其他发布（如另一种封装）可以换
         let mp4 = c(3, "A", 3, "1080p", "zh-Hans", "2026-10-02");
         assert_eq!(fallback(&p, &cur, &[v2, mp4], None).map(|s| s.id), Some(3));
+        // 同组不同清晰度的版本不算修正版
+        let mut v2_720 = c(4, "A", 3, "720p", "zh-Hans", "2026-10-02");
+        v2_720.version = 2;
+        let mut p720 = prefs();
+        p720.resolution_fallback = vec!["720p"];
+        assert_eq!(fallback(&p720, &cur, &[v2_720], None).map(|s| s.id), Some(4));
     }
 
     #[test]
@@ -769,9 +779,10 @@ mod tests {
         let slightly = c(4, "nekomoe", 3, "1080p", "zh", "2026-10-02");
         let other_ep = c(5, "H", 4, "1080p", "zh-Hans", "2026-10-02");
         assert!(upgrade(&p, &cur, std::slice::from_ref(&v2), true).is_none(), "同组修正版不洗");
+        // 同组但字幕语言更好的版本照常洗（降级档位也靠它洗回）
         let mut v2_hans = c(6, "G", 3, "1080p", "zh-Hans", "2026-10-02");
         v2_hans.version = 2;
-        assert!(upgrade(&p, &cur, &[v2_hans], true).is_none(), "同组的版本都不洗");
+        assert_eq!(upgrade(&p, &cur, &[v2_hans], true).map(|s| s.id), Some(6));
         let pick = upgrade(&p, &cur, &[v2, hans.clone(), slightly.clone(), other_ep], true).expect("pick");
         assert_eq!((pick.id, pick.reason.starts_with("洗版")), (3, true));
         assert!(upgrade(&p, &cur, &[slightly], true).is_none(), "小幅提升不洗版");
