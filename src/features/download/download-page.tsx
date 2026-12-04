@@ -131,18 +131,22 @@ function TaskRow({ task }: { task: DownloadTask }) {
 
   const title = task.animeTitle ? `${task.animeTitle}${task.episode != null ? ` · ${t("anime.episodeN", { n: task.episode })}` : ""}` : task.title;
   const failed = task.state === "error" && !task.superseded;
+  // 已提交给内核、但超出同时下载数在排队等待
+  const waiting = task.state === "downloading" && task.queued;
   const stateLabel = task.superseded
     ? t("download.state.superseded")
     : task.racing && !isDone(task)
       ? t("download.state.racing")
-      : t(`download.state.${task.state}`);
+      : waiting
+        ? t("download.state.queued")
+        : t(`download.state.${task.state}`);
   const hint = task.racing ? t("download.racingHint") : null;
-  const tone = failed ? "danger" : task.superseded ? "muted" : isDone(task) ? "success" : task.state === "paused" || task.state === "queued" ? "muted" : "accent";
+  const tone = failed ? "danger" : task.superseded ? "muted" : isDone(task) ? "success" : task.state === "paused" || task.state === "queued" || waiting ? "muted" : "accent";
   const stats = [
     `${Math.floor(task.progress * 100)}%`,
     task.size ? `${formatBytes(task.downloaded)} / ${formatBytes(task.size)}` : null,
-    task.state === "downloading" && task.dlSpeed > 0 ? formatSpeed(task.dlSpeed) : null,
-    task.state === "downloading" && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
+    task.state === "downloading" && !waiting && task.dlSpeed > 0 ? formatSpeed(task.dlSpeed) : null,
+    task.state === "downloading" && !waiting && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
   ].filter(Boolean);
 
   return (

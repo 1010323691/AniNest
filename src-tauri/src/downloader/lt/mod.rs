@@ -601,6 +601,37 @@ mod tests {
         engine.shutdown().await;
     }
 
+    /// 真实内核：超出同时下载数的任务在自动队列中排队（queued）；移到队列末尾后让出名额
+    #[tokio::test(flavor = "multi_thread")]
+    async fn active_download_limit_queues_extra_torrents_and_queue_bottom_yields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let save = dir.path().join("downloads");
+        let mut settings = Settings::default();
+        settings.download.max_active_downloads = 1;
+        let engine = LibtorrentEngine::start(dir.path().join("torrents"), &settings).expect("start");
+        let mut hashes = Vec::new();
+        for (i, h) in ["1".repeat(40), "2".repeat(40), "3".repeat(40)].iter().enumerate() {
+            let magnet = format!("magnet:?xt=urn:btih:{h}");
+            hashes.push(engine.add(TorrentSource::Magnet(&magnet), &save, &format!("aninest-q{i}")).await.expect("add"));
+        }
+        let wait_for = async |want: &str| {
+            let mut last = Vec::new();
+            for _ in 0..100 {
+                last = engine.torrents().await.expect("torrents");
+                let active: Vec<&str> = last.iter().filter(|t| !t.queued).map(|t| t.hash.as_str()).collect();
+                if active == [want] && last.iter().filter(|t| t.queued).count() == 2 {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            panic!("期望只有 {want} 在下载：{last:?}");
+        };
+        wait_for(&hashes[0]).await;
+        engine.queue_bottom(&hashes[0]).await.expect("bottom");
+        wait_for(&hashes[1]).await;
+        engine.shutdown().await;
+    }
+
     /// 真实内核：启动会话、添加磁力任务、查询、暂停、退出保存断点、重启恢复、删除。
     /// 不访问网络之外的资源；只验证内核接入，不等待真实下载完成。
     #[tokio::test(flavor = "multi_thread")]

@@ -40,6 +40,8 @@ pub struct DownloadTask {
     pub superseded: bool,
     /// 下载太慢已自动换源，在新版本下完前继续下载：先下完的版本留下，另一个连同文件移除
     pub racing: bool,
+    /// 超出同时下载数，在内核队列中排队等待（`state` 仍为 downloading）
+    pub queued: bool,
     pub created_at: String,
     pub completed_at: Option<String>,
     pub anime_title: Option<String>,
@@ -81,7 +83,7 @@ pub struct DownloadTask {
 }
 
 const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state, t.progress, t.size, t.downloaded, t.dl_speed, t.up_speed, t.eta, t.error,
-    t.organized, t.organize_error, t.organize_note, t.superseded, t.racing, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover, substr(a.air_date, 1, 4) AS anime_year, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
+    t.organized, t.organize_error, t.organize_note, t.superseded, t.racing, t.engine_queued AS queued, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover, substr(a.air_date, 1, 4) AS anime_year, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
     a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending
     FROM download_task t LEFT JOIN anime a ON a.id = t.anime_id LEFT JOIN release r ON r.id = t.release_id
@@ -106,7 +108,8 @@ pub struct Downloads<'a> {
 impl Downloads<'_> {
     pub async fn list(&self) -> AppResult<Vec<DownloadTask>> {
         Ok(sqlx::query_as::<_, DownloadTask>(sqlx::AssertSqlSafe(format!(
-            "{TASK_SELECT} ORDER BY CASE t.state WHEN 'downloading' THEN 0 WHEN 'queued' THEN 1 WHEN 'paused' THEN 2 WHEN 'error' THEN 3 ELSE 4 END, t.created_at DESC, t.subscription_id, t.episode IS NULL, t.episode, t.id LIMIT 500"
+            "{TASK_SELECT} ORDER BY CASE WHEN t.state = 'downloading' AND t.engine_queued = 0 THEN 0 WHEN t.state = 'downloading' THEN 1
+             WHEN t.state = 'queued' THEN 2 WHEN t.state = 'paused' THEN 3 WHEN t.state = 'error' THEN 4 ELSE 5 END, t.created_at DESC, t.subscription_id, t.episode IS NULL, t.episode, t.id LIMIT 500"
         )))
         .fetch_all(self.db)
         .await?)
@@ -303,11 +306,12 @@ impl Downloads<'_> {
                 completed.push(t.id);
             }
             sqlx::query(
-                "UPDATE download_task SET state = ?, progress = ?, size = ?, downloaded = ?, dl_speed = ?, up_speed = ?, eta = ?, info_hash = ?,
+                "UPDATE download_task SET state = ?, engine_queued = ?, progress = ?, size = ?, downloaded = ?, dl_speed = ?, up_speed = ?, eta = ?, info_hash = ?,
                  error = CASE WHEN ? = 'error' THEN ? ELSE NULL END,
                  completed_at = CASE WHEN ? AND completed_at IS NULL THEN CURRENT_TIMESTAMP ELSE completed_at END WHERE id = ?",
             )
             .bind(state)
+            .bind(state == "downloading" && info.queued)
             .bind(info.progress.clamp(0.0, 1.0))
             .bind(info.total_size)
             .bind(info.downloaded)
@@ -1027,6 +1031,50 @@ mod tests {
         assert_eq!(d.get(1).await.expect("get").state, "error");
         d.retry(1).await.expect("retry");
         assert_eq!(d.get(1).await.expect("get").state, "queued");
+    }
+
+    #[tokio::test]
+    async fn engine_queued_tasks_show_as_waiting_below_active_ones() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        sqlx::query("UPDATE release SET status = 'selected' WHERE id = 3")
+            .execute(&db)
+            .await
+            .expect("u");
+        d.enqueue_selected(tmp.path()).await.expect("enqueue");
+        sqlx::query("UPDATE download_task SET state = 'downloading', attempts = 1")
+            .execute(&db)
+            .await
+            .expect("u");
+        // 先建的任务 1 在内核队列中等待，任务 3 正在下载
+        let mut waiting = torrent("aninest-1", TorrentState::Downloading, 0.1);
+        waiting.queued = true;
+        let mut active = torrent("aninest-3", TorrentState::Downloading, 0.1);
+        active.hash = "333".into();
+        d.sync(&[waiting, active]).await.expect("sync");
+        let list = d.list().await.expect("list");
+        let rows: Vec<(String, String, bool)> = list.iter().map(|t| (t.title.clone(), t.state.clone(), t.queued)).collect();
+        assert_eq!(
+            list.iter().map(|t| t.release_id).collect::<Vec<_>>(),
+            [Some(3), Some(1)],
+            "正在下载的排在前面：{rows:?}"
+        );
+        assert!(list.iter().all(|t| t.state == "downloading"));
+        assert_eq!(list.iter().map(|t| t.queued).collect::<Vec<_>>(), [false, true]);
+        // 排队中的任务不计下载太慢
+        d.add_active_time(
+            &[{
+                let mut t = torrent("aninest-1", TorrentState::Downloading, 0.1);
+                t.queued = true;
+                t.eta = None;
+                t
+            }],
+            3600,
+            60,
+        )
+        .await
+        .expect("time");
+        assert!(d.stalled(1800).await.expect("stalled").is_empty());
     }
 
     #[tokio::test]
