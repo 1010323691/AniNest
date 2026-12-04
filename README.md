@@ -51,7 +51,7 @@
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/screenshot-subscription.webp" alt="追番列表"><p align="center"><sub>追番：所有订阅一目了然，一键全部检查</sub></p></td>
-    <td width="50%"><img src="docs/images/screenshot-library.webp" alt="媒体库与继续观看"><p align="center"><sub>媒体库：继续观看、整理好的番剧与占用空间</sub></p></td>
+    <td width="50%"><img src="docs/images/screenshot-library.webp" alt="媒体库"><p align="center"><sub>媒体库：整理好的番剧与占用空间，最近播放的排在前面</sub></p></td>
   </tr>
 </table>
 

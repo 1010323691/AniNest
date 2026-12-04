@@ -50,17 +50,20 @@ export function WebPlayer() {
 
   if (!file) return null;
 
-  const save = (finished: boolean) => {
+  const save = (finished: boolean): Promise<void> => {
     const v = video.current;
-    if (!v || !Number.isFinite(v.currentTime) || (v.currentTime < 1 && !finished)) return;
+    if (!v || !Number.isFinite(v.currentTime) || (v.currentTime < 1 && !finished)) return Promise.resolve();
     lastSaved.current = v.currentTime;
-    void ipc.savePlayback(file.id, finished ? 0 : v.currentTime, Number.isFinite(v.duration) ? v.duration : null, finished);
+    return ipc.savePlayback(file.id, finished ? 0 : v.currentTime, Number.isFinite(v.duration) ? v.duration : null, finished);
   };
   const close = () => {
-    save(false);
+    // 等最后一次进度保存完再刷新：媒体库排序与「继续」的集数都取决于它
+    const saved = save(false).catch(() => {});
     useWebPlayer.setState({ file: null });
-    void qc.invalidateQueries({ queryKey: ["library"] });
-    void qc.invalidateQueries({ queryKey: ["library-files"] });
+    void saved.then(() => {
+      void qc.invalidateQueries({ queryKey: ["library"] });
+      void qc.invalidateQueries({ queryKey: ["library-files"] });
+    });
   };
   const copy = () => {
     const url = mediaUrl(file.id);
@@ -100,10 +103,10 @@ export function WebPlayer() {
             if (start > 5 && !file.finished) e.currentTarget.currentTime = start;
           }}
           onTimeUpdate={(e) => {
-            if (Math.abs(e.currentTarget.currentTime - lastSaved.current) >= SAVE_EVERY) save(false);
+            if (Math.abs(e.currentTarget.currentTime - lastSaved.current) >= SAVE_EVERY) void save(false);
           }}
-          onPause={() => save(false)}
-          onEnded={() => save(true)}
+          onPause={() => void save(false)}
+          onEnded={() => void save(true)}
           onError={() => setFailed(true)}
         />
         {failed && (
