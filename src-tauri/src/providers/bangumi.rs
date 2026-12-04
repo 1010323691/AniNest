@@ -14,11 +14,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use super::http::Http;
+use super::http::{FailKind, Http};
 use crate::core::{AppError, AppResult};
 use crate::models::anime::{AnimeDetail, AnimeSummary, CalendarDay, Episode, Page};
 
 const API: &str = "https://api.bgm.tv";
+/// 官方图片域名：缓存与数据库里统一存这个，显示时再按需换成备用源
+const IMAGE_HOST: &str = "https://lain.bgm.tv";
+/// 官方接口连不上后，这段时间内先走备用源，不再每次等官方超时
+const OFFICIAL_RETRY_AFTER: Duration = Duration::from_secs(30 * 60);
 const MIN_INTERVAL: Duration = Duration::from_millis(300);
 const SUBJECT_TYPE_ANIME: i64 = 2;
 /// 动画分类：TV 与 WEB（Bangumi 的 cat 参数）
@@ -198,6 +202,20 @@ pub struct Bangumi {
     last_request: Mutex<Option<Instant>>,
     progress: StdMutex<HashMap<String, (u64, ListProgress)>>,
     next_progress_id: AtomicU64,
+    /// 官方接口最近一次连不上的时刻；有备用源时据此决定先试哪边
+    official_down_at: StdMutex<Option<Instant>>,
+    /// 官方接口地址；测试里换成本机地址
+    official_api: String,
+}
+
+/// 备用源返回的内容把图片地址改成了自己的域名，换回官方域名后再缓存，切换数据源不影响已有数据
+fn canonical_body(body: String, image_host: Option<&str>) -> String {
+    // 不看协议：返回内容里的图片地址可能是 http 也可能是 https，之后统一升级为 https
+    let bare = |h: &str| h.split_once("://").map_or(h, |x| x.1).to_owned();
+    match image_host.map(bare) {
+        Some(host) if host != bare(IMAGE_HOST) => body.replace(&format!("//{host}/"), &format!("//{}/", bare(IMAGE_HOST))),
+        _ => body,
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -509,6 +527,69 @@ impl Bangumi {
             last_request: Mutex::new(None),
             progress: StdMutex::new(HashMap::new()),
             next_progress_id: AtomicU64::new(0),
+            official_down_at: StdMutex::new(None),
+            official_api: API.to_owned(),
+        }
+    }
+
+    fn official_down(&self) -> bool {
+        let at = *self.official_down_at.lock().unwrap_or_else(|e| e.into_inner());
+        at.is_some_and(|t| t.elapsed() < OFFICIAL_RETRY_AFTER)
+    }
+
+    fn mark_official(&self, reachable: bool) {
+        *self.official_down_at.lock().unwrap_or_else(|e| e.into_inner()) = (!reachable).then(Instant::now);
+    }
+
+    /// 请求 Bangumi 接口：没有备用源时只走官方（带重试）。有备用源时官方只试一次：
+    /// 连不上或超时就换备用源，并在之后一段时间先走备用源；服务端暂时出错（429、5xx）只这一次换源；
+    /// 4xx 说明请求本身有问题，不换源。返回内容里的图片地址统一为官方域名。
+    async fn request(&self, path: &str, body: Option<&serde_json::Value>) -> AppResult<String> {
+        let official = format!("{}{path}", self.official_api);
+        let Some(mirror) = self.http.bangumi_mirror() else {
+            self.throttle().await;
+            return match body {
+                Some(b) => self.http.post_json_text(&official, b).await,
+                None => self.http.get_text(&official).await,
+            };
+        };
+        let try_official = || async {
+            self.throttle().await;
+            match body {
+                Some(b) => self.http.try_post_json_text(&official, b).await,
+                None => self.http.try_get_text(&official).await,
+            }
+        };
+        let via_mirror = || async {
+            self.throttle().await;
+            let url = format!("{}{path}", mirror.api);
+            let text = match body {
+                Some(b) => self.http.post_json_text(&url, b).await,
+                None => self.http.get_text(&url).await,
+            }?;
+            Ok(canonical_body(text, mirror.image.as_deref()))
+        };
+        if self.official_down() {
+            match via_mirror().await {
+                Err(AppError::Network(_)) => {}
+                other => return other,
+            }
+            let result = try_official().await;
+            if result.is_ok() {
+                self.mark_official(true);
+            }
+            return result.map_err(|f| f.error);
+        }
+        match try_official().await {
+            Ok(text) => Ok(text),
+            Err(f) if f.kind == FailKind::Request => Err(f.error),
+            Err(f) => {
+                tracing::warn!(path, error = %f.error, "官方 Bangumi 接口不可用，改用备用数据源");
+                if f.kind == FailKind::Unreachable {
+                    self.mark_official(false);
+                }
+                via_mirror().await
+            }
         }
     }
 
@@ -535,13 +616,9 @@ impl Bangumi {
 
     /// `refresh` 为假时缓存优先（有缓存就直接用）；为真时超过 `ttl` 才请求，请求失败回退到旧缓存
     async fn get_entry(&self, path: &str, ttl: Duration, refresh: bool) -> AppResult<(String, i64)> {
+        // 缓存键始终用官方地址：换不换备用源都命中同一份缓存
         let url = format!("{API}{path}");
-        self.http
-            .cached_entry(&url, ttl, !refresh, || async {
-                self.throttle().await;
-                self.http.get_text(&url).await
-            })
-            .await
+        self.http.cached_entry(&url, ttl, !refresh, || self.request(path, None)).await
     }
 
     /// 只取本地缓存（不论新旧），没有就返回 `None`，不发请求
@@ -671,16 +748,10 @@ impl Bangumi {
         if keyword.is_empty() || keyword.chars().count() > 100 {
             return Err(AppError::validation("keyword", "请输入 1 到 100 个字符"));
         }
-        let url = format!("{API}/v0/search/subjects?limit=30&offset={}", offset.max(0));
+        let path = format!("/v0/search/subjects?limit=30&offset={}", offset.max(0));
         let body = json!({ "keyword": keyword, "sort": "match", "filter": { "type": [SUBJECT_TYPE_ANIME], "nsfw": false } });
-        let key = format!("{url}#{body}");
-        let text = self
-            .http
-            .cached(&key, Duration::from_secs(3600), || async {
-                self.throttle().await;
-                self.http.post_json_text(&url, &body).await
-            })
-            .await?;
+        let key = format!("{API}{path}#{body}");
+        let text = self.http.cached(&key, Duration::from_secs(3600), || self.request(&path, Some(&body))).await?;
         let page: RawPage<RawSubject> = serde_json::from_str(&text)?;
         Ok(Page {
             items: page.data.iter().map(RawSubject::summary).collect(),
@@ -1192,5 +1263,121 @@ pub(crate) mod tests {
     fn season_months() {
         assert_eq!(season_start_month(4), Some(10));
         assert_eq!(season_start_month(0), None);
+    }
+
+    #[test]
+    fn mirror_body_uses_official_image_host() {
+        let body = r#"{"images":{"large":"https://lain.bgm.lat/pic/cover/l/x.jpg","small":"http://lain.bgm.lat/r/200/pic/cover/l/x.jpg"}}"#.to_owned();
+        let out = canonical_body(body, Some("https://lain.bgm.lat"));
+        assert_eq!(out, r#"{"images":{"large":"https://lain.bgm.tv/pic/cover/l/x.jpg","small":"http://lain.bgm.tv/r/200/pic/cover/l/x.jpg"}}"#);
+        assert_eq!(canonical_body("a".into(), None), "a");
+    }
+
+    /// 只回一份固定内容、记下请求路径的本机 HTTP 服务
+    async fn stub_server(body: &'static str) -> (String, Arc<StdMutex<Vec<String>>>) {
+        stub_server_with("200 OK", body).await
+    }
+
+    async fn stub_server_with(status: &'static str, body: &'static str) -> (String, Arc<StdMutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                log.lock().unwrap().push(req.split_whitespace().nth(1).unwrap_or_default().to_owned());
+                let resp = format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    #[tokio::test]
+    async fn falls_back_to_mirror_and_keeps_official_cache_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let (mirror, seen) = stub_server(r#"{"id":1,"name":"x","images":{"large":"http://img.mirror.test/pic/cover/l/a.jpg"}}"#).await;
+        let network = crate::config::NetworkSettings {
+            bangumi_mirror: crate::config::BangumiMirror::Custom,
+            bangumi_api_url: mirror,
+            bangumi_image_url: "https://img.mirror.test".into(),
+            ..Default::default()
+        };
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&network, db.clone()).unwrap()));
+        // 端口 1 无服务：模拟官方接口连不上
+        bangumi.official_api = "http://127.0.0.1:1".into();
+
+        let body = bangumi.get("/v0/subjects/1", Duration::from_secs(60)).await.unwrap();
+        assert!(body.contains("http://lain.bgm.tv/pic/cover/l/a.jpg"), "{body}");
+        assert!(bangumi.official_down());
+        assert_eq!(seen.lock().unwrap().as_slice(), ["/v0/subjects/1"]);
+
+        let key: (String,) = sqlx::query_as("SELECT key FROM http_cache").fetch_one(&db).await.unwrap();
+        assert_eq!(key.0, format!("{API}/v0/subjects/1"));
+
+        // 熔断期间直接走备用源
+        bangumi.request("/v0/subjects/2", None).await.unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn client_errors_stay_official_and_server_errors_skip_breaker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let (mirror, seen) = stub_server(r#"{"id":1}"#).await;
+        let network = crate::config::NetworkSettings {
+            bangumi_mirror: crate::config::BangumiMirror::Custom,
+            bangumi_api_url: mirror,
+            ..Default::default()
+        };
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&network, db).unwrap()));
+
+        let (bad_request, _) = stub_server_with("400 Bad Request", "{}").await;
+        bangumi.official_api = bad_request;
+        assert!(bangumi.request("/v0/subjects/1", None).await.is_err());
+        assert!(seen.lock().unwrap().is_empty(), "4xx 不换源");
+        assert!(!bangumi.official_down());
+
+        let (unavailable, _) = stub_server_with("503 Service Unavailable", "{}").await;
+        bangumi.official_api = unavailable;
+        assert_eq!(bangumi.request("/v0/subjects/1", None).await.unwrap(), r#"{"id":1}"#);
+        assert_eq!(seen.lock().unwrap().len(), 1, "5xx 这次换源");
+        assert!(!bangumi.official_down(), "5xx 不熔断");
+    }
+
+    #[tokio::test]
+    async fn without_mirror_errors_stay_official() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db).unwrap()));
+        bangumi.official_api = "http://127.0.0.1:1".into();
+        assert!(matches!(bangumi.request("/v0/subjects/1", None).await, Err(AppError::Network(_))));
+    }
+
+    /// 联网：两个预设备用源返回的条目与官方一致。`cargo test --lib -- --ignored live_mirror`
+    #[tokio::test]
+    #[ignore]
+    async fn live_mirror_presets_match_official() {
+        use crate::config::{BangumiMirror, NetworkSettings};
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let official = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        let expected = official.request("/v0/subjects/100", None).await.unwrap();
+        let expected: serde_json::Value = serde_json::from_str(&expected).unwrap();
+        for preset in [BangumiMirror::BgmLat, BangumiMirror::Anibt] {
+            let network = NetworkSettings { bangumi_mirror: preset, ..Default::default() };
+            let mut b = Bangumi::new(Arc::new(Http::new(&network, db.clone()).unwrap()));
+            b.official_api = "http://127.0.0.1:1".into();
+            let got: serde_json::Value = serde_json::from_str(&b.request("/v0/subjects/100", None).await.unwrap()).unwrap();
+            assert_eq!(got["images"], expected["images"], "{preset:?}");
+            assert_eq!(got["name"], expected["name"], "{preset:?}");
+            let found = b.request("/v0/search/subjects?limit=5&offset=0", Some(&json!({"keyword": "葬送的芙莉莲"}))).await.unwrap();
+            assert!(found.contains("lain.bgm.tv") && !found.contains("bgm.lat/pic") && !found.contains("anibt"), "{preset:?}");
+        }
     }
 }

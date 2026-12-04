@@ -6,17 +6,35 @@ use std::time::Duration;
 use reqwest::{Client, StatusCode};
 use sqlx::SqlitePool;
 
-use crate::config::NetworkSettings;
+use crate::config::{MirrorHosts, NetworkSettings};
 use crate::core::{AppError, AppResult};
 
 pub const USER_AGENT: &str = concat!("AniNest/", env!("CARGO_PKG_VERSION"), " (https://github.com/aninest/aninest)");
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_KEEP_SECS: i64 = 30 * 24 * 3600;
 
+/// 一次请求失败的类别
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailKind {
+    /// 连不上或超时
+    Unreachable,
+    /// 服务端暂时出错（429、5xx）
+    Server,
+    /// 请求本身有问题（404 等 4xx），或读取响应时出错：不重试、不换源
+    Request,
+}
+
+#[derive(Debug)]
+pub struct Failure {
+    pub kind: FailKind,
+    pub error: AppError,
+}
+
 pub struct Http {
     client: RwLock<Client>,
     /// 下载外部来源提供的种子用：跟随重定向时拒绝跳到本机或局域网地址
     public_client: RwLock<Client>,
+    bangumi_mirror: RwLock<Option<MirrorHosts>>,
     db: SqlitePool,
 }
 
@@ -25,6 +43,7 @@ impl Http {
         Ok(Self {
             client: RwLock::new(build_client(network, false)?),
             public_client: RwLock::new(build_client(network, true)?),
+            bangumi_mirror: RwLock::new(network.mirror_hosts()),
             db,
         })
     }
@@ -44,7 +63,15 @@ impl Http {
         if let Ok(mut guard) = self.public_client.write() {
             *guard = public;
         }
+        if let Ok(mut guard) = self.bangumi_mirror.write() {
+            *guard = network.mirror_hosts();
+        }
         Ok(())
+    }
+
+    /// 当前启用的 Bangumi 备用数据源
+    pub fn bangumi_mirror(&self) -> Option<MirrorHosts> {
+        self.bangumi_mirror.read().ok().and_then(|m| m.clone())
     }
 
     fn client(&self) -> Client {
@@ -54,6 +81,15 @@ impl Http {
     /// GET 文本，失败时按指数退避重试（网络错误、429、5xx）。
     pub async fn get_text(&self, url: &str) -> AppResult<String> {
         self.request_text(|c| c.get(url)).await
+    }
+
+    /// 只试一次的 GET，失败时说明是哪一类失败，供调用方决定要不要换源
+    pub async fn try_get_text(&self, url: &str) -> Result<String, Failure> {
+        self.try_once(|c| c.get(url)).await
+    }
+
+    pub async fn try_post_json_text(&self, url: &str, body: &serde_json::Value) -> Result<String, Failure> {
+        self.try_once(|c| c.post(url).json(body)).await
     }
 
     /// GET 二进制内容（如 .torrent），带大小限制与重试。
@@ -86,8 +122,8 @@ impl Http {
         self.request_text(|c| c.post(url).json(body)).await
     }
 
+    /// 失败时按指数退避重试（网络错误、429、5xx），最多 3 次
     async fn request_text(&self, build: impl Fn(&Client) -> reqwest::RequestBuilder) -> AppResult<String> {
-        let client = self.client();
         let mut delay = Duration::from_millis(500);
         let mut last_err = None;
         for attempt in 0..3 {
@@ -95,26 +131,31 @@ impl Http {
                 tokio::time::sleep(delay).await;
                 delay *= 3;
             }
-            match build(&client).send().await {
-                Ok(resp) => {
-                    let status = resp.status();
-                    if status.is_success() {
-                        let bytes = read_limited(resp, MAX_BODY_BYTES).await?;
-                        return Ok(String::from_utf8_lossy(&bytes).into_owned());
-                    }
-                    if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-                        last_err = Some(AppError::Network(format!("服务器暂时不可用（{status}）")));
-                        continue;
-                    }
-                    if status == StatusCode::NOT_FOUND {
-                        return Err(AppError::NotFound);
-                    }
-                    return Err(AppError::Network(format!("请求失败（{status}）")));
-                }
-                Err(e) => last_err = Some(network_error(e)),
+            match self.try_once(&build).await {
+                Ok(text) => return Ok(text),
+                Err(f) if f.kind == FailKind::Request => return Err(f.error),
+                Err(f) => last_err = Some(f.error),
             }
         }
         Err(last_err.unwrap_or_else(|| AppError::Network("请求失败".into())))
+    }
+
+    async fn try_once(&self, build: impl Fn(&Client) -> reqwest::RequestBuilder) -> Result<String, Failure> {
+        let fail = |kind, error| Failure { kind, error };
+        let resp = build(&self.client()).send().await.map_err(|e| fail(FailKind::Unreachable, network_error(e)))?;
+        let status = resp.status();
+        if status.is_success() {
+            // 读取中断或内容过大：与原先一样不重试
+            let bytes = read_limited(resp, MAX_BODY_BYTES).await.map_err(|e| fail(FailKind::Request, e))?;
+            return Ok(String::from_utf8_lossy(&bytes).into_owned());
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+            return Err(fail(FailKind::Server, AppError::Network(format!("服务器暂时不可用（{status}）"))));
+        }
+        if status == StatusCode::NOT_FOUND {
+            return Err(fail(FailKind::Request, AppError::NotFound));
+        }
+        Err(fail(FailKind::Request, AppError::Network(format!("请求失败（{status}）"))))
     }
 
     /// 清理 30 天未更新的缓存条目（离线回退只需近期副本），启动时执行一次。

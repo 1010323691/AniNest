@@ -215,6 +215,47 @@ impl Default for PlayerSettings {
 pub struct NetworkSettings {
     /// 空字符串表示直连。支持 http / https / socks5 / socks5h。
     pub proxy_url: String,
+    /// 官方 Bangumi 接口连不上时改用的备用数据源（中国大陆无法直连 bgm.tv）
+    pub bangumi_mirror: BangumiMirror,
+    /// 自定义备用源的接口地址，仅 `bangumi_mirror` 为 `Custom` 时使用
+    pub bangumi_api_url: String,
+    /// 自定义备用源的图片地址，留空则图片仍走官方
+    pub bangumi_image_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BangumiMirror {
+    #[default]
+    Off,
+    BgmLat,
+    Anibt,
+    Custom,
+}
+
+/// 备用数据源解析后的地址（不带末尾斜杠）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorHosts {
+    pub api: String,
+    /// `None` 表示图片仍走官方
+    pub image: Option<String>,
+}
+
+impl NetworkSettings {
+    pub fn mirror_hosts(&self) -> Option<MirrorHosts> {
+        let (api, image) = match self.bangumi_mirror {
+            BangumiMirror::Off => return None,
+            BangumiMirror::BgmLat => ("https://api.bgm.lat", "https://lain.bgm.lat"),
+            BangumiMirror::Anibt => ("https://bgmapi.anibt.net", "https://bgmimg.anibt.net"),
+            BangumiMirror::Custom => (self.bangumi_api_url.as_str(), self.bangumi_image_url.as_str()),
+        };
+        let api = api.trim_end_matches('/');
+        let image = image.trim_end_matches('/');
+        (!api.is_empty()).then(|| MirrorHosts {
+            api: api.to_owned(),
+            image: (!image.is_empty()).then(|| image.to_owned()),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -249,7 +290,10 @@ pub struct DiagnosticsSettings {
 impl Settings {
     /// 规范化（去除首尾空白）并校验，返回可安全持久化的设置。
     pub fn normalized(mut self) -> AppResult<Self> {
-        self.network.proxy_url = self.network.proxy_url.trim().to_owned();
+        let net = &mut self.network;
+        net.proxy_url = net.proxy_url.trim().to_owned();
+        net.bangumi_api_url = net.bangumi_api_url.trim().trim_end_matches('/').to_owned();
+        net.bangumi_image_url = net.bangumi_image_url.trim().trim_end_matches('/').to_owned();
         let sub = &mut self.subscription;
         for site in &mut sub.sites {
             site.name = site.name.trim().to_owned();
@@ -321,8 +365,26 @@ impl Settings {
                 return Err(AppError::validation("network.proxyUrl", "仅支持 http、https、socks5 代理"));
             }
         }
+        // 选了自定义但还没填接口地址时视同关闭，不报错，方便先选再填
+        if !self.network.bangumi_api_url.is_empty() {
+            validate_web_url("network.bangumiApiUrl", &self.network.bangumi_api_url)?;
+        }
+        if !self.network.bangumi_image_url.is_empty() {
+            validate_web_url("network.bangumiImageUrl", &self.network.bangumi_image_url)?;
+            // 封面在界面里直接加载，页面安全策略只允许 https 图片
+            if !self.network.bangumi_image_url.starts_with("https://") {
+                return Err(AppError::validation("network.bangumiImageUrl", "图片地址需使用 https"));
+            }
+        }
         Ok(())
     }
+}
+
+/// 备用源地址：http(s)，不带查询参数
+fn validate_web_url(field: &str, value: &str) -> AppResult<()> {
+    let ok = url::Url::parse(value)
+        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some() && u.query().is_none() && u.fragment().is_none());
+    if ok { Ok(()) } else { Err(AppError::validation(field, "地址格式无效，例如 https://api.example.com")) }
 }
 
 fn validate_dir(field: &str, path: &Path) -> AppResult<()> {
@@ -362,6 +424,31 @@ mod tests {
         assert_eq!(s.general.theme, Theme::Light);
         assert!(s.general.minimize_to_tray);
         assert_eq!(s.subscription.refresh_interval_minutes, 30);
+    }
+
+    #[test]
+    fn mirror_presets_and_custom_urls() {
+        let mut n = NetworkSettings::default();
+        assert_eq!(n.mirror_hosts(), None);
+        n.bangumi_mirror = BangumiMirror::Anibt;
+        assert_eq!(n.mirror_hosts().unwrap().api, "https://bgmapi.anibt.net");
+        n.bangumi_mirror = BangumiMirror::Custom;
+        assert_eq!(n.mirror_hosts(), None, "自定义但未填地址视同关闭");
+        n.bangumi_api_url = "https://bgm.example.com/api/".into();
+        let m = n.mirror_hosts().unwrap();
+        assert_eq!((m.api.as_str(), m.image), ("https://bgm.example.com/api", None));
+
+        let mut s = Settings::default();
+        s.network.bangumi_api_url = "ftp://x".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation { ref field, .. }) if field == "network.bangumiApiUrl"));
+        s.network.bangumi_api_url = String::new();
+        s.network.bangumi_image_url = "https://img.example.com/?a=1".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation { ref field, .. }) if field == "network.bangumiImageUrl"));
+        s.network.bangumi_image_url = "http://img.example.com".into();
+        assert!(matches!(s.validate(), Err(AppError::Validation { ref field, .. }) if field == "network.bangumiImageUrl"));
+        s.network.bangumi_image_url = "https://img.example.com".into();
+        assert!(s.validate().is_ok());
+        assert_eq!(serde_json::to_value(BangumiMirror::BgmLat).unwrap(), "bgmLat");
     }
 
     #[test]

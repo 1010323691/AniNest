@@ -91,7 +91,7 @@ const defaults: Settings = {
     { id: "search.example.invalid", name: "示例搜索站", kind: "search", url: "https://search.example.invalid/rss.xml?keyword={keyword}", originalName: false },
   ], waitMinutes: 60, allowUnknownSubtitle: false, stallHours: 6, autoUpgrade: true },
   player: { autoPlayNext: true, resumePlayback: true, hardwareDecoding: true },
-  network: { proxyUrl: "" },
+  network: { proxyUrl: "", bangumiMirror: "off", bangumiApiUrl: "", bangumiImageUrl: "" },
   diagnostics: { logLevel: "info" },
 };
 

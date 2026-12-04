@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { Cover } from "@/components/anime/cover";
+import { Cover, CoverBackdrop } from "@/components/anime/cover";
 import { FollowButton } from "@/components/anime/follow-button";
 import { ErrorState } from "@/components/feedback/error-state";
 import { Button } from "@/components/ui/button";
@@ -99,7 +99,7 @@ function Detail({ anime }: { anime: AnimeDetail }) {
       {/* 封面虚化背景 */}
       {anime.cover && (
         <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-[420px] overflow-hidden">
-          <img src={anime.cover} alt="" className="size-full scale-110 object-cover opacity-25 blur-3xl dark:opacity-30" referrerPolicy="no-referrer" />
+          <CoverBackdrop src={anime.cover} />
           <div className="absolute inset-0 bg-gradient-to-b from-transparent to-bg" />
         </div>
       )}

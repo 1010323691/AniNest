@@ -4,6 +4,18 @@ export type Theme = "dark" | "light" | "system";
 export type OrganizeMode = "hardlinkFirst" | "copy";
 export type Resolution = "2160p" | "1080p" | "720p" | "any";
 export type SubtitleLanguage = "zh-Hans" | "zh-Hant" | "any";
+export type BangumiMirror = "off" | "bgmLat" | "anibt" | "custom";
+/** 预设备用源的图片地址，与后端 `NetworkSettings::mirror_hosts` 一致 */
+const MIRROR_IMAGE_HOSTS: Record<Exclude<BangumiMirror, "off" | "custom">, string> = {
+  bgmLat: "https://lain.bgm.lat",
+  anibt: "https://bgmimg.anibt.net",
+};
+/** 当前备用源的图片地址（不带末尾斜杠），没有则为 null */
+export function mirrorImageHost(n: Settings["network"]): string | null {
+  if (n.bangumiMirror === "off") return null;
+  if (n.bangumiMirror === "custom") return n.bangumiApiUrl && n.bangumiImageUrl ? n.bangumiImageUrl.replace(/\/+$/, "") : null;
+  return MIRROR_IMAGE_HOSTS[n.bangumiMirror];
+}
 /** 资源来源取值：全部资源站 */
 export const ALL_SITES = "all";
 /** search：关键字搜索 RSS；bangumiPage：先找番剧页再订阅（结果可信） */
@@ -65,6 +77,12 @@ export interface Settings {
   };
   network: {
     proxyUrl: string;
+    /** 官方 Bangumi 连不上时改用的备用数据源 */
+    bangumiMirror: BangumiMirror;
+    /** 自定义备用源的接口地址 */
+    bangumiApiUrl: string;
+    /** 自定义备用源的图片地址，留空则图片走官方 */
+    bangumiImageUrl: string;
   };
   diagnostics: {
     logLevel: LogLevel;
