@@ -78,6 +78,17 @@ async fn migrate_bangumi_titles(pool: &SqlitePool) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 两个分支各加一个同号迁移时，合并后都能编译，但已执行过其中一个的数据库会启动失败：迁移编号必须唯一
+    #[test]
+    fn migration_versions_are_unique() {
+        let migrator = sqlx::migrate!("./migrations");
+        let mut versions: Vec<i64> = migrator.iter().map(|m| m.version).collect();
+        let total = versions.len();
+        versions.sort_unstable();
+        versions.dedup();
+        assert_eq!(versions.len(), total, "迁移编号重复");
+    }
     use crate::config::{Settings, Theme, load_settings, save_settings};
 
     #[tokio::test]
