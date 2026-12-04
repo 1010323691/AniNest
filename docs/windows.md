@@ -197,7 +197,7 @@ npm run build:win -- -NoMpv
 - `AniNest_<版本>_x64-setup.exe`：安装包，附带 mpv 时约 42 MB；
 - `AniNest_<版本>_x64-setup.exe.sha256`：校验值，发布时一起提供。
 
-版本号取自 `src-tauri/tauri.conf.json` 的 `version`，发新版前先改这里和 `package.json`。
+版本号取自 `src-tauri/Cargo.toml` 的 `version`（`tauri.conf.json` 不写版本，Tauri 自动取 Cargo.toml 的），发新版前改这里即可，`package.json` 可一并改。
 
 耗时参考：首次构建要编译 libtorrent 并做 LTO，一台近年的笔记本上约 4.5 分钟，加上自测约 8 分钟；只改了应用代码时重新打包约 3 分钟。配置较低的电脑可能要 15 分钟以上。首次打包时 Tauri 还会下载 NSIS 及其插件和 WebView2 引导程序（来自 GitHub 与微软），需要能访问外网。杀毒软件实时扫描 `src-tauri\target\` 会明显拖慢构建，可以把该目录加入排除项。
 

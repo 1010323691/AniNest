@@ -329,6 +329,21 @@
     "star": "去点 Star",
     "close": "知道了"
   },
+  "updater": {
+    "title": "发现新版本",
+    "subtitle": "小巢学会了新本领，更新一下吧",
+    "install": "立即更新",
+    "later": "稍后",
+    "retry": "重试",
+    "preparing": "正在连接下载…",
+    "downloading": "正在下载 {{done}} / {{total}} MB",
+    "installing": "下载完成，正在安装，应用将自动重启…",
+    "restartHint": "更新会自动下载并校验，安装时应用将短暂关闭并自动重启，播放进度和下载任务都会保留。",
+    "failed": "更新失败：{{message}}",
+    "check": "检查更新",
+    "upToDate": "已是最新版本",
+    "checkFailed": "检查更新失败"
+  },
   "tray": {
     "title": "关闭窗口后继续在后台运行？",
     "desc": "AniNest 会留在系统托盘，继续检查新剧集和下载。可在托盘图标中重新打开或退出。",

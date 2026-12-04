@@ -5,7 +5,8 @@ import { Toaster } from "@/components/feedback/toaster";
 import { DirectoryPickerHost } from "@/components/directory-picker";
 import { WebPlayer } from "@/features/library/web-player";
 import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
-import { isWeb } from "@/services/runtime";
+import { UpdateDialog } from "@/features/updater/update-dialog";
+import { isTauri, isWeb } from "@/services/runtime";
 import { useApplyPreferences } from "@/hooks/useApplyPreferences";
 import { useSettings } from "@/hooks/useSettings";
 import { useSubscriptionEvents } from "@/hooks/useSubscriptions";
@@ -26,6 +27,7 @@ export function App() {
         <Preferences />
         <RouterProvider router={router} />
         <WhatsNewDialog />
+        {isTauri && <UpdateDialog />}
         <Toaster />
         {isWeb && <DirectoryPickerHost />}
         {isWeb && <WebPlayer />}

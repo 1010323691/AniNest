@@ -38,7 +38,7 @@ npm run build:win
 
 `scripts/build-windows.ps1` 会依次获取前端依赖、下载内核源码、按 `scripts/mpv-windows.json` 固定的版本准备随包 mpv（含 Vulkan 加载器与许可证全文）、跑自测（typecheck / fmt / clippy / test）、构建 NSIS 安装包，最后检查产物并生成 `.sha256`。已就绪的步骤自动跳过。`-SkipChecks` 跳过自测，`-NoMpv` 不附带 mpv。
 
-产物：`src-tauri/target/release/bundle/nsis/AniNest_<版本>_x64-setup.exe` 与同名 `.sha256`。升级随包 mpv 只改 `scripts/mpv-windows.json`。
+产物：`src-tauri/target/release/bundle/nsis/AniNest_<版本>_x64-setup.exe` 与同名 `.sha256`、`.sig`，以及自动更新清单 `latest.json`。升级随包 mpv 只改 `scripts/mpv-windows.json`。
 
 安装包要能在没装过任何运行库的电脑上直接运行：仓库根目录的 `.cargo/config.toml` 让 MSVC 构建静态链接 C/C++ 运行库，一键打包会检查 `AniNest.exe` 不依赖 `MSVCP140.dll` / `VCRUNTIME140.dll`，发现依赖即报错。发布前再按 [Windows 部署](windows.md#5-发布前实机检查) 实装检查一遍。
 
@@ -56,26 +56,32 @@ npm run build:win
 
 ### 发版步骤
 
-更新端点是 `https://github.com/1010323691/AniNest/releases/latest/download/latest.json`，即最新一个 GitHub Release 里的 `latest.json`。
+客户端启动 15 秒后、之后每 6 小时检查一次更新（高级设置里也能手动「检查更新」），读的是 `https://github.com/1010323691/AniNest/releases/latest/download/latest.json`，即标为 Latest 的 Release 里的 `latest.json`。发现新版本会弹窗，用户点「立即更新」后下载、校验签名、安装并自动重启；Windows 安装前会先保存播放断点、关闭下载内核与数据库。
 
-1. 改 `src-tauri/tauri.conf.json` 的 `version`，按上文在两台电脑上分别构建。
-2. 收集产物（`<版本>` 换成实际版本号）：
-   - macOS：`bundle/macos/AniNest.app.tar.gz` 与 `.sig`（另附 `.dmg` 供首次安装）
-   - Windows：`bundle/nsis/AniNest_<版本>_x64-setup.exe` 与 `.sig`
-3. 写 `latest.json`，`signature` 填对应 `.sig` 文件的**全文**，`url` 指向该 Release 里的文件：
+1. 在 `src/features/whats-new/changelog.json` 最前面写好这一版的更新说明（中英文各一份），改 `src-tauri/Cargo.toml` 的 `version`，两者版本号一致。版本号只写 Cargo.toml 这一处：`tauri.conf.json` 不写版本，Tauri 自动取 Cargo.toml 的，界面显示、更新比较、安装包文件名都用它；`package.json` 可一并改，不影响打包。
+2. Windows：`npm run build:win`。结束时自动生成 `bundle/nsis/latest.json`（签名、下载地址、更新说明都已填好），产物共四个：`AniNest_<版本>_x64-setup.exe` 及其 `.sha256`、`.sig`，和 `latest.json`。
+3. macOS（要同时发 Mac 版时）：把 Windows 生成的 `latest.json` 拷到 Mac 的 `src-tauri/target/release/bundle/macos/`，按上文构建后合并进去：
+
+   ```bash
+   node scripts/updater-manifest.mjs --platform darwin-aarch64 --file src-tauri/target/release/bundle/macos/AniNest.app.tar.gz
+   ```
+
+   先在 Mac 上打包也行，顺序反过来：把 Mac 的 `latest.json` 拷到 Windows 的 `bundle/nsis/` 再跑一键打包，同版本会自动合并。
+4. 新建 Release（标签 `v<版本>`），上传安装包、`.sha256`、`.sig`（Mac 另传 `AniNest.app.tar.gz`、其 `.sig` 与 `.dmg`）和 `latest.json`，发布为 **Latest**。草稿或预发布不会被客户端看到。
+
+`latest.json` 的 `url` 指向 `releases/download/v<版本>/<文件名>`，上传的文件名不能改。`notes` 是中文纯文本，`notes_i18n` 是界面按语言显示的中英文条目，都由脚本从 `changelog.json` 生成；手写时格式如下：
 
 ```json
 {
   "version": "0.2.0",
-  "notes": "本次更新说明",
+  "notes": "- 本次更新说明",
+  "notes_i18n": { "zh-CN": ["本次更新说明"], "en-US": ["What's new"] },
   "pub_date": "2026-12-05T00:00:00Z",
   "platforms": {
-    "darwin-aarch64": { "signature": "<AniNest.app.tar.gz.sig 的内容>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest.app.tar.gz" },
-    "windows-x86_64": { "signature": "<setup.exe.sig 的内容>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest_0.2.0_x64-setup.exe" }
+    "windows-x86_64": { "signature": "<setup.exe.sig 的全文>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest_0.2.0_x64-setup.exe" },
+    "darwin-aarch64": { "signature": "<AniNest.app.tar.gz.sig 的全文>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest.app.tar.gz" }
   }
 }
 ```
 
-4. 新建 Release（标签 `v<版本>`），上传安装包、`.sig`、`.sha256` 与 `latest.json`，发布为 Latest。
-
-应用内「检查更新」尚未接入（还没注册 `tauri-plugin-updater`），目前只是把签名与更新包准备好。
+0.1.0 还没有自动更新功能：装了 0.1.0 的用户要手动下载安装一次新版本，之后的版本才会自动推送。

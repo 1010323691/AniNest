@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/services/runtime";
-import type { AppError, AppInfo, Location } from "@/types/app";
+import type { AppError, AppInfo, Location, UpdateInfo } from "@/types/app";
 import type { DetectedSite, Settings, SettingsPatch } from "@/types/settings";
 import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
@@ -54,6 +54,10 @@ export const ipc = {
     if (isTauri) return call<void>("open_repo");
     window.open(REPO_URL, "_blank", "noopener,noreferrer");
   },
+  /** 检查新版本（仅桌面版；网页版由镜像更新，始终返回 null） */
+  checkUpdate: async () => (isTauri ? call<UpdateInfo | null>("check_update") : null),
+  /** 下载并安装上次检查到的新版本，成功后应用自动重启 */
+  installUpdate: () => call<void>("install_update"),
   /** 网页版选择目录：列出服务器上的子目录 */
   listDirs: (path?: string) => call<DirListing>("list_dirs", { path: path ?? null }),
   pickDirectory: (title: string, initial?: string) =>

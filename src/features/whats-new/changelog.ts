@@ -1,35 +1,18 @@
 /**
  * 应用内「更新内容」：随安装包打包，离线可读，与所装版本严格对应。
- * 发版时在最前面加一条（版本号与 tauri.conf.json 一致），latest.json 的 notes 可直接复制这里的中文。
+ * 条目写在同目录的 changelog.json：发版时在最前面加一条（版本号与 src-tauri/Cargo.toml 一致）。
+ * 用 JSON 是为了让打包脚本（scripts/updater-manifest.mjs）不经编译就能读取，生成 latest.json 的更新说明。
  * 每条一句话，面向用户写「能做什么了」，不写实现细节。
  */
+import entries from "./changelog.json";
+
 export interface ChangelogEntry {
   version: string;
   date: string;
   notes: { "zh-CN": string[]; "en-US": string[] };
 }
 
-export const changelog: ChangelogEntry[] = [
-  {
-    // 下一个版本（v0.1.0 之后合入的功能）；发版若不用 0.2.0，改这里的版本号与日期
-    version: "0.2.0",
-    date: "2026-12-05",
-    notes: {
-      "zh-CN": [
-        "播放时可自动跳过片头片尾（数据来自 AniSkip）",
-        "续作没有独立番剧页时按系列名补搜，认得按系列集号发布的字幕组",
-        "媒体库最近播放的番排在前面，详情页「继续」接着最近看的一集",
-        "下载卡住时自动并行换源，只换符合偏好的版本",
-      ],
-      "en-US": [
-        "Skip openings and endings automatically during playback (powered by AniSkip)",
-        "Sequels without their own page are found by series name, including groups that number episodes across seasons",
-        "Recently played shows come first in the library, and Continue resumes the episode you watched last",
-        "Stalled downloads switch to another source in parallel, keeping only versions that match your preferences",
-      ],
-    },
-  },
-];
+export const changelog: ChangelogEntry[] = entries;
 
 /** 按数字比较版本号（忽略预发布后缀），a > b 返回正数。 */
 export function compareVersions(a: string, b: string): number {

@@ -10,6 +10,22 @@ export interface AppInfo {
   passwordProtected: boolean;
 }
 
+/** 检查到的新版本（桌面版自动更新） */
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  notes: string | null;
+  /** 分语言的更新说明，打包脚本从 changelog.json 生成 */
+  notesI18n: Partial<Record<"zh-CN" | "en-US", string[]>> | null;
+  date: string | null;
+}
+
+/** 更新包下载进度 */
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+}
+
 export type Location = "data" | "logs" | "download" | "library";
 
 /** Rust 端 `AppError` 的序列化形态。 */

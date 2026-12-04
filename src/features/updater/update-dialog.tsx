@@ -1,0 +1,111 @@
+import { useEffect } from "react";
+import { Dialog } from "radix-ui";
+import { useTranslation } from "react-i18next";
+import { Download, Sparkles } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+import { Illustration } from "@/components/illustration";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { isTauri } from "@/services/runtime";
+import type { UpdateProgress } from "@/types/app";
+import { useUpdateStore } from "./update-store";
+
+/** 启动后稍等再检查，不和首屏加载抢网络 */
+const FIRST_CHECK_DELAY = 15_000;
+/** 常驻托盘时每 6 小时再查一次 */
+const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
+
+const DOTS = ["bg-sakura", "bg-mint", "bg-sky", "bg-apricot"];
+
+const formatMb = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
+
+/** 发现新版本时的弹窗（仅桌面版）：展示更新说明，用户确认后下载、校验签名并安装，完成后应用自动重启。 */
+export function UpdateDialog() {
+  const { t, i18n } = useTranslation();
+  const { info, open, phase, progress, error, check, install, setProgress, close } = useUpdateStore();
+
+  useEffect(() => {
+    if (!isTauri) return;
+    const first = window.setTimeout(() => void check(false), FIRST_CHECK_DELAY);
+    const timer = window.setInterval(() => void check(false), CHECK_INTERVAL);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [check]);
+
+  useTauriEvent<UpdateProgress>("update-progress", (p) => {
+    if (p) setProgress(p);
+  });
+
+  if (!info) return null;
+  const lang = i18n.language === "en-US" ? "en-US" : "zh-CN";
+  const notes = info.notesI18n?.[lang] ?? info.notesI18n?.["zh-CN"] ?? (info.notes ? info.notes.split(/\r?\n/).map((s) => s.replace(/^[-*•]\s*/, "").trim()).filter(Boolean) : []);
+  const busy = phase === "downloading" || phase === "installing";
+  const ratio = progress?.total ? progress.downloaded / progress.total : 0;
+
+  return (
+    <Dialog.Root open={open} onOpenChange={(v) => !v && close()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/50" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          // 下载安装过程中不允许点遮罩或按 Esc 关掉
+          onInteractOutside={(e) => busy && e.preventDefault()}
+          onEscapeKeyDown={(e) => busy && e.preventDefault()}
+          className="fixed top-1/2 left-1/2 z-50 flex max-h-[min(600px,88vh)] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface-2 shadow-pop"
+        >
+          <div className="relative flex shrink-0 flex-col items-center bg-[linear-gradient(160deg,var(--mint-soft),var(--sky-soft)_70%,transparent)] px-6 pt-6 pb-4 text-center">
+            <Sparkles aria-hidden className="absolute top-5 left-7 size-4 text-apricot" strokeWidth={1.75} />
+            <Illustration name="download" className="size-24" />
+            <span className="mt-1 rounded-full bg-surface-2/80 px-2.5 py-0.5 text-[12px] font-medium text-accent tabular-nums">
+              v{info.currentVersion} → v{info.version}
+            </span>
+            <Dialog.Title className="mt-2 text-lg font-semibold">{t("updater.title")}</Dialog.Title>
+            <p className="mt-1 text-[13px] text-fg-muted">{t("updater.subtitle")}</p>
+          </div>
+
+          {notes.length > 0 && (
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-3">
+              <ul className="space-y-2">
+                {notes.map((note, i) => (
+                  <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed">
+                    <span aria-hidden className={`mt-[7px] size-1.5 shrink-0 rounded-full ${DOTS[i % DOTS.length]}`} />
+                    <span>{note}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="shrink-0 px-6 pt-2 pb-5">
+            {busy && (
+              <div className="mb-3">
+                <Progress value={phase === "installing" ? 1 : ratio} />
+                <p className="mt-1.5 text-[12px] text-fg-muted tabular-nums">
+                  {phase === "installing"
+                    ? t("updater.installing")
+                    : progress?.total
+                      ? t("updater.downloading", { done: formatMb(progress.downloaded), total: formatMb(progress.total) })
+                      : t("updater.preparing")}
+                </p>
+              </div>
+            )}
+            {phase === "error" && error && <p className="mb-3 text-[12px] leading-relaxed text-danger">{t("updater.failed", { message: error })}</p>}
+            {!busy && <p className="mb-3 text-[12px] leading-relaxed text-fg-subtle">{t("updater.restartHint")}</p>}
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" disabled={busy} onClick={close}>
+                {t("updater.later")}
+              </Button>
+              <Button variant="primary" loading={busy} disabled={busy} onClick={() => void install()}>
+                <Download />
+                {phase === "error" ? t("updater.retry") : t("updater.install")}
+              </Button>
+            </div>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}

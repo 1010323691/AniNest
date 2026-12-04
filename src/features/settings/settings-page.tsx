@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Collapsible } from "radix-ui";
-import { ChevronDown, FileText, FolderCog, RotateCcw, Trash2 } from "lucide-react";
+import { ChevronDown, FileText, FolderCog, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Page } from "@/components/page";
@@ -23,6 +23,7 @@ import { Chip } from "@/components/ui/chip";
 import { Input } from "@/components/ui/input";
 import { CommitInput, DirectoryField, SettingRow, SettingsSection } from "./components";
 import { cn } from "@/lib/utils";
+import { useUpdateStore } from "@/features/updater/update-store";
 
 export function SettingsPage() {
   const { t } = useTranslation();
@@ -322,6 +323,23 @@ interface AdvancedProps {
   pickDir: (key: "downloadDir" | "libraryDir", title: string) => Promise<void>;
 }
 
+/** 手动检查更新：有新版本时弹出更新窗口，已是最新则提示一下。 */
+function CheckUpdateButton() {
+  const { t } = useTranslation();
+  const check = useUpdateStore((s) => s.check);
+  const checking = useUpdateStore((s) => s.phase === "checking");
+  const onClick = () =>
+    check(true)
+      .then((info) => !info && toast.success(t("updater.upToDate")))
+      .catch((e: AppError) => toast.error(t("updater.checkFailed"), e.message));
+  return (
+    <Button size="sm" variant="ghost" loading={checking} disabled={checking} onClick={() => void onClick()}>
+      <RefreshCw />
+      {t("updater.check")}
+    </Button>
+  );
+}
+
 /** 非必要配置统一收纳于此，默认折叠。 */
 function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }: AdvancedProps) {
   const { t } = useTranslation();
@@ -456,9 +474,12 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }
         </SettingsSection>
 
         <div className="flex items-center justify-between px-1">
-          <span className={cn("text-xs text-fg-subtle", !appInfo.data && "invisible")}>
-            AniNest · {t("settings.advanced.version", { version: appInfo.data?.version ?? "" })}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className={cn("text-xs text-fg-subtle", !appInfo.data && "invisible")}>
+              AniNest · {t("settings.advanced.version", { version: appInfo.data?.version ?? "" })}
+            </span>
+            {isTauri && <CheckUpdateButton />}
+          </div>
           <ConfirmDialog
             danger
             title={t("settings.advanced.resetConfirmTitle")}

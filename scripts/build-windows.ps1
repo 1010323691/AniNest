@@ -9,7 +9,7 @@ Windows 一键打包：环境检查 → 前端依赖 → 下载内核源码 → 
 也可以直接运行：
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows.ps1 [-SkipChecks] [-NoMpv]
 
-产物：src-tauri\target\release\bundle\nsis\AniNest_<版本>_x64-setup.exe，以及同名 .sha256 文件。
+产物：src-tauri\target\release\bundle\nsis\AniNest_<版本>_x64-setup.exe，以及同名 .sha256、.sig 与自动更新清单 latest.json。
 环境准备见 docs/windows.md「一次性准备」。本文件须保存为带 BOM 的 UTF-8。
 #>
 param(
@@ -87,9 +87,13 @@ Write-Host "更新签名私钥：$env:TAURI_SIGNING_PRIVATE_KEY"
 $dumpbin = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe") | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
 Write-Host "$(rustc -V) · node $(node -v) · MSVC：$vsPath"
 
-$conf = Get-Content "src-tauri\tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-$version = $conf.version
+# 版本号只在 src-tauri/Cargo.toml 写一处：tauri.conf.json 不写 version，Tauri 会取 Cargo.toml 的
+$cargoVersion = Select-String -Path "src-tauri\Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+if (-not $cargoVersion) { throw "无法从 src-tauri\Cargo.toml 读取版本号" }
+$version = $cargoVersion.Matches[0].Groups[1].Value
 Write-Host "打包版本：$version$(if ($NoMpv) { '（不附带 mpv）' })"
+# 刚改过版本号时 Cargo.lock 还是旧的，生成许可证清单（cargo metadata --locked）会失败，先同步（记得一起提交 Cargo.lock）
+Invoke-Checked "同步 Cargo.lock" { cargo metadata --format-version 1 --manifest-path src-tauri/Cargo.toml | Out-Null }
 
 # ---------------------------------------------------------------- 2. 前端依赖
 Write-Step "前端依赖"
@@ -201,7 +205,13 @@ $name = Split-Path $setup -Leaf
 Set-Content -Path "$setup.sha256" -Value "$hash  $name" -Encoding ASCII
 $sizeMiB = [math]::Round((Get-Item $setup).Length / 1MB, 2)
 
+# 自动更新清单：签名、下载地址与更新说明（取自 changelog.json），随安装包一起上传到 Release
+$manifest = Join-Path (Split-Path $setup) "latest.json"
+Invoke-Checked "生成 latest.json" { node scripts/updater-manifest.mjs --platform windows-x86_64 --file $setup --out $manifest }
+
 Write-Host ""
 Write-Host "打包完成，用时 $([int]$clock.Elapsed.TotalMinutes) 分 $($clock.Elapsed.Seconds) 秒" -ForegroundColor Green
 Write-Host "  安装包：$setup（$sizeMiB MiB）"
 Write-Host "  SHA-256：$hash（已写入 $name.sha256）"
+Write-Host "  更新签名：$name.sig；更新清单：$manifest"
+Write-Host "  发版：把以上四个文件传到 v$version 的 Release 并设为 Latest，见 docs/release.md「发版步骤」"
