@@ -38,7 +38,7 @@ services:
     image: ghcr.io/nicholas-fedor/watchtower:latest
     container_name: aninest-updater
     restart: unless-stopped
-    command: --scope aninest --label-enable --cleanup --http-api-update --stop-timeout 30s
+    command: --scope aninest --label-enable --cleanup --http-api-endpoints update --stop-timeout 30s
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       WATCHTOWER_HTTP_API_TOKEN: ${UPDATER_TOKEN:-aninest-updater}
