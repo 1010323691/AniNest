@@ -13,8 +13,10 @@
 
 <p>
   <a href="#快速开始">快速开始</a> ·
+  <a href="#首次使用必做配置">首次配置</a> ·
   <a href="#功能">功能</a> ·
   <a href="#截图">截图</a> ·
+  <a href="#配置与数据存放位置">配置存放位置</a> ·
   <a href="docs/deploy.md">部署方式</a> ·
   <a href="docs/roadmap.md">开发路线</a> ·
   <a href="#免责声明">免责声明</a>
@@ -27,7 +29,9 @@
 <p align="center"><img src="docs/images/workflow.webp" alt="发现番剧 → 一键追番 → 自动下载 → 整理入库 → 原生播放" width="100%"></p>
 
 > [!IMPORTANT]
-> AniNest **不内置任何资源站地址**，也不托管、不分发任何内容。首次使用时请在「设置 → 资源站」粘贴你自己的资源站链接，详见 [资源站](#资源站)。
+> 装好后**必须先完成配置才能正常使用**，详见 [首次使用（必做配置）](#首次使用必做配置)：
+> - **资源站（必需）**：AniNest **不内置任何资源站地址**，也不托管、不分发任何内容。没有添加资源站时只能浏览番剧，不会下载任何东西。在「设置 → 资源站」粘贴你自己的资源站链接，见 [资源站](#资源站)。
+> - **备用数据源或代理（中国大陆必需）**：番剧资料来自 Bangumi 番组计划，中国大陆无法直连。不配置时发现、时间表、番剧详情都加载不出来。在「设置 → 高级设置 → 网络」选一个备用数据源或填写代理，见 [备用数据源](#备用数据源)。
 
 > [!NOTE]
 > 项目处于开发阶段：番剧发现、追番、自动下载与媒体库整理已可用；Windows 桌面版已在 Windows 11 上完成构建、安装与播放验证，硬件解码、HDR 等尚待更多实测。进度见 [开发路线](docs/roadmap.md)。
@@ -90,11 +94,11 @@ Anime/
 
 | 平台 | 形态 | 怎么用 |
 | --- | --- | --- |
-| Windows | 桌面版 | 构建 NSIS 安装包，双击安装，详见 [Windows 部署](docs/windows.md) |
-| macOS | 桌面版 | 构建 dmg，拖进「应用程序」 |
+| Windows | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_x64-setup.exe` 双击安装，详见 [Windows 部署](docs/windows.md) |
+| macOS（Apple 芯片） | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_aarch64.dmg`，拖进「应用程序」 |
 | NAS / Docker | 服务端版 | `docker compose up -d --build`，浏览器打开 `http://<主机地址>:8686` |
 
-项目暂不提供预编译安装包，需要从源码构建。桌面版需要 [Node.js](https://nodejs.org/) 20+、[Rust](https://rustup.rs/) 1.85+ 与 [Tauri 2 前置依赖](https://v2.tauri.app/start/prerequisites/)；Docker 部署只需要 Docker。
+安装包附带 `.sha256` 校验文件。也可以从源码构建：桌面版需要 [Node.js](https://nodejs.org/) 20+、[Rust](https://rustup.rs/) 1.85+ 与 [Tauri 2 前置依赖](https://v2.tauri.app/start/prerequisites/)；Docker 部署只需要 Docker。
 
 <details open>
 <summary><b>NAS / Docker（推荐常开的机器）</b></summary>
@@ -138,15 +142,22 @@ bash scripts/fetch-deps.sh
 npx tauri build --bundles app,dmg --config src-tauri/tauri.release.conf.json
 ```
 
-安装包在 `src-tauri/target/release/bundle/dmg/`。安装包未签名，首次打开被拦截时，在应用上右键选「打开」。播放需要 mpv：从 mpv 官网下载 mpv.app 拖进「应用程序」，或执行 `brew install mpv`。
+安装包在 `src-tauri/target/release/bundle/dmg/`。安装包未签名（从 Releases 下载的也一样），首次打开被拦截时，在应用上右键选「打开」。播放需要 mpv：从 mpv 官网下载 mpv.app 拖进「应用程序」，或执行 `brew install mpv`。
 
 </details>
 
-**首次使用三步：**
+## 首次使用（必做配置）
 
-1. 「设置」里确认媒体库保存位置；
-2. 「设置 → 资源站」粘贴资源站链接；
-3. 「发现」里找到想看的番，点「追番」。之后的检查、下载、整理都会自动完成。
+AniNest 装好后不会自带任何资源，下面几项配置完才能正常使用：
+
+| 步骤 | 位置 | 是否必需 | 不配置会怎样 |
+| --- | --- | --- | --- |
+| 1. 确认保存位置 | 设置 → 存储位置 | 建议确认 | 默认放在系统「视频」文件夹下的 `AniNest/Downloads`（下载）与 `AniNest/Anime`（媒体库）；服务端版由 `.env` 的 `MEDIA_DIR` 决定 |
+| 2. 添加资源站 | 设置 → 资源站 | **必需** | 只能浏览番剧，追番后不会搜到、也不会下载任何资源。见 [资源站](#资源站) |
+| 3. 配置网络 | 设置 → 高级设置 → 网络 | **中国大陆必需** | 连不上 Bangumi，发现、时间表、番剧详情都加载不出来。选一个「备用数据源」或填写代理，见 [备用数据源](#备用数据源) |
+| 4. 开始追番 | 发现 | — | 找到想看的番点「追番」，之后的检查、下载、整理都会自动完成 |
+
+所有设置都会自动保存在本机的数据目录里，位置见 [配置与数据存放位置](#配置与数据存放位置)。
 
 ## 资源站
 
@@ -171,6 +182,48 @@ AniNest 不内置任何资源站。在「设置 → 资源站」粘贴链接即�
 其他站点只要提供上述任一种 RSS 格式也能识别；识别不了时，可以在单个订阅里填写自定义 RSS 地址。
 
 关键字搜索到的资源会核对番名再决定是否自动下载：繁体、简体写法视为相同，番剧的别名（Bangumi 资料与 bangumi-data 的简繁英译名）也算数；繁体译名与简体中文名用字不同时会另搜一次。续作只认带季数的别名，不会把前几季的资源当成本季。
+
+## 备用数据源
+
+番剧资料与封面来自 Bangumi 番组计划（`api.bgm.tv`、`lain.bgm.tv`），中国大陆无法直连。没有代理时，在「设置 → 高级设置 → 网络 → 备用数据源」选一项：
+
+| 选项 | 说明 |
+| --- | --- |
+| 不使用（默认） | 只连官方；适合能直连 Bangumi 或已经填了代理的情况 |
+| bgm.lat | 第三方反向代理（接口 `api.bgm.lat`，图片 `lain.bgm.lat`） |
+| AniBT | 第三方反向代理（接口 `bgmapi.anibt.net`，图片 `bgmimg.anibt.net`） |
+| 自定义 | 填写自建反向代理的接口地址与图片地址；图片地址需为 https，并与反代返回内容里的图片域名一致，留空则图片仍走官方 |
+
+工作方式：
+
+- **始终先试官方**：官方连不上或超时才改走备用源，之后 30 分钟内直接走备用源，不会每次都等官方超时；官方暂时出错（429、5xx）只这一次改走备用源；官方返回 4xx 说明请求本身有问题，不换源。
+- **封面同步换源**：同一张封面官方加载失败、备用源成功后，本次运行内的封面都先走备用源。
+- **只读取公开资料**：备用源只用来读取公开的番剧资料与封面，不发送任何账号信息。第三方反代由他人维护，可能随时失效；失效时换另一项，或改用代理。
+
+能科学上网时，直接在同一页填写代理（支持 `http`、`https`、`socks5`，例如 `http://127.0.0.1:7890`）更稳定，代理同时作用于下载。
+
+## 配置与数据存放位置
+
+所有设置（含资源站、备用数据源、代理地址）、追番记录、下载任务和网络缓存都保存在本机的**数据目录**里，不会上传到任何地方：
+
+| 平台 | 数据目录 |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\AniNest\`（即 `C:\Users\<用户名>\AppData\Local\AniNest\`） |
+| macOS | `~/Library/Application Support/AniNest/` |
+| NAS / Docker | 容器内 `/config`，对应宿主机上 `.env` 的 `CONFIG_DIR`（默认是 `deploy/config/`） |
+
+设置环境变量 `ANINEST_DATA_DIR` 可以改用其他目录（便携模式）。桌面版在「设置 → 高级设置 → 诊断」可以直接打开数据目录与日志目录。
+
+| 子目录 / 文件 | 内容 |
+| --- | --- |
+| `database/aninest.db` | SQLite 数据库：全部设置（含资源站、备用数据源）、追番、剧集、下载任务、观看进度、网络缓存 |
+| `logs/` | 运行日志，排查问题时查看 |
+| `runtime/` | 下载内核的种子与续传状态（`torrents/`）、播放器运行文件（`mpv/`） |
+| `config/` | 服务端版的代理密码（`proxy-password`，仅属主可读）；桌面版为空 |
+
+- **代理密码**不写进数据库：Windows 存在凭据管理器、macOS 存在钥匙串（条目名含 AniNest），服务端版存在上表的 `config/proxy-password`。
+- **视频文件**不在数据目录里，而在「设置 → 存储位置」指定的下载目录与保存位置。
+- **备份与迁移**：退出 AniNest 后复制整个数据目录即可；换电脑时放回同一位置（或用 `ANINEST_DATA_DIR` 指过去）。卸载应用不会删除数据目录，需要彻底清除时手动删掉它（Windows 详见 [卸载](docs/windows.md#卸载)）。
 
 ## 开发
 
@@ -207,7 +260,7 @@ npm run tauri dev
 - 放送时刻、完结时间、译名等补充数据来自 [bangumi-data](https://github.com/bangumi-data/bangumi-data)（CC BY 4.0），经筛选并与 Bangumi 资料核对后使用。
 - 本软件按「原样」提供，不附带任何明示或暗示的担保，详见 GPL-3.0 第 15、16 条。
 
-**隐私：** AniNest 不收集任何用户数据，没有遥测。程序只会访问 Bangumi 番组计划、bangumi-data 的数据文件（经 jsDelivr 或 GitHub 获取，不附带任何个人信息）与你自己添加的资源站。
+**隐私：** AniNest 不收集任何用户数据，没有遥测。程序只会访问 Bangumi 番组计划、bangumi-data 的数据文件（经 jsDelivr 或 GitHub 获取，不附带任何个人信息）、你自己添加的资源站，以及你启用的备用数据源（只读取公开的番剧资料与封面）。
 
 ## 鸣谢
 
