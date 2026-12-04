@@ -11,17 +11,18 @@ export interface ChangelogEntry {
 
 export const changelog: ChangelogEntry[] = [
   {
-    // 下一个版本（v0.1.0 之后合入的功能）；发版若不用 0.2.0，改这里的版本号与日期
     version: "0.2.0",
     date: "2026-12-05",
     notes: {
       "zh-CN": [
+        "有新版本时应用内提示，点一下即可下载安装并自动重启，以后不用再手动下载安装包",
         "播放时可自动跳过片头片尾（数据来自 AniSkip）",
         "续作没有独立番剧页时按系列名补搜，认得按系列集号发布的字幕组",
         "媒体库最近播放的番排在前面，详情页「继续」接着最近看的一集",
         "下载卡住时自动并行换源，只换符合偏好的版本",
       ],
       "en-US": [
+        "AniNest now tells you when a new version is out and updates itself in one click, restarting automatically",
         "Skip openings and endings automatically during playback (powered by AniSkip)",
         "Sequels without their own page are found by series name, including groups that number episodes across seasons",
         "Recently played shows come first in the library, and Continue resumes the episode you watched last",
