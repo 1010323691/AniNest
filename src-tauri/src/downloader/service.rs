@@ -85,8 +85,9 @@ pub struct DownloadTask {
 }
 
 /// 种子始终拿不到：派发重试用尽、从未进入内核（绑定 MAX_ATTEMPTS）。
+/// 是否进过内核看 `dispatched_at`：`info_hash` 在入队时就可能从资源预先带上，不能用来判断
 /// 最近一次失败须是确定性的（`dispatch_fatal`）：断网等临时故障重试用尽不算
-const UNDISPATCHABLE: &str = "t.state = 'error' AND t.superseded = 0 AND t.info_hash IS NULL AND t.attempts >= ? AND t.dispatch_fatal = 1";
+const UNDISPATCHABLE: &str = "t.state = 'error' AND t.superseded = 0 AND t.dispatched_at IS NULL AND t.attempts >= ? AND t.dispatch_fatal = 1";
 
 const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state, t.progress, t.size, t.downloaded, t.dl_speed, t.up_speed, t.eta, t.error,
     t.organized, t.organize_error, t.organize_note, t.superseded, t.racing, t.engine_queued AS queued, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover, substr(a.air_date, 1, 4) AS anime_year, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
@@ -1545,17 +1546,19 @@ mod tests {
                 .bind(id)
                 .execute(&db)
         };
+        // 入队时已从资源带上 info_hash（蜜柑等站点的种子地址自带），不影响判断
+        assert_eq!(d.get(id).await.expect("get").info_hash.as_deref(), Some("h1"));
         // 还在重试中、进过内核的、手动选择的都不算
         fail(2).await.expect("u");
         assert!(d.undispatchable().await.expect("list").is_empty());
         fail(MAX_ATTEMPTS).await.expect("u");
-        sqlx::query("UPDATE download_task SET info_hash = 'h1' WHERE id = ?")
+        sqlx::query("UPDATE download_task SET dispatched_at = CURRENT_TIMESTAMP WHERE id = ?")
             .bind(id)
             .execute(&db)
             .await
             .expect("u");
         assert!(d.undispatchable().await.expect("list").is_empty());
-        sqlx::query("UPDATE download_task SET info_hash = NULL WHERE id = ?")
+        sqlx::query("UPDATE download_task SET dispatched_at = NULL WHERE id = ?")
             .bind(id)
             .execute(&db)
             .await
