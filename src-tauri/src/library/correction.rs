@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
-use super::fsutil::{episode_path, ext_of};
+use super::fsutil::ext_of;
+use super::series::{self, Folder};
 use crate::core::AppResult;
 use crate::models::anime::AnimeSummary;
 use crate::providers::{bangumi::Bangumi, release_parser::parse_title};
@@ -50,14 +51,14 @@ struct Suspect {
 /// 上一季正篇集数、续作条目、续作偏移、续作集数
 type Sequel = (i64, AnimeSummary, i64, i64);
 
-fn target_for(row: &Suspect, (_, sequel, offset, total): &Sequel, root: &Path) -> Option<CorrectionTarget> {
+/// `folder` 是续作在媒体库中的位置：与上一季同一个系列目录，季数加一
+fn target_for(row: &Suspect, (_, sequel, offset, total): &Sequel, folder: &Folder, root: &Path) -> Option<CorrectionTarget> {
     let episode = row.episode.checked_sub(*offset)?;
     if !(1..=*total).contains(&episode) {
         return None;
     }
     let title = sequel.display_name().to_owned();
-    let year = sequel.air_date.as_deref().and_then(|d| d.get(..4)).and_then(|y| y.parse().ok());
-    let path = episode_path(root, &title, year, 1, u32::try_from(episode).ok()?, &ext_of(Path::new(&row.path))?);
+    let path = folder.episode(root, u32::try_from(episode).ok()?, &ext_of(Path::new(&row.path))?);
     Some(CorrectionTarget {
         anime_id: sequel.id,
         title,
@@ -100,19 +101,27 @@ pub async fn audit(db: &SqlitePool, root: &Path, bangumi: &Bangumi) -> AppResult
     )
     .fetch_all(db)
     .await?;
-    let mut sequels: HashMap<i64, Option<Sequel>> = HashMap::new();
+    let mut sequels: HashMap<i64, Option<(Sequel, Folder)>> = HashMap::new();
     let mut previews = Vec::new();
     for row in suspects {
         let sequel = match sequels.entry(row.anime_id) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(bangumi.audit_sequel(row.anime_id).await.unwrap_or_default()),
+            Entry::Vacant(e) => {
+                let sequel = bangumi.audit_sequel(row.anime_id).await.unwrap_or_default();
+                if let Err(e) = series::resolve(db, bangumi, row.anime_id).await {
+                    tracing::warn!(id = row.anime_id, error = %e, "解析番剧所属系列失败");
+                }
+                let folder = series::folder(db, row.anime_id).await?.map(|f| Folder { season: f.season + 1, ..f });
+                e.insert(sequel.zip(folder))
+            }
         }
         .as_ref();
         // Bangumi 正篇本身就有这么多集（条目集数登记偏少）：不是越界
-        if sequel.is_some_and(|s| row.episode <= s.0) {
+        if sequel.is_some_and(|(s, _)| row.episode <= s.0) {
             continue;
         }
-        let target = sequel.and_then(|s| target_for(&row, s, root));
+        let target = sequel.and_then(|(s, folder)| target_for(&row, s, folder, root));
+        let sequel = sequel.map(|(s, _)| s);
         let status = match (sequel, &target) {
             (Some(s), Some(t)) if proves_title(&row, s, t.episode) => "matched",
             (_, Some(_)) => "unverified",
@@ -179,7 +188,7 @@ mod tests {
         assert_eq!(review[0].status, "matched");
         let target = review[0].target.as_ref().unwrap();
         assert_eq!((target.anime_id, target.episode), (515759, 10));
-        assert!(target.path.starts_with(&root));
+        assert_eq!(target.path, root.join("Show/Season 02/Show - S02E10.mkv"), "续作放进同一个系列目录");
         assert!(path.exists(), "只读检查不移动文件");
 
         sqlx::query("UPDATE download_task SET title = '[G] Other [38]'").execute(&db).await.unwrap();
