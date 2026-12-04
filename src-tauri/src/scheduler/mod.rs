@@ -59,11 +59,7 @@ pub fn spawn_list_warmer(host: Host) {
             if let Err(e) = host.bangumi.season(year, season, crate::providers::bangumi::Fetch::Refresh).await {
                 tracing::warn!(year, season, error = %e, "预加载当季番剧失败");
             }
-            // 当季 WEB 短片列表：给放送表里的 WEB 条目补上类型（6 小时更新一次）
-            if let Err(e) = host.bangumi.warm_category(year, season, crate::providers::bangumi::CAT_WEB).await {
-                tracing::warn!(year, season, error = %e, "预加载当季 WEB 番剧失败");
-            }
-            // 放送表靠前几季的列表补回跨季仍在播的番；往季列表一周才更新一次
+            // 季度列表含 TV 与 WEB（WEB 也给放送表里的条目补上类型）；放送表靠前几季的列表补回跨季仍在播的番，往季列表一周才更新一次
             for (year, season) in crate::providers::bangumi::previous_seasons(crate::providers::bangumi::CARRYOVER_SEASONS) {
                 if let Err(e) = host.bangumi.season(year, season, crate::providers::bangumi::Fetch::Refresh).await {
                     tracing::warn!(year, season, error = %e, "预加载往季番剧失败");
