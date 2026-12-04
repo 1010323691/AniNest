@@ -339,11 +339,12 @@ impl Library<'_> {
                 folder.season = season_of(&old);
             }
             // 扫描、导入的文件归属是按目录名猜的：系列目录 `Season 02` 下的文件在续作未入库时会被记到第一季名下。
-            // 原季号只能是特别篇（0）、旧的单季布局（1）或本来就等于目标季号，否则不动，免得改错季号
+            // 已在目标系列目录里、原季号（非 0、1）与目标季号不同的不动，免得改错季号；从别的目录挪过来的照常整理
             if source != "download" {
                 let stem = old.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let old_season = standard_episode(&stem).map_or(-1, |(s, _)| s);
-                if !(old_season == 0 || old_season == 1 || old_season == i64::from(folder.season)) {
+                let same_show = old.parent().and_then(Path::parent) == Some(folder.show_dir(library_dir).as_path());
+                if same_show && old_season > 1 && old_season != i64::from(folder.season) {
                     continue;
                 }
             }
@@ -1155,5 +1156,22 @@ mod tests {
         l.register(Some(1), "租借女友", Some(3), &s2, 1, "scan", None).await.expect("reg");
         assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 0);
         assert!(s2.exists() && !lib.join("租借女友 (2020)/Season 01/租借女友 - S01E03.mkv").exists());
+
+        // 旧规则挪进过别的系列目录（原季号 2）、新规则归到另一个系列的第 6 季：照常挪过去
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, name_cn, air_date) VALUES (8, 'A6', '租借女友 外传', '2027-01-01');
+             INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season) VALUES (8, 1, 'A', '租借女友', '2020-07-11', 6);",
+        )
+        .execute(&db)
+        .await
+        .expect("seed");
+        let moved_before = lib.join("租借女友 外传 (2027)/Season 02/租借女友 外传 - S02E01.mkv");
+        std::fs::create_dir_all(moved_before.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&moved_before, b"v").expect("w");
+        l.register(Some(8), "租借女友 外传", Some(1), &moved_before, 1, "scan", None)
+            .await
+            .expect("reg");
+        assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 1);
+        assert!(lib.join("租借女友 (2020)/Season 06/租借女友 - S06E01.mkv").exists());
     }
 }
