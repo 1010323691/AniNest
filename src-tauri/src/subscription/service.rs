@@ -1,6 +1,6 @@
 //! 追番：订阅的增删改查、资源刷新与自动选集。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
@@ -403,6 +403,45 @@ fn relative_by_group_and_airdate(
     late - early >= Duration::days(28) && (late - Duration::days(1)..=late + Duration::days(7)).contains(&day)
 }
 
+/// 按系列绝对集号发布的字幕组：它的某条资源（单集或合集）按本季编号理解时，那几集在发布时还远没播出，
+/// 只能是系列编号（第二季播到第 20 集时发布的「[49-50]」）。同组的其他资源也按系列编号理解。
+fn series_numbered_groups<'a>(items: impl IntoIterator<Item = &'a FeedItem>, numbering: Numbering, episodes: &[Episode]) -> HashSet<String> {
+    let airdate = |ep: i64| {
+        episodes
+            .iter()
+            .find(|e| e.ep == Some(ep as f64))
+            .and_then(|e| NaiveDate::parse_from_str(e.airdate.as_deref()?, "%Y-%m-%d").ok())
+    };
+    let mut groups = HashSet::new();
+    for item in items {
+        let Some(published) = item.published_at else { continue };
+        let p = parse_title(&item.title);
+        let Some(group) = p.group.clone() else { continue };
+        let [Some(relative), Some(absolute)] = numbering.interpretations(&p) else {
+            continue;
+        };
+        let (Some(late), Some(early)) = (airdate(relative.last), airdate(absolute.last)) else {
+            continue;
+        };
+        let day = (published + Duration::hours(9)).date_naive();
+        // 按系列编号理解的那几集已播出，按本季编号理解的还要再等四周以上（超前点播、放送表误差都到不了这么远）
+        if day >= early - Duration::days(1) && day < late - Duration::days(28) {
+            groups.insert(group);
+        }
+    }
+    groups
+}
+
+/// 按系列编号发布的字幕组的资源，整段都在本季之前：是前几季的（跨两季的合集不算）
+fn earlier_season_of_series_group(title: &str, numbering: Numbering, groups: &HashSet<String>) -> bool {
+    let p = parse_title(title);
+    if p.group.as_ref().is_none_or(|g| !groups.contains(g)) || p.season.is_some() || p.title.as_deref().is_some_and(has_season_marker) {
+        return false;
+    }
+    let Some(offset) = numbering.offset.filter(|o| *o > 0) else { return false };
+    p.numbered_range().is_some_and(|r| r.last <= offset)
+}
+
 fn release_fields(title: &str, numbering: Numbering, sequel: bool, airing: Option<(&[Episode], chrono::DateTime<Utc>)>) -> ReleaseFields {
     let p = parse_title(title);
     let [relative, absolute] = numbering.interpretations(&p);
@@ -514,7 +553,8 @@ fn keyword_match(item: &FeedItem, names: &[&str], span: &SeasonSpan) -> TitleMat
     }
     match span.fit(&item.title, item.published_at) {
         SeasonFit::Other => TitleMatch::No,
-        SeasonFit::This if m == TitleMatch::No && same_series(&name, names) => TitleMatch::Exact,
+        // 原名「某某2」这类带数字的写法包含系列名会先得出 Likely，系列名一致、集数落在本季的同样可信
+        SeasonFit::This if m != TitleMatch::Exact && same_series(&name, names) => TitleMatch::Exact,
         // 只凭发布时间判断的入库供手动选择，不自动下载
         SeasonFit::Probable if m == TitleMatch::Exact || same_series(&name, names) => TitleMatch::Likely,
         // 续作订阅里不写季数、也无法按集数确认的资源（如不带集数的全集）可能是前几季的：不自动下载
@@ -941,12 +981,29 @@ impl SubscriptionService<'_> {
         let mut last_err = None;
         if let Some(i) = page_site {
             let site = list[i];
-            match self.page_items(&search.page_site(site), sub, names, hints.page_id.as_deref()).await {
-                Ok((items, verified)) => batches.push(Batch {
-                    site: Some(site.id.clone()),
-                    items,
-                    verified,
-                }),
+            let page = search.page_site(site);
+            match self.page_items(&page, sub, names, hints.page_id.as_deref()).await {
+                Ok((mut items, verified)) => {
+                    // 没有番剧页、退化为关键字搜索的续作：再按系列名搜一次（「光阴之外 第二季」搜不到，「光阴之外」能搜到按系列集号发布的资源）
+                    if let Some(s) = series.as_deref().filter(|_| !verified) {
+                        match tokio::time::timeout(SITE_TIMEOUT, page.fetch(&FeedLocator::Keyword(s.to_owned()))).await {
+                            Ok(Ok(more)) => {
+                                for item in more {
+                                    if !items.iter().any(|i| i.guid == item.guid) {
+                                        items.push(item);
+                                    }
+                                }
+                            }
+                            Ok(Err(e)) => tracing::debug!(site = %site.id, error = %e, "番剧页型资源站按系列名搜索失败"),
+                            Err(_) => tracing::debug!(site = %site.id, "番剧页型资源站按系列名搜索超时"),
+                        }
+                    }
+                    batches.push(Batch {
+                        site: Some(site.id.clone()),
+                        items,
+                        verified,
+                    });
+                }
                 Err(e) => {
                     tracing::debug!(site = %site.id, error = %e, "番剧页型资源站获取失败");
                     failed.push(site.name.clone());
@@ -1117,6 +1174,19 @@ impl SubscriptionService<'_> {
             air_date: air_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
         };
         // 逐条判断是否可信：番剧页 RSS 与条目 ID 一致的直接可信；关键字搜索结果按番名与集数范围校验
+        // 同系列的资源里找按系列绝对集号发布的字幕组：它们的资源不必逐条待确认，前几季的直接排除
+        let series_groups = chapters.as_deref().map_or_else(HashSet::new, |episodes| {
+            let names = names.as_slice();
+            let related = batches.iter().flat_map(|b| {
+                b.items.iter().filter(move |i| {
+                    confirmed_item(b, i) || {
+                        let n = release_name(&i.title);
+                        same_series(&n, names) || title_matches(&n, names) != TitleMatch::No
+                    }
+                })
+            });
+            series_numbered_groups(related, numbering, episodes)
+        });
         let mut accepted: Vec<(&FeedItem, Option<&str>, bool, bool)> = Vec::new();
         let (mut exact, mut likely) = (0, 0);
         for b in &batches {
@@ -1124,6 +1194,7 @@ impl SubscriptionService<'_> {
                 .items
                 .iter()
                 .map(|i| match b.site {
+                    Some(_) if !b.verified && earlier_season_of_series_group(&i.title, numbering, &series_groups) => TitleMatch::No,
                     Some(_) if !b.verified => keyword_match(i, &names, &span),
                     _ => release_title_match(&i.title, &names),
                 })
@@ -1236,6 +1307,7 @@ impl SubscriptionService<'_> {
         }
         tx.commit().await?;
         self.reparse(sub).await?;
+        self.adopt_series_numbering(sub.id, &series_groups).await?;
         if let Some(episodes) = chapters.as_deref() {
             self.resolve_local_numbers(sub.id, numbering, episodes).await?;
         }
@@ -1277,6 +1349,23 @@ impl SubscriptionService<'_> {
             }
         }
         Ok((outcome, notice))
+    }
+
+    /// 按系列编号发布的字幕组：待确认的资源（单集与合集）改用系列编号换算后的集号。人工确认的不动。
+    async fn adopt_series_numbering(&self, sub_id: i64, groups: &HashSet<String>) -> AppResult<usize> {
+        let mut adopted = 0;
+        for group in groups {
+            adopted += sqlx::query(
+                "UPDATE release SET episode = alternate_episode, ep_to = alternate_ep_to, alternate_episode = NULL, alternate_ep_to = NULL, episode_pending = 0
+                 WHERE subscription_id = ? AND group_name = ? AND episode_pending = 1 AND episode_confirmed = 0 AND alternate_episode IS NOT NULL",
+            )
+            .bind(sub_id)
+            .bind(group)
+            .execute(self.db)
+            .await?
+            .rows_affected() as usize;
+        }
+        Ok(adopted)
     }
 
     /// 待确认的单集里，同组证据与播出日都指向本季编号的，确认为本季编号。人工确认的不动。
@@ -1906,6 +1995,73 @@ mod tests {
         }
     }
 
+    /// 光阴之外 第二季：蜜柑没有番剧页，GM-Team 按系列绝对集号发布（第二季第 1 集写作 [27]），单集与合集混发
+    #[test]
+    fn series_numbered_group_releases_match_sequel() {
+        let numbering = Numbering {
+            offset: Some(26),
+            total: Some(52),
+            season: Some(2),
+        };
+        let start = NaiveDate::from_ymd_opt(2026, 6, 21).unwrap();
+        let chapters: Vec<Episode> = (1..=52)
+            .map(|n| Episode {
+                id: n,
+                sort: (n + 26) as f64,
+                ep: Some(n as f64),
+                name: String::new(),
+                name_cn: String::new(),
+                airdate: Some((start + Duration::weeks(n - 1)).format("%Y-%m-%d").to_string()),
+                duration: None,
+            })
+            .collect();
+        let t = |ep: &str, suffix: &str| format!("[GM-Team][国漫][光阴之外][Beyond Time's Gaze][2025][{ep}][GB][4K HEVC 10Bit]{suffix}");
+        let items = [
+            item(&t("49-50", ""), "2026-11-30T14:04:37Z"),
+            item(&t("45-48", ""), "2026-11-14T01:41:42Z"),
+            item(&t("40", ""), "2026-09-19T06:33:56Z"),
+            item(&t("28", ""), "2026-06-27T10:02:34Z"),
+            item(&t("27", ""), "2026-06-20T09:16:09Z"),
+            item(&t("26", ""), "2026-06-13T10:01:17Z"),
+            item(&t("23-25", ""), "2026-06-08T03:47:23Z"),
+            item(&t("09-22", ".torrent"), "2026-05-16T16:50:22Z"),
+            item(&t("01-08", ""), "2026-02-08T04:16:00Z"),
+        ];
+        let groups = series_numbered_groups(&items, numbering, &chapters);
+        assert!(groups.contains("GM-Team"));
+        // 按本季编号的组超前点播提前两周发布：不算系列编号的证据
+        let early = [item("[本季组] 光阴之外 [30][1080p]", "2026-12-27T12:00:00Z")];
+        assert!(series_numbered_groups(&early, numbering, &chapters).is_empty());
+        // 跨两季的合集含本季集数，不当作前一季丢弃
+        assert!(!earlier_season_of_series_group(&t("23-30", ""), numbering, &groups));
+
+        let names = ["光阴之外 第二季", "光阴之外2", "光阴之外 第二季"];
+        let span = SeasonSpan {
+            offset: 26,
+            eps: Some(52),
+            air_date: Some(start),
+        };
+        let judge = |i: &FeedItem| {
+            if earlier_season_of_series_group(&i.title, numbering, &groups) {
+                TitleMatch::No
+            } else {
+                keyword_match(i, &names, &span)
+            }
+        };
+        for i in &items[..5] {
+            assert_eq!(judge(i), TitleMatch::Exact, "{}", i.title);
+        }
+        // 第一季的单集与合集
+        for i in &items[5..] {
+            assert_eq!(judge(i), TitleMatch::No, "{}", i.title);
+        }
+        // 同组按系列编号：合集与单集都换算成本季集号
+        let f = release_fields(&items[0].title, numbering, true, None);
+        assert_eq!((f.alternate_episode, f.alternate_ep_to), (Some(23), Some(24)));
+        let f = release_fields(&items[2].title, numbering, true, None);
+        assert_eq!(f.alternate_episode, Some(14));
+    }
+
     #[test]
     fn sequels_only_take_aliases_with_season() {
         let batch = Batch {
@@ -2148,6 +2304,36 @@ mod tests {
         assert!(!r.episode_pending);
         assert!(r.locked);
         assert_eq!(r.status, "selected");
+    }
+
+    #[tokio::test]
+    async fn series_numbered_group_adopts_absolute_numbers_for_singles_and_batches() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        sqlx::query("UPDATE anime SET eps=24; UPDATE subscription SET auto_offset=12, offset_source='direct'")
+            .execute(&db)
+            .await
+            .unwrap();
+        let now = Utc::now().to_rfc3339();
+        insert(&db, id, "single", "[G] 学生会也有洞！ [15][1080p][简体]", &now).await;
+        insert(&db, id, "batch", "[G] 学生会也有洞！ [13-14][1080p][简体]", &now).await;
+        insert(&db, id, "other", "[H] 学生会也有洞！ [15][1080p][简体]", &now).await;
+        insert(&db, id, "confirmed", "[G] 学生会也有洞！ [16][1080p][简体]", &now).await;
+        let confirmed = svc.releases(id).await.unwrap().into_iter().find(|r| r.episode == Some(16)).unwrap();
+        svc.choose_release(confirmed.id, Some(16)).await.unwrap();
+
+        let groups = HashSet::from(["G".to_owned()]);
+        assert_eq!(svc.adopt_series_numbering(id, &groups).await.unwrap(), 2);
+        let releases = svc.releases(id).await.unwrap();
+        let find = |title: &str| releases.iter().find(|r| r.title.contains(title)).unwrap();
+        let single = find("[G] 学生会也有洞！ [15]");
+        assert_eq!((single.episode, single.episode_pending), (Some(3), false));
+        let batch = find("[13-14]");
+        assert_eq!((batch.episode, batch.ep_to, batch.episode_pending), (Some(1), Some(2), false));
+        // 其他字幕组、人工确认过的不动
+        let other = find("[H]");
+        assert_eq!((other.episode, other.episode_pending), (Some(15), true));
+        assert_eq!(find("[16]").episode, Some(16));
     }
 
     #[tokio::test]
