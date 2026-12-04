@@ -229,6 +229,10 @@ void Session::resume(rust::Str hash) const {
   h.resume();
 }
 
+void Session::queue_bottom(rust::Str hash) const {
+  find(hash).queue_position_bottom();
+}
+
 void Session::remove(rust::Str hash, bool delete_files) const {
   auto h = find(hash);
   ses_->remove_torrent(h, delete_files ? lt::session::delete_files : lt::remove_flags_t{});

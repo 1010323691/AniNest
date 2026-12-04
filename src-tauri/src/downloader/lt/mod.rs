@@ -259,6 +259,11 @@ impl DownloadEngine for LibtorrentEngine {
         self.call(move |inner| inner.session.resume(&hash).map_err(ffi_err)).await
     }
 
+    async fn queue_bottom(&self, hash: &str) -> AppResult<()> {
+        let hash = hash.to_ascii_lowercase();
+        self.call(move |inner| inner.session.queue_bottom(&hash).map_err(ffi_err)).await
+    }
+
     async fn remove(&self, hash: &str, delete_files: bool) -> AppResult<()> {
         let hash = hash.to_ascii_lowercase();
         self.call(move |inner| {

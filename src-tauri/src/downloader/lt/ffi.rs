@@ -79,6 +79,8 @@ pub mod bridge {
         fn files(self: &Session, hash: &str) -> Result<Vec<LtFile>>;
         fn pause(self: &Session, hash: &str) -> Result<()>;
         fn resume(self: &Session, hash: &str) -> Result<()>;
+        /// 移到自动队列末尾：活跃名额不够时最后才轮到它
+        fn queue_bottom(self: &Session, hash: &str) -> Result<()>;
         fn remove(self: &Session, hash: &str, delete_files: bool) -> Result<()>;
         /// 等待最多 wait_ms 毫秒并取出内核事件
         fn pump(self: &Session, wait_ms: i32) -> Result<Vec<LtEvent>>;

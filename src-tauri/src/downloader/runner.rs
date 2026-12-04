@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::engine::{DownloadEngine, EngineStatus};
+use super::engine::{DownloadEngine, EngineStatus, TorrentInfo, TorrentState};
 use super::service::Downloads;
 use crate::config::Settings;
 use crate::core::host::Host;
@@ -98,6 +98,8 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
 
     let switched = switch_stalled(state, engine, &downloads, settings).await?;
 
+    yield_racing_slots(engine, &downloads, &torrents).await?;
+
     // 并行换源：旧版本先下完就留下旧版本；新版本已下完的，旧任务连同文件移除
     let mut raced = downloads.fix_races().await?;
     for id in downloads.settle_races().await? {
@@ -166,6 +168,28 @@ fn sweep_empty_task_dirs(download_dir: &std::path::Path) {
             let _ = std::fs::remove_dir(e.path());
         }
     }
+}
+
+/// 并行换源中的旧任务不挤占活跃下载名额：有其他任务在自动队列中等待时，把正在下载的旧任务移到队列末尾。
+/// 每轮检查而非只在换源时做一次：重启后内核按加载顺序重新排队
+async fn yield_racing_slots(engine: &dyn DownloadEngine, downloads: &Downloads<'_>, torrents: &[TorrentInfo]) -> crate::core::AppResult<()> {
+    let racing = downloads.racing_hashes().await?;
+    if racing.is_empty() {
+        return Ok(());
+    }
+    let is_racing = |t: &TorrentInfo| racing.iter().any(|h| h.eq_ignore_ascii_case(&t.hash));
+    if !torrents.iter().any(|t| t.queued && !t.finished && !is_racing(t)) {
+        return Ok(());
+    }
+    for t in torrents
+        .iter()
+        .filter(|t| !t.queued && !t.finished && t.state == TorrentState::Downloading && is_racing(t))
+    {
+        if let Err(e) = engine.queue_bottom(&t.hash).await {
+            tracing::debug!(hash = %t.hash, error = %e, "调整换源中旧任务的排队位置失败");
+        }
+    }
+    Ok(())
 }
 
 /// 「下载太慢」持续多久才换源：给刚开始的任务留出找节点、拿种子信息的时间，也避免速度短暂波动就换

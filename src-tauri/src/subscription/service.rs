@@ -2181,7 +2181,15 @@ mod tests {
         svc.auto_select(&sub, &quick_settings()).await.expect("select");
         assert_eq!(selected(&db, id).await, vec!["a"]);
         let (b_id,): (i64,) = sqlx::query_as("SELECT id FROM release WHERE guid = 'b'").fetch_one(&db).await.expect("b");
-        svc.choose_release(b_id, None).await.expect("choose");
+        // a 下载太慢，原任务 x 正与 a 并行下载；手动指定 b 时 x 不再保留，交给调用方移除
+        let (a_id,): (i64,) = sqlx::query_as("SELECT id FROM release WHERE guid = 'a'").fetch_one(&db).await.expect("a");
+        sqlx::query("INSERT INTO download_task (id, subscription_id, title, torrent_url, tag, save_path, racing, replaced_by) VALUES (99, ?, 't', 'x', 'aninest-x', '/d', 1, ?)")
+            .bind(id)
+            .bind(a_id)
+            .execute(&db)
+            .await
+            .expect("racer");
+        assert_eq!(svc.choose_release(b_id, None).await.expect("choose"), vec![99]);
         assert_eq!(selected(&db, id).await, vec!["b"]);
         // 重新评估不会动手动选择
         svc.reevaluate(id, &quick_settings()).await.expect("reevaluate");
@@ -2370,6 +2378,19 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+        // 替代版本与已有任务是同一个种子：建不起新任务，不能换
+        sqlx::query("UPDATE release SET info_hash = 'hb' WHERE id = ?")
+            .bind(b)
+            .execute(&db)
+            .await
+            .expect("hash");
+        sqlx::query("INSERT INTO download_task (release_id, subscription_id, title, torrent_url, info_hash, tag, save_path) VALUES (?, ?, 't', 'x', 'hb', 'aninest-x', '/d')")
+            .bind(a)
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("task");
+        assert_eq!(svc.switch_target(&sub, &settings, a, 100).await.expect("same hash"), Switch::Keep);
         // 合集：已有进度不换，没有进度放弃后重选
         let d = guid_id("d").await;
         assert_eq!(svc.switch_target(&sub, &settings, d, 100).await.expect("batch"), Switch::Keep);
