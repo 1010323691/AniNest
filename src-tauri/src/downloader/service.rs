@@ -8,7 +8,7 @@ use sqlx::{FromRow, SqlitePool};
 use super::engine::{DownloadEngine, TorrentInfo, TorrentSource, TorrentState, validate_torrent_bytes};
 use crate::config::Settings;
 use crate::core::{AppError, AppResult};
-use crate::library::fsutil::{Placed, discard, ext_of, is_subtitle, is_video, place, special_path, stale_siblings, subtitle_lang, subtitle_path};
+use crate::library::fsutil::{Placed, discard, ext_of, is_subtitle, is_video, place, stale_siblings, subtitle_lang, subtitle_path};
 use crate::library::series::Folder;
 use crate::library::service::Library;
 use crate::providers::http::Http;
@@ -503,17 +503,14 @@ impl Downloads<'_> {
                 season: 1,
             },
         };
-        let dst = match episode {
-            Some(ep) => folder.episode(library_dir, ep, &ext),
-            None => {
-                let (lib, title, year, ext, src) = (library_dir.clone(), folder.title.clone(), folder.year, ext.clone(), src.clone());
-                tokio::task::spawn_blocking(move || special_path(&lib, &title, year, &ext, &src))
-                    .await
-                    .map_err(|e| AppError::Platform(e.to_string()))?
-            }
+        let dst = {
+            let (lib, folder, ext, src) = (library_dir.clone(), folder.clone(), ext.clone(), src.clone());
+            tokio::task::spawn_blocking(move || folder.video_path(&lib, episode, &ext, &src))
+                .await
+                .map_err(|e| AppError::Platform(e.to_string()))?
         };
-        // 换版本时旧版本可能是另一种封装（mp4 → mkv）或带着旧字幕：先移入回收站
-        let stale = if episode.is_some() {
+        // 换版本时旧版本可能是另一种封装（mp4 → mkv）或带着旧字幕：先移入回收站（特别篇各占一个编号，不算换版本）
+        let stale = if episode.is_some() && !folder.is_specials() {
             let d = dst.clone();
             tokio::task::spawn_blocking(move || stale_siblings(&d)).await.unwrap_or_default()
         } else {

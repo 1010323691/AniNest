@@ -132,12 +132,20 @@ pub fn same_series(release_title: &str, names: &[&str]) -> bool {
     })
 }
 
-/// 两部番去掉季数、剧场版等续作标记后，番名主体一个包含另一个（「鬼灭之刃 游郭篇」与「鬼灭之刃」）。
-/// 用于判断 Bangumi「前传」关系是否是同一系列的上一季，而不是名字完全不同的衍生作品。
+/// 两部番去掉季数、剧场版等续作标记后，番名主体一个包含另一个（「鬼灭之刃 游郭篇」与「鬼灭之刃」），
+/// 或共用系列名开头（「刀剑神域 序列之争」与「刀剑神域 爱丽丝篇」：共同开头至少 4 个汉字/假名或 8 个字母，且不少于较短番名的一半）。
+/// 用于判断 Bangumi 上已有关联的两部番是否同一系列，而不是名字完全不同的衍生作品。
 pub fn same_franchise(a: &[&str], b: &[&str]) -> bool {
     let bases = |names: &[&str]| names.iter().map(|n| base(n)).filter(|n| n.chars().count() >= 2).collect::<Vec<_>>();
     let (a, b) = (bases(a), bases(b));
-    a.iter().any(|x| b.iter().any(|y| x.contains(y.as_str()) || y.contains(x.as_str())))
+    let shared_prefix = |x: &str, y: &str| {
+        let prefix: String = x.chars().zip(y.chars()).take_while(|(p, q)| p == q).map(|(p, _)| p).collect();
+        // 英文字母信息量小（「Fate」不足以说明是同一部），开头全是 ASCII 时要求更长
+        let common = prefix.chars().count();
+        common >= if prefix.is_ascii() { 8 } else { 4 } && common * 2 >= x.chars().count().min(y.chars().count())
+    };
+    a.iter()
+        .any(|x| b.iter().any(|y| x.contains(y.as_str()) || y.contains(x.as_str()) || shared_prefix(x, y)))
 }
 
 #[cfg(test)]
@@ -196,6 +204,9 @@ mod tests {
         ));
         assert!(!same_franchise(&["Fate/stay night [Unlimited Blade Works]"], &["Fate/Zero"]));
         assert!(!same_franchise(&[""], &["某番"]));
+        assert!(same_franchise(&["刀剑神域 序列之争"], &["刀剑神域 爱丽丝篇"]));
+        assert!(!same_franchise(&["关于我转生变成史莱姆这档事"], &["关于我在无意间被隔壁的天使变成废柴这件事"]));
+        assert!(!same_franchise(&["掉线神域"], &["刀剑神域"]));
     }
 
     #[test]

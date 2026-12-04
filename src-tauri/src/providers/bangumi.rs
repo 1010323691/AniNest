@@ -913,40 +913,95 @@ impl Bangumi {
         Ok(Some((total, target.summary(), offset, target_total)))
     }
 
-    /// 番剧所在系列：沿唯一的 TV/WEB「前传」追溯到第一季，返回第一季条目与本条目在系列中的季数。
-    /// 只认 TV、WEB 正篇：剧场版、OVA、总集篇不算一季，单独成目录；前传不唯一、番名主体对不上
-    /// 或开播日期不早于本季时停止追溯，以已追到的条目为第一季。
-    /// 第三项为本条目是否算作一季（不是剧场版、OVA 等）。
+    /// 番剧所在系列，返回（系列第一季条目，季数，本条目是否算作一季）。季数为 0 表示衍生作品，放进系列的 `Specials`。
+    ///
+    /// - TV、WEB 正篇：沿唯一的「前传」追溯到第一季。前传是剧场版、OVA 等衍生作品时穿过它继续追溯
+    ///   （衍生作品不计入季数）；前传不唯一、番名主体对不上或开播日期不早于后一部时停止。
+    /// - 剧场版、OVA、OAD、SP、总集篇等：沿关联条目（前传、续集、番外篇等）找同系列的正篇，归入其系列；
+    ///   找到多个系列时取开播最早的；找不到时单独成目录（第 1 季）。
     pub async fn series_root(&self, id: i64) -> AppResult<(AnimeSummary, u32, bool)> {
-        const MAX_SEASONS: u32 = 20;
-        let mut current = self.subject(id).await?;
-        let mut season = 1;
-        if !is_series_season(&current) {
-            return Ok((current.summary(), season, false));
+        let me = self.subject(id).await?;
+        if is_series_season(&me) {
+            let (root, season) = self.season_chain(me).await?;
+            return Ok((root.summary(), season, true));
         }
-        let mut visited = HashSet::from([id]);
-        while season < MAX_SEASONS {
+        match self.derivative_root(&me).await? {
+            Some(root) => Ok((root.summary(), 0, false)),
+            None => Ok((me.summary(), 1, false)),
+        }
+    }
+
+    /// 从一季正篇沿「前传」追溯到第一季，返回第一季条目与起点的季数
+    async fn season_chain(&self, start: RawSubject) -> AppResult<(RawSubject, u32)> {
+        const MAX_HOPS: usize = 30;
+        let begin = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
+        let mut visited = HashSet::from([start.id]);
+        // cursor：正在追溯的条目（可能是途经的衍生作品）；root：最近追到的一季正篇
+        let (mut cursor, mut season) = (start.id, 1u32);
+        let (mut cursor_names, mut cursor_date) = ([start.name.clone(), start.name_cn.clone()], begin(&start));
+        let mut root = start;
+        for _ in 0..MAX_HOPS {
             let mut previous = Vec::new();
-            for p in neighbors(&self.relations(current.id).await?, "前传") {
-                let subject = self.subject(p).await?;
-                if is_series_season(&subject) {
-                    previous.push(subject);
-                }
+            for p in neighbors(&self.relations(cursor).await?, "前传") {
+                previous.push(self.subject(p).await?);
             }
-            let Ok([previous]) = <[RawSubject; 1]>::try_from(previous) else { break };
-            let start = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
-            let earlier = start(&previous).zip(start(&current)).is_some_and(|(a, b)| a < b);
-            let related = crate::subscription::matching::same_franchise(
-                &[previous.name.as_str(), previous.name_cn.as_str()],
-                &[current.name.as_str(), current.name_cn.as_str()],
-            );
-            if !earlier || !related || !visited.insert(previous.id) {
+            let seasons = previous.iter().filter(|s| is_series_season(s)).count();
+            let next = match (seasons, previous.len()) {
+                (1, _) => previous.into_iter().find(is_series_season),
+                (0, 1) => previous.pop(),
+                _ => None,
+            };
+            let Some(next) = next else { break };
+            let earlier = begin(&next).zip(cursor_date).is_some_and(|(a, b)| a < b);
+            let names = [cursor_names[0].as_str(), cursor_names[1].as_str()];
+            let related = crate::subscription::matching::same_franchise(&[next.name.as_str(), next.name_cn.as_str()], &names);
+            if !earlier || !related || !visited.insert(next.id) {
                 break;
             }
-            current = previous;
-            season += 1;
+            cursor = next.id;
+            cursor_names = [next.name.clone(), next.name_cn.clone()];
+            cursor_date = begin(&next);
+            if is_series_season(&next) {
+                season += 1;
+                root = next;
+            }
         }
-        Ok((current.summary(), season, true))
+        Ok((root, season))
+    }
+
+    /// 衍生作品所属系列的第一季：沿关联条目（最多两层衍生作品）找番名同系列的正篇，再追溯到第一季
+    async fn derivative_root(&self, me: &RawSubject) -> AppResult<Option<RawSubject>> {
+        const LINKS: &[&str] = &["前传", "续集", "主线故事", "番外篇", "总集篇", "全集", "衍生", "不同演绎", "相同世界观"];
+        const MAX_SUBJECTS: usize = 16;
+        let names = [me.name.as_str(), me.name_cn.as_str()];
+        let mut visited = HashSet::from([me.id]);
+        let mut queue = std::collections::VecDeque::from([(me.id, 0usize)]);
+        let mut seasons = Vec::new();
+        while let Some((id, depth)) = queue.pop_front() {
+            for r in self.relations(id).await? {
+                if r.kind != SUBJECT_TYPE_ANIME || !LINKS.contains(&r.relation.as_str()) || visited.len() >= MAX_SUBJECTS || !visited.insert(r.id) {
+                    continue;
+                }
+                let subject = self.subject(r.id).await?;
+                if !crate::subscription::matching::same_franchise(&[subject.name.as_str(), subject.name_cn.as_str()], &names) {
+                    continue;
+                }
+                if is_series_season(&subject) {
+                    seasons.push(subject);
+                } else if depth < 2 {
+                    queue.push_back((subject.id, depth + 1));
+                }
+            }
+        }
+        let mut roots: Vec<RawSubject> = Vec::new();
+        for s in seasons {
+            let (root, _) = self.season_chain(s).await?;
+            if !roots.iter().any(|r| r.id == root.id) {
+                roots.push(root);
+            }
+        }
+        let begin = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
+        Ok(roots.into_iter().min_by_key(|r| (begin(r).is_none(), begin(r), r.id)))
     }
 }
 
