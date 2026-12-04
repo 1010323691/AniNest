@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
-use super::fsutil::{episode_path, inside_library, is_subtitle, is_video, long_path, sanitize_component, show_dir, special_path, subtitle_lang, subtitle_path};
+use super::fsutil::{inside_library, is_subtitle, is_video, long_path, sanitize_component, special_path, subtitle_lang, subtitle_path};
+use super::series::Folder;
 use crate::core::{AppError, AppResult};
 use crate::providers::release_parser::parse_title;
 
@@ -51,8 +52,8 @@ pub struct ScanReport {
 const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path, m.size, m.source, m.missing, m.added_at,
     h.position, h.duration, h.finished FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id";
 
-/// (媒体文件 ID, 路径, 集数, 番剧名, 年份)
-type MigrateRow = (i64, String, Option<i64>, String, Option<String>);
+/// (媒体文件 ID, 路径, 集数, 目录名, 年份, 季数)
+type MigrateRow = (i64, String, Option<i64>, String, Option<String>, Option<i64>);
 
 pub struct Library<'a> {
     pub db: &'a SqlitePool,
@@ -186,7 +187,14 @@ impl Library<'_> {
                 continue;
             }
             let (title, episode) = identify_in(&rel, &root_name);
-            let anime_id = names.get(&normalize(&title)).copied();
+            let mut anime_id = names.get(&normalize(&title)).copied();
+            // 系列目录 `番剧 (2013)/Season 02/…`：番名对应第一季，按季数找到那一季的番剧
+            let season = season_of(&path);
+            if let (Some(root), true) = (anime_id, season > 1) {
+                if let Some(id) = super::series::season_of_series(self.db, root, i64::from(season)).await? {
+                    anime_id = Some(id);
+                }
+            }
             self.register(anime_id, &title, episode, &path, size, source, None).await?;
             report.added += 1;
         }
@@ -289,7 +297,8 @@ impl Library<'_> {
     }
 
     /// 把媒体库目录里由本程序下载整理、已知番剧的文件改成统一命名（含同名外挂字幕），并清理空的旧目录。
-    /// 用户自己扫描或导入的文件不动。季数沿用原路径中的 `Season NN`。
+    /// 用户自己扫描或导入的文件不动。续作挪进第一季的系列目录（见 [`super::series`]）；
+    /// 尚未解析系列时季数取番名里的季数标记，否则沿用原路径中的 `Season NN`。
     /// 先把改名计划写入 `media_move` 再执行，中途中断时下次启动补完。可重复执行，返回改名的视频数。
     pub async fn migrate_layout(&self, library_dir: &Path) -> AppResult<usize> {
         // 集数整体平移时，前一个文件的目标可能要等后一个文件先挪走才空出来：多跑几轮直到没有进展
@@ -306,20 +315,25 @@ impl Library<'_> {
 
     async fn migrate_pass(&self, library_dir: &Path) -> AppResult<usize> {
         let mut moved = self.finish_moves(library_dir).await?;
-        let rows: Vec<MigrateRow> = sqlx::query_as(
-            "SELECT m.id, m.path, m.episode, COALESCE(NULLIF(a.name_cn, ''), a.name), substr(a.air_date, 1, 4)
-             FROM media_file m JOIN anime a ON a.id = m.anime_id WHERE m.missing = 0 AND m.source = 'download'",
-        )
+        let rows: Vec<MigrateRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT m.id, m.path, m.episode, {} FROM media_file m JOIN anime a ON a.id = m.anime_id
+             LEFT JOIN anime_series sr ON sr.anime_id = a.id WHERE m.missing = 0 AND m.source = 'download'",
+            super::series::FOLDER_COLUMNS
+        )))
         .fetch_all(self.db)
         .await?;
-        for (id, path, episode, title, year) in rows {
+        for (id, path, episode, title, year, season) in rows {
             let old = PathBuf::from(&path);
             if !old.starts_with(library_dir) || title.trim().is_empty() {
                 continue;
             }
             let lib = library_dir.to_path_buf();
-            let year = year.and_then(|y| y.parse::<i32>().ok());
-            let plan = tokio::task::spawn_blocking(move || plan_moves(&lib, &old, &title, year, episode))
+            let marked = crate::subscription::matching::season_number(&title);
+            let mut folder = Folder::from_row(title, year.as_deref(), season);
+            if season.is_none() && marked.is_none() {
+                folder.season = season_of(&old);
+            }
+            let plan = tokio::task::spawn_blocking(move || plan_moves(&lib, &old, &folder, episode))
                 .await
                 .map_err(|e| AppError::Platform(e.to_string()))?;
             let Some(moves) = plan else { continue };
@@ -498,18 +512,18 @@ fn normalize(s: &str) -> String {
 }
 
 /// 计算一个文件（及同名外挂字幕）的标准位置：第一项为视频。已在标准位置或目标被占用时返回 None。
-fn plan_moves(library: &Path, old: &Path, title: &str, year: Option<i32>, episode: Option<i64>) -> Option<Vec<(PathBuf, PathBuf)>> {
+fn plan_moves(library: &Path, old: &Path, folder: &Folder, episode: Option<i64>) -> Option<Vec<(PathBuf, PathBuf)>> {
     let ext = super::fsutil::ext_of(old)?;
     std::fs::metadata(long_path(old)).ok()?;
     let new = match episode.and_then(|e| u32::try_from(e).ok()) {
-        Some(ep) => episode_path(library, title, year, season_of(old), ep, &ext),
+        Some(ep) => folder.episode(library, ep, &ext),
         None => {
             // 已经在本番 Specials 目录里的标准名不再改号
-            let dir = show_dir(library, title, year).join("Specials");
+            let dir = folder.show_dir(library).join("Specials");
             if old.parent() == Some(dir.as_path()) && old.file_stem().is_some_and(|s| s.to_string_lossy().contains(" - S00E")) {
                 return None;
             }
-            special_path(library, title, year, &ext, old)
+            special_path(library, &folder.title, folder.year, &ext, old)
         }
     };
     if new == old {
@@ -989,13 +1003,53 @@ mod tests {
             .await
             .expect("t");
         let lib = tmp.path().join("lib");
-        let old = episode_path(&lib, "续作", None, 1, 13, "mkv");
+        let old = crate::library::fsutil::episode_path(&lib, "续作", None, 1, 13, "mkv");
         std::fs::create_dir_all(old.parent().expect("p")).expect("mkdir");
         std::fs::write(&old, b"x").expect("w");
         let l = Library { db: &db };
         l.register(Some(1), "续作", Some(13), &old, 1, "download", Some(1)).await.expect("reg");
         assert_eq!(l.shift_episodes(1, 12).await.expect("shift"), 1);
         assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 1);
-        assert!(episode_path(&lib, "续作", None, 1, 1, "mkv").exists());
+        assert!(crate::library::fsutil::episode_path(&lib, "续作", None, 1, 1, "mkv").exists());
+    }
+
+    #[tokio::test]
+    async fn sequels_move_into_series_folder_without_season_in_name() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        sqlx::query(
+            "INSERT INTO anime (id, name, name_cn, air_date) VALUES (1, 'A', '进击的巨人', '2013-04-06'), (2, 'A2', '进击的巨人 第二季', '2017-04-01'),
+             (3, 'B2', '其他番 第二季', '2022-01-01')",
+        )
+        .execute(&db)
+        .await
+        .expect("anime");
+        sqlx::query(
+            "INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season) VALUES (1, 1, NULL, NULL, NULL, 1),
+             (2, 1, 'A', '进击的巨人', '2013-04-06', 2)",
+        )
+        .execute(&db)
+        .await
+        .expect("series");
+        let lib = tmp.path().join("lib");
+        let s2 = lib.join("进击的巨人 第二季 (2017)/Season 01/进击的巨人 第二季 - S01E03.mkv");
+        let other = lib.join("其他番 第二季 (2022)/Season 01/其他番 第二季 - S01E01.mkv");
+        for p in [&s2, &other] {
+            std::fs::create_dir_all(p.parent().expect("dir")).expect("mkdir");
+            std::fs::write(p, b"v").expect("w");
+        }
+        std::fs::write(s2.with_file_name("进击的巨人 第二季 - S01E03.zh-Hans.ass"), b"s").expect("w");
+        let l = Library { db: &db };
+        l.register(Some(2), "进击的巨人 第二季", Some(3), &s2, 1, "download", None).await.expect("reg");
+        l.register(Some(3), "其他番 第二季", Some(1), &other, 1, "download", None).await.expect("reg");
+
+        assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 2);
+        let show = lib.join("进击的巨人 (2013)");
+        assert!(show.join("Season 02/进击的巨人 - S02E03.mkv").exists());
+        assert!(show.join("Season 02/进击的巨人 - S02E03.zh-Hans.ass").exists());
+        assert!(!lib.join("进击的巨人 第二季 (2017)").exists(), "旧目录清理掉");
+        // 还没解析系列的续作：目录名同样不带季数，季数取番名
+        assert!(lib.join("其他番 (2022)/Season 02/其他番 - S02E01.mkv").exists());
+        assert_eq!(l.migrate_layout(&lib).await.expect("again"), 0, "可重复执行");
     }
 }

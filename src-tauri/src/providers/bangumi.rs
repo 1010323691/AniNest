@@ -405,20 +405,29 @@ fn date(value: Option<&str>) -> Option<NaiveDate> {
 }
 
 fn is_regular_tv(subject: &RawSubject) -> bool {
-    subject.platform.as_deref() == Some("TV")
-        && ![subject.name.as_str(), subject.name_cn.as_str()]
-            .into_iter()
-            .chain(subject.tags.iter().map(|tag| tag.name.as_str()))
-            .any(|s| {
-                let lower = s.to_lowercase();
-                // 英文标记按整词比较，避免「ROAD」「NOVA」这类番名被误判
-                ["総集編", "总集篇", "總集篇", "总集编", "特別編", "特别篇", "劇場版", "剧场版"]
-                    .iter()
-                    .any(|tag| lower.contains(tag))
-                    || lower
-                        .split(|c: char| !c.is_ascii_alphanumeric())
-                        .any(|word| ["recap", "compilation", "ova", "oad"].contains(&word))
-            })
+    subject.platform.as_deref() == Some("TV") && !is_special(subject)
+}
+
+/// 能算作系列中一季的条目：TV 或 WEB 正篇
+fn is_series_season(subject: &RawSubject) -> bool {
+    matches!(subject.platform.as_deref(), Some("TV" | "WEB")) && !is_special(subject)
+}
+
+/// 总集篇、剧场版、OVA 等
+fn is_special(subject: &RawSubject) -> bool {
+    [subject.name.as_str(), subject.name_cn.as_str()]
+        .into_iter()
+        .chain(subject.tags.iter().map(|tag| tag.name.as_str()))
+        .any(|s| {
+            let lower = s.to_lowercase();
+            // 英文标记按整词比较，避免「ROAD」「NOVA」这类番名被误判
+            ["総集編", "总集篇", "總集篇", "总集编", "特別編", "特别篇", "劇場版", "剧场版"]
+                .iter()
+                .any(|tag| lower.contains(tag))
+                || lower
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|word| ["recap", "compilation", "ova", "oad"].contains(&word))
+        })
 }
 
 fn full_tv(subject: &RawSubject, episodes: &[Episode]) -> Option<(i64, NaiveDate, NaiveDate)> {
@@ -902,6 +911,42 @@ impl Bangumi {
             _ => return Ok(None),
         };
         Ok(Some((total, target.summary(), offset, target_total)))
+    }
+
+    /// 番剧所在系列：沿唯一的 TV/WEB「前传」追溯到第一季，返回第一季条目与本条目在系列中的季数。
+    /// 只认 TV、WEB 正篇：剧场版、OVA、总集篇不算一季，单独成目录；前传不唯一、番名主体对不上
+    /// 或开播日期不早于本季时停止追溯，以已追到的条目为第一季。
+    /// 第三项为本条目是否算作一季（不是剧场版、OVA 等）。
+    pub async fn series_root(&self, id: i64) -> AppResult<(AnimeSummary, u32, bool)> {
+        const MAX_SEASONS: u32 = 20;
+        let mut current = self.subject(id).await?;
+        let mut season = 1;
+        if !is_series_season(&current) {
+            return Ok((current.summary(), season, false));
+        }
+        let mut visited = HashSet::from([id]);
+        while season < MAX_SEASONS {
+            let mut previous = Vec::new();
+            for p in neighbors(&self.relations(current.id).await?, "前传") {
+                let subject = self.subject(p).await?;
+                if is_series_season(&subject) {
+                    previous.push(subject);
+                }
+            }
+            let Ok([previous]) = <[RawSubject; 1]>::try_from(previous) else { break };
+            let start = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
+            let earlier = start(&previous).zip(start(&current)).is_some_and(|(a, b)| a < b);
+            let related = crate::subscription::matching::same_franchise(
+                &[previous.name.as_str(), previous.name_cn.as_str()],
+                &[current.name.as_str(), current.name_cn.as_str()],
+            );
+            if !earlier || !related || !visited.insert(previous.id) {
+                break;
+            }
+            current = previous;
+            season += 1;
+        }
+        Ok((current.summary(), season, true))
     }
 }
 

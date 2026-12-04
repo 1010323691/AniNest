@@ -25,6 +25,12 @@ pub fn spawn(app: Host) {
             if let Err(e) = (crate::library::service::Library { db: &state.db }).recover_replacements().await {
                 tracing::warn!(error = %e, "检查中断的文件替换失败");
             }
+            // 续作归入第一季的系列目录：先解析还没解析过的番剧（断网时跳过，下次启动再试）
+            match crate::library::series::resolve_pending(&state.db, &state.bangumi).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(n, "已解析番剧所属系列"),
+                Err(e) => tracing::warn!(error = %e, "解析番剧所属系列失败"),
+            }
             // 旧版本入库的文件统一改成标准命名（可重复执行，已规整的不动）；挪文件期间与取消追番互斥
             let migrated = {
                 let _guard = state.download_cleanup_lock.lock().await;

@@ -77,7 +77,7 @@ const mockReleases: Release[] = [
 ];
 const mockCorrections: CorrectionPreview[] = [
   { mediaId: 1, oldTitle: "葬送的芙莉莲", oldEpisode: 38, oldPath: "/Anime/葬送的芙莉莲 (2023)/Season 01/葬送的芙莉莲 - S01E38.mkv",
-    target: { animeId: 515759, title: "葬送的芙莉莲 第二季", episode: 10, path: "/Anime/葬送的芙莉莲 第二季 (2026)/Season 01/葬送的芙莉莲 第二季 - S01E10.mkv" }, status: "matched" },
+    target: { animeId: 515759, title: "葬送的芙莉莲 第二季", episode: 10, path: "/Anime/葬送的芙莉莲 (2023)/Season 02/葬送的芙莉莲 - S02E10.mkv" }, status: "matched" },
 ];
 const subs = new Map<number, Subscription>();
 let nextSubId = 1;

@@ -132,6 +132,14 @@ pub fn same_series(release_title: &str, names: &[&str]) -> bool {
     })
 }
 
+/// 两部番去掉季数、剧场版等续作标记后，番名主体一个包含另一个（「鬼灭之刃 游郭篇」与「鬼灭之刃」）。
+/// 用于判断 Bangumi「前传」关系是否是同一系列的上一季，而不是名字完全不同的衍生作品。
+pub fn same_franchise(a: &[&str], b: &[&str]) -> bool {
+    let bases = |names: &[&str]| names.iter().map(|n| base(n)).filter(|n| n.chars().count() >= 2).collect::<Vec<_>>();
+    let (a, b) = (bases(a), bases(b));
+    a.iter().any(|x| b.iter().any(|y| x.contains(y.as_str()) || y.contains(x.as_str())))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +184,18 @@ mod tests {
         assert!(has_season_marker("葬送的芙莉莲 第二季"));
         assert!(!has_season_marker("葬送的芙莉莲 第一季"));
         assert!(!has_season_marker("葬送的芙莉莲"));
+    }
+
+    #[test]
+    fn franchise_names_contain_each_other() {
+        assert!(same_franchise(&["进击的巨人 第二季", "進撃の巨人 Season 2"], &["进击的巨人", "進撃の巨人"]));
+        assert!(same_franchise(&["鬼灭之刃 游郭篇"], &["鬼灭之刃"]));
+        assert!(same_franchise(
+            &["", "Re:ゼロから始める異世界生活 3rd season"],
+            &["Re:ゼロから始める異世界生活"]
+        ));
+        assert!(!same_franchise(&["Fate/stay night [Unlimited Blade Works]"], &["Fate/Zero"]));
+        assert!(!same_franchise(&[""], &["某番"]));
     }
 
     #[test]
