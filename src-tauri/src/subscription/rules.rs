@@ -107,11 +107,13 @@ fn subtitle_tier(p: &Prefs, c: &Candidate) -> Result<Option<usize>, ()> {
     p.subtitle_fallback.iter().position(|t| *t == tier).map(Some).ok_or(())
 }
 
-/// 档位次序：0 为首选，i + 1 为第 i 个降级档位；不在开启档位内的（只出现在换源放宽兜底时）排在所有档位之后
+/// 档位次序：0 为首选，i + 1 为第 i 个降级档位；不在开启档位内的（只出现在换源放宽兜底时）排在所有档位之后，
+/// 没有配置该项降级顺序时不分档，放宽兜底的排序与原来一致
 fn tiers(p: &Prefs, c: &Candidate) -> (usize, usize) {
     let rank = |t: Result<Option<usize>, ()>, n: usize| match t {
         Ok(None) => 0,
         Ok(Some(i)) => i + 1,
+        Err(()) if n == 0 => 0,
         Err(()) => n + 1,
     };
     (
@@ -816,7 +818,11 @@ mod tests {
         p.group = Some("A".into());
         let hant = c(1, "B", 3, "1080p", "zh-Hant", "2026-10-01");
         let raw = c(2, "C", 3, "1080p", "", "2026-10-01");
-        let (sel, relaxed) = fallback(&p, 3, &[raw, hant], None).unwrap();
+        let (sel, relaxed) = fallback(&p, 3, &[raw, hant.clone()], None).unwrap();
+        assert_eq!((sel.id, relaxed), (1, true));
+        // 未配置降级顺序：放宽兜底与原来一致，字幕语言先于清晰度（繁体 1080p 胜过简体 720p）
+        let hans_720 = c(3, "D", 3, "720p", "zh-Hans", "2026-10-01");
+        let (sel, relaxed) = fallback(&prefs(), 3, &[hans_720, hant], None).unwrap();
         assert_eq!((sel.id, relaxed), (1, true));
     }
 }
