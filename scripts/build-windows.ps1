@@ -104,6 +104,11 @@ if (-not (Test-Path $lockStamp) -or (Get-Item "package-lock.json").LastWriteTime
 Write-Step "验证更新签名私钥"
 $keyArgs = if (Test-Path $env:TAURI_SIGNING_PRIVATE_KEY) { @("-f", $env:TAURI_SIGNING_PRIVATE_KEY) } else { @("-k", $env:TAURI_SIGNING_PRIVATE_KEY) }
 $probe = [IO.Path]::GetTempFileName()
+# signer 也会读 TAURI_SIGNING_PRIVATE_KEY（当作 -k），与 -f 冲突，验证期间先拿掉；
+# 它的报错走 stderr，在 Stop 模式下 2>&1 会直接抛异常，验证期间改为 Continue
+$keyEnv = $env:TAURI_SIGNING_PRIVATE_KEY
+$env:TAURI_SIGNING_PRIVATE_KEY = $null
+$ErrorActionPreference = "Continue"
 try {
   for ($try = 1; ; $try++) {
     $out = & npx tauri signer sign @keyArgs $probe 2>&1 | Out-String
@@ -115,6 +120,8 @@ try {
     Remove-Variable secure
   }
 } finally {
+  $ErrorActionPreference = "Stop"
+  $env:TAURI_SIGNING_PRIVATE_KEY = $keyEnv
   Remove-Item $probe, "$probe.sig" -ErrorAction SilentlyContinue
 }
 
