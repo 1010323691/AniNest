@@ -242,6 +242,8 @@ pub struct PlayerSettings {
     pub auto_play_next: bool,
     pub resume_playback: bool,
     pub hardware_decoding: bool,
+    /// 有片头片尾时间时自动跳过；关闭时只显示跳过按钮或提示（见 ADR 0007）
+    pub auto_skip: bool,
 }
 
 impl Default for PlayerSettings {
@@ -250,6 +252,7 @@ impl Default for PlayerSettings {
             auto_play_next: true,
             resume_playback: true,
             hardware_decoding: true,
+            auto_skip: false,
         }
     }
 }

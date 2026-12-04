@@ -394,6 +394,9 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }
           <SettingRow label={t("settings.player.resumePlayback")} htmlFor="resume">
             <Switch id="resume" checked={s.player.resumePlayback} onCheckedChange={(v) => void patch("player", { resumePlayback: v })} />
           </SettingRow>
+          <SettingRow label={t("settings.player.autoSkip")} hint={t("settings.player.autoSkipHint")} htmlFor="auto-skip">
+            <Switch id="auto-skip" checked={s.player.autoSkip} onCheckedChange={(v) => void patch("player", { autoSkip: v })} />
+          </SettingRow>
           <SettingRow label={t("settings.player.hardwareDecoding")} hint={t("settings.player.hardwareDecodingHint")} htmlFor="hwdec">
             <Switch id="hwdec" checked={s.player.hardwareDecoding} onCheckedChange={(v) => void patch("player", { hardwareDecoding: v })} />
           </SettingRow>

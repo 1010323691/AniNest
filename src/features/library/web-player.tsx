@@ -1,14 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, Link2, X } from "lucide-react";
+import { Check, ChevronsRight, Link2, Maximize, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { Button } from "@/components/ui/button";
 import { ipc } from "@/services/ipc";
 import { mediaUrl } from "@/services/runtime";
-import type { MediaFile } from "@/types/library";
+import { useSettings } from "@/hooks/useSettings";
+import type { MediaFile, SkipTimes } from "@/types/library";
 
 const SAVE_EVERY = 5;
+type SkipKind = "op" | "ed";
+
+/** 当前播放位置落在哪个区间里（离终点不到 1 秒的不算，跳过后不会再次命中） */
+function regionAt(skip: SkipTimes | null, t: number): SkipKind | null {
+  for (const kind of ["op", "ed"] as const) {
+    const r = skip?.[kind];
+    if (r && t >= r[0] && t < r[1] - 1) return kind;
+  }
+  return null;
+}
 
 /** 网页版正在播放的剧集（桌面版用独立的 mpv 窗口） */
 export const useWebPlayer = create<{ file: MediaFile | null }>(() => ({ file: null }));
@@ -38,15 +49,39 @@ export function WebPlayer() {
   const qc = useQueryClient();
   const file = useWebPlayer((s) => s.file);
   const video = useRef<HTMLVideoElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const lastSaved = useRef(0);
   const [failed, setFailed] = useState(false);
   const [copied, setCopied] = useState(false);
+  const autoSkip = useSettings().data?.player.autoSkip ?? false;
+  // 片头片尾：播放器读到时长后查询；每个区间只自动跳一次，往回拖进去想看时不再跳
+  const [skip, setSkip] = useState<SkipTimes | null>(null);
+  const [region, setRegion] = useState<SkipKind | null>(null);
+  const [notice, setNotice] = useState<SkipKind | null>(null);
+  const autoSkipped = useRef(new Set<SkipKind>());
 
   useEffect(() => {
     setFailed(false);
     setCopied(false);
+    setSkip(null);
+    setRegion(null);
+    setNotice(null);
+    autoSkipped.current.clear();
     lastSaved.current = 0;
   }, [file]);
+
+  // 原生控件的全屏只全屏 <video>，叠在上面的跳过按钮会看不到：隐藏原生全屏，改用全屏整个播放区域的按钮
+  const canFullscreen = typeof document !== "undefined" && document.fullscreenEnabled;
+  const fullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else void stage.current?.requestFullscreen().catch(() => {});
+  };
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(null), 2500);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   if (!file) return null;
 
@@ -64,6 +99,12 @@ export function WebPlayer() {
       void qc.invalidateQueries({ queryKey: ["library"] });
       void qc.invalidateQueries({ queryKey: ["library-files"] });
     });
+  };
+  const skipTo = (kind: SkipKind) => {
+    const v = video.current;
+    const r = skip?.[kind];
+    if (v && r) v.currentTime = Math.min(r[1], Number.isFinite(v.duration) ? v.duration : r[1]);
+    setRegion(null);
   };
   const copy = () => {
     const url = mediaUrl(file.id);
@@ -86,29 +127,64 @@ export function WebPlayer() {
           {copied ? <Check /> : <Link2 />}
           {copied ? t("player.linkCopied") : t("player.copyLink")}
         </Button>
+        {canFullscreen && (
+          <button aria-label={t("player.fullscreen")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={fullscreen}>
+            <Maximize className="size-5" />
+          </button>
+        )}
         <button aria-label={t("common.dismiss")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={close}>
           <X className="size-5" />
         </button>
       </div>
-      <div className="relative min-h-0 flex-1">
+      <div ref={stage} className="relative min-h-0 flex-1 bg-black">
         <video
           ref={video}
           key={file.id}
           src={mediaUrl(file.id)}
           controls
+          // 全屏用顶栏的按钮（全屏整个播放区域，跳过按钮才看得到）；浏览器不支持时保留原生全屏
+          controlsList={canFullscreen ? "nofullscreen" : undefined}
           autoPlay
           className="size-full"
           onLoadedMetadata={(e) => {
             const start = file.position ?? 0;
             if (start > 5 && !file.finished) e.currentTarget.currentTime = start;
+            const id = file.id;
+            const duration = e.currentTarget.duration;
+            if (Number.isFinite(duration)) {
+              ipc
+                .getSkipTimes(id, duration)
+                .then((s) => useWebPlayer.getState().file?.id === id && setSkip(s))
+                .catch(() => {});
+            }
           }}
           onTimeUpdate={(e) => {
-            if (Math.abs(e.currentTarget.currentTime - lastSaved.current) >= SAVE_EVERY) void save(false);
+            const now = e.currentTarget.currentTime;
+            if (Math.abs(now - lastSaved.current) >= SAVE_EVERY) void save(false);
+            const at = regionAt(skip, now);
+            if (at && autoSkip && !autoSkipped.current.has(at)) {
+              autoSkipped.current.add(at);
+              setNotice(at);
+              skipTo(at);
+            } else if (at !== region) {
+              setRegion(at);
+            }
           }}
           onPause={() => void save(false)}
           onEnded={() => void save(true)}
           onError={() => setFailed(true)}
         />
+        {region && !failed && (
+          <Button variant="secondary" className="absolute right-6 bottom-20 bg-black/70 text-white hover:bg-black/85" onClick={() => skipTo(region)}>
+            <ChevronsRight />
+            {t(region === "op" ? "player.skipOp" : "player.skipEd")}
+          </Button>
+        )}
+        {notice && (
+          <div role="status" className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-[13px] text-white">
+            {t(notice === "op" ? "player.skippedOp" : "player.skippedEd")}
+          </div>
+        )}
         {failed && (
           <div role="alert" className="absolute inset-x-0 top-1/2 mx-auto w-[min(28rem,90vw)] -translate-y-1/2 rounded-xl bg-surface-2 p-5 text-center text-[13px]">
             <p>{t("player.webUnsupported")}</p>

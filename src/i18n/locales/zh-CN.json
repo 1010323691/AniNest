@@ -105,6 +105,8 @@
     "player": {
       "autoPlayNext": "自动播放下一集",
       "resumePlayback": "从上次位置继续播放",
+      "autoSkip": "自动跳过片头片尾",
+      "autoSkipHint": "片头片尾时间来自社区数据，部分番剧没有；关闭时播放到片头片尾会显示跳过按钮",
       "hardwareDecoding": "硬件解码",
       "hardwareDecodingHint": "降低 CPU 占用；遇到画面异常时可关闭"
     },
@@ -427,7 +429,12 @@
     "linkCopied": "已复制",
     "webUnsupported": "浏览器无法播放这个文件的编码（常见于 HEVC、MKV 内封字幕）。可复制播放链接，用 VLC、mpv 或 Infuse 打开。",
     "progressAt": "看到 {{pos}} / {{dur}}",
-    "remaining": "剩余 {{time}}"
+    "remaining": "剩余 {{time}}",
+    "fullscreen": "全屏",
+    "skipOp": "跳过片头",
+    "skipEd": "跳过片尾",
+    "skippedOp": "已跳过片头",
+    "skippedEd": "已跳过片尾"
   },
   "sources": {
     "all": "全部资源站"

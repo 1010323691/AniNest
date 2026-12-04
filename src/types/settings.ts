@@ -83,6 +83,8 @@ export interface Settings {
     autoPlayNext: boolean;
     resumePlayback: boolean;
     hardwareDecoding: boolean;
+    /** 有片头片尾时间时自动跳过；关闭时只显示跳过按钮或提示 */
+    autoSkip: boolean;
   };
   network: {
     proxyUrl: string;

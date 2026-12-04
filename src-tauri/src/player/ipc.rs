@@ -33,6 +33,8 @@ pub enum MpvEvent {
         eof: bool,
     },
     Shutdown,
+    /// `script-message` 发来的消息（如 Tab 键绑定的「跳过」）
+    ClientMessage(String),
 }
 
 pub fn parse_event(line: &str) -> Option<MpvEvent> {
@@ -50,6 +52,7 @@ pub fn parse_event(line: &str) -> Option<MpvEvent> {
             eof: v.get("reason").and_then(Value::as_str) == Some("eof"),
         }),
         "shutdown" => Some(MpvEvent::Shutdown),
+        "client-message" => Some(MpvEvent::ClientMessage(v.get("args")?.get(0)?.as_str()?.to_owned())),
         _ => None,
     }
 }
@@ -131,6 +134,10 @@ mod tests {
         );
         assert_eq!(parse_event(r#"{"event":"end-file","reason":"eof"}"#), Some(MpvEvent::EndFile { eof: true }));
         assert_eq!(parse_event(r#"{"event":"end-file","reason":"quit"}"#), Some(MpvEvent::EndFile { eof: false }));
+        assert_eq!(
+            parse_event(r#"{"event":"client-message","args":["aninest-skip"]}"#),
+            Some(MpvEvent::ClientMessage("aninest-skip".into()))
+        );
         assert_eq!(parse_event(r#"{"event":"property-change","name":"time-pos","data":null}"#), None);
         assert_eq!(parse_event(r#"{"data":null,"error":"success","request_id":0}"#), None);
     }

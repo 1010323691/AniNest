@@ -75,6 +75,12 @@ export interface MediaFile {
   playedAt: string | null;
 }
 
+/** 一集的片头、片尾区间（秒）；查不到时为空 */
+export interface SkipTimes {
+  op: [number, number] | null;
+  ed: [number, number] | null;
+}
+
 export interface DirListing {
   path: string;
   parent: string | null;

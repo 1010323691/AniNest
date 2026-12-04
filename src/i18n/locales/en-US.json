@@ -105,6 +105,8 @@
     "player": {
       "autoPlayNext": "Play next episode automatically",
       "resumePlayback": "Resume where you left off",
+      "autoSkip": "Skip intros and outros automatically",
+      "autoSkipHint": "Timestamps come from community data and aren't available for every show; when off, a skip button appears instead",
       "hardwareDecoding": "Hardware decoding",
       "hardwareDecodingHint": "Lowers CPU usage; turn off if you see glitches"
     },
@@ -427,7 +429,12 @@
     "linkCopied": "Copied",
     "webUnsupported": "Your browser can’t play this file’s format (common with HEVC or MKV). Copy the link and open it in VLC, mpv or Infuse.",
     "progressAt": "At {{pos}} / {{dur}}",
-    "remaining": "{{time}} left"
+    "remaining": "{{time}} left",
+    "fullscreen": "Full screen",
+    "skipOp": "Skip intro",
+    "skipEd": "Skip outro",
+    "skippedOp": "Intro skipped",
+    "skippedEd": "Outro skipped"
   },
   "sources": {
     "all": "All sources"
