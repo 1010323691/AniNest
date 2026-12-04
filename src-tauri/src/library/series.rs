@@ -212,11 +212,13 @@ pub async fn resolve_pending(db: &SqlitePool, bangumi: &Bangumi) -> AppResult<us
         match resolve(db, bangumi, id).await {
             Ok(true) => n += 1,
             Ok(false) => {}
-            Err(e) => {
-                // 多半是连不上 Bangumi：不再逐个等超时，以免拖住启动，剩下的下次再试
+            // 连不上 Bangumi：不再逐个等超时，以免拖住启动，剩下的下次再试
+            Err(e @ crate::core::AppError::Network(_)) => {
                 tracing::warn!(id, error = %e, "解析番剧所属系列失败，其余的下次再试");
                 break;
             }
+            // 条目已删除、数据格式不对等只影响这一部：跳过，不耽误后面的
+            Err(e) => tracing::warn!(id, error = %e, "解析番剧所属系列失败，下次再试"),
         }
     }
     Ok(n)
