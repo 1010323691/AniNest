@@ -6,6 +6,7 @@
 # 用法：scripts/docker-release.sh            # 构建并推送 Cargo.toml 里的版本
 #       scripts/docker-release.sh --no-push  # 只构建，不推送（验证 Dockerfile 用）
 #       scripts/docker-release.sh --tag test # 只推送这一个标签（测试更新流程用，不动版本号标签和 latest）
+#         测试时让服务器跟随 :test，先推当前版本，再临时把 Cargo.toml 的 version 调高（不提交）推第二次
 #
 # 首次使用前在构建机上登录 GHCR（token 只需 write:packages 权限）：
 #   ssh nas 'docker login ghcr.io -u <GitHub 用户名>'

@@ -32,10 +32,10 @@ services:
 
   # 更新器：网页上发现新版本时弹窗，点「立即更新」后由它拉取新镜像、按原配置重建 AniNest 容器，配置与媒体在挂载卷里不受影响。
   # 它不会自己定时更新，只在 AniNest 请求时动手，且只管带 aninest 范围标签的容器。
-  # 用的是 Watchtower 的社区维护版（原版已停更，且不兼容 Docker 29）。它需要访问 Docker，所以不开放任何端口。
+  # 用的是 Watchtower 的社区维护版（原版已停更，且不兼容 Docker 29），固定在验证过的版本。它需要访问 Docker，所以不开放任何端口。
   # 不需要一键更新：删掉这一段，网页上会改为提示手动更新的命令。
   updater:
-    image: ghcr.io/nicholas-fedor/watchtower:latest
+    image: ghcr.io/nicholas-fedor/watchtower:1.24.3
     container_name: aninest-updater
     restart: unless-stopped
     command: --scope aninest --label-enable --cleanup --http-api-endpoints update --stop-timeout 30s

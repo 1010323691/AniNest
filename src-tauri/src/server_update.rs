@@ -78,9 +78,25 @@ struct ImageConfig {
 
 #[derive(Deserialize)]
 struct ImageConfigInner {
+    /// 没打标签的镜像这里可能是 null
     #[serde(rename = "Labels", default)]
-    labels: std::collections::HashMap<String, String>,
+    labels: Option<std::collections::HashMap<String, String>>,
 }
+
+/// 更新器 `/v1/update` 的响应摘要
+#[derive(Deserialize)]
+struct UpdateReport {
+    summary: Option<UpdateSummary>,
+}
+
+#[derive(Deserialize)]
+struct UpdateSummary {
+    #[serde(default)]
+    failed: u64,
+}
+
+/// 后台更新请求的最终错误（5 秒后才失败的也记在这里），网页在更新中轮询 [`install_status`] 取它
+static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// 数字版本号比较：`0.10.0` 大于 `0.9.3`；预发布后缀（`-beta` 等）不算新版本
 fn is_newer(candidate: &str, current: &str) -> bool {
@@ -145,7 +161,7 @@ async fn remote_version(host: &Host, repo: &str, tag: &str) -> AppResult<Option<
     }
     let Some(config) = manifest.config else { return Ok(None) };
     let config: ImageConfig = serde_json::from_str(&get(format!("blobs/{}", config.digest)).await?)?;
-    Ok(config.config.and_then(|c| c.labels.get(VERSION_LABEL).cloned()))
+    Ok(config.config.and_then(|c| c.labels).and_then(|l| l.get(VERSION_LABEL).cloned()))
 }
 
 /// 有可更新的新版本时返回版本信息
@@ -153,8 +169,7 @@ pub async fn check(host: &Host) -> AppResult<Option<UpdateInfo>> {
     let current = env!("CARGO_PKG_VERSION");
     let image = std::env::var(IMAGE_ENV).ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| DEFAULT_IMAGE.to_owned());
     let Some((repo, tag)) = parse_image(&image) else {
-        tracing::debug!(%image, "不是 GHCR 上的镜像，不检查更新");
-        return Ok(None);
+        return Err(AppError::Conflict("自行构建的镜像不检查更新，升级请拉取新源码后重新构建".into()));
     };
     let Some(version) = remote_version(host, &repo, &tag).await? else { return Ok(None) };
     if !is_newer(&version, current) {
@@ -189,9 +204,20 @@ pub async fn install() -> AppResult<()> {
     let request = client.post(format!("{url}/v1/update")).bearer_auth(token);
     let (tx, rx) = tokio::sync::oneshot::channel();
     // 放到后台任务：本函数先返回，请求在容器被停掉前一直保持
+    if let Ok(mut e) = LAST_ERROR.lock() {
+        *e = None;
+    }
     tokio::spawn(async move {
         let result = match request.send().await {
-            Ok(resp) if resp.status().is_success() => Err(AppError::Conflict("更新器没有找到新镜像，请稍后再试".into())),
+            Ok(resp) if resp.status().is_success() => {
+                // 能收到响应说明本容器没被重建：要么没有新镜像，要么更新失败
+                let failed = resp.json::<UpdateReport>().await.ok().and_then(|r| r.summary).is_some_and(|s| s.failed > 0);
+                Err(if failed {
+                    AppError::Platform("拉取或重建失败，请查看 aninest-updater 容器的日志".into())
+                } else {
+                    AppError::Conflict("更新器没有找到新镜像，请稍后再试".into())
+                })
+            }
             Ok(resp) if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => Err(AppError::Conflict("更新已在进行中".into())),
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => Err(AppError::Platform("更新器拒绝了请求：UPDATER_TOKEN 不一致".into())),
             Ok(resp) => Err(AppError::Platform(format!("更新器返回错误（{}）", resp.status()))),
@@ -200,6 +226,9 @@ pub async fn install() -> AppResult<()> {
         };
         if let Err(e) = &result {
             tracing::warn!(error = %e, "更新未完成");
+            if let Ok(mut last) = LAST_ERROR.lock() {
+                *last = Some(e.to_string());
+            }
         }
         let _ = tx.send(result);
     });
@@ -208,6 +237,11 @@ pub async fn install() -> AppResult<()> {
         // 5 秒内没有结果：更新器正在拉取镜像
         _ => Ok(()),
     }
+}
+
+/// 上一次「立即更新」后来失败的原因；仍在进行或已成功（容器重建后此进程已不在）时为 None
+pub fn install_status() -> Option<String> {
+    LAST_ERROR.lock().ok().and_then(|e| e.clone())
 }
 
 #[cfg(test)]

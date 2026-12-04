@@ -68,6 +68,7 @@ async fn invoke(State(app): State<App>, Path(cmd): Path<String>, axum::Json(args
     match cmd.as_str() {
         "check_update" => Ok(axum::Json(serde_json::to_value(crate::server_update::check(&app.host).await?)?)),
         "install_update" => crate::server_update::install().await.map(|()| axum::Json(Value::Null)),
+        "install_status" => Ok(axum::Json(serde_json::to_value(crate::server_update::install_status())?)),
         _ => crate::commands::dispatch(&app.host, &cmd, args).await.map(axum::Json),
     }
 }

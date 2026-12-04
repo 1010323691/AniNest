@@ -346,6 +346,7 @@
     "webInstalling": "Pulling the new version and restarting the server. This page will reload when it's done…",
     "webRestartHint": "The server will be briefly unavailable during the update and this page reloads afterwards. Settings, library and downloads are kept.",
     "manualHint": "Run the command below in the folder with docker-compose.yml, or update the image in your NAS's Docker manager:",
+    "webTimeout": "The update did not finish. Check the logs of the aninest-updater container.",
     "gotIt": "Got it"
   },
   "tray": {

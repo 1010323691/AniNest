@@ -58,6 +58,8 @@ export const ipc = {
   checkUpdate: () => call<UpdateInfo | null>("check_update"),
   /** 桌面版：下载并安装上次检查到的新版本，成功后应用自动重启；网页版：让更新器拉取新镜像并重建容器 */
   installUpdate: () => call<void>("install_update"),
+  /** 网页版：上一次「立即更新」后来失败的原因，进行中或无错误时为 null */
+  installStatus: () => call<string | null>("install_status"),
   /** 网页版选择目录：列出服务器上的子目录 */
   listDirs: (path?: string) => call<DirListing>("list_dirs", { path: path ?? null }),
   pickDirectory: (title: string, initial?: string) =>
