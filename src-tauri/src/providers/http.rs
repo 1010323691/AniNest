@@ -111,7 +111,8 @@ impl Http {
                 Ok(resp) if resp.status().is_server_error() || resp.status() == StatusCode::TOO_MANY_REQUESTS => {
                     last_err = Some(AppError::Network(format!("服务器暂时不可用（{}）", resp.status())));
                 }
-                Ok(resp) => return Err(AppError::Network(format!("请求失败（{}）", resp.status()))),
+                // 其他 4xx 是地址本身的问题，重试无用：归为校验错误，供派发区分确定性失败
+                Ok(resp) => return Err(AppError::validation("url", format!("请求失败（{}）", resp.status()))),
                 Err(e) => last_err = Some(network_error(e)),
             }
         }

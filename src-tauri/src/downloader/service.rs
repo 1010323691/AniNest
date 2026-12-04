@@ -15,6 +15,8 @@ use crate::providers::release_parser::parse_title;
 use crate::subscription::numbering::{EpisodeRange, Numbering};
 
 const MAX_ATTEMPTS: i64 = 5;
+/// 派发时发现与另一条任务是同一个种子：内容已由那条任务下载
+const DUPLICATE_TORRENT: &str = "与另一个下载任务是同一个种子，无需重复下载";
 
 #[derive(Debug, Clone, Serialize, FromRow)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +83,10 @@ pub struct DownloadTask {
     #[serde(skip)]
     pub episode_pending: Option<bool>,
 }
+
+/// 种子始终拿不到：派发重试用尽、从未进入内核（绑定 MAX_ATTEMPTS）。
+/// 最近一次失败须是确定性的（`dispatch_fatal`）：断网等临时故障重试用尽不算
+const UNDISPATCHABLE: &str = "t.state = 'error' AND t.superseded = 0 AND t.info_hash IS NULL AND t.attempts >= ? AND t.dispatch_fatal = 1";
 
 const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state, t.progress, t.size, t.downloaded, t.dl_speed, t.up_speed, t.eta, t.error,
     t.organized, t.organize_error, t.organize_note, t.superseded, t.racing, t.engine_queued AS queued, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover, substr(a.air_date, 1, 4) AS anime_year, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
@@ -222,12 +228,11 @@ impl Downloads<'_> {
                         .fetch_optional(self.db)
                         .await?;
                     if owner.is_some() {
-                        sqlx::query(
-                            "UPDATE download_task SET state = 'error', info_hash = NULL, error = '与另一个下载任务是同一个种子，无需重复下载' WHERE id = ?",
-                        )
-                        .bind(t.id)
-                        .execute(self.db)
-                        .await?;
+                        sqlx::query("UPDATE download_task SET state = 'error', info_hash = NULL, error = ? WHERE id = ?")
+                            .bind(DUPLICATE_TORRENT)
+                            .bind(t.id)
+                            .execute(self.db)
+                            .await?;
                         continue;
                     }
                     let updated = sqlx::query(
@@ -250,6 +255,12 @@ impl Downloads<'_> {
                 Err(e) => {
                     let state = if t.attempts + 1 >= MAX_ATTEMPTS { "error" } else { "queued" };
                     self.set_error(t.id, state, &e.to_string()).await?;
+                    // 地址 4xx、不是有效种子等确定性失败才可能自动换源，网络故障不算
+                    sqlx::query("UPDATE download_task SET dispatch_fatal = ? WHERE id = ?")
+                        .bind(matches!(e, AppError::Validation { .. }))
+                        .bind(t.id)
+                        .execute(self.db)
+                        .await?;
                 }
             }
         }
@@ -611,6 +622,17 @@ impl Downloads<'_> {
         .await?)
     }
 
+    /// 种子始终拿不到（地址失效、下载到的不是有效种子等，派发重试用尽）、从未进入内核的任务；
+    /// 手动选择的版本不自动换源
+    pub async fn undispatchable(&self) -> AppResult<Vec<DownloadTask>> {
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{TASK_SELECT} WHERE {UNDISPATCHABLE} AND t.racing = 0 AND r.status = 'selected' AND r.locked = 0 AND r.episode_pending = 0"
+        )))
+        .bind(MAX_ATTEMPTS)
+        .fetch_all(self.db)
+        .await?)
+    }
+
     /// 暂时找不到替代版本：重新计时，过一段时间再看
     pub async fn reset_slow(&self, id: i64) -> AppResult<()> {
         sqlx::query("UPDATE download_task SET active_secs = 0 WHERE id = ?")
@@ -648,18 +670,39 @@ impl Downloads<'_> {
 
     /// 标记为已换源：资源改为忽略，任务保留为失败记录（不可重试）；`next` 为替代版本，同一事务里选上，
     /// 避免与自动选集交错时这一集选出两个版本
-    pub async fn supersede(&self, id: i64, next: Option<(i64, &str)>) -> AppResult<()> {
+    pub async fn supersede(&self, id: i64, note: &str, next: Option<(i64, &str)>) -> AppResult<()> {
+        self.supersede_where(id, note, next, false).await.map(|_| ())
+    }
+
+    /// 同 [`Self::supersede`]，只用于种子拿不到的任务：事务内确认任务仍是那样失败的（用户可能刚点了重试），
+    /// 否则不换，返回 `false`
+    pub async fn supersede_undispatchable(&self, id: i64, note: &str, next: Option<(i64, &str)>) -> AppResult<bool> {
+        self.supersede_where(id, note, next, true).await
+    }
+
+    async fn supersede_where(&self, id: i64, note: &str, next: Option<(i64, &str)>, undispatchable: bool) -> AppResult<bool> {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        if undispatchable {
+            let still: Option<(i64,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT t.id FROM download_task t WHERE t.id = ? AND {UNDISPATCHABLE}"
+            )))
+            .bind(id)
+            .bind(MAX_ATTEMPTS)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if still.is_none() {
+                return Ok(false);
+            }
+        }
         sqlx::query("UPDATE release SET status = 'ignored' WHERE id = (SELECT release_id FROM download_task WHERE id = ?)")
             .bind(id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query(
-            "UPDATE download_task SET superseded = 1, state = 'error', error = '下载太慢，已自动换源', dl_speed = 0, up_speed = 0, eta = NULL WHERE id = ?",
-        )
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE download_task SET superseded = 1, state = 'error', error = ?, dl_speed = 0, up_speed = 0, eta = NULL WHERE id = ?")
+            .bind(note)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         if let Some((release, reason)) = next {
             sqlx::query("UPDATE release SET status = 'selected', select_reason = ? WHERE id = ? AND status = 'available'")
                 .bind(reason)
@@ -668,7 +711,7 @@ impl Downloads<'_> {
                 .await?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
     /// 并行换源：选上替代版本 `next`，原任务不移除，标记为与 `next` 并行下载（先下完的留下）。
@@ -1485,5 +1528,70 @@ mod tests {
         assert!(!d.get(old).await.expect("get").racing);
         assert_eq!(statuses(&db).await, [(1, "ignored".to_owned()), (3, "ignored".to_owned())]);
         assert_eq!(d.orphaned().await.expect("orphaned"), [old]);
+    }
+
+    #[tokio::test]
+    async fn undispatchable_tasks_are_switched_like_slow_ones() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(&tmp.path().join("dl")).await.expect("enqueue");
+        let (id,): (i64,) = sqlx::query_as("SELECT id FROM download_task WHERE release_id = 1")
+            .fetch_one(&db)
+            .await
+            .expect("id");
+        let fail = |attempts: i64| {
+            sqlx::query("UPDATE download_task SET state = 'error', attempts = ?, error = '下载到的不是有效的种子文件', dispatch_fatal = 1 WHERE id = ?")
+                .bind(attempts)
+                .bind(id)
+                .execute(&db)
+        };
+        // 还在重试中、进过内核的、手动选择的都不算
+        fail(2).await.expect("u");
+        assert!(d.undispatchable().await.expect("list").is_empty());
+        fail(MAX_ATTEMPTS).await.expect("u");
+        sqlx::query("UPDATE download_task SET info_hash = 'h1' WHERE id = ?")
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("u");
+        assert!(d.undispatchable().await.expect("list").is_empty());
+        sqlx::query("UPDATE download_task SET info_hash = NULL WHERE id = ?")
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("u");
+        sqlx::query("UPDATE release SET locked = 1 WHERE id = 1").execute(&db).await.expect("u");
+        assert!(d.undispatchable().await.expect("list").is_empty());
+        sqlx::query("UPDATE release SET locked = 0 WHERE id = 1").execute(&db).await.expect("u");
+        assert_eq!(d.undispatchable().await.expect("list").iter().map(|t| t.id).collect::<Vec<_>>(), [id]);
+
+        // 换源：保留为「已换源」记录，替代版本选上，不再列出
+        {
+            // 最近一次是网络故障（断网等）、与另一条任务是同一个种子的都不算
+            sqlx::query("UPDATE download_task SET error = ?, dispatch_fatal = 0 WHERE id = ?")
+                .bind(DUPLICATE_TORRENT)
+                .bind(id)
+                .execute(&db)
+                .await
+                .expect("u");
+            assert!(d.undispatchable().await.expect("list").is_empty());
+            assert!(!d.supersede_undispatchable(id, "x", Some((3, "x"))).await.expect("guard"));
+            // 用户刚点了重试：不换
+            fail(MAX_ATTEMPTS).await.expect("u");
+            d.retry(id).await.expect("retry");
+            assert!(!d.supersede_undispatchable(id, "x", Some((3, "x"))).await.expect("guard"));
+            assert_eq!(statuses(&db).await, [(1, "selected".to_owned()), (3, "available".to_owned())]);
+            fail(MAX_ATTEMPTS).await.expect("u");
+        }
+        assert!(
+            d.supersede_undispatchable(id, "种子无法获取，已自动换源", Some((3, "降级换源 · 1080p")))
+                .await
+                .expect("supersede")
+        );
+        let t = d.get(id).await.expect("get");
+        assert!(t.superseded && t.state == "error");
+        assert_eq!(t.error.as_deref(), Some("种子无法获取，已自动换源"));
+        assert_eq!(statuses(&db).await, [(1, "ignored".to_owned()), (3, "selected".to_owned())]);
+        assert!(d.undispatchable().await.expect("list").is_empty());
     }
 }
