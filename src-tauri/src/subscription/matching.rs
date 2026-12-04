@@ -8,7 +8,8 @@ use regex::Regex;
 /// 区分续作/衍生作品的标记：季数、剧场版、OVA 等
 static MARKERS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     [
-        (r"第\s*([一二三四五六七八九十\d]+)\s*[季期部]", "season"),
+        // 「第3部分」（分割放送的第几部分）整体算季数标记，不能只吃掉「第3部」留下「分」
+        (r"第\s*([一二三四五六七八九十\d]+)\s*(?:[季期]|部分?)", "season"),
         (r"(?i)\bseason\s*(\d+)", "season"),
         (r"(?i)\b(\d+)(?:st|nd|rd|th)\s+season", "season"),
         (r"(?i)\bs(\d{1,2})\b", "season"),
@@ -231,6 +232,9 @@ mod tests {
         assert_eq!(strip_season("葬送的芙莉莲 第二季"), "葬送的芙莉莲");
         assert_eq!(strip_season("Sousou no Frieren Season 2"), "Sousou no Frieren");
         assert_eq!(strip_season("葬送的芙莉莲"), "葬送的芙莉莲");
+        assert_eq!(strip_season("石纪元 科学与未来 第3部分"), "石纪元 科学与未来");
+        assert_eq!(season_number("石纪元 科学与未来 第3部分"), Some(3));
+        assert_eq!(season_number("某番 第二部"), Some(2));
         assert!(has_season_marker("葬送的芙莉莲 第二季"));
         assert!(!has_season_marker("葬送的芙莉莲 第一季"));
         assert!(!has_season_marker("葬送的芙莉莲"));
