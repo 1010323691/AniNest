@@ -12,10 +12,6 @@ pub async fn list_library_files(state: &Host, anime_id: Option<i64>, title: Stri
     Library { db: &state.db }.files_of(anime_id, &title).await
 }
 
-pub async fn continue_watching(state: &Host) -> AppResult<Vec<MediaFile>> {
-    Library { db: &state.db }.continue_watching(12).await
-}
-
 pub async fn scan_library(state: &Host) -> AppResult<ScanReport> {
     let dir = state.settings.read().await.storage.library_dir.clone();
     tokio::fs::create_dir_all(&dir).await?;

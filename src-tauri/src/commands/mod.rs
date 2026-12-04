@@ -65,7 +65,6 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "remove_download" => downloads::remove_download, id: i64, delete_files: bool;
         "list_library" => library::list_library;
         "list_library_files" => library::list_library_files, anime_id: Option<i64>, title: String;
-        "continue_watching" => library::continue_watching;
         "scan_library" => library::scan_library;
         "audit_season_corrections" => library::audit_season_corrections;
         "import_folder" => library::import_folder, path: std::path::PathBuf;

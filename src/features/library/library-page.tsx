@@ -19,7 +19,6 @@ import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { LibraryEntry, ScanReport } from "@/types/library";
-import { ContinueWatching } from "./continue-watching";
 import { SeasonCorrections } from "./season-corrections";
 
 /** 有 Bangumi 条目的番在番剧详情页播放；未识别的本地番剧用单独的页面 */
@@ -103,7 +102,6 @@ export function LibraryPage() {
         />
       ) : (
         <div className="flex flex-col gap-10">
-          <ContinueWatching entries={entries} />
           <section>
             <div className="mb-4 flex items-center justify-between gap-4">
               <h2 className="text-[15px] font-semibold">

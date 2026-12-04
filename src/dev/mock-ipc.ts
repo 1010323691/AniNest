@@ -217,7 +217,6 @@ export function installMockIpc() {
       case "audit_season_corrections":
         return mockCorrections;
       case "list_library":
-      case "continue_watching":
       case "list_library_files":
         return [];
       case "get_player_state":

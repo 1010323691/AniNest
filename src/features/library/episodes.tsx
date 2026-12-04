@@ -17,6 +17,20 @@ import { cn } from "@/lib/utils";
 
 export const fileName = (f: MediaFile) => f.path.split(/[\\/]/).pop() ?? f.path;
 
+/**
+ * 「继续」播哪一集：最近播放的那一集没看完就接着播，看完了播它的下一集；
+ * 没播过的番从第一个未看完的剧集开始。`playable` 按集数排好序。
+ */
+export function resumeTarget(playable: MediaFile[]): MediaFile | undefined {
+  const last = playable.reduce<MediaFile | undefined>((a, f) => (f.playedAt && (!a?.playedAt || f.playedAt > a.playedAt) ? f : a), undefined);
+  if (last?.playedAt) {
+    if (!last.finished || (last.position ?? 0) > 5) return last;
+    const after = playable.slice(playable.indexOf(last) + 1);
+    return after.find((f) => !f.finished) ?? after[0] ?? last;
+  }
+  return playable.find((f) => !f.finished) ?? playable[0];
+}
+
 /** 一部番在媒体库里的文件与播放状态；番剧详情页与本地番剧页共用 */
 export function useLibraryPlayback(animeId: number | null, title: string, enabled = true) {
   // 有番剧 ID 时后端只按 ID 查，标题不参与
@@ -32,8 +46,7 @@ export function useLibraryPlayback(animeId: number | null, title: string, enable
   return {
     files,
     list,
-    /** 「继续」：第一个未看完的剧集 */
-    next: playable.find((f) => !f.finished) ?? playable[0],
+    next: resumeTarget(playable),
     available: !!player.data?.available,
     unavailable: !!player.data && !player.data.available,
     canPlay: !!player.data?.available && !play.isPending,
@@ -65,7 +78,7 @@ export function PlaybackActions({ pb, managing, onManage }: { pb: LibraryPlaybac
         <Play className="fill-current" />
         {next?.episode == null
           ? t("player.play")
-          : next.position && !next.finished
+          : (next.position ?? 0) > 5
             ? t("player.resumeEp", { n: next.episode })
             : t("player.playEp", { n: next.episode })}
       </Button>

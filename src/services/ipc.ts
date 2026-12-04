@@ -83,7 +83,6 @@ export const ipc = {
 
   listLibrary: () => call<LibraryEntry[]>("list_library"),
   listLibraryFiles: (animeId: number | null, title: string) => call<MediaFile[]>("list_library_files", { animeId, title }),
-  continueWatching: () => call<MediaFile[]>("continue_watching"),
   auditSeasonCorrections: () => call<CorrectionPreview[]>("audit_season_corrections"),
   scanLibrary: () => call<ScanReport>("scan_library"),
   importFolder: (path: string) => call<ScanReport>("import_folder", { path }),
