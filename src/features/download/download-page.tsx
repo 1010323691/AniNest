@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDown, ArrowUp, Download, HardDrive, Pause, Play, RotateCw, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Download, HardDrive, Pause, Pin, Play, RotateCw, Trash2 } from "lucide-react";
 import { AlertDialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { Page } from "@/components/page";
@@ -131,13 +131,22 @@ function TaskRow({ task }: { task: DownloadTask }) {
 
   const title = task.animeTitle ? `${task.animeTitle}${task.episode != null ? ` · ${t("anime.episodeN", { n: task.episode })}` : ""}` : task.title;
   const failed = task.state === "error" && !task.superseded;
-  const stateLabel = task.superseded ? t("download.state.superseded") : t(`download.state.${task.state}`);
-  const tone = failed ? "danger" : task.superseded ? "muted" : isDone(task) ? "success" : task.state === "paused" || task.state === "queued" ? "muted" : "accent";
+  // 已提交给内核、但超出同时下载数在排队等待
+  const waiting = task.state === "downloading" && task.queued;
+  const stateLabel = task.superseded
+    ? t("download.state.superseded")
+    : task.racing && !isDone(task)
+      ? t("download.state.racing")
+      : waiting
+        ? t("download.state.queued")
+        : t(`download.state.${task.state}`);
+  const hint = task.racing ? t("download.racingHint") : null;
+  const tone = failed ? "danger" : task.superseded ? "muted" : isDone(task) ? "success" : task.state === "paused" || task.state === "queued" || waiting ? "muted" : "accent";
   const stats = [
     `${Math.floor(task.progress * 100)}%`,
     task.size ? `${formatBytes(task.downloaded)} / ${formatBytes(task.size)}` : null,
-    task.state === "downloading" && task.dlSpeed > 0 ? formatSpeed(task.dlSpeed) : null,
-    task.state === "downloading" && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
+    task.state === "downloading" && !waiting && task.dlSpeed > 0 ? formatSpeed(task.dlSpeed) : null,
+    task.state === "downloading" && !waiting && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
   ].filter(Boolean);
 
   return (
@@ -151,9 +160,9 @@ function TaskRow({ task }: { task: DownloadTask }) {
         <p
           data-selectable
           className={cn("mt-0.5 truncate text-xs", task.organizeError ? "text-warning" : "text-fg-subtle")}
-          title={task.organizeError ?? task.error ?? task.organizeNote ?? task.title}
+          title={task.organizeError ?? task.error ?? hint ?? task.organizeNote ?? task.title}
         >
-          {task.organizeError ? t("download.organizeFailed", { reason: task.organizeError }) : (task.error ?? task.organizeNote ?? task.title)}
+          {task.organizeError ? t("download.organizeFailed", { reason: task.organizeError }) : (task.error ?? hint ?? task.organizeNote ?? task.title)}
         </p>
         <Progress value={task.progress} tone={tone} className="mt-2.5" />
         <p className="mt-1.5 text-xs text-fg-muted tabular-nums">{stats.join(" · ")}</p>
@@ -171,6 +180,21 @@ function TaskRow({ task }: { task: DownloadTask }) {
               <span>
                 <IconAction label={t("download.revert")} onClick={() => {}}>
                   <RotateCw />
+                </IconAction>
+              </span>
+            }
+          />
+        ) : task.racing ? (
+          // 换源后仍在并行下载的原版本：保留它会取消自动换上的版本并删除它已下载的部分，先确认
+          <ConfirmDialog
+            title={t("download.keepTitle")}
+            description={t("download.keepDesc")}
+            confirmLabel={t("download.keep")}
+            onConfirm={() => act.mutate(() => ipc.retryDownload(task.id))}
+            trigger={
+              <span>
+                <IconAction label={t("download.keep")} onClick={() => {}}>
+                  <Pin />
                 </IconAction>
               </span>
             }

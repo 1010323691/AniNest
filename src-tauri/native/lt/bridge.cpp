@@ -69,7 +69,9 @@ void apply_user_settings(lt::settings_pack& p, LtSettings const& s) {
   p.set_bool(lt::settings_pack::proxy_hostnames, true);
 }
 
-// 参考 qBittorrent 的默认值：多 tracker 层级同时汇报、较高连接数上限、慢速任务不占队列名额
+// 参考 qBittorrent 的默认值：多 tracker 层级同时汇报、较高连接数上限。
+// 慢速任务也占队列名额：否则慢种子不受同时下载数限制、全部同时开始，设置形同虚设；
+// 长期无速度的任务由下载太慢自动换源处理，换源中的原任务会让出名额
 lt::settings_pack base_settings(LtSettings const& s) {
   lt::settings_pack p;
   p.set_str(lt::settings_pack::user_agent, std::string("AniNest libtorrent/") + LIBTORRENT_VERSION);
@@ -77,7 +79,7 @@ lt::settings_pack base_settings(LtSettings const& s) {
             lt::alert_category::error | lt::alert_category::status | lt::alert_category::storage);
   p.set_bool(lt::settings_pack::announce_to_all_tiers, true);
   p.set_int(lt::settings_pack::connections_limit, 500);
-  p.set_bool(lt::settings_pack::dont_count_slow_torrents, true);
+  p.set_bool(lt::settings_pack::dont_count_slow_torrents, false);
   p.set_int(lt::settings_pack::stop_tracker_timeout, 3);
   p.set_bool(lt::settings_pack::enable_dht, true);
   p.set_bool(lt::settings_pack::enable_lsd, true);
@@ -227,6 +229,10 @@ void Session::resume(rust::Str hash) const {
   h.clear_error();
   h.set_flags(lt::torrent_flags::auto_managed);
   h.resume();
+}
+
+void Session::queue_bottom(rust::Str hash) const {
+  find(hash).queue_position_bottom();
 }
 
 void Session::remove(rust::Str hash, bool delete_files) const {

@@ -336,13 +336,18 @@
       "seeding": "Seeding",
       "completed": "Completed",
       "error": "Error",
-      "superseded": "Replaced"
+      "superseded": "Replaced",
+      "racing": "Racing"
     },
     "organizeFailed": "Not added to library: {{reason}}",
     "resumeSeeding": "Resume seeding",
     "revert": "Switch back",
     "revertTitle": "Switch back to this version?",
-    "revertDesc": "The replacement version will be cancelled and its partial download deleted; this episode will be pinned to this version."
+    "revertDesc": "The replacement version will be cancelled and its partial download deleted; this episode will be pinned to this version.",
+    "racingHint": "Another version was picked; this one keeps downloading, whichever finishes first is kept",
+    "keep": "Keep this version",
+    "keepTitle": "Keep this version?",
+    "keepDesc": "The replacement version will be cancelled and its partial download deleted; this episode will be pinned to this version."
   },
   "library": {
     "correction": {

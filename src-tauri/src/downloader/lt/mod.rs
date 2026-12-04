@@ -27,8 +27,9 @@ const TAGS_FILE: &str = "tags.json";
 /// 定期保存有变化的断点数据
 const SAVE_INTERVAL: Duration = Duration::from_secs(60);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-/// 做种队列名额（参考 qBittorrent 默认值）
-const ACTIVE_SEEDS: i32 = 5;
+/// 做种与总活跃数不限（-1）：慢速任务计入名额后，没人下载的做种任务也会占名额，
+/// 限制后多出的已完成任务会被内核排队、停止上传。队列只用来限制同时下载数
+const UNLIMITED: i32 = -1;
 
 struct Inner {
     session: UniquePtr<lt::Session>,
@@ -259,6 +260,11 @@ impl DownloadEngine for LibtorrentEngine {
         self.call(move |inner| inner.session.resume(&hash).map_err(ffi_err)).await
     }
 
+    async fn queue_bottom(&self, hash: &str) -> AppResult<()> {
+        let hash = hash.to_ascii_lowercase();
+        self.call(move |inner| inner.session.queue_bottom(&hash).map_err(ffi_err)).await
+    }
+
     async fn remove(&self, hash: &str, delete_files: bool) -> AppResult<()> {
         let hash = hash.to_ascii_lowercase();
         self.call(move |inner| {
@@ -361,8 +367,8 @@ fn to_lt_settings(settings: &Settings) -> lt::LtSettings {
         download_rate: kib_to_rate(d.max_download_kib),
         upload_rate: kib_to_rate(d.max_upload_kib),
         active_downloads,
-        active_seeds: ACTIVE_SEEDS,
-        active_limit: active_downloads + ACTIVE_SEEDS,
+        active_seeds: UNLIMITED,
+        active_limit: UNLIMITED,
         proxy_type: 0,
         proxy_host: String::new(),
         proxy_port: 0,
@@ -437,7 +443,7 @@ mod tests {
         let s = to_lt_settings(&settings);
         assert_eq!(s.download_rate, 512 * 1024);
         assert_eq!(s.upload_rate, 0);
-        assert_eq!((s.active_downloads, s.active_limit), (2, 7));
+        assert_eq!((s.active_downloads, s.active_seeds, s.active_limit), (2, -1, -1));
         assert_eq!((s.proxy_type, s.proxy_host.as_str(), s.proxy_port), (3, "127.0.0.1", 7890));
         assert_eq!((s.proxy_username.as_str(), s.proxy_password.as_str()), ("user", "p@s+s"));
         assert!(s.proxy_peers);
@@ -593,6 +599,37 @@ mod tests {
         let task = downloads.get(1).await.expect("task");
         assert!(matches!(task.state.as_str(), "seeding" | "completed"), "state = {}", task.state);
         seeder.shutdown().await;
+        engine.shutdown().await;
+    }
+
+    /// 真实内核：超出同时下载数的任务在自动队列中排队（queued）；移到队列末尾后让出名额
+    #[tokio::test(flavor = "multi_thread")]
+    async fn active_download_limit_queues_extra_torrents_and_queue_bottom_yields() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let save = dir.path().join("downloads");
+        let mut settings = Settings::default();
+        settings.download.max_active_downloads = 1;
+        let engine = LibtorrentEngine::start(dir.path().join("torrents"), &settings).expect("start");
+        let mut hashes = Vec::new();
+        for (i, h) in ["1".repeat(40), "2".repeat(40), "3".repeat(40)].iter().enumerate() {
+            let magnet = format!("magnet:?xt=urn:btih:{h}");
+            hashes.push(engine.add(TorrentSource::Magnet(&magnet), &save, &format!("aninest-q{i}")).await.expect("add"));
+        }
+        let wait_for = async |want: &str| {
+            let mut last = Vec::new();
+            for _ in 0..100 {
+                last = engine.torrents().await.expect("torrents");
+                let active: Vec<&str> = last.iter().filter(|t| !t.queued).map(|t| t.hash.as_str()).collect();
+                if active == [want] && last.iter().filter(|t| t.queued).count() == 2 {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            panic!("期望只有 {want} 在下载：{last:?}");
+        };
+        wait_for(&hashes[0]).await;
+        engine.queue_bottom(&hashes[0]).await.expect("bottom");
+        wait_for(&hashes[1]).await;
         engine.shutdown().await;
     }
 

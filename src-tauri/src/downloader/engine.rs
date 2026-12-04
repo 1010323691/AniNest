@@ -78,6 +78,10 @@ pub trait DownloadEngine: Send + Sync {
     async fn files(&self, hash: &str) -> AppResult<Vec<TorrentFile>>;
     async fn pause(&self, hash: &str) -> AppResult<()>;
     async fn resume(&self, hash: &str) -> AppResult<()>;
+    /// 移到自动队列末尾，把活跃下载名额让给其他任务
+    async fn queue_bottom(&self, _hash: &str) -> AppResult<()> {
+        Ok(())
+    }
     async fn remove(&self, hash: &str, delete_files: bool) -> AppResult<()>;
     async fn apply_settings(&self, settings: &Settings) -> AppResult<()>;
     /// 保存断点数据并关闭会话

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::engine::{DownloadEngine, EngineStatus};
+use super::engine::{DownloadEngine, EngineStatus, TorrentInfo, TorrentState};
 use super::service::Downloads;
 use crate::config::Settings;
 use crate::core::host::Host;
@@ -98,6 +98,17 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
 
     let switched = switch_stalled(state, engine, &downloads, settings).await?;
 
+    yield_racing_slots(engine, &downloads, &torrents).await?;
+
+    // 并行换源：旧版本先下完就留下旧版本；新版本已下完的，旧任务连同文件移除
+    let mut raced = downloads.fix_races().await?;
+    for id in downloads.settle_races().await? {
+        raced += 1;
+        if let Err(e) = crate::commands::downloads::remove_task(state, id, true).await {
+            tracing::debug!(id, error = %e, "移除换源中落后的旧版本失败，下轮重试");
+        }
+    }
+
     let mut cleaned = 0;
     for id in downloads.orphaned().await? {
         match crate::commands::downloads::remove_task(state, id, true).await {
@@ -135,7 +146,7 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     }
 
     let active = torrents.iter().any(|t| t.dl_speed > 0 || t.up_speed > 0 || t.progress < 1.0);
-    if sent > 0 || switched > 0 || cleaned > 0 || !completed.is_empty() || active {
+    if sent > 0 || switched > 0 || raced > 0 || cleaned > 0 || !completed.is_empty() || active {
         app.emit(EVENT_DOWNLOADS_CHANGED);
     }
     if organized > 0 {
@@ -159,11 +170,35 @@ fn sweep_empty_task_dirs(download_dir: &std::path::Path) {
     }
 }
 
+/// 并行换源中的旧任务不挤占活跃下载名额：有其他任务在自动队列中等待时，把正在下载的旧任务移到队列末尾。
+/// 每轮检查而非只在换源时做一次：重启后内核按加载顺序重新排队
+async fn yield_racing_slots(engine: &dyn DownloadEngine, downloads: &Downloads<'_>, torrents: &[TorrentInfo]) -> crate::core::AppResult<()> {
+    let racing = downloads.racing_hashes().await?;
+    if racing.is_empty() {
+        return Ok(());
+    }
+    let is_racing = |t: &TorrentInfo| racing.iter().any(|h| h.eq_ignore_ascii_case(&t.hash));
+    if !torrents.iter().any(|t| t.queued && !t.finished && !is_racing(t)) {
+        return Ok(());
+    }
+    for t in torrents
+        .iter()
+        .filter(|t| !t.queued && !t.finished && t.state == TorrentState::Downloading && is_racing(t))
+    {
+        if let Err(e) = engine.queue_bottom(&t.hash).await {
+            tracing::debug!(hash = %t.hash, error = %e, "调整换源中旧任务的排队位置失败");
+        }
+    }
+    Ok(())
+}
+
 /// 「下载太慢」持续多久才换源：给刚开始的任务留出找节点、拿种子信息的时间，也避免速度短暂波动就换
 const SLOW_GRACE_SECS: i64 = 30 * 60;
 
 /// 下载太慢自动换源：按当前速度预计还要超过设定时长（排队中不算）、且持续一段时间的任务，
 /// 换成同一集的其他版本；没有符合要求的就降级选用，一个替代版本都没有时继续下载原版本。
+/// 单集换源时原任务不移除，与新版本同时下载，先下完的留下（见 [`Downloads::settle_races`]）；
+/// 每集最多保留一个并行的旧任务：新版本也太慢再换时，两个里已下载少的那个移除。
 async fn switch_stalled(state: &AppState, engine: &dyn DownloadEngine, downloads: &Downloads<'_>, settings: &Settings) -> crate::core::AppResult<usize> {
     let svc = SubscriptionService { db: &state.db };
     let mut reselect = Vec::new();
@@ -179,42 +214,50 @@ async fn switch_stalled(state: &AppState, engine: &dyn DownloadEngine, downloads
         } else {
             Switch::Keep
         };
-        if target == Switch::Keep {
-            // 没有可换的版本：继续下载，过一段时间再看
-            downloads.reset_slow(t.id).await?;
-            continue;
-        }
-        if let Some(hash) = &t.info_hash {
-            if let Err(e) = engine.remove(hash, true).await {
-                // 确认内核里已没有该任务才换源，否则旧任务可能继续下载，下轮再试
-                let gone = engine
-                    .torrents()
-                    .await
-                    .is_ok_and(|list| !list.iter().any(|x| x.hash.eq_ignore_ascii_case(hash)));
-                if !gone {
-                    tracing::warn!(id = t.id, error = %e, "移除下载太慢的任务失败，暂不换源");
+        match &target {
+            Switch::Keep => {
+                // 没有可换的版本：继续下载，过一段时间再看
+                downloads.reset_slow(t.id).await?;
+            }
+            Switch::To { release: next, reason } => {
+                if !downloads.race(t.id, *next, reason).await? {
+                    // 替代版本刚好已被选走或忽略：继续下载，下轮再看
+                    downloads.reset_slow(t.id).await?;
                     continue;
                 }
-            }
-        }
-        match &target {
-            Switch::To { release, reason } => {
-                downloads.supersede(t.id, Some((*release, reason))).await?;
-                tracing::info!(id = t.id, title = %t.title, to = release, %reason, "下载太慢，自动换源");
-                // 替代版本若刚好已被选走或忽略，这一集就没有选中的版本：按正常规则补选
-                if !reselect.contains(&sub_id) {
-                    reselect.push(sub_id);
+                tracing::info!(id = t.id, title = %t.title, to = next, %reason, "下载太慢，自动换源，原版本继续下载");
+                for (old, _) in downloads.racers(*next).await?.into_iter().skip(1) {
+                    match crate::commands::downloads::remove_task(state, old, true).await {
+                        Ok(()) => tracing::info!(id = old, "并行下载的旧版本过多，移除已下载较少的一个"),
+                        // 留着不影响结果：哪个版本先下完，其余的都会一并移除
+                        Err(e) => tracing::warn!(id = old, error = %e, "移除并行下载的旧版本失败"),
+                    }
                 }
+                switched += 1;
             }
-            _ => {
+            Switch::Reselect => {
+                // 没有进度的合集：没有可保留的数据，直接放弃后按正常规则重选
+                if let Some(hash) = &t.info_hash {
+                    if let Err(e) = engine.remove(hash, true).await {
+                        // 确认内核里已没有该任务才换源，否则旧任务可能继续下载，下轮再试
+                        let gone = engine
+                            .torrents()
+                            .await
+                            .is_ok_and(|list| !list.iter().any(|x| x.hash.eq_ignore_ascii_case(hash)));
+                        if !gone {
+                            tracing::warn!(id = t.id, error = %e, "移除下载太慢的任务失败，暂不换源");
+                            continue;
+                        }
+                    }
+                }
                 downloads.supersede(t.id, None).await?;
                 tracing::info!(id = t.id, title = %t.title, "合集没有进度，放弃后重新选择");
                 if !reselect.contains(&sub_id) {
                     reselect.push(sub_id);
                 }
+                switched += 1;
             }
         }
-        switched += 1;
     }
     for id in reselect {
         let sub = svc.get(id).await?;
