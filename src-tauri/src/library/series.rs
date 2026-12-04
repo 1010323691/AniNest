@@ -197,11 +197,11 @@ async fn known_first_season(db: &SqlitePool, name_cn: &str, name: &str, exclude:
         }))
 }
 
-/// 媒体库里有下载整理的文件或有订阅、但还没解析系列的番剧逐个解析（失败的下次再试）。返回新解析的数量。
+/// 媒体库里有文件或有订阅、但还没解析系列的番剧逐个解析（失败的下次再试）。返回新解析的数量。
 pub async fn resolve_pending(db: &SqlitePool, bangumi: &Bangumi) -> AppResult<usize> {
     let ids: Vec<(i64,)> = sqlx::query_as(
         "SELECT a.id FROM anime a WHERE NOT EXISTS (SELECT 1 FROM anime_series sr WHERE sr.anime_id = a.id)
-           AND (EXISTS (SELECT 1 FROM media_file m WHERE m.anime_id = a.id AND m.source = 'download')
+           AND (EXISTS (SELECT 1 FROM media_file m WHERE m.anime_id = a.id AND m.missing = 0)
                 OR EXISTS (SELECT 1 FROM subscription s WHERE s.anime_id = a.id))
          ORDER BY a.air_date IS NULL, a.air_date",
     )

@@ -52,8 +52,8 @@ pub struct ScanReport {
 const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path, m.size, m.source, m.missing, m.added_at,
     h.position, h.duration, h.finished FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id";
 
-/// (媒体文件 ID, 路径, 集数, 目录名, 年份, 季数)
-type MigrateRow = (i64, String, Option<i64>, String, Option<String>, Option<i64>);
+/// (媒体文件 ID, 来源, 路径, 集数, 目录名, 年份, 季数)
+type MigrateRow = (i64, String, String, Option<i64>, String, Option<String>, Option<i64>);
 
 pub struct Library<'a> {
     pub db: &'a SqlitePool,
@@ -297,7 +297,7 @@ impl Library<'_> {
     }
 
     /// 把媒体库目录里由本程序下载整理、已知番剧的文件改成统一命名（含同名外挂字幕），并清理空的旧目录。
-    /// 用户自己扫描或导入的文件不动。续作挪进第一季的系列目录（见 [`super::series`]）；
+    /// 用户自己扫描或导入的文件只在已是标准命名、已解析系列时挪进系列目录，其余不动。续作挪进第一季的系列目录（见 [`super::series`]）；
     /// 尚未解析系列时季数取番名里的季数标记，否则沿用原路径中的 `Season NN`。
     /// 先把改名计划写入 `media_move` 再执行，中途中断时下次启动补完。可重复执行，返回改名的视频数。
     pub async fn migrate_layout(&self, library_dir: &Path) -> AppResult<usize> {
@@ -316,15 +316,20 @@ impl Library<'_> {
     async fn migrate_pass(&self, library_dir: &Path) -> AppResult<usize> {
         let mut moved = self.finish_moves(library_dir).await?;
         let rows: Vec<MigrateRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT m.id, m.path, m.episode, {} FROM media_file m JOIN anime a ON a.id = m.anime_id
-             LEFT JOIN anime_series sr ON sr.anime_id = a.id WHERE m.missing = 0 AND m.source = 'download'",
+            "SELECT m.id, m.source, m.path, m.episode, {} FROM media_file m JOIN anime a ON a.id = m.anime_id
+             LEFT JOIN anime_series sr ON sr.anime_id = a.id WHERE m.missing = 0
+               AND (m.source = 'download' OR (sr.season IS NOT NULL AND m.episode IS NOT NULL))",
             super::series::FOLDER_COLUMNS
         )))
         .fetch_all(self.db)
         .await?;
-        for (id, path, episode, title, year, season) in rows {
+        for (id, source, path, episode, title, year, season) in rows {
             let old = PathBuf::from(&path);
             if !old.starts_with(library_dir) || title.trim().is_empty() {
+                continue;
+            }
+            // 扫描、导入的文件只在已是标准命名（`Season NN/… - SxxEyy`）时按系列目录挪动，其余不动
+            if source != "download" && !is_standard_layout(&old) {
                 continue;
             }
             let lib = library_dir.to_path_buf();
@@ -554,6 +559,16 @@ fn plan_moves(library: &Path, old: &Path, folder: &Folder, episode: Option<i64>)
         moves.push((sub, dst));
     }
     Some(moves)
+}
+
+/// 已是标准结构：`Season NN/<番名> - SxxEyy.ext`（正片）
+fn is_standard_layout(path: &Path) -> bool {
+    let in_season_dir = path
+        .parent()
+        .and_then(|d| d.file_name())
+        .is_some_and(|n| n.to_string_lossy().strip_prefix("Season ").is_some_and(|s| s.trim().parse::<u32>().is_ok()));
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    in_season_dir && standard_episode(&stem).is_some_and(|(s, _)| s > 0)
 }
 
 /// 原路径中的季数：`Season 02/…` 或文件名 `… - S02E05`，否则为第 1 季
@@ -1051,5 +1066,41 @@ mod tests {
         // 还没解析系列的续作：目录名同样不带季数，季数取番名
         assert!(lib.join("其他番 (2022)/Season 02/其他番 - S02E01.mkv").exists());
         assert_eq!(l.migrate_layout(&lib).await.expect("again"), 0, "可重复执行");
+    }
+
+    #[tokio::test]
+    async fn imported_standard_files_join_series_folder() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, name_cn, air_date) VALUES (1, 'A', '租借女友', '2020-07-11'), (5, 'A5', '租借女友 第五季', '2026-01-01'),
+                    (6, 'B', '没解析的番 第二季', '2026-01-01');
+             INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season) VALUES (5, 1, 'A', '租借女友', '2020-07-11', 5);",
+        )
+        .execute(&db)
+        .await
+        .expect("seed");
+        let lib = tmp.path().join("lib");
+        let standard = lib.join("租借女友 第五季 (2026)/Season 01/租借女友 第五季 - S01E02.mkv");
+        let loose = lib.join("租借女友 第五季 (2026)/[G] Kanojo 03.mkv");
+        let unresolved = lib.join("没解析的番 第二季 (2026)/Season 01/没解析的番 第二季 - S01E01.mkv");
+        for p in [&standard, &loose, &unresolved] {
+            std::fs::create_dir_all(p.parent().expect("dir")).expect("mkdir");
+            std::fs::write(p, b"v").expect("w");
+        }
+        let l = Library { db: &db };
+        l.register(Some(5), "租借女友 第五季", Some(2), &standard, 1, "scan", None).await.expect("reg");
+        l.register(Some(5), "租借女友 第五季", Some(3), &loose, 1, "scan", None).await.expect("reg");
+        l.register(Some(6), "没解析的番 第二季", Some(1), &unresolved, 1, "import", None)
+            .await
+            .expect("reg");
+
+        assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 1);
+        assert!(
+            lib.join("租借女友 (2020)/Season 05/租借女友 - S05E02.mkv").exists(),
+            "标准命名的扫描文件并入系列目录"
+        );
+        assert!(loose.exists(), "非标准命名的扫描文件不动");
+        assert!(unresolved.exists(), "未解析系列的扫描文件不动");
     }
 }
