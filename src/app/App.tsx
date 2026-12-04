@@ -4,6 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/feedback/toaster";
 import { DirectoryPickerHost } from "@/components/directory-picker";
 import { WebPlayer } from "@/features/library/web-player";
+import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
 import { isWeb } from "@/services/runtime";
 import { useApplyPreferences } from "@/hooks/useApplyPreferences";
 import { useSettings } from "@/hooks/useSettings";
@@ -24,6 +25,7 @@ export function App() {
       <TooltipProvider delayDuration={300}>
         <Preferences />
         <RouterProvider router={router} />
+        <WhatsNewDialog />
         <Toaster />
         {isWeb && <DirectoryPickerHost />}
         {isWeb && <WebPlayer />}
