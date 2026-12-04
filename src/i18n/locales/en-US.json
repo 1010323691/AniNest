@@ -430,6 +430,7 @@
     "webUnsupported": "Your browser can’t play this file’s format (common with HEVC or MKV). Copy the link and open it in VLC, mpv or Infuse.",
     "progressAt": "At {{pos}} / {{dur}}",
     "remaining": "{{time}} left",
+    "fullscreen": "Full screen",
     "skipOp": "Skip intro",
     "skipEd": "Skip outro",
     "skippedOp": "Intro skipped",

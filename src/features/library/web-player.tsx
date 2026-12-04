@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronsRight, Link2, X } from "lucide-react";
+import { Check, ChevronsRight, Link2, Maximize, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { Button } from "@/components/ui/button";
@@ -49,6 +49,7 @@ export function WebPlayer() {
   const qc = useQueryClient();
   const file = useWebPlayer((s) => s.file);
   const video = useRef<HTMLVideoElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const lastSaved = useRef(0);
   const [failed, setFailed] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -68,6 +69,13 @@ export function WebPlayer() {
     autoSkipped.current.clear();
     lastSaved.current = 0;
   }, [file]);
+
+  // 原生控件的全屏只全屏 <video>，叠在上面的跳过按钮会看不到：隐藏原生全屏，改用全屏整个播放区域的按钮
+  const canFullscreen = typeof document !== "undefined" && document.fullscreenEnabled;
+  const fullscreen = () => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    else void stage.current?.requestFullscreen().catch(() => {});
+  };
 
   useEffect(() => {
     if (!notice) return;
@@ -119,16 +127,23 @@ export function WebPlayer() {
           {copied ? <Check /> : <Link2 />}
           {copied ? t("player.linkCopied") : t("player.copyLink")}
         </Button>
+        {canFullscreen && (
+          <button aria-label={t("player.fullscreen")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={fullscreen}>
+            <Maximize className="size-5" />
+          </button>
+        )}
         <button aria-label={t("common.dismiss")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={close}>
           <X className="size-5" />
         </button>
       </div>
-      <div className="relative min-h-0 flex-1">
+      <div ref={stage} className="relative min-h-0 flex-1 bg-black">
         <video
           ref={video}
           key={file.id}
           src={mediaUrl(file.id)}
           controls
+          // 全屏用顶栏的按钮（全屏整个播放区域，跳过按钮才看得到）；浏览器不支持时保留原生全屏
+          controlsList={canFullscreen ? "nofullscreen" : undefined}
           autoPlay
           className="size-full"
           onLoadedMetadata={(e) => {

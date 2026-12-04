@@ -430,6 +430,7 @@
     "webUnsupported": "浏览器无法播放这个文件的编码（常见于 HEVC、MKV 内封字幕）。可复制播放链接，用 VLC、mpv 或 Infuse 打开。",
     "progressAt": "看到 {{pos}} / {{dur}}",
     "remaining": "剩余 {{time}}",
+    "fullscreen": "全屏",
     "skipOp": "跳过片头",
     "skipEd": "跳过片尾",
     "skippedOp": "已跳过片头",
