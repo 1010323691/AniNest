@@ -329,6 +329,21 @@
     "star": "Star on GitHub",
     "close": "Got it"
   },
+  "updater": {
+    "title": "A new version is available",
+    "subtitle": "AniNest has learned some new tricks",
+    "install": "Update now",
+    "later": "Later",
+    "retry": "Retry",
+    "preparing": "Connecting…",
+    "downloading": "Downloading {{done}} / {{total}} MB",
+    "installing": "Downloaded. Installing — AniNest will restart shortly…",
+    "restartHint": "The update is downloaded and verified automatically. AniNest will briefly close and restart; your playback progress and downloads are kept.",
+    "failed": "Update failed: {{message}}",
+    "check": "Check for updates",
+    "upToDate": "You're on the latest version",
+    "checkFailed": "Couldn't check for updates"
+  },
   "tray": {
     "title": "Keep running in the background?",
     "desc": "AniNest stays in the system tray to keep checking for and downloading new episodes. Reopen or quit from the tray icon.",

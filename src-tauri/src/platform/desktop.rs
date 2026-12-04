@@ -1,14 +1,15 @@
 //! 桌面版入口：Tauri 窗口 + 托盘。界面命令统一经 [`api`] 进入 [`crate::commands::dispatch`]，
-//! 只有打开目录、打开项目主页、系统对话框、退出这类需要窗口的操作在这里处理。
+//! 只有打开目录、打开项目主页、系统对话框、自动更新、退出这类需要窗口的操作在这里处理。
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use super::{autostart, tray, window};
+use super::{autostart, tray, updater, window};
 use crate::commands::app::{Location, location_path};
 use crate::core::host::{Host, Platform};
 use crate::core::state::AppState;
@@ -16,6 +17,15 @@ use crate::core::{AppError, AppResult};
 
 /// 项目主页（「更新内容」弹窗里的求 Star 按钮）
 const REPO_URL: &str = "https://github.com/1010323691/AniNest";
+
+/// 关闭播放器（保存断点）、下载内核与数据库，只做一次：
+/// 安装更新前会提前关闭，之后若重启回旧版本，退出事件不再重复关闭。
+pub(super) async fn shutdown_once(host: &Host) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if !DONE.swap(true, Ordering::SeqCst) {
+        host.shutdown().await;
+    }
+}
 
 struct Desktop(AppHandle);
 
@@ -82,6 +92,11 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
             Ok(Value::Null)
         }
         "pick_directory" => Ok(serde_json::to_value(pick_directory(&app, arg(&args, "title")?, arg(&args, "initial")?).await?)?),
+        "check_update" => Ok(serde_json::to_value(updater::check(&app, &host).await?)?),
+        "install_update" => {
+            updater::install(&app, &host).await?;
+            Ok(Value::Null)
+        }
         "quit_app" => {
             app.exit(0);
             Ok(Value::Null)
@@ -100,6 +115,8 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![autostart::MINIMIZED_ARG]),
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updater::PendingUpdate::default())
         .setup(|app| {
             let state = match tauri::async_runtime::block_on(crate::init_state()) {
                 Ok(s) => s,
@@ -162,7 +179,7 @@ pub fn run() {
         // 关闭播放器（保存断点）、下载内核与数据库
         RunEvent::Exit => {
             if let Some(host) = handle.try_state::<Host>() {
-                tauri::async_runtime::block_on(host.shutdown());
+                tauri::async_runtime::block_on(shutdown_once(&host));
             }
         }
         #[cfg(target_os = "macos")]
