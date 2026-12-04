@@ -8,7 +8,8 @@ use regex::Regex;
 /// 区分续作/衍生作品的标记：季数、剧场版、OVA 等
 static MARKERS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     [
-        (r"第\s*([一二三四五六七八九十\d]+)\s*[季期部]", "season"),
+        // 「第3部分」（分割放送的第几部分）整体算季数标记，不能只吃掉「第3部」留下「分」
+        (r"第\s*([一二三四五六七八九十\d]+)\s*(?:[季期]|部分?)", "season"),
         (r"(?i)\bseason\s*(\d+)", "season"),
         (r"(?i)\b(\d+)(?:st|nd|rd|th)\s+season", "season"),
         (r"(?i)\bs(\d{1,2})\b", "season"),
@@ -132,6 +133,64 @@ pub fn same_series(release_title: &str, names: &[&str]) -> bool {
     })
 }
 
+/// 两部番去掉季数、剧场版等续作标记后，番名主体一个包含另一个（「鬼灭之刃 游郭篇」与「鬼灭之刃」），
+/// 或共用系列名开头（「刀剑神域 序列之争」与「刀剑神域 爱丽丝篇」：共同开头至少 4 个汉字/假名或 8 个字母，且不少于较短番名的一半）。
+/// 用于判断 Bangumi 上已有关联的两部番是否同一系列，而不是名字完全不同的衍生作品。
+pub fn same_franchise(a: &[&str], b: &[&str]) -> bool {
+    let bases = |names: &[&str]| names.iter().map(|n| base(n)).filter(|n| n.chars().count() >= 2).collect::<Vec<_>>();
+    let (a, b) = (bases(a), bases(b));
+    let shared_prefix = |x: &str, y: &str| {
+        let prefix: String = x.chars().zip(y.chars()).take_while(|(p, q)| p == q).map(|(p, _)| p).collect();
+        // 英文字母信息量小（「Fate」不足以说明是同一部），开头全是 ASCII 时要求更长
+        let common = prefix.chars().count();
+        common >= if prefix.is_ascii() { 8 } else { 4 } && common * 2 >= x.chars().count().min(y.chars().count())
+    };
+    a.iter()
+        .any(|x| b.iter().any(|y| x.contains(y.as_str()) || y.contains(x.as_str()) || shared_prefix(x, y)))
+}
+
+/// 续作是另起名字的独立作品（「龙珠Z」之于「龙珠」、「ドラゴンボール超」之于「ドラゴンボールZ」）：
+/// 两部番名开头相同，续作在相同开头之后直接接上新字样（中间没有空格或符号），新字样不是季数（2、Ⅱ 等），
+/// 续作番名里也没有季数标记。同名加空格再接季数或篇章名（「进击的巨人 第二季」「龙珠超 银河巡警篇」）仍是续季。
+/// `child`、`parent` 按同一顺序给出原名与中文名，逐对比较，任一对成立即算独立作品。
+pub fn independent_title(child: &[&str], parent: &[&str]) -> bool {
+    child.iter().zip(parent).any(|(c, p)| {
+        let (c, p) = (c.trim(), p.trim());
+        let common: String = c.chars().zip(p.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a).collect();
+        let rest = &c[common.len()..];
+        // 新字样必须紧贴共同开头：开头最后一个字与新字样第一个字都不能是空格、～、：、- 等分隔
+        let attached = common.chars().last().is_some_and(char::is_alphanumeric) && rest.chars().next().is_some_and(char::is_alphanumeric);
+        if common.chars().count() < 2 || !attached || has_season_marker(c) || markers(c).iter().any(|m| m == "sequel") {
+            return false;
+        }
+        // 全角字母数字（「２」「ＩＩ」）按半角看；新字样只是季数（「2」「Ⅱ」「2期」「SEASON2」）时仍是续季
+        let half: String = rest.chars().map(fold_fullwidth).collect();
+        if has_season_marker(&half) {
+            return false;
+        }
+        let suffix = normalize(&half);
+        let core = suffix
+            .trim_start_matches("season")
+            .trim_end_matches("期目")
+            .trim_end_matches(['期', '季'])
+            .trim_end_matches("season");
+        let numeral = !core.is_empty()
+            && (core
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || ('Ⅰ'..='Ⅻ').contains(&ch) || ('ⅰ'..='ⅻ').contains(&ch))
+                || ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"].contains(&core));
+        !numeral
+    })
+}
+
+/// 全角 ASCII（！到～）转成半角
+fn fold_fullwidth(ch: char) -> char {
+    match ch {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+        _ => ch,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,9 +232,54 @@ mod tests {
         assert_eq!(strip_season("葬送的芙莉莲 第二季"), "葬送的芙莉莲");
         assert_eq!(strip_season("Sousou no Frieren Season 2"), "Sousou no Frieren");
         assert_eq!(strip_season("葬送的芙莉莲"), "葬送的芙莉莲");
+        assert_eq!(strip_season("石纪元 科学与未来 第3部分"), "石纪元 科学与未来");
+        assert_eq!(season_number("石纪元 科学与未来 第3部分"), Some(3));
+        assert_eq!(season_number("某番 第二部"), Some(2));
         assert!(has_season_marker("葬送的芙莉莲 第二季"));
         assert!(!has_season_marker("葬送的芙莉莲 第一季"));
         assert!(!has_season_marker("葬送的芙莉莲"));
+    }
+
+    #[test]
+    fn franchise_names_contain_each_other() {
+        assert!(same_franchise(&["进击的巨人 第二季", "進撃の巨人 Season 2"], &["进击的巨人", "進撃の巨人"]));
+        assert!(same_franchise(&["鬼灭之刃 游郭篇"], &["鬼灭之刃"]));
+        assert!(same_franchise(
+            &["", "Re:ゼロから始める異世界生活 3rd season"],
+            &["Re:ゼロから始める異世界生活"]
+        ));
+        assert!(!same_franchise(&["Fate/stay night [Unlimited Blade Works]"], &["Fate/Zero"]));
+        assert!(!same_franchise(&[""], &["某番"]));
+        assert!(same_franchise(&["刀剑神域 序列之争"], &["刀剑神域 爱丽丝篇"]));
+        assert!(!same_franchise(&["关于我转生变成史莱姆这档事"], &["关于我在无意间被隔壁的天使变成废柴这件事"]));
+        assert!(!same_franchise(&["掉线神域"], &["刀剑神域"]));
+    }
+
+    #[test]
+    fn independent_titles_vs_sequel_seasons() {
+        let ind = |c: [&str; 2], p: [&str; 2]| independent_title(&c, &p);
+        assert!(ind(["ドラゴンボール超", "龙珠超"], ["ドラゴンボールZ", "龙珠Z"]));
+        assert!(!ind(["進撃の巨人 Season 3", "进击的巨人 第三季"], ["進撃の巨人 Season 2", "进击的巨人 第二季"]));
+        assert!(!ind(["鬼滅の刃 遊郭編", "鬼灭之刃 游郭篇"], ["鬼滅の刃 無限列車編", "鬼灭之刃 无限列车篇"]));
+        assert!(ind(["ドラゴンボールZ", "龙珠Z"], ["ドラゴンボール", "龙珠"]));
+        assert!(ind(["ドラゴンボールDAIMA", "龙珠大魔"], ["ドラゴンボール", "龙珠"]));
+        assert!(!ind(["ドラゴンボール超 銀河パトロール", "龙珠超 银河巡警篇"], ["ドラゴンボール超", "龙珠超"]));
+        assert!(!ind(["進撃の巨人 Season 2", "进击的巨人 第二季"], ["進撃の巨人", "进击的巨人"]));
+        assert!(!ind(
+            ["ソードアート・オンライン アリシゼーション", "刀剑神域 爱丽丝篇"],
+            ["ソードアート・オンラインII", "刀剑神域 第二季"]
+        ));
+        assert!(!ind(
+            ["ソードアート・オンラインII", "刀剑神域 第二季"],
+            ["ソードアート・オンライン", "刀剑神域"]
+        ));
+        assert!(!ind(["黒執事Ⅱ", "黑执事Ⅱ"], ["黒執事", "黑执事"]));
+        assert!(!ind(["Show 2", "某番2"], ["Show", "某番"]));
+        assert!(!ind(["かぐや様は告らせたい？", ""], ["かぐや様は告らせたい", ""]));
+        assert!(!ind(["ストライクウィッチーズ２", "强袭魔女２"], ["ストライクウィッチーズ", "强袭魔女"]));
+        assert!(!ind(["オーバーロードＩＩ", "不死者之王ＩＩ"], ["オーバーロード", "不死者之王"]));
+        assert!(!ind(["Show2期", "某番2期"], ["Show", "某番"]));
+        assert!(!ind(["ShowSEASON2", "某番SEASON2"], ["Show", "某番"]));
     }
 
     #[test]

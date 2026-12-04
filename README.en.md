@@ -68,7 +68,7 @@ The UI also comes in English; the screenshots below show the Simplified Chinese 
 | **Sequel episode numbering** | Releases that use absolute numbering (for example season 2 labelled "13") are mapped to episode 1 of the current season |
 | **Automatic upgrades and source switching** | Unwatched episodes from the past week are replaced when a better release appears. When a download stalls (by default, less than 20% progress in 10 minutes), it also starts another release of the same episode alongside it (falling back to a lower preference if nothing matches); both sources show as one entry and whichever finishes first is kept. A release whose torrent can't be fetched is replaced the same way |
 | **Built-in download engine** | libtorrent is built in, so no separate download client is needed. Supports speed limits, concurrent downloads, seeding and proxies |
-| **Library organizing** | Files are named `Title (Year)/Season 01/Title - S01E01`, hard links are used when possible so files are not stored twice, and Jellyfin, Emby and Plex recognize them directly. Each show folder gets a `tvshow.nfo` (Bangumi subject ID, plus TMDB ID when certain) and a `.plexmatch`, so media servers match by ID. Existing folders can be imported in place |
+| **Library organizing** | Files are named `Title (Year)/Season 01/Title - S01E01`; sequels go into the same folder as the first season, as `Season 02`, `Season 03` and so on (folder names never carry "Season 2"), and movies, OVAs and other spin-off releases go into that folder's `Specials`, hard links are used when possible so files are not stored twice, and Jellyfin, Emby and Plex recognize them directly. Each show folder gets a `tvshow.nfo` (Bangumi subject ID, plus TMDB ID when certain) and a `.plexmatch`, so media servers match by ID. Existing folders can be imported in place |
 | **Playback** | The desktop edition plays in a separate mpv window (hardware decoding, resume, auto-play next). The web edition plays in the browser; for unsupported codecs, copy the link into VLC, mpv or Infuse |
 | **One UI, three platforms** | Simplified Chinese / English, light / dark theme. The desktop edition can start at login and live in the tray; the web edition supports an access password |
 
@@ -77,12 +77,11 @@ Organized library example (folder names use the show's Chinese title from Bangum
 ```text
 Anime/
 ├── 葬送的芙莉莲 (2023)/
-│   └── Season 01/
-│       ├── 葬送的芙莉莲 - S01E01.mkv
-│       └── 葬送的芙莉莲 - S01E02.mkv
-├── 葬送的芙莉莲 第二季 (2026)/
-│   └── Season 01/
-│       └── 葬送的芙莉莲 第二季 - S01E01.mkv
+│   ├── Season 01/
+│   │   ├── 葬送的芙莉莲 - S01E01.mkv
+│   │   └── 葬送的芙莉莲 - S01E02.mkv
+│   └── Season 02/
+│       └── 葬送的芙莉莲 - S02E01.mkv
 └── 学生会也有洞！ (2026)/
     └── Season 01/
         └── 学生会也有洞！ - S01E08.mkv
@@ -91,7 +90,7 @@ Anime/
 ```text
 [SomeGroup] Sousou no Frieren S2 - 29 [1080p][CHS].mkv
                   ↓ sequel numbering + consistent naming
-葬送的芙莉莲 第二季 - S01E01.mkv
+葬送的芙莉莲 (2023)/Season 02/葬送的芙莉莲 - S02E01.mkv
 ```
 
 ## Quick start

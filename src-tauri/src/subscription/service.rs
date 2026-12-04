@@ -988,19 +988,29 @@ impl SubscriptionService<'_> {
         let (name, name_cn, air_date, mut eps, known_aliases, _) = self.anime_info(sub.anime_id).await?;
         let extra = bangumi.data.entry(sub.anime_id, air_date.as_deref(), Utc::now().timestamp());
         self.save_schedule(sub.anime_id, extra.as_ref()).await?;
-        // 媒体库里已有这部番的目录时写上信息文件，媒体服务器按 ID 刮削
-        let title = if name_cn.trim().is_empty() { name.as_str() } else { name_cn.as_str() };
-        let year = air_date.as_deref().and_then(|d| d.get(..4)).and_then(|y| y.parse::<i32>().ok());
-        let show = crate::library::fsutil::show_dir(&settings.storage.library_dir, title, year);
-        let info = crate::library::sidecar::ShowInfo {
-            bangumi_id: sub.anime_id,
-            title,
-            original: &name,
-            air_date: air_date.as_deref(),
-            tmdb: extra.as_ref().and_then(|e| e.tmdb_show),
-        };
-        if let Err(e) = crate::library::sidecar::write(&crate::library::fsutil::long_path(&show), &info) {
-            tracing::warn!(id = sub.anime_id, error = %e, "写入番剧信息文件失败");
+        // 续作与第一季共用系列目录：下载整理前先确定这部番属于哪个系列、第几季
+        if let Err(e) = crate::library::series::resolve(self.db, bangumi, sub.anime_id).await {
+            tracing::warn!(id = sub.anime_id, error = %e, "解析番剧所属系列失败，暂按独立番剧整理");
+        }
+        // 媒体库里已有系列目录时写上信息文件（系列第一季的信息），媒体服务器按 ID 刮削
+        if let Some(folder) = crate::library::series::folder(self.db, sub.anime_id).await? {
+            let root = crate::library::series::root(self.db, sub.anime_id).await?;
+            let show = folder.show_dir(&settings.storage.library_dir);
+            let root_extra = match &root {
+                Some(r) if r.id != sub.anime_id => bangumi.data.entry(r.id, r.air_date.as_deref(), Utc::now().timestamp()),
+                _ => extra.clone(),
+            };
+            let series_name = root.as_ref().map(|r| r.series_name()).unwrap_or_else(|| folder.title.clone());
+            let info = crate::library::sidecar::ShowInfo {
+                bangumi_id: root.as_ref().map_or(sub.anime_id, |r| r.id),
+                title: &series_name,
+                original: root.as_ref().map_or(name.as_str(), |r| r.name.as_str()),
+                air_date: root.as_ref().map_or(air_date.as_deref(), |r| r.air_date.as_deref()),
+                tmdb: root_extra.as_ref().and_then(|e| e.tmdb_show),
+            };
+            if let Err(e) = crate::library::sidecar::write(&crate::library::fsutil::long_path(&show), &info) {
+                tracing::warn!(id = sub.anime_id, error = %e, "写入番剧信息文件失败");
+            }
         }
         let hints = Hints::new(extra.as_ref());
         let selected = settings.subscription.selected_sites();

@@ -71,7 +71,7 @@ void apply_user_settings(lt::settings_pack& p, LtSettings const& s) {
 
 // 参考 qBittorrent 的默认值：多 tracker 层级同时汇报、较高连接数上限。
 // 慢速任务也占队列名额：否则慢种子不受同时下载数限制、全部同时开始，设置形同虚设；
-// 长期无速度的任务由下载太慢自动换源处理，换源中的原任务会让出名额
+// 长期停滞的任务由停滞换源处理；换源追加的来源移出自动队列（set_extra），不占名额
 lt::settings_pack base_settings(LtSettings const& s) {
   lt::settings_pack p;
   p.set_str(lt::settings_pack::user_agent, std::string("AniNest libtorrent/") + LIBTORRENT_VERSION);

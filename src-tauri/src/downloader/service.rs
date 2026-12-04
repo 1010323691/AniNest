@@ -8,7 +8,8 @@ use sqlx::{FromRow, SqlitePool};
 use super::engine::{DownloadEngine, TorrentInfo, TorrentSource, TorrentState, validate_torrent_bytes};
 use crate::config::Settings;
 use crate::core::{AppError, AppResult};
-use crate::library::fsutil::{Placed, discard, episode_path, ext_of, is_subtitle, is_video, place, special_path, stale_siblings, subtitle_lang, subtitle_path};
+use crate::library::fsutil::{Placed, discard, ext_of, is_subtitle, is_video, place, stale_siblings, subtitle_lang, subtitle_path};
+use crate::library::series::Folder;
 use crate::library::service::Library;
 use crate::providers::http::Http;
 use crate::providers::release_parser::parse_title;
@@ -50,9 +51,13 @@ pub struct DownloadTask {
     pub completed_at: Option<String>,
     pub anime_title: Option<String>,
     pub cover: Option<String>,
-    /// 开播年份，用于媒体库目录名
+    /// 媒体库目录：续作与第一季共用系列目录（见 [`crate::library::series`]）
     #[serde(skip)]
-    pub anime_year: Option<String>,
+    pub folder_title: Option<String>,
+    #[serde(skip)]
+    pub folder_year: Option<String>,
+    #[serde(skip)]
+    pub folder_season: Option<i64>,
     #[serde(skip)]
     pub tag: String,
     #[serde(skip)]
@@ -103,10 +108,12 @@ const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state,
     t.organized, t.organize_error, t.organize_note, t.superseded, t.racing,
     CASE WHEN t.racing = 1 AND t.completed_at IS NULL THEN (SELECT n.id FROM download_task n WHERE n.release_id = t.replaced_by AND n.id <> t.id
       AND n.racing = 0 AND n.superseded = 0 AND n.completed_at IS NULL ORDER BY n.id LIMIT 1) END AS race_with,
-    t.engine_queued AS queued, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover, substr(a.air_date, 1, 4) AS anime_year, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
+    t.engine_queued AS queued, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover,
+    COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name) AS folder_title,
+    substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
     a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress
-    FROM download_task t LEFT JOIN anime a ON a.id = t.anime_id LEFT JOIN release r ON r.id = t.release_id
+    FROM download_task t LEFT JOIN anime a ON a.id = t.anime_id LEFT JOIN anime_series sr ON sr.anime_id = t.anime_id LEFT JOIN release r ON r.id = t.release_id
     LEFT JOIN subscription s ON s.id = t.subscription_id";
 
 /// 内核状态 → 任务状态
@@ -474,6 +481,16 @@ impl Downloads<'_> {
         Ok(placed)
     }
 
+    /// 衍生作品的这一集已整理进系列 Specials 的文件
+    async fn special_of(&self, anime_id: i64, episode: u32, specials: &Path) -> AppResult<Option<PathBuf>> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT path FROM media_file WHERE anime_id = ? AND episode = ? AND missing = 0 ORDER BY id DESC")
+            .bind(anime_id)
+            .bind(i64::from(episode))
+            .fetch_all(self.db)
+            .await?;
+        Ok(rows.into_iter().map(|(p,)| PathBuf::from(p)).find(|p| p.parent() == Some(specials)))
+    }
+
     /// 这一集在媒体库里已有导入或扫描进来的文件
     async fn kept_in_library(&self, anime_id: Option<i64>, episode: Option<u32>) -> AppResult<bool> {
         let (Some(anime_id), Some(episode)) = (anime_id, episode) else {
@@ -503,18 +520,31 @@ impl Downloads<'_> {
         let mode = settings.storage.organize_mode;
         let src = save.join(&f.path);
         let ext = ext_of(&src).unwrap_or_else(|| "mkv".into());
-        let year = t.anime_year.as_deref().and_then(|y| y.parse::<i32>().ok());
-        let dst = match episode {
-            Some(ep) => episode_path(library_dir, title, year, 1, ep, &ext),
+        // 续作放进第一季的系列目录（`Season NN`）；没有番剧信息时沿用原做法，以任务标题为目录名、第 1 季
+        let folder = match &t.folder_title {
+            Some(folder_title) => Folder::from_row(folder_title.clone(), t.folder_year.as_deref(), t.folder_season),
+            None => Folder {
+                title: title.to_owned(),
+                year: None,
+                season: 1,
+            },
+        };
+        // 衍生作品的这一集已在系列 Specials 里（换了版本）：沿用原编号替换，不另占新编号
+        let previous = match (folder.is_specials(), t.anime_id, episode) {
+            (true, Some(anime_id), Some(ep)) => self.special_of(anime_id, ep, &folder.show_dir(library_dir).join("Specials")).await?,
+            _ => None,
+        };
+        let dst = match &previous {
+            Some(old) => old.with_extension(&ext),
             None => {
-                let (lib, title, ext, src) = (library_dir.clone(), title.to_owned(), ext.clone(), src.clone());
-                tokio::task::spawn_blocking(move || special_path(&lib, &title, year, &ext, &src))
+                let (lib, folder, ext, src) = (library_dir.clone(), folder.clone(), ext.clone(), src.clone());
+                tokio::task::spawn_blocking(move || folder.video_path(&lib, episode, &ext, &src))
                     .await
                     .map_err(|e| AppError::Platform(e.to_string()))?
             }
         };
         // 换版本时旧版本可能是另一种封装（mp4 → mkv）或带着旧字幕：先移入回收站
-        let stale = if episode.is_some() {
+        let stale = if episode.is_some() && (!folder.is_specials() || previous.is_some()) {
             let d = dst.clone();
             tokio::task::spawn_blocking(move || stale_siblings(&d)).await.unwrap_or_default()
         } else {
@@ -1367,6 +1397,50 @@ mod tests {
         // 重试后重新进入待整理
         d.retry(1).await.expect("retry");
         assert_eq!(d.unorganized_completed().await.expect("u"), vec![1]);
+    }
+
+    #[tokio::test]
+    async fn organize_places_sequels_in_series_folder() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        let save = tmp.path().join("dl");
+        d.enqueue_selected(&save).await.expect("enqueue");
+        let save = save.join("aninest-1");
+        sqlx::raw_sql(
+            "UPDATE anime SET name_cn = '番剧 第二季', air_date = '2026-01-05';
+             INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season) VALUES (1, 9, 'n', '番剧', '2023-04-01', 2);
+             UPDATE download_task SET info_hash = 'abc', episode = 1, state = 'seeding', completed_at = CURRENT_TIMESTAMP, attempts = 1",
+        )
+        .execute(&db)
+        .await
+        .expect("u");
+        std::fs::create_dir_all(&save).expect("mkdir");
+        std::fs::write(save.join("[G] 番剧 第二季 - 01 [1080p].mkv"), b"ep").expect("w");
+        let engine = FilesEngine(vec![TorrentFile {
+            path: "[G] 番剧 第二季 - 01 [1080p].mkv".into(),
+            size: 3,
+            progress: 1.0,
+        }]);
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("lib");
+
+        assert_eq!(d.organize(&engine, &settings, 1).await.expect("organize"), 1);
+        // 集号以资源判定的为准（第 1 集）；目录与文件名取第一季的名称与年份，不带季数
+        let ep = settings.storage.library_dir.join("番剧 (2023)/Season 02/番剧 - S02E01.mkv");
+        assert_eq!(std::fs::read(ep).expect("ep"), b"ep");
+
+        // 衍生作品（季数 0）放进系列 Specials；换了版本再整理时替换原编号的文件，不另占新编号
+        sqlx::query("UPDATE anime_series SET season = 0").execute(&db).await.expect("u");
+        let specials = settings.storage.library_dir.join("番剧 (2023)/Specials");
+        for body in [b"v1".as_slice(), b"v2".as_slice()] {
+            std::fs::write(save.join("[G] 番剧 第二季 - 01 [1080p].mkv"), body).expect("w");
+            sqlx::query("UPDATE download_task SET organized = 0").execute(&db).await.expect("u");
+            assert_eq!(d.organize(&engine, &settings, 1).await.expect("organize"), 1);
+        }
+        let names: Vec<_> = std::fs::read_dir(&specials).expect("dir").map(|e| e.expect("e").file_name()).collect();
+        assert_eq!(names, ["番剧 - S00E01.mkv"]);
+        assert_eq!(std::fs::read(specials.join("番剧 - S00E01.mkv")).expect("sp"), b"v2");
     }
 
     #[tokio::test]

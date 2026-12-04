@@ -405,20 +405,30 @@ fn date(value: Option<&str>) -> Option<NaiveDate> {
 }
 
 fn is_regular_tv(subject: &RawSubject) -> bool {
-    subject.platform.as_deref() == Some("TV")
-        && ![subject.name.as_str(), subject.name_cn.as_str()]
-            .into_iter()
-            .chain(subject.tags.iter().map(|tag| tag.name.as_str()))
-            .any(|s| {
-                let lower = s.to_lowercase();
-                // 英文标记按整词比较，避免「ROAD」「NOVA」这类番名被误判
-                ["総集編", "总集篇", "總集篇", "总集编", "特別編", "特别篇", "劇場版", "剧场版"]
-                    .iter()
-                    .any(|tag| lower.contains(tag))
-                    || lower
-                        .split(|c: char| !c.is_ascii_alphanumeric())
-                        .any(|word| ["recap", "compilation", "ova", "oad"].contains(&word))
-            })
+    subject.platform.as_deref() == Some("TV") && !is_special(subject)
+}
+
+/// 能算作系列中一季的条目：TV 或 WEB 正篇。只有 1 集的（TV 特别篇，如「Extra Edition」）算衍生作品
+fn is_series_season(subject: &RawSubject) -> bool {
+    let eps = subject.eps.filter(|e| *e > 0).or(subject.total_episodes.filter(|e| *e > 0));
+    matches!(subject.platform.as_deref(), Some("TV" | "WEB")) && !is_special(subject) && eps != Some(1)
+}
+
+/// 总集篇、剧场版、OVA 等
+fn is_special(subject: &RawSubject) -> bool {
+    [subject.name.as_str(), subject.name_cn.as_str()]
+        .into_iter()
+        .chain(subject.tags.iter().map(|tag| tag.name.as_str()))
+        .any(|s| {
+            let lower = s.to_lowercase();
+            // 英文标记按整词比较，避免「ROAD」「NOVA」这类番名被误判
+            ["総集編", "总集篇", "總集篇", "总集编", "特別編", "特别篇", "劇場版", "剧场版"]
+                .iter()
+                .any(|tag| lower.contains(tag))
+                || lower
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|word| ["recap", "compilation", "ova", "oad"].contains(&word))
+        })
 }
 
 fn full_tv(subject: &RawSubject, episodes: &[Episode]) -> Option<(i64, NaiveDate, NaiveDate)> {
@@ -902,6 +912,114 @@ impl Bangumi {
             _ => return Ok(None),
         };
         Ok(Some((total, target.summary(), offset, target_total)))
+    }
+
+    /// 番剧所在系列，返回（系列第一季条目，季数，本条目是否算作一季）。季数为 0 表示衍生作品，放进系列的 `Specials`。
+    ///
+    /// - TV、WEB 正篇：沿唯一的「前传」追溯到第一季。前传是剧场版、OVA 等衍生作品时穿过它继续追溯
+    ///   （衍生作品不计入季数）；前传不唯一、番名主体对不上、开播日期不早于后一部，
+    ///   或本作是另起名字的独立作品（「龙珠超」之于「龙珠Z」，见 `independent_title`）时停止。
+    /// - 剧场版、OVA、OAD、SP、总集篇等：沿关联条目（前传、续集、番外篇等）找同系列的正篇，归入其系列；
+    ///   优先关联层级最近的正篇，同一层有多个系列时取开播最早的；找不到时单独成目录（第 1 季）。
+    pub async fn series_root(&self, id: i64) -> AppResult<(AnimeSummary, u32, bool)> {
+        let me = self.subject(id).await?;
+        if is_series_season(&me) {
+            let (root, season) = self.season_chain(me).await?;
+            return Ok((root.summary(), season, true));
+        }
+        match self.derivative_root(&me).await? {
+            Some(root) => Ok((root.summary(), 0, false)),
+            None => Ok((me.summary(), 1, false)),
+        }
+    }
+
+    /// 从一季正篇沿「前传」追溯到第一季，返回第一季条目与起点的季数
+    async fn season_chain(&self, start: RawSubject) -> AppResult<(RawSubject, u32)> {
+        const MAX_HOPS: usize = 30;
+        let begin = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
+        let mut visited = HashSet::from([start.id]);
+        // cursor：正在追溯的条目（可能是途经的衍生作品）；root：最近追到的一季正篇
+        let (mut cursor, mut season) = (start.id, 1u32);
+        let (mut cursor_names, mut cursor_date) = ([start.name.clone(), start.name_cn.clone()], begin(&start));
+        let mut root = start;
+        for _ in 0..MAX_HOPS {
+            let mut previous = Vec::new();
+            for p in neighbors(&self.relations(cursor).await?, "前传") {
+                previous.push(self.subject(p).await?);
+            }
+            let seasons = previous.iter().filter(|s| is_series_season(s)).count();
+            let next = match (seasons, previous.len()) {
+                (1, _) => previous.into_iter().find(is_series_season),
+                (0, 1) => previous.pop(),
+                _ => None,
+            };
+            let Some(next) = next else { break };
+            let earlier = begin(&next).zip(cursor_date).is_some_and(|(a, b)| a < b);
+            let names = [cursor_names[0].as_str(), cursor_names[1].as_str()];
+            let related = crate::subscription::matching::same_franchise(&[next.name.as_str(), next.name_cn.as_str()], &names);
+            // 另起名字的独立作品（龙珠 → 龙珠Z → 龙珠超）不是同一部的续季：停在这里，各自单独成目录
+            let independent = is_series_season(&next)
+                && crate::subscription::matching::independent_title(&[root.name.as_str(), root.name_cn.as_str()], &[next.name.as_str(), next.name_cn.as_str()]);
+            if !earlier || !related || independent || !visited.insert(next.id) {
+                break;
+            }
+            cursor = next.id;
+            cursor_names = [next.name.clone(), next.name_cn.clone()];
+            cursor_date = begin(&next);
+            if is_series_season(&next) {
+                season += 1;
+                root = next;
+            }
+        }
+        Ok((root, season))
+    }
+
+    /// 衍生作品所属系列的第一季：沿关联条目（最多穿过两层衍生作品）找与本作番名同系列的正篇，再追溯到第一季
+    async fn derivative_root(&self, me: &RawSubject) -> AppResult<Option<RawSubject>> {
+        const LINKS: &[&str] = &[
+            "前传",
+            "续集",
+            "主线故事",
+            "番外篇",
+            "总集篇",
+            "全集",
+            "衍生",
+            "不同演绎",
+            "相同世界观",
+            "角色出演",
+        ];
+        const MAX_SUBJECTS: usize = 16;
+        let names = [me.name.as_str(), me.name_cn.as_str()];
+        let mut visited = HashSet::from([me.id]);
+        let mut queue = std::collections::VecDeque::from([(me.id, 0usize)]);
+        let mut seasons = Vec::new();
+        while let Some((id, depth)) = queue.pop_front() {
+            for r in self.relations(id).await? {
+                if r.kind != SUBJECT_TYPE_ANIME || !LINKS.contains(&r.relation.as_str()) || visited.len() >= MAX_SUBJECTS || !visited.insert(r.id) {
+                    continue;
+                }
+                let subject = self.subject(r.id).await?;
+                // 只要求最终找到的正篇与本作番名同系列；途经的衍生作品（如前一部剧场版）副标题各不相同，不比番名
+                if is_series_season(&subject) {
+                    if crate::subscription::matching::same_franchise(&[subject.name.as_str(), subject.name_cn.as_str()], &names) {
+                        seasons.push((depth, subject));
+                    }
+                } else if depth < 2 {
+                    queue.push_back((subject.id, depth + 1));
+                }
+            }
+        }
+        // 优先直接关联的正篇（如「龙珠超 布罗利」→ 龙珠超），同一层有多个系列时取开播最早的
+        let nearest = seasons.iter().map(|(d, _)| *d).min();
+        let mut roots: Vec<RawSubject> = Vec::new();
+        for (_, s) in seasons.into_iter().filter(|(d, _)| Some(*d) == nearest) {
+            let (root, _) = self.season_chain(s).await?;
+            if !roots.iter().any(|r| r.id == root.id) {
+                roots.push(root);
+            }
+        }
+        let begin = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
+        Ok(roots.into_iter().min_by_key(|r| (begin(r).is_none(), begin(r), r.id)))
     }
 }
 
