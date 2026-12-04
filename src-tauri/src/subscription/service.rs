@@ -2216,8 +2216,8 @@ mod tests {
         }
         let sub = svc.get(id).await.expect("get");
         svc.auto_select(&sub, &quick_settings()).await.expect("select");
-        // 第 9 集简繁内封；第 10 集 v2 不加分，选先发布的 f；第 11 集只有生肉，不下载
-        assert_eq!(selected(&db, id).await, vec!["a", "f"]);
+        // 第 9 集简繁内封；第 10 集同等条件选 v2；第 11 集只有生肉，不下载
+        assert_eq!(selected(&db, id).await, vec!["a", "g"]);
         assert_eq!(svc.auto_select(&sub, &quick_settings()).await.expect("again"), 0, "不重复选择");
         // 偏好繁体：重新评估后第 9 集改选繁体版本，同组连贯优先于其他繁体组
         let patch = SubscriptionPatch {

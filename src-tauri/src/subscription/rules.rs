@@ -2,7 +2,7 @@
 //!
 //! 硬条件：字幕语言与清晰度在首选或用户开启的降级档位内、字幕组与关键字过滤、单集/合集规则。
 //! 比较：字幕语言（首选 > 降级档位，按顺序）> 清晰度（同上，体积异常小扣分）；
-//! 同分时同组连贯 > 体积小 > 先发布。口碑、字幕形式、来源、修正版（v2）只写进理由。
+//! 同分时同组连贯 > 修正版 > 体积小 > 先发布。口碑、字幕形式、来源只写进理由；修正版只用于同分比较，不计分。
 //! 降级是立即的：没有首选版本就选得分最高的降级档位；之后出现首选版本时由洗版换回。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -180,6 +180,8 @@ fn pick_order(a: (&Candidate, Score), b: (&Candidate, Score)) -> std::cmp::Order
     a.1.core
         .cmp(&b.1.core)
         .then(a.1.same_group.cmp(&b.1.same_group))
+        // 同等条件下修正版优先；修正版不计入得分，不会因此触发洗版
+        .then(a.0.version.cmp(&b.0.version))
         .then_with(|| size(b.0).cmp(&size(a.0)))
         .then_with(|| later_first(a.0, b.0))
 }
@@ -239,7 +241,7 @@ fn score(p: &Prefs, c: &Candidate, continuity: Option<&str>) -> (Score, Vec<Stri
     if c.source.as_deref() == Some("bdrip") {
         why.push("BD".to_owned());
     }
-    // 修正版不加分（只写进理由）：内容与原版基本相同，不值得因此挑选或重新下载
+    // 修正版不加分：同等条件下挑选时优先（见 pick_order），但不会因此触发洗版或换源
     if c.version >= 2 {
         why.push(format!("v{}", c.version));
     }
@@ -647,15 +649,16 @@ mod tests {
     }
 
     #[test]
-    fn language_first_and_version_adds_nothing() {
-        // 同一集：繁体 v2、简体 v1、简体 v2 → 简体；v2 不加分，与 v1 同分时先发布的 v1 胜出
+    fn language_first_then_version() {
+        // 同一集：繁体 v2、简体 v1、简体 v2 → 简体 v2（修正版只在同等条件下优先）
         let mut hant_v2 = c(1, "A", 5, "1080p", "zh-Hant", "2026-10-03");
         hant_v2.version = 2;
         let hans_v1 = c(2, "A", 5, "1080p", "zh-Hans", "2026-10-01");
         let mut hans_v2 = c(3, "A", 5, "1080p", "zh-Hans", "2026-10-02");
         hans_v2.version = 2;
         let sel = select(&prefs(), &[hant_v2.clone(), hans_v1.clone(), hans_v2], &[], now());
-        assert_eq!(ids(sel), vec![2]);
+        assert_eq!(ids(sel.clone()), vec![3]);
+        assert!(sel[0].reason.contains("v2"));
         // 繁体版本即使是 v2 也不会被选中
         assert_eq!(ids(select(&prefs(), &[hant_v2, hans_v1], &[], now())), vec![2]);
     }
@@ -777,6 +780,9 @@ mod tests {
         let slightly = c(4, "nekomoe", 3, "1080p", "zh", "2026-10-02");
         let other_ep = c(5, "H", 4, "1080p", "zh-Hans", "2026-10-02");
         assert!(upgrade(&p, &cur, std::slice::from_ref(&v2), true).is_none(), "同组修正版不洗");
+        let mut other_v2 = c(7, "K", 3, "1080p", "zh", "2026-10-02");
+        other_v2.version = 2;
+        assert!(upgrade(&p, &cur, &[other_v2], true).is_none(), "其他组的 v2 也不因版本号洗版");
         // 同组但字幕语言更好的版本照常洗（降级档位也靠它洗回）
         let mut v2_hans = c(6, "G", 3, "1080p", "zh-Hans", "2026-10-02");
         v2_hans.version = 2;
