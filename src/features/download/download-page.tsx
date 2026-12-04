@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDown, ArrowUp, Download, HardDrive, Pause, Pin, Play, RotateCw, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Download, HardDrive, Pause, Pin, Play, RotateCcw, RotateCw, Trash2 } from "lucide-react";
 import { AlertDialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -195,7 +195,7 @@ function GroupRow({ primary, sources }: { primary: DownloadTask; sources: Downlo
           ))}
         </ul>
       </div>
-      {/* 与普通条目相同的三个槽位，按钮位置不随状态变化 */}
+      {/* 与普通条目相同的四个槽位，按钮位置不随状态变化 */}
       <div className="flex shrink-0 items-center gap-1 self-center">
         <span aria-hidden className="size-9" />
         {running ? (
@@ -209,6 +209,7 @@ function GroupRow({ primary, sources }: { primary: DownloadTask; sources: Downlo
         ) : (
           <span aria-hidden className="size-9" />
         )}
+        <ResetSlot task={primary} />
         <RemoveDialog onConfirm={(deleteFiles) => act.mutate(() => ipc.removeDownload(primary.id, deleteFiles))} />
       </div>
     </li>
@@ -301,7 +302,7 @@ function TaskRow({ task }: { task: DownloadTask }) {
         <Progress value={task.progress} tone={tone} className="mt-2.5" />
         <p className="mt-1.5 text-xs text-fg-muted tabular-nums">{stats.join(" · ")}</p>
       </div>
-      {/* 操作区固定三个槽位（重试 / 暂停或继续 / 删除），按钮出现或消失时不改变行内宽度 */}
+      {/* 操作区固定四个槽位（重试 / 暂停或继续 / 重置导入 / 删除），按钮出现或消失时不改变行内宽度 */}
       <div className="flex shrink-0 items-center gap-1">
         {task.superseded ? (
           // 改回已换源的版本会取消自动换上的版本并删除它已下载的部分：先确认
@@ -356,9 +357,33 @@ function TaskRow({ task }: { task: DownloadTask }) {
         ) : (
           <span aria-hidden className="size-9" />
         )}
+        <ResetSlot task={task} />
         <RemoveDialog onConfirm={(deleteFiles) => act.mutate(() => ipc.removeDownload(task.id, deleteFiles))} />
       </div>
     </li>
+  );
+}
+
+/** 「重置导入」槽位：订阅下载的单集、尚未完成时可用，否则占位，保持各行按钮位置一致 */
+function ResetSlot({ task }: { task: DownloadTask }) {
+  const { t } = useTranslation();
+  const act = useTaskAction();
+  if (!task.resettable || isDone(task)) return <span aria-hidden className="size-9" />;
+  return (
+    <ConfirmDialog
+      title={t("download.resetTitle")}
+      description={t("download.resetDesc")}
+      confirmLabel={t("download.reset")}
+      danger
+      onConfirm={() => act.mutate(() => ipc.resetDownloadEpisode(task.id))}
+      trigger={
+        <span>
+          <IconAction label={t("download.reset")} onClick={() => {}}>
+            <RotateCcw />
+          </IconAction>
+        </span>
+      }
+    />
   );
 }
 

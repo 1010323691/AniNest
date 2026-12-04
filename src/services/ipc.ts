@@ -78,6 +78,7 @@ export const ipc = {
   resumeDownload: (id: number) => call<void>("resume_download", { id }),
   retryDownload: (id: number) => call<void>("retry_download", { id }),
   keepDownloadSource: (id: number) => call<void>("keep_download_source", { id }),
+  resetDownloadEpisode: (id: number) => call<void>("reset_download_episode", { id }),
   removeDownload: (id: number, deleteFiles: boolean) => call<void>("remove_download", { id, deleteFiles }),
 
   listLibrary: () => call<LibraryEntry[]>("list_library"),

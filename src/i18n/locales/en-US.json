@@ -366,6 +366,9 @@
     "keepSource": "Keep only this source",
     "keepSourceTitle": "Keep only this source?",
     "keepSourceDesc": "The other source will be cancelled and its partial download deleted; this episode will be pinned to this release.",
+    "reset": "Reset import",
+    "resetTitle": "Reset this episode's import?",
+    "resetDesc": "Downloads for this episode will be stopped and their partial files deleted, source-switch and fallback history cleared, then releases are matched and downloaded again. Other episodes are not affected.",
     "sourceState": {
       "downloading": "Downloading",
       "queued": "Waiting",

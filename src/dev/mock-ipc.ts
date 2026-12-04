@@ -232,6 +232,7 @@ export function installMockIpc() {
       case "resume_download":
       case "retry_download":
       case "keep_download_source":
+      case "reset_download_episode":
       case "remove_download":
       case "refresh_all_subscriptions":
       case "delete_media_file":

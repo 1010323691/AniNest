@@ -366,6 +366,9 @@
     "keepSource": "只保留此来源",
     "keepSourceTitle": "只保留这个来源？",
     "keepSourceDesc": "另一个来源会被取消，它已下载的部分会删除；这一集改为手动指定这个版本。",
+    "reset": "重置导入",
+    "resetTitle": "重置这一集的导入？",
+    "resetDesc": "这一集正在下载的任务会被终止并删除已下载的部分，换源与降级记录一并清除，然后重新匹配资源并下载。其他集不受影响。",
     "sourceState": {
       "downloading": "下载中",
       "queued": "等待中",
