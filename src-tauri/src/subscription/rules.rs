@@ -1,8 +1,8 @@
 //! 下载规则：从候选资源中为每一集挑选唯一的最佳版本。纯函数，便于测试。
 //!
 //! 硬条件：字幕语言与清晰度在首选或用户开启的降级档位内、字幕组与关键字过滤、单集/合集规则。
-//! 比较：字幕语言（首选 > 降级档位，按顺序）> 修正版 > 清晰度（同上，体积异常小扣分）；
-//! 同分时同组连贯 > 体积小 > 先发布。口碑、字幕形式、来源只写进理由。
+//! 比较：字幕语言（首选 > 降级档位，按顺序）> 清晰度（同上，体积异常小扣分）；
+//! 同分时同组连贯 > 体积小 > 先发布。口碑、字幕形式、来源、修正版（v2）只写进理由。
 //! 降级是立即的：没有首选版本就选得分最高的降级档位；之后出现首选版本时由洗版换回。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -165,7 +165,7 @@ fn passes_filters(p: &Prefs, c: &Candidate) -> bool {
     true
 }
 
-/// 候选的得分：只计用户关心的目标（字幕语言、清晰度、修正版，异常小的文件扣分）。
+/// 候选的得分：只计用户关心的目标（字幕语言、清晰度，异常小的文件扣分；修正版不加分）。
 /// 字幕组口碑、字幕形式、来源等细项只写进选择理由，不参与比较：
 /// 自动挑选与洗版都只比 `core`，同分时先保持同组连贯，再挑体积小的。
 #[derive(Debug, Clone, Copy)]
@@ -239,9 +239,8 @@ fn score(p: &Prefs, c: &Candidate, continuity: Option<&str>) -> (Score, Vec<Stri
     if c.source.as_deref() == Some("bdrip") {
         why.push("BD".to_owned());
     }
-    // 修正版明显优于原版（仅次于字幕语言）
+    // 修正版不加分（只写进理由）：内容与原版基本相同，不值得因此挑选或重新下载
     if c.version >= 2 {
-        s += 35 * i64::from((c.version - 1).min(2));
         why.push(format!("v{}", c.version));
     }
     if let Some(r) = &c.resolution {
@@ -648,16 +647,15 @@ mod tests {
     }
 
     #[test]
-    fn language_first_then_version() {
-        // 同一集：繁体 v2、简体 v1、简体 v2 → 简体 v2
+    fn language_first_and_version_adds_nothing() {
+        // 同一集：繁体 v2、简体 v1、简体 v2 → 简体；v2 不加分，与 v1 同分时先发布的 v1 胜出
         let mut hant_v2 = c(1, "A", 5, "1080p", "zh-Hant", "2026-10-03");
         hant_v2.version = 2;
         let hans_v1 = c(2, "A", 5, "1080p", "zh-Hans", "2026-10-01");
         let mut hans_v2 = c(3, "A", 5, "1080p", "zh-Hans", "2026-10-02");
         hans_v2.version = 2;
         let sel = select(&prefs(), &[hant_v2.clone(), hans_v1.clone(), hans_v2], &[], now());
-        assert_eq!(ids(sel.clone()), vec![3]);
-        assert!(sel[0].reason.contains("v2"));
+        assert_eq!(ids(sel), vec![2]);
         // 繁体版本即使是 v2 也不会被选中
         assert_eq!(ids(select(&prefs(), &[hant_v2, hans_v1], &[], now())), vec![2]);
     }
