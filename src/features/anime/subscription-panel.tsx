@@ -178,8 +178,22 @@ function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pendi
           <EpisodeConfirmation release={r} pending={pending} onChoose={onChoose} />
         ) : isSelected ? (
           <Tooltip side="left" content={r.selectReason ?? t("subscription.selected")}>
-            <span tabIndex={0} className="cursor-help rounded-md bg-accent-soft px-2 py-0.5 text-xs text-accent">
-              {r.locked ? t("subscription.manual") : t("subscription.selected")}
+            <span
+              tabIndex={0}
+              className={cn(
+                "cursor-help rounded-md px-2 py-0.5 text-xs",
+                r.downloadState === "downloaded"
+                  ? "bg-success/10 text-success"
+                  : r.downloadState === "failed"
+                    ? "bg-danger-soft text-danger"
+                    : "bg-accent-soft text-accent",
+              )}
+            >
+              {r.downloadState
+                ? t(`subscription.downloadState.${r.downloadState}`)
+                : r.locked
+                  ? t("subscription.manual")
+                  : t("subscription.selected")}
             </span>
           </Tooltip>
         ) : !r.episodePending && r.episode != null ? (

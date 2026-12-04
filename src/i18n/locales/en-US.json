@@ -261,6 +261,11 @@
     "noReleases": "No releases yet. Will retry automatically.",
     "selected": "Will download",
     "showAll": "Show all {{count}}",
+    "downloadState": {
+      "downloaded": "Downloaded",
+      "downloading": "Downloading",
+      "failed": "Failed"
+    },
     "showSelected": "Show selected only",
     "settings": "Subscription settings",
     "settingsHint": "Group, quality, keywords. Usually no need to change",

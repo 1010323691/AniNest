@@ -128,6 +128,8 @@ export interface Release {
   alternateEpisode: number | null;
   alternateEpTo: number | null;
   episodePending: boolean;
+  /** 这个版本的下载进展；还没有下载任务为 null */
+  downloadState: "downloaded" | "downloading" | "failed" | null;
 }
 
 export interface GroupSummary {
