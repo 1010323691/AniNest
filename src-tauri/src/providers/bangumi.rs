@@ -408,9 +408,10 @@ fn is_regular_tv(subject: &RawSubject) -> bool {
     subject.platform.as_deref() == Some("TV") && !is_special(subject)
 }
 
-/// 能算作系列中一季的条目：TV 或 WEB 正篇
+/// 能算作系列中一季的条目：TV 或 WEB 正篇。只有 1 集的（TV 特别篇，如「Extra Edition」）算衍生作品
 fn is_series_season(subject: &RawSubject) -> bool {
-    matches!(subject.platform.as_deref(), Some("TV" | "WEB")) && !is_special(subject)
+    let eps = subject.eps.filter(|e| *e > 0).or(subject.total_episodes.filter(|e| *e > 0));
+    matches!(subject.platform.as_deref(), Some("TV" | "WEB")) && !is_special(subject) && eps != Some(1)
 }
 
 /// 总集篇、剧场版、OVA 等
