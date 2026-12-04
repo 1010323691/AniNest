@@ -64,8 +64,14 @@ if (-not $sevenZip -and (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) { $sevenZi
 if (-not $NoMpv -and -not $sevenZip) { $missing += "7-Zip（附带 mpv 时需要；或加 -NoMpv）" }
 if ($missing) { throw "缺少：$($missing -join '、')。安装方法见 docs/windows.md「一次性准备」" }
 # 安装包要带自动更新签名，私钥不在仓库里（打包到最后一步才报错太晚，开头就检查，前端依赖就绪后再验证密码）
-# 没设环境变量时默认用 %USERPROFILE%\.tauri\aninest.key，密码在这里提示输入（不回显）。
-# 两者只设在本脚本进程里，脚本结束即消失，不写进任何文件。
+# 取值顺序：当前进程环境变量 → 用户级环境变量 → 私钥用 %USERPROFILE%\.tauri\aninest.key、密码在这里提示输入（不回显）。
+# 用户级环境变量在启动得早的终端里看不到（终端启动时才继承），所以再从注册表读一次。
+foreach ($name in "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD") {
+  if (-not [Environment]::GetEnvironmentVariable($name)) {
+    $saved = [Environment]::GetEnvironmentVariable($name, "User")
+    if ($saved) { [Environment]::SetEnvironmentVariable($name, $saved) }
+  }
+}
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
   $defaultKey = Join-Path $env:USERPROFILE ".tauri\aninest.key"
   if (-not (Test-Path $defaultKey)) { throw "未找到更新签名私钥：$defaultKey（或设置 TAURI_SIGNING_PRIVATE_KEY），见 docs/release.md「自动更新签名」" }

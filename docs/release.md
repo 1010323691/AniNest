@@ -34,7 +34,7 @@ libtorrent 是 C++ 代码，需要 MSVC 编译；在 Mac 上交叉编译（cargo
 npm run build:win
 ```
 
-签名私钥默认取 `%USERPROFILE%\.tauri\aninest.key`，脚本开头会提示输入私钥密码（不回显，只在本次打包进程里有效）；也可以事先设好 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 跳过默认值与提示。见下文「自动更新签名」。
+签名私钥默认取 `%USERPROFILE%\.tauri\aninest.key`，脚本开头会提示输入私钥密码（不回显，只在本次打包进程里有效）；也可以事先设好 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（当前终端或用户级环境变量都行）跳过默认值与提示。密码存成用户级环境变量较方便，但本机任何程序都能读到，介意的话打包完删掉。见下文「自动更新签名」。
 
 `scripts/build-windows.ps1` 会依次获取前端依赖、下载内核源码、按 `scripts/mpv-windows.json` 固定的版本准备随包 mpv（含 Vulkan 加载器与许可证全文）、跑自测（typecheck / fmt / clippy / test）、构建 NSIS 安装包，最后检查产物并生成 `.sha256`。已就绪的步骤自动跳过。`-SkipChecks` 跳过自测，`-NoMpv` 不附带 mpv。
 
