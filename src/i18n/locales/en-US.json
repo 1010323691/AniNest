@@ -128,6 +128,8 @@
       "proxyHint": "Leave empty for direct, e.g. http://127.0.0.1:7890",
       "mirror": "Fallback data source",
       "mirrorHint": "For regions where Bangumi is blocked; used only when the official API is unreachable",
+      "bangumiWeb": "Bangumi web anime (WEB)",
+      "bangumiWebHint": "Also list web-first shows, such as Chinese donghua, in seasons and the schedule; shorts and MVs are left out",
       "mirrorOff": "None",
       "mirrorBgmLat": "bgm.lat (third party)",
       "mirrorAnibt": "AniBT (third party)",

@@ -45,10 +45,15 @@ export function useUpdateSettings() {
       if (pendingSaves(qc) <= 1) void qc.invalidateQueries({ queryKey: queryKeys.settings });
       if (err.code !== "validation") toast.error(t("settings.saveFailed"), err.message);
     },
-    onSuccess: (saved) => {
+    onSuccess: (saved, patch) => {
       // 仍有排队中的修改时不覆盖乐观状态，避免界面闪回
       if (pendingSaves(qc) <= 1) {
         qc.setQueryData(queryKeys.settings, saved);
+      }
+      // 是否列出 WEB 番剧决定季度页与放送表的内容：改后重新获取
+      if (patch.network && "bangumiWeb" in patch.network) {
+        void qc.invalidateQueries({ queryKey: queryKeys.calendar });
+        void qc.invalidateQueries({ queryKey: ["season"] });
       }
     },
   });

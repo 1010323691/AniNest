@@ -53,15 +53,20 @@ pub fn spawn_list_warmer(host: Host) {
                 Ok(extra) => host.bangumi.data.refresh(&extra).await,
                 Err(e) => tracing::warn!(error = %e, "读取已追番剧失败"),
             }
-            if let Err(e) = host.bangumi.calendar(crate::providers::bangumi::Fetch::Refresh).await {
+            let web = host.settings.read().await.network.bangumi_web;
+            if let Err(e) = host.bangumi.calendar(crate::providers::bangumi::Fetch::Refresh, web).await {
                 tracing::warn!(error = %e, "预加载放送日历失败");
             }
-            if let Err(e) = host.bangumi.season(year, season, crate::providers::bangumi::Fetch::Refresh).await {
+            if let Err(e) = host.bangumi.season(year, season, crate::providers::bangumi::Fetch::Refresh, web).await {
                 tracing::warn!(year, season, error = %e, "预加载当季番剧失败");
             }
-            // 季度列表含 TV 与 WEB（WEB 也给放送表里的条目补上类型）；放送表靠前几季的列表补回跨季仍在播的番，往季列表一周才更新一次
+            // 当季 WEB 列表：给放送表里的 WEB 条目补上类型（开启 WEB 时已随季度列表取得，这里命中缓存）
+            if let Err(e) = host.bangumi.warm_category(year, season, crate::providers::bangumi::CAT_WEB).await {
+                tracing::warn!(year, season, error = %e, "预加载当季 WEB 番剧失败");
+            }
+            // 放送表靠前几季的列表补回跨季仍在播的番（开启 WEB 时含 WEB 正篇）；往季列表一周才更新一次
             for (year, season) in crate::providers::bangumi::previous_seasons(crate::providers::bangumi::CARRYOVER_SEASONS) {
-                if let Err(e) = host.bangumi.season(year, season, crate::providers::bangumi::Fetch::Refresh).await {
+                if let Err(e) = host.bangumi.season(year, season, crate::providers::bangumi::Fetch::Refresh, web).await {
                     tracing::warn!(year, season, error = %e, "预加载往季番剧失败");
                 }
             }

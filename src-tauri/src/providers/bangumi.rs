@@ -27,7 +27,7 @@ const MIN_INTERVAL: Duration = Duration::from_millis(300);
 const SUBJECT_TYPE_ANIME: i64 = 2;
 /// 动画分类：TV 与 WEB（Bangumi 的 cat 参数）
 const CAT_TV: u8 = 1;
-const CAT_WEB: u8 = 5;
+pub const CAT_WEB: u8 = 5;
 /// 放送日历与当季、未来季度番剧列表的更新周期
 pub const LIST_TTL: Duration = Duration::from_secs(6 * 3600);
 /// 已结束季度的番剧列表很少变化，一周更新一次
@@ -239,6 +239,18 @@ struct RawCollection {
 #[derive(Deserialize)]
 struct RawTag {
     name: String,
+    /// 打这个标签的人数；缺省（旧缓存、测试数据）视为可信
+    #[serde(default)]
+    count: Option<u32>,
+}
+
+/// 标签至少要有这么多人打才参与判断：个别用户误打的「剧场版」等标签不能把正篇当成特别篇
+const MIN_TAG_VOTES: u32 = 3;
+
+impl RawTag {
+    fn trusted(&self) -> bool {
+        self.count.is_none_or(|n| n >= MIN_TAG_VOTES)
+    }
 }
 
 #[derive(Deserialize)]
@@ -488,6 +500,9 @@ fn is_series_season(subject: &RawSubject) -> bool {
     matches!(subject.platform.as_deref(), Some("TV" | "WEB")) && !is_special(subject) && eps != Some(1)
 }
 
+/// 季度列表的条目筛选
+type Keep = fn(&RawSubject) -> bool;
+
 fn any_subject(_: &RawSubject) -> bool {
     true
 }
@@ -497,7 +512,7 @@ fn is_web_series(subject: &RawSubject) -> bool {
     let mini = ["迷你动画", "ミニアニメ", "小剧场", "小劇場"];
     is_series_season(subject)
         && ![subject.name.as_str(), subject.name_cn.as_str()].iter().any(|n| mini.iter().any(|w| n.contains(w)))
-        && !subject.tags.iter().any(|t| {
+        && !subject.tags.iter().filter(|t| t.trusted()).any(|t| {
             ["短片", "MV", "小剧场", "迷你动画", "广告", "CM", "PV"]
                 .iter()
                 .any(|w| t.name.trim_matches('◆').eq_ignore_ascii_case(w))
@@ -528,7 +543,7 @@ fn is_recap(subject: &RawSubject) -> bool {
 fn is_special(subject: &RawSubject) -> bool {
     [subject.name.as_str(), subject.name_cn.as_str()]
         .into_iter()
-        .chain(subject.tags.iter().map(|tag| tag.name.as_str()))
+        .chain(subject.tags.iter().filter(|tag| tag.trusted()).map(|tag| tag.name.as_str()))
         .any(|s| {
             let lower = s.to_lowercase();
             // 英文标记按整词比较，避免「ROAD」「NOVA」这类番名被误判
@@ -752,7 +767,8 @@ impl Bangumi {
         Ok(self.get_entry(path, ttl, true).await?.0)
     }
 
-    pub async fn calendar(&self, fetch: Fetch) -> AppResult<Cached<Vec<CalendarDay>>> {
+    /// `web`：往季补全也看 WEB 正篇（设置「Bangumi 网络动画」）
+    pub async fn calendar(&self, fetch: Fetch, web: bool) -> AppResult<Cached<Vec<CalendarDay>>> {
         let guard = self.track(CALENDAR_PROGRESS_KEY.to_owned());
         guard.set(ListProgress { done: 0, total: 1, items: 0 });
         let (body, fetched_at) = self.get_entry("/calendar", fetch.ttl(LIST_TTL), fetch != Fetch::Cached).await?;
@@ -766,10 +782,14 @@ impl Bangumi {
             })
             .collect();
         // 往季列表只读缓存，由后台预加载每周更新：打开时间表不会因此多发请求或变慢
-        // 国漫年番等网络动画也会跨季：TV 与 WEB 正篇都补
+        // 国漫年番等网络动画也会跨季：开启 WEB 时 TV 与 WEB 正篇都补
+        let mut cats: Vec<(u8, Keep)> = vec![(CAT_TV, any_subject)];
+        if web {
+            cats.push((CAT_WEB, is_web_series));
+        }
         let mut earlier = Vec::new();
         for (year, season) in previous_seasons(CARRYOVER_SEASONS) {
-            for (cat, keep) in [(CAT_TV, any_subject as fn(&RawSubject) -> bool), (CAT_WEB, is_web_series)] {
+            for &(cat, keep) in &cats {
                 if let Ok(Some((list, _))) = self.load_season(year, season, cat, keep, Load::CacheOnly).await {
                     earlier.extend(list);
                 }
@@ -792,15 +812,20 @@ impl Bangumi {
         Ok(Cached::new(data, fetched_at, LIST_TTL))
     }
 
-    /// 某季度的 TV 动画与 WEB 正篇（国漫大多归在 WEB），按热度排序。
+    /// 某季度的 TV 动画，`web` 时加上 WEB 正篇（国漫大多归在 WEB），按热度排序。
     /// WEB 列表取不到时只显示 TV，不影响整页
-    pub async fn season(&self, year: u16, season: u8, fetch: Fetch) -> AppResult<Cached<Vec<AnimeSummary>>> {
+    pub async fn season(&self, year: u16, season: u8, fetch: Fetch, web: bool) -> AppResult<Cached<Vec<AnimeSummary>>> {
         let ttl = season_ttl(year, season);
         let (mut data, mut fetched_at) = self
             .load_season(year, season, CAT_TV, any_subject, Load::Network(fetch))
             .await?
             .expect("联网读取总有结果");
-        match self.load_season(year, season, CAT_WEB, is_web_series, Load::Network(fetch)).await {
+        let extra = if web {
+            self.load_season(year, season, CAT_WEB, is_web_series, Load::Network(fetch)).await
+        } else {
+            Ok(None)
+        };
+        match extra {
             Ok(Some((web, at))) => {
                 fetched_at = fetched_at.min(at);
                 let seen: HashSet<i64> = data.iter().map(|a| a.id).collect();
@@ -815,13 +840,18 @@ impl Bangumi {
     }
 
     /// 只读缓存时，缺任何一页就返回 `None`
+    /// 某季度某分类（如 [`CAT_WEB`]）的列表，只供后台预加载补全放送表里条目的类型用
+    pub async fn warm_category(&self, year: u16, season: u8, cat: u8) -> AppResult<()> {
+        self.load_season(year, season, cat, any_subject, Load::Network(Fetch::Refresh)).await.map(|_| ())
+    }
+
     /// `keep` 筛选条目（缓存保存完整原始页，筛选只在读出时做）
     async fn load_season(
         &self,
         year: u16,
         season: u8,
         cat: u8,
-        keep: fn(&RawSubject) -> bool,
+        keep: Keep,
         load: Load,
     ) -> AppResult<Option<(Vec<AnimeSummary>, i64)>> {
         let month = season_start_month(season).ok_or_else(|| AppError::validation("season", "季度无效"))?;
@@ -1506,11 +1536,14 @@ pub(crate) mod tests {
             .await;
         }
 
-        let cal = bangumi.calendar(Fetch::Cached).await.unwrap().data;
+        let cal = bangumi.calendar(Fetch::Cached, true).await.unwrap().data;
         let ids: Vec<i64> = cal.iter().flat_map(|d| d.items.iter().map(|a| a.id)).collect();
         assert_eq!(ids.iter().filter(|id| **id == 1).count(), 1);
         assert!(ids.contains(&2) && !ids.contains(&3) && !ids.contains(&4));
         assert!(ids.contains(&5) && !ids.contains(&6), "WEB 年番跨季补回，短片不补：{ids:?}");
+        // 关闭 WEB 时不补
+        let cal = bangumi.calendar(Fetch::Cached, false).await.unwrap().data;
+        assert!(!cal.iter().flat_map(|d| &d.items).any(|a| a.id == 5));
         let weekday = weekday_of(&ago(20)).unwrap();
         assert!(cal.iter().find(|d| d.weekday == weekday).unwrap().items.iter().any(|a| a.id == 2));
     }
@@ -1531,8 +1564,10 @@ pub(crate) mod tests {
             {"id": 4, "name": "小剧场", "date": "2026-01-01", "eps": 12, "platform": "WEB", "tags": [{"name": "◆小剧场◆"}]},
             {"id": 5, "name": "特别篇", "date": "2026-01-01", "eps": 1, "platform": "WEB"},
             {"id": 6, "name": "萤火虫的出嫁 迷你动画", "date": "2026-01-01", "eps": 0, "platform": "WEB"},
+            {"id": 7, "name": "仙逆 年番3", "date": "2026-01-01", "eps": 52, "platform": "WEB",
+             "tags": [{"name": "国产", "count": 39}, {"name": "剧场版", "count": 1}]},
             {"id": 1, "name": "TV 番", "date": "2026-01-01", "eps": 12, "platform": "WEB"}
-        ], "total": 6, "offset": 0});
+        ], "total": 7, "offset": 0});
         let empty = json!({"data": [], "total": 0, "offset": 0});
         for month in first..first + 3 {
             for (cat, list) in [(1, &tv), (5, &web)] {
@@ -1540,9 +1575,12 @@ pub(crate) mod tests {
                 cache(&db, &format!("/v0/subjects?type=2&cat={cat}&year={year}&month={month}&sort=date&limit=50&offset=0"), body).await;
             }
         }
-        let list = bangumi.season(year, season, Fetch::Cached).await.unwrap().data;
-        // 按热度排序，WEB 正篇排在前面；同一条目不重复
-        assert_eq!(list.iter().map(|a| a.id).collect::<Vec<_>>(), [2, 1]);
+        let list = bangumi.season(year, season, Fetch::Cached, true).await.unwrap().data;
+        // 按热度排序，WEB 正篇排在前面；同一条目不重复；个别人误打的「剧场版」标签不影响正篇
+        assert_eq!(list.iter().map(|a| a.id).collect::<Vec<_>>(), [2, 1, 7]);
+        // 关闭 WEB 时只有 TV
+        let list = bangumi.season(year, season, Fetch::Cached, false).await.unwrap().data;
+        assert_eq!(list.iter().map(|a| a.id).collect::<Vec<_>>(), [1]);
     }
 
     #[test]
@@ -1612,7 +1650,7 @@ pub(crate) mod tests {
             )
             .await;
         }
-        assert_eq!(bangumi.season(2025, 1, Fetch::Cached).await.unwrap().data.len(), 1);
+        assert_eq!(bangumi.season(2025, 1, Fetch::Cached, true).await.unwrap().data.len(), 1);
         assert_eq!(bangumi.progress(&key), None);
     }
 

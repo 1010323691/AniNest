@@ -265,6 +265,8 @@ pub struct NetworkSettings {
     pub bangumi_api_url: String,
     /// 自定义备用源的图片地址，留空则图片仍走官方
     pub bangumi_image_url: String,
+    /// 季度页与放送表也获取 Bangumi 的 WEB 类番剧（国漫年番、网络首播动画等），默认只取 TV
+    pub bangumi_web: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

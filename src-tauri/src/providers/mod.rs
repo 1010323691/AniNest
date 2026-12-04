@@ -37,9 +37,9 @@ pub(crate) mod live_tests {
     async fn live_bangumi_and_page_site() {
         let (_tmp, http) = http().await;
         let bgm = Bangumi::new(http.clone());
-        let cal = bgm.calendar(super::bangumi::Fetch::Refresh).await.expect("calendar").data;
+        let cal = bgm.calendar(super::bangumi::Fetch::Refresh, false).await.expect("calendar").data;
         assert_eq!(cal.len(), 7);
-        let season = bgm.season(2026, 4, super::bangumi::Fetch::Refresh).await.expect("season").data;
+        let season = bgm.season(2026, 4, super::bangumi::Fetch::Refresh, false).await.expect("season").data;
         assert!(!season.is_empty());
         let found = bgm.search("学生会也有洞", 0).await.expect("search");
         assert!(found.items.iter().any(|a| a.id == 554779));
