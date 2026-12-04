@@ -27,8 +27,9 @@ const TAGS_FILE: &str = "tags.json";
 /// 定期保存有变化的断点数据
 const SAVE_INTERVAL: Duration = Duration::from_secs(60);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-/// 做种队列名额（参考 qBittorrent 默认值）
-const ACTIVE_SEEDS: i32 = 5;
+/// 做种与总活跃数不限（-1）：慢速任务计入名额后，没人下载的做种任务也会占名额，
+/// 限制后多出的已完成任务会被内核排队、停止上传。队列只用来限制同时下载数
+const UNLIMITED: i32 = -1;
 
 struct Inner {
     session: UniquePtr<lt::Session>,
@@ -366,8 +367,8 @@ fn to_lt_settings(settings: &Settings) -> lt::LtSettings {
         download_rate: kib_to_rate(d.max_download_kib),
         upload_rate: kib_to_rate(d.max_upload_kib),
         active_downloads,
-        active_seeds: ACTIVE_SEEDS,
-        active_limit: active_downloads + ACTIVE_SEEDS,
+        active_seeds: UNLIMITED,
+        active_limit: UNLIMITED,
         proxy_type: 0,
         proxy_host: String::new(),
         proxy_port: 0,
@@ -442,7 +443,7 @@ mod tests {
         let s = to_lt_settings(&settings);
         assert_eq!(s.download_rate, 512 * 1024);
         assert_eq!(s.upload_rate, 0);
-        assert_eq!((s.active_downloads, s.active_limit), (2, 7));
+        assert_eq!((s.active_downloads, s.active_seeds, s.active_limit), (2, -1, -1));
         assert_eq!((s.proxy_type, s.proxy_host.as_str(), s.proxy_port), (3, "127.0.0.1", 7890));
         assert_eq!((s.proxy_username.as_str(), s.proxy_password.as_str()), ("user", "p@s+s"));
         assert!(s.proxy_peers);
