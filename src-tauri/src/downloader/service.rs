@@ -59,6 +59,8 @@ pub struct DownloadTask {
     #[serde(skip)]
     pub folder_season: Option<i64>,
     #[serde(skip)]
+    pub folder_offset: i64,
+    #[serde(skip)]
     pub tag: String,
     #[serde(skip)]
     pub info_hash: Option<String>,
@@ -110,7 +112,7 @@ const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state,
       AND n.racing = 0 AND n.superseded = 0 AND n.completed_at IS NULL ORDER BY n.id LIMIT 1) END AS race_with,
     t.engine_queued AS queued, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover,
     COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name) AS folder_title,
-    substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
+    substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, COALESCE(sr.episode_offset, 0) AS folder_offset, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
     a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress
     FROM download_task t LEFT JOIN anime a ON a.id = t.anime_id LEFT JOIN anime_series sr ON sr.anime_id = t.anime_id LEFT JOIN release r ON r.id = t.release_id
@@ -522,11 +524,12 @@ impl Downloads<'_> {
         let ext = ext_of(&src).unwrap_or_else(|| "mkv".into());
         // 续作放进第一季的系列目录（`Season NN`）；没有番剧信息时沿用原做法，以任务标题为目录名、第 1 季
         let folder = match &t.folder_title {
-            Some(folder_title) => Folder::from_row(folder_title.clone(), t.folder_year.as_deref(), t.folder_season),
+            Some(folder_title) => Folder::from_row(folder_title.clone(), t.folder_year.as_deref(), t.folder_season, t.folder_offset),
             None => Folder {
                 title: title.to_owned(),
                 year: None,
                 season: 1,
+                offset: 0,
             },
         };
         // 衍生作品的这一集已在系列 Specials 里（换了版本）：沿用原编号替换，不另占新编号

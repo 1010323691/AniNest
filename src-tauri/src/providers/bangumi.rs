@@ -400,6 +400,80 @@ pub fn direct_offset(episodes: &[Episode]) -> Option<i64> {
     complete.then_some(offset)
 }
 
+/// 一部正篇在系列中的位置：第几季，以及在这一季里的集号偏移（分割放送的后半段接着前半段编号）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeriesPlace {
+    pub season: u32,
+    pub offset: u32,
+}
+
+/// 按播出顺序排好的各季正篇（第一项是系列第一季）各自的位置。后一部与前一部同季的情况：
+/// - 后一部写着分段（「第2部分」「第2クール」「Part 2」「後半」「後編」），以分段为准；
+/// - 两部写着同一个季数（「第三季 袭击篇」与「第三季 反击篇」）；
+/// - 去掉季数与分段标记后与前一部同名（「科学与未来」与「科学与未来 第2部分」）；
+/// - 这一季的第一部有自己的篇章名，后一部在它后面接着写（「千年血战篇」之后的「千年血战篇-诀别谭-」「千年血战篇-相克谭-」）。
+///
+/// 写着季数的按番名的季数（不少于上一季加一）；其余每部加一季。前一部集数未知时无法顺延编号，算作新的一季。
+fn season_places(chain: &[RawSubject]) -> Vec<SeriesPlace> {
+    use crate::subscription::matching::{has_later_part, season_number, strip_season};
+    let marked = |s: &RawSubject| [s.name.as_str(), s.name_cn.as_str()].into_iter().find_map(season_number);
+    let names = |s: &RawSubject| [strip_season(&s.name), strip_season(&s.name_cn)];
+    let Some(root) = chain.first() else { return Vec::new() };
+    let root_names = names(root);
+    let mut places = vec![SeriesPlace {
+        season: marked(root).unwrap_or(1),
+        offset: 0,
+    }];
+    // 当前这一季的第一部
+    let mut head = root;
+    for pair in chain.windows(2) {
+        let (prev, next) = (&pair[0], &pair[1]);
+        let last = *places.last().expect("places");
+        let eps = prev.eps.filter(|n| *n > 0).and_then(|n| u32::try_from(n).ok());
+        // 任一名称写着后半段（「第2クール」「後編」）就与前一部同季，另一种语言写的「第二季」多半是把分段译成了季
+        let later_part = [next.name.as_str(), next.name_cn.as_str()].into_iter().any(has_later_part);
+        let same = match (marked(next), marked(prev)) {
+            _ if later_part => true,
+            (Some(n), p) => p == Some(n),
+            (None, _) => {
+                let (n, p, h) = (names(next), names(prev), names(head));
+                // 同名要求两种语言都写了的都同名：原名「Show 2」、中文名都叫「秀」时不能只看中文名
+                let both: Vec<usize> = (0..2).filter(|&i| !n[i].is_empty() && !p[i].is_empty()).collect();
+                (!both.is_empty() && both.iter().all(|&i| same_title(&n[i], &p[i]))) || (0..2).any(|i| extends(&n[i], &h[i], &root_names[i]))
+            }
+        };
+        places.push(match eps {
+            Some(eps) if same => SeriesPlace {
+                season: last.season,
+                offset: last.offset + eps,
+            },
+            _ => {
+                head = next;
+                SeriesPlace {
+                    season: marked(next).map_or(last.season + 1, |n| n.max(last.season + 1)),
+                    offset: 0,
+                }
+            }
+        });
+    }
+    places
+}
+
+fn same_title(a: &str, b: &str) -> bool {
+    !a.is_empty() && a.to_lowercase() == b.to_lowercase()
+}
+
+/// `next` 在 `head` 的篇章名后面接着写（隔着空格、符号）。`head` 与系列第一季同名（没有自己的篇章名）时不算：
+/// 「死神 千年血战篇」不是「死神」的后半段
+fn extends(next: &str, head: &str, root: &str) -> bool {
+    let (next, head) = (next.to_lowercase(), head.to_lowercase());
+    !head.is_empty()
+        && head != root.to_lowercase()
+        && next
+            .strip_prefix(head.as_str())
+            .is_some_and(|rest| rest.starts_with(|c: char| !c.is_alphanumeric()))
+}
+
 fn date(value: Option<&str>) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(value?, "%Y-%m-%d").ok()
 }
@@ -412,6 +486,26 @@ fn is_regular_tv(subject: &RawSubject) -> bool {
 fn is_series_season(subject: &RawSubject) -> bool {
     let eps = subject.eps.filter(|e| *e > 0).or(subject.total_episodes.filter(|e| *e > 0));
     matches!(subject.platform.as_deref(), Some("TV" | "WEB")) && !is_special(subject) && eps != Some(1)
+}
+
+/// 回顾已播内容的特别编辑版（只在前传有多部正篇时用来排除）
+fn is_recap(subject: &RawSubject) -> bool {
+    [subject.name.as_str(), subject.name_cn.as_str()].into_iter().any(|s| {
+        let lower = s.to_lowercase();
+        [
+            "特別編集",
+            "特别编辑",
+            "特別編集版",
+            "柱合会議",
+            "柱合会议",
+            "振り返り",
+            "memories",
+            "digest",
+            "ダイジェスト",
+        ]
+        .iter()
+        .any(|tag| lower.contains(tag))
+    })
 }
 
 /// 总集篇、剧场版、OVA 等
@@ -914,38 +1008,43 @@ impl Bangumi {
         Ok(Some((total, target.summary(), offset, target_total)))
     }
 
-    /// 番剧所在系列，返回（系列第一季条目，季数，本条目是否算作一季）。季数为 0 表示衍生作品，放进系列的 `Specials`。
+    /// 番剧所在系列，返回（系列第一季条目，[`SeriesPlace`]，本条目是否算作一季）。季数为 0 表示衍生作品，放进系列的 `Specials`。
     ///
     /// - TV、WEB 正篇：沿唯一的「前传」追溯到第一季。前传是剧场版、OVA 等衍生作品时穿过它继续追溯
     ///   （衍生作品不计入季数）；前传不唯一、番名主体对不上、开播日期不早于后一部，
     ///   或本作是另起名字的独立作品（「龙珠超」之于「龙珠Z」，见 `independent_title`）时停止。
+    ///   分割放送的后半段（「第2部分」、同写「第三季」的另一篇、「千年血战篇-诀别谭-」之于「千年血战篇」）与前一部同季，集号顺延，见 [`season_places`]。
     /// - 剧场版、OVA、OAD、SP、总集篇等：沿关联条目（前传、续集、番外篇等）找同系列的正篇，归入其系列；
     ///   优先关联层级最近的正篇，同一层有多个系列时取开播最早的；找不到时单独成目录（第 1 季）。
-    pub async fn series_root(&self, id: i64) -> AppResult<(AnimeSummary, u32, bool)> {
+    pub async fn series_root(&self, id: i64) -> AppResult<(AnimeSummary, SeriesPlace, bool)> {
         let me = self.subject(id).await?;
         if is_series_season(&me) {
-            let (root, season) = self.season_chain(me).await?;
-            return Ok((root.summary(), season, true));
+            let (root, place) = self.season_chain(me).await?;
+            return Ok((root.summary(), place, true));
         }
         match self.derivative_root(&me).await? {
-            Some(root) => Ok((root.summary(), 0, false)),
-            None => Ok((me.summary(), 1, false)),
+            Some(root) => Ok((root.summary(), SeriesPlace { season: 0, offset: 0 }, false)),
+            None => Ok((me.summary(), SeriesPlace { season: 1, offset: 0 }, false)),
         }
     }
 
-    /// 从一季正篇沿「前传」追溯到第一季，返回第一季条目与起点的季数
-    async fn season_chain(&self, start: RawSubject) -> AppResult<(RawSubject, u32)> {
+    /// 从一季正篇沿「前传」追溯到第一季，返回第一季条目与起点在系列中的位置
+    async fn season_chain(&self, start: RawSubject) -> AppResult<(RawSubject, SeriesPlace)> {
         const MAX_HOPS: usize = 30;
         let begin = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
         let mut visited = HashSet::from([start.id]);
-        // cursor：正在追溯的条目（可能是途经的衍生作品）；root：最近追到的一季正篇
-        let (mut cursor, mut season) = (start.id, 1u32);
+        // cursor：正在追溯的条目（可能是途经的衍生作品）；chain：追到的各季正篇，从起点往前
+        let mut cursor = start.id;
         let (mut cursor_names, mut cursor_date) = ([start.name.clone(), start.name_cn.clone()], begin(&start));
-        let mut root = start;
+        let mut chain = vec![start];
         for _ in 0..MAX_HOPS {
             let mut previous = Vec::new();
             for p in neighbors(&self.relations(cursor).await?, "前传") {
                 previous.push(self.subject(p).await?);
+            }
+            // 前传里除了上一季还有总集篇、特别编辑版（如「柱合会议」「Memories」）：不算上一季
+            if previous.iter().filter(|s| is_series_season(s)).count() > 1 {
+                previous.retain(|s| !is_series_season(s) || !is_recap(s));
             }
             let seasons = previous.iter().filter(|s| is_series_season(s)).count();
             let next = match (seasons, previous.len()) {
@@ -958,6 +1057,7 @@ impl Bangumi {
             let names = [cursor_names[0].as_str(), cursor_names[1].as_str()];
             let related = crate::subscription::matching::same_franchise(&[next.name.as_str(), next.name_cn.as_str()], &names);
             // 另起名字的独立作品（龙珠 → 龙珠Z → 龙珠超）不是同一部的续季：停在这里，各自单独成目录
+            let root = chain.last().expect("chain");
             let independent = is_series_season(&next)
                 && crate::subscription::matching::independent_title(&[root.name.as_str(), root.name_cn.as_str()], &[next.name.as_str(), next.name_cn.as_str()]);
             if !earlier || !related || independent || !visited.insert(next.id) {
@@ -967,11 +1067,12 @@ impl Bangumi {
             cursor_names = [next.name.clone(), next.name_cn.clone()];
             cursor_date = begin(&next);
             if is_series_season(&next) {
-                season += 1;
-                root = next;
+                chain.push(next);
             }
         }
-        Ok((root, season))
+        chain.reverse();
+        let place = *season_places(&chain).last().expect("chain");
+        Ok((chain.swap_remove(0), place))
     }
 
     /// 衍生作品所属系列的第一季：沿关联条目（最多穿过两层衍生作品）找与本作番名同系列的正篇，再追溯到第一季
@@ -1026,6 +1127,97 @@ impl Bangumi {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// 按播出顺序给出的（原名，中文名，集数）算出各部的（季，偏移）
+    fn places(chain: &[(&str, &str, i64)]) -> Vec<(u32, u32)> {
+        let subjects: Vec<RawSubject> = chain
+            .iter()
+            .enumerate()
+            .map(|(i, (name, name_cn, eps))| serde_json::from_value(json!({"id": i, "name": name, "name_cn": name_cn, "eps": eps, "platform": "TV"})).unwrap())
+            .collect();
+        season_places(&subjects).into_iter().map(|p| (p.season, p.offset)).collect()
+    }
+
+    #[test]
+    fn split_cours_share_a_season() {
+        // 同写「第N季」的几篇、写着「后半」的同季
+        assert_eq!(
+            places(&[
+                ("Re:ゼロから始める異世界生活", "Re：从零开始的异世界生活", 25),
+                ("Re:ゼロから始める異世界生活 2nd season", "Re：从零开始的异世界生活 第二季", 13),
+                (
+                    "Re:ゼロから始める異世界生活 2nd season 後半クール",
+                    "Re：从零开始的异世界生活 第二季 后半部分",
+                    12
+                ),
+                ("Re:ゼロから始める異世界生活 3rd season 襲擊編", "Re：从零开始的异世界生活 第三季 袭击篇", 8),
+                ("Re:ゼロから始める異世界生活 3rd season 反擊編", "Re：从零开始的异世界生活 第三季 反击篇", 8),
+                ("Re:ゼロから始める異世界生活 4th season 喪失編", "Re：从零开始的异世界生活 第四季 丧失篇", 11),
+                ("Re:ゼロから始める異世界生活 4th season 奪還編", "Re：从零开始的异世界生活 第四季 夺还篇", 8),
+            ]),
+            [(1, 0), (2, 0), (2, 13), (3, 0), (3, 8), (4, 0), (4, 11)]
+        );
+        // 接在前一部篇章名后面的同季；接在第一季名后面的是新一季
+        assert_eq!(
+            places(&[
+                ("BLEACH", "死神", 366),
+                ("BLEACH 千年血戦篇", "死神 千年血战篇", 13),
+                ("BLEACH 千年血戦篇-訣別譚-", "死神 千年血战篇-诀别谭-", 13),
+                ("BLEACH 千年血戦篇-相剋譚-", "死神 千年血战篇-相克谭-", 14),
+            ]),
+            [(1, 0), (2, 0), (2, 13), (2, 26)]
+        );
+        // 「第2部分」「第2クール」与前一部同季
+        assert_eq!(
+            places(&[
+                ("Dr.STONE", "石纪元", 24),
+                ("Dr.STONE STONE WARS", "石纪元 石之战争", 11),
+                ("Dr.STONE NEW WORLD", "石纪元 新世界", 11),
+                ("Dr.STONE NEW WORLD 第2クール", "石纪元 新世界 第2部分", 11),
+                ("Dr.STONE SCIENCE FUTURE", "石纪元 科学与未来", 12),
+                ("Dr.STONE SCIENCE FUTURE 第2クール", "石纪元 科学与未来 第2部分", 12),
+                ("Dr.STONE SCIENCE FUTURE 第3クール", "石纪元 科学与未来 第3部分", 13),
+            ]),
+            [(1, 0), (2, 0), (3, 0), (3, 11), (4, 0), (4, 12), (4, 24)]
+        );
+        // 「II」「III」紧贴番名是新一季；前一部集数未知时不能顺延编号，也算新一季
+        assert_eq!(
+            places(&[("オーバーロード", "", 13), ("オーバーロードII", "", 13), ("オーバーロードIII", "", 13)]),
+            [(1, 0), (2, 0), (3, 0)]
+        );
+        assert_eq!(places(&[("Show", "秀", 12), ("Show 2", "秀", 12)]), [(1, 0), (2, 0)]);
+        assert_eq!(
+            places(&[("Show", "", 12), ("Show A", "", 0), ("Show A Part 2", "", 12)]),
+            [(1, 0), (2, 0), (3, 0)]
+        );
+        // 写着分段的以分段为准：中文名把「第2クール」译成「第二季」「第二期」也不算新的一季
+        assert_eq!(
+            places(&[
+                ("ハイキュー!! TO THE TOP", "排球少年 TO THE TOP", 13),
+                ("ハイキュー!! TO THE TOP 第2クール", "排球少年 TO THE TOP 第二期", 12),
+            ]),
+            [(1, 0), (1, 13)]
+        );
+        assert_eq!(
+            places(&[
+                ("憂国のモリアーティ", "忧国的莫里亚蒂", 11),
+                ("憂国のモリアーティ 2クール目", "忧国的莫里亚蒂 第二季", 13)
+            ]),
+            [(1, 0), (1, 11)]
+        );
+        // 前编/后编是同一季的两部分；只有日文名时也认得「シーズン」「Second Season」
+        assert_eq!(
+            places(&[
+                ("呪術廻戦", "", 24),
+                ("呪術廻戦 第2期", "", 23),
+                ("呪術廻戦 死滅回游 前編", "", 12),
+                ("呪術廻戦 死滅回游 後編", "", 12),
+                ("呪術廻戦 Fourth Season", "", 12),
+                ("呪術廻戦 シーズン5", "", 12),
+            ]),
+            [(1, 0), (2, 0), (3, 0), (3, 12), (4, 0), (5, 0)]
+        );
+    }
 
     #[test]
     fn infobox_aliases() {
