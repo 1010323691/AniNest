@@ -129,7 +129,7 @@
       "mirror": "备用数据源",
       "mirrorHint": "中国大陆无法直连 Bangumi 时使用；官方连不上才切换，只读取公开数据",
       "bangumiWeb": "Bangumi 网络动画（WEB）",
-      "bangumiWebHint": "开启后季度页与放送表也列出网络首播的番剧，如国漫年番；短片、MV 不列入",
+      "bangumiWebHint": "不推荐开启：会混入大量欧美动画、儿童片等无用条目。仅在需要追国漫年番等网络首播番剧时打开",
       "mirrorOff": "不使用",
       "mirrorBgmLat": "bgm.lat（第三方）",
       "mirrorAnibt": "AniBT（第三方）",
