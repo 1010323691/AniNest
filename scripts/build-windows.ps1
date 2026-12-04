@@ -63,8 +63,21 @@ $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
 if (-not $sevenZip -and (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) { $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe" }
 if (-not $NoMpv -and -not $sevenZip) { $missing += "7-Zip（附带 mpv 时需要；或加 -NoMpv）" }
 if ($missing) { throw "缺少：$($missing -join '、')。安装方法见 docs/windows.md「一次性准备」" }
-# 安装包要带自动更新签名，私钥不在仓库里，构建前须在本终端设置（打包到最后一步才报错太晚）
-if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "未设置更新签名私钥 TAURI_SIGNING_PRIVATE_KEY（及密码 TAURI_SIGNING_PRIVATE_KEY_PASSWORD），设置方法见 docs/release.md「自动更新签名」" }
+# 安装包要带自动更新签名，私钥不在仓库里（打包到最后一步才报错太晚，开头就检查）
+# 没设环境变量时默认用 %USERPROFILE%\.tauri\aninest.key，密码在这里提示输入（不回显）。
+# 两者只设在本脚本进程里，脚本结束即消失，不写进任何文件。
+if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+  $defaultKey = Join-Path $env:USERPROFILE ".tauri\aninest.key"
+  if (-not (Test-Path $defaultKey)) { throw "未找到更新签名私钥：$defaultKey（或设置 TAURI_SIGNING_PRIVATE_KEY），见 docs/release.md「自动更新签名」" }
+  $env:TAURI_SIGNING_PRIVATE_KEY = $defaultKey
+}
+if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+  $secure = Read-Host "更新签名私钥密码（不回显）" -AsSecureString
+  $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Net.NetworkCredential]::new("", $secure).Password
+  Remove-Variable secure
+  if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) { throw "未输入更新签名私钥密码" }
+}
+Write-Host "更新签名私钥：$env:TAURI_SIGNING_PRIVATE_KEY"
 $dumpbin = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe") | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
 Write-Host "$(rustc -V) · node $(node -v) · MSVC：$vsPath"
 

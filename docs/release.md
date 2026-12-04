@@ -31,10 +31,10 @@ libtorrent 是 C++ 代码，需要 MSVC 编译；在 Mac 上交叉编译（cargo
 环境装好后（一次性准备见 [Windows 部署](windows.md#1-一次性准备)），在仓库目录的 PowerShell 中：
 
 ```powershell
-$env:TAURI_SIGNING_PRIVATE_KEY = "$HOME\.tauri\aninest.key"   # 见下文「自动更新签名」
-$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [Net.NetworkCredential]::new("", (Read-Host "签名私钥密码" -AsSecureString)).Password
 npm run build:win
 ```
+
+签名私钥默认取 `%USERPROFILE%\.tauri\aninest.key`，脚本开头会提示输入私钥密码（不回显，只在本次打包进程里有效）；也可以事先设好 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 跳过默认值与提示。见下文「自动更新签名」。
 
 `scripts/build-windows.ps1` 会依次获取前端依赖、下载内核源码、按 `scripts/mpv-windows.json` 固定的版本准备随包 mpv（含 Vulkan 加载器与许可证全文）、跑自测（typecheck / fmt / clippy / test）、构建 NSIS 安装包，最后检查产物并生成 `.sha256`。已就绪的步骤自动跳过。`-SkipChecks` 跳过自测，`-NoMpv` 不附带 mpv。
 
@@ -52,7 +52,7 @@ npm run build:win
 
 **务必备份**：把私钥文件和密码一起存进密码管理器（或加密 U 盘）。私钥一旦丢失，已安装的用户就再也收不到更新，只能换密钥后让大家手动重装。
 
-**拷到 Windows 电脑**：用 U 盘或密码管理器的安全附件，放到 `%USERPROFILE%\.tauri\aninest.key`，用完删掉 U 盘上的副本；不要用邮件、聊天软件或公开网盘传。密码在 Windows 上构建时手动输入（见上文命令，输入不回显，只在当前终端有效）。放好后收紧权限，只留当前用户可读：`icacls "$HOME\.tauri\aninest.key" /inheritance:r /grant:r "${env:USERNAME}:F"`。私钥不要放在仓库目录里，哪怕临时放：根目录的 `*.key` 已加入 `.gitignore` 兜底，但仍应立即移走。
+**拷到 Windows 电脑**：用 U 盘或密码管理器的安全附件，放到 `%USERPROFILE%\.tauri\aninest.key`，用完删掉 U 盘上的副本；不要用邮件、聊天软件或公开网盘传。密码在 Windows 上由一键打包脚本提示输入（不回显，只在本次打包进程里有效）。放好后收紧权限，只留当前用户可读：`icacls "$HOME\.tauri\aninest.key" /inheritance:r /grant:r "${env:USERNAME}:F"`。私钥不要放在仓库目录里，哪怕临时放：根目录的 `*.key` 已加入 `.gitignore` 兜底，但仍应立即移走。
 
 ### 发版步骤
 
