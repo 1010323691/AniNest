@@ -632,10 +632,11 @@ impl Downloads<'_> {
     }
 
     /// 推进下载停滞的监测周期（`elapsed` 为距上次的秒数），返回周期已满、进度增量不足 `min_gain` 的组。
+    /// 周期长度：单个来源为 `window_secs`；已有两个来源并行下载时为 `parallel_secs`（并行后等更久再替换）。
     /// 只在组内有来源正在下载（未暂停、未在内核队列中等待）时计时，否则重新开始；
     /// 有来源的周期尚未开始（新加入的来源、刚启动）时，整组从现在重新开始。
     /// 进度取组内最好的来源：并行下载时任一来源进展正常都不算停滞。
-    pub async fn watch(&self, elapsed: i64, window_secs: i64, min_gain: f64) -> AppResult<Vec<SourceGroup>> {
+    pub async fn watch(&self, elapsed: i64, window_secs: i64, parallel_secs: i64, min_gain: f64) -> AppResult<Vec<SourceGroup>> {
         let mut due = Vec::new();
         for g in self.groups().await? {
             let members: Vec<&DownloadTask> = g.members().collect();
@@ -647,7 +648,7 @@ impl Downloads<'_> {
                 continue;
             }
             let secs = g.primary.active_secs + elapsed;
-            if secs < window_secs {
+            if secs < (if g.racers.is_empty() { window_secs } else { parallel_secs }) {
                 sqlx::query("UPDATE download_task SET active_secs = ? WHERE id = ?")
                     .bind(secs)
                     .bind(g.primary.id)
@@ -1208,9 +1209,9 @@ mod tests {
         assert!(list.iter().all(|t| t.state == "downloading"));
         assert_eq!(list.iter().map(|t| t.queued).collect::<Vec<_>>(), [false, true]);
         // 排队中的任务不计停滞：开始计时后只有正在下载的那个到期
-        d.watch(0, 600, 0.2).await.expect("start");
+        d.watch(0, 600, 3600, 0.2).await.expect("start");
         assert_eq!(
-            d.watch(600, 600, 0.2)
+            d.watch(600, 600, 3600, 0.2)
                 .await
                 .expect("due")
                 .iter()
@@ -1480,25 +1481,25 @@ mod tests {
             .expect("u");
         let (window, gain) = (600, 0.2);
         // 第一轮只记下周期起点
-        assert!(d.watch(2, window, gain).await.expect("start").is_empty());
+        assert!(d.watch(2, window, 6 * window, gain).await.expect("start").is_empty());
         // 一个周期内进度增加够了：不换，重新开始周期
         set_progress(&db, 1, 0.35).await;
-        assert!(d.watch(300, window, gain).await.expect("half").is_empty());
-        assert!(d.watch(300, window, gain).await.expect("ok").is_empty());
+        assert!(d.watch(300, window, 6 * window, gain).await.expect("half").is_empty());
+        assert!(d.watch(300, window, 6 * window, gain).await.expect("ok").is_empty());
         // 暂停期间不计时，恢复后从头开始
         sqlx::query("UPDATE download_task SET state = 'paused'").execute(&db).await.expect("u");
-        assert!(d.watch(3600, window, gain).await.expect("paused").is_empty());
+        assert!(d.watch(3600, window, 6 * window, gain).await.expect("paused").is_empty());
         sqlx::query("UPDATE download_task SET state = 'downloading'").execute(&db).await.expect("u");
         // 周期内只增加 15 个百分点：周期满时立即触发
         set_progress(&db, 1, 0.5).await;
-        assert!(d.watch(599, window, gain).await.expect("not yet").is_empty());
-        let due = d.watch(1, window, gain).await.expect("due");
+        assert!(d.watch(599, window, 6 * window, gain).await.expect("not yet").is_empty());
+        let due = d.watch(1, window, 6 * window, gain).await.expect("due");
         assert_eq!(due.len(), 1);
         assert!((due[0].gain() - 0.15).abs() < 1e-9);
         assert_eq!(due[0].primary.subscription_id, Some(1));
         // 手动选择的版本不自动换源
         sqlx::query("UPDATE release SET locked = 1 WHERE id = 1").execute(&db).await.expect("u");
-        assert!(d.watch(window, window, gain).await.expect("locked").is_empty());
+        assert!(d.watch(window, window, 6 * window, gain).await.expect("locked").is_empty());
         sqlx::query("UPDATE release SET locked = 0 WHERE id = 1").execute(&db).await.expect("u");
 
         // 换源：替代版本在同一事务里选上，原版本忽略但任务继续下载，与新版本合为一组
@@ -1642,16 +1643,17 @@ mod tests {
     async fn group_is_watched_as_a_whole_and_the_worse_source_is_found() {
         let (_tmp, db, old, new) = racing_setup().await;
         let d = Downloads { db: &db };
-        let (window, gain) = (600, 0.2);
+        let (window, parallel, gain) = (600, 6 * 3600, 0.2);
         set_progress(&db, old, 0.3).await;
-        assert!(d.watch(2, window, gain).await.expect("start").is_empty());
+        assert!(d.watch(2, window, parallel, gain).await.expect("start").is_empty());
         // 任一来源进展正常就不算停滞
         set_progress(&db, old, 0.55).await;
-        assert!(d.watch(window, window, gain).await.expect("fine").is_empty());
-        // 两个来源都没什么进展：整组到期
+        assert!(d.watch(parallel, window, parallel, gain).await.expect("fine").is_empty());
+        // 两个来源都没什么进展：并行时要等满更长的周期才到期
         set_progress(&db, old, 0.6).await;
         set_progress(&db, new, 0.1).await;
-        let due = d.watch(window, window, gain).await.expect("due");
+        assert!(d.watch(window, window, parallel, gain).await.expect("short window").is_empty());
+        let due = d.watch(parallel - window, window, parallel, gain).await.expect("due");
         assert_eq!(due.len(), 1);
         let g = &due[0];
         assert_eq!((g.primary.id, g.racers.iter().map(|r| r.id).collect::<Vec<_>>()), (new, vec![old]));
@@ -1661,8 +1663,8 @@ mod tests {
             .execute(&db)
             .await
             .expect("u");
-        let g = &d.watch(window, window, gain).await.expect("due")[0];
-        assert_eq!(g.worst(window).id, old);
+        let g = &d.watch(parallel, window, parallel, gain).await.expect("due")[0];
+        assert_eq!(g.worst(parallel).id, old);
         // 都在传输时比本周期增量加上按速度一个周期能增加的进度：主任务速度快得多
         sqlx::query("UPDATE download_task SET dl_speed = CASE WHEN id = ? THEN 1 ELSE 2 END")
             .bind(old)
@@ -1670,8 +1672,8 @@ mod tests {
             .await
             .expect("u");
         set_progress(&db, old, 0.62).await;
-        let g = &d.watch(window, window, gain).await.expect("due")[0];
-        assert_eq!(g.worst(window).id, old);
+        let g = &d.watch(parallel, window, parallel, gain).await.expect("due")[0];
+        assert_eq!(g.worst(parallel).id, old);
         // 换源后：第三个来源加入，表现较差的那个由调用方移除；多出的来源也会被清理（留下载得多的）
         sqlx::query("INSERT INTO release (id, subscription_id, guid, title, torrent_url, info_hash, episode, status) VALUES (4, 1, 'g4', 't', 'magnet:?x', 'h4', 1, 'available')")
             .execute(&db)

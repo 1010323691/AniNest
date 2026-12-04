@@ -381,6 +381,9 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }
           <SettingRow label={t("settings.advanced.switchProgress")} hint={t("settings.advanced.switchProgressHint")} error={fieldError("subscription.switchMinProgress")} htmlFor="switch-progress">
             <CommitInput id="switch-progress" type="number" min={1} max={100} className="w-28 text-right" invalid={!!fieldError("subscription.switchMinProgress")} value={s.subscription.switchMinProgress} onCommit={(r) => commitInt("subscription.switchMinProgress", r, 1, 100, (n) => void patch("subscription", { switchMinProgress: n }))} />
           </SettingRow>
+          <SettingRow label={t("settings.advanced.switchParallel")} hint={t("settings.advanced.switchParallelHint")} error={fieldError("subscription.switchParallelWindowHours")} htmlFor="switch-parallel">
+            <CommitInput id="switch-parallel" type="number" min={1} max={72} className="w-28 text-right" invalid={!!fieldError("subscription.switchParallelWindowHours")} value={s.subscription.switchParallelWindowHours} onCommit={(r) => commitInt("subscription.switchParallelWindowHours", r, 1, 72, (n) => void patch("subscription", { switchParallelWindowHours: n }))} />
+          </SettingRow>
           <SettingRow label={t("settings.advanced.autoUpgrade")} hint={t("settings.advanced.autoUpgradeHint")} htmlFor="auto-upgrade">
             <Switch id="auto-upgrade" checked={s.subscription.autoUpgrade} onCheckedChange={(v) => void patch("subscription", { autoUpgrade: v })} />
           </SettingRow>

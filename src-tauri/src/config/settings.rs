@@ -193,6 +193,8 @@ pub struct SubscriptionSettings {
     pub switch_window_minutes: u32,
     /// 一个监测周期内至少应增加的进度（百分点）
     pub switch_min_progress: u32,
+    /// 已有两个来源并行下载时的监测周期（小时）：周期内整组进度增加仍不足时，才换上新版本替换较差的来源
+    pub switch_parallel_window_hours: u32,
     /// 自动洗版：一周内且尚未观看的集，出现修正版或明显更好的版本时自动替换
     pub auto_upgrade: bool,
 }
@@ -215,6 +217,8 @@ impl SubscriptionSettings {
     pub const MIN_SWITCH_WINDOW_MINUTES: u32 = 1;
     pub const MAX_SWITCH_WINDOW_MINUTES: u32 = 24 * 60;
     pub const MAX_SWITCH_MIN_PROGRESS: u32 = 100;
+    pub const MIN_SWITCH_PARALLEL_HOURS: u32 = 1;
+    pub const MAX_SWITCH_PARALLEL_HOURS: u32 = 72;
 }
 
 impl Default for SubscriptionSettings {
@@ -231,6 +235,7 @@ impl Default for SubscriptionSettings {
             allow_unknown_subtitle: false,
             switch_window_minutes: 10,
             switch_min_progress: 20,
+            switch_parallel_window_hours: 6,
             auto_upgrade: true,
         }
     }
@@ -386,6 +391,13 @@ impl Settings {
         }
         if !(1..=SubscriptionSettings::MAX_SWITCH_MIN_PROGRESS).contains(&self.subscription.switch_min_progress) {
             return Err(AppError::validation("subscription.switchMinProgress", "最低进度增量需在 1 到 100 之间"));
+        }
+        let parallel = self.subscription.switch_parallel_window_hours;
+        if !(SubscriptionSettings::MIN_SWITCH_PARALLEL_HOURS..=SubscriptionSettings::MAX_SWITCH_PARALLEL_HOURS).contains(&parallel) {
+            return Err(AppError::validation(
+                "subscription.switchParallelWindowHours",
+                "并行后的监测周期需在 1 到 72 小时之间",
+            ));
         }
 
         let r = &self.subscription.refresh_interval_minutes;

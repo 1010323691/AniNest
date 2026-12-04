@@ -149,13 +149,15 @@
       "switchWindow": "Stall check period",
       "switchWindowHint": "Minutes; if a downloading task (queued or paused not counted) gains less than the value below within one period, another release of the episode is downloaded alongside it and whichever finishes first is kept",
       "switchProgress": "Minimum progress per period",
-      "switchProgressHint": "Percentage points; if it stalls again while two sources run, a new release replaces the worse one; with no alternative, nothing changes",
+      "switchProgressHint": "Percentage points; gaining less than this within one period counts as stalled",
       "autoUpgrade": "Auto-upgrade releases",
       "autoUpgradeHint": "Replaces unwatched episodes from the past week when a fixed or clearly better release appears; old files go to the trash",
       "resolutionFallback": "Resolution fallback order",
       "subtitleFallback": "Subtitle fallback order",
       "fallbackUnknown": "Untagged (raw, Japanese, etc.)",
-      "fallbackHint": "When an episode has no preferred release, use these right away in the order clicked; switches back once a preferred release appears (requires auto upgrade). Leave empty to download preferred only"
+      "fallbackHint": "When an episode has no preferred release, use these right away in the order clicked; switches back once a preferred release appears (requires auto upgrade). Leave empty to download preferred only",
+      "switchParallel": "Replacement wait while parallel",
+      "switchParallelHint": "Hours; once two releases download together, this period is used instead, and only if progress is still too low is the worse one replaced by a new release; with no alternative, nothing changes"
     },
     "rangeError": "Enter a whole number from {{min}} to {{max}}",
     "sites": {

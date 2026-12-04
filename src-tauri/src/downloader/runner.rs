@@ -244,7 +244,7 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
 
 /// 下载停滞自动换源：下载中的任务在一个监测周期内进度增加不足设定值时，追加同一集的其他版本并行下载
 /// （没有符合要求的就降级选用），原来源继续下载，先下完的留下（见 [`Downloads::settle_races`]）。
-/// 已在并行下载时再次停滞：换上新的版本，替换两个来源中表现较差的一个（每集最多两个来源同时下载）。
+/// 已在并行下载时监测周期改为更长的 `switch_parallel_window_hours`，周期内整组仍停滞才换上新的版本，替换两个来源中表现较差的一个（每集最多两个来源同时下载）。
 /// 每次换源后重新开始监测周期；已淘汰的版本不会再选（资源已忽略）；没有可换的版本时维持现状，下个周期再看。
 async fn switch_stalled(
     state: &AppState,
@@ -254,11 +254,12 @@ async fn switch_stalled(
     elapsed: i64,
 ) -> crate::core::AppResult<usize> {
     let window = i64::from(settings.subscription.switch_window_minutes) * 60;
+    let parallel = i64::from(settings.subscription.switch_parallel_window_hours) * 3600;
     let min_gain = f64::from(settings.subscription.switch_min_progress) / 100.0;
     let svc = SubscriptionService { db: &state.db };
     let mut reselect = Vec::new();
     let mut switched = 0;
-    for g in downloads.watch(elapsed, window, min_gain).await? {
+    for g in downloads.watch(elapsed, window, parallel, min_gain).await? {
         let t = &g.primary;
         let (Some(sub_id), Some(release)) = (t.subscription_id, t.release_id) else {
             downloads.restart_window(&g).await?;
@@ -278,7 +279,7 @@ async fn switch_stalled(
             }
             Switch::To { release: next, reason } => {
                 // 已有两个来源：换下表现较差的一个（换源前按本周期的数据判断）
-                let drop = (!g.racers.is_empty()).then(|| g.worst(window).id);
+                let drop = (!g.racers.is_empty()).then(|| g.worst(parallel).id);
                 if !downloads.race(t.id, *next, reason).await? {
                     // 替代版本刚好已被选走或忽略：继续下载，下个周期再看
                     downloads.restart_window(&g).await?;
