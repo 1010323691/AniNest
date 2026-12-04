@@ -8,7 +8,7 @@ use sqlx::{FromRow, SqlitePool};
 use super::engine::{DownloadEngine, TorrentInfo, TorrentSource, TorrentState, validate_torrent_bytes};
 use crate::config::Settings;
 use crate::core::{AppError, AppResult};
-use crate::library::fsutil::{Placed, discard, ext_of, is_subtitle, is_video, place, special_path, stale_siblings, subtitle_lang, subtitle_path};
+use crate::library::fsutil::{Placed, discard, ext_of, is_subtitle, is_video, place, stale_siblings, subtitle_lang, subtitle_path};
 use crate::library::series::Folder;
 use crate::library::service::Library;
 use crate::providers::http::Http;
@@ -465,6 +465,16 @@ impl Downloads<'_> {
         Ok(placed)
     }
 
+    /// 衍生作品的这一集已整理进系列 Specials 的文件
+    async fn special_of(&self, anime_id: i64, episode: u32, specials: &Path) -> AppResult<Option<PathBuf>> {
+        let rows: Vec<(String,)> = sqlx::query_as("SELECT path FROM media_file WHERE anime_id = ? AND episode = ? AND missing = 0 ORDER BY id DESC")
+            .bind(anime_id)
+            .bind(i64::from(episode))
+            .fetch_all(self.db)
+            .await?;
+        Ok(rows.into_iter().map(|(p,)| PathBuf::from(p)).find(|p| p.parent() == Some(specials)))
+    }
+
     /// 这一集在媒体库里已有导入或扫描进来的文件
     async fn kept_in_library(&self, anime_id: Option<i64>, episode: Option<u32>) -> AppResult<bool> {
         let (Some(anime_id), Some(episode)) = (anime_id, episode) else {
@@ -503,17 +513,22 @@ impl Downloads<'_> {
                 season: 1,
             },
         };
-        let dst = match episode {
-            Some(ep) => folder.episode(library_dir, ep, &ext),
+        // 衍生作品的这一集已在系列 Specials 里（换了版本）：沿用原编号替换，不另占新编号
+        let previous = match (folder.is_specials(), t.anime_id, episode) {
+            (true, Some(anime_id), Some(ep)) => self.special_of(anime_id, ep, &folder.show_dir(library_dir).join("Specials")).await?,
+            _ => None,
+        };
+        let dst = match &previous {
+            Some(old) => old.with_extension(&ext),
             None => {
-                let (lib, title, year, ext, src) = (library_dir.clone(), folder.title.clone(), folder.year, ext.clone(), src.clone());
-                tokio::task::spawn_blocking(move || special_path(&lib, &title, year, &ext, &src))
+                let (lib, folder, ext, src) = (library_dir.clone(), folder.clone(), ext.clone(), src.clone());
+                tokio::task::spawn_blocking(move || folder.video_path(&lib, episode, &ext, &src))
                     .await
                     .map_err(|e| AppError::Platform(e.to_string()))?
             }
         };
         // 换版本时旧版本可能是另一种封装（mp4 → mkv）或带着旧字幕：先移入回收站
-        let stale = if episode.is_some() {
+        let stale = if episode.is_some() && (!folder.is_specials() || previous.is_some()) {
             let d = dst.clone();
             tokio::task::spawn_blocking(move || stale_siblings(&d)).await.unwrap_or_default()
         } else {
@@ -1314,6 +1329,18 @@ mod tests {
         // 集号以资源判定的为准（第 1 集）；目录与文件名取第一季的名称与年份，不带季数
         let ep = settings.storage.library_dir.join("番剧 (2023)/Season 02/番剧 - S02E01.mkv");
         assert_eq!(std::fs::read(ep).expect("ep"), b"ep");
+
+        // 衍生作品（季数 0）放进系列 Specials；换了版本再整理时替换原编号的文件，不另占新编号
+        sqlx::query("UPDATE anime_series SET season = 0").execute(&db).await.expect("u");
+        let specials = settings.storage.library_dir.join("番剧 (2023)/Specials");
+        for body in [b"v1".as_slice(), b"v2".as_slice()] {
+            std::fs::write(save.join("[G] 番剧 第二季 - 01 [1080p].mkv"), body).expect("w");
+            sqlx::query("UPDATE download_task SET organized = 0").execute(&db).await.expect("u");
+            assert_eq!(d.organize(&engine, &settings, 1).await.expect("organize"), 1);
+        }
+        let names: Vec<_> = std::fs::read_dir(&specials).expect("dir").map(|e| e.expect("e").file_name()).collect();
+        assert_eq!(names, ["番剧 - S00E01.mkv"]);
+        assert_eq!(std::fs::read(specials.join("番剧 - S00E01.mkv")).expect("sp"), b"v2");
     }
 
     #[tokio::test]

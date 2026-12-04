@@ -111,7 +111,10 @@ pub async fn audit(db: &SqlitePool, root: &Path, bangumi: &Bangumi) -> AppResult
                 if let Err(e) = series::resolve(db, bangumi, row.anime_id).await {
                     tracing::warn!(id = row.anime_id, error = %e, "解析番剧所属系列失败");
                 }
-                let folder = series::folder(db, row.anime_id).await?.map(|f| Folder { season: f.season + 1, ..f });
+                let folder = series::folder(db, row.anime_id)
+                    .await?
+                    .filter(|f| !f.is_specials())
+                    .map(|f| Folder { season: f.season + 1, ..f });
                 e.insert(sequel.zip(folder))
             }
         }

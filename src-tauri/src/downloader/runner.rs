@@ -25,27 +25,20 @@ pub fn spawn(app: Host) {
             if let Err(e) = (crate::library::service::Library { db: &state.db }).recover_replacements().await {
                 tracing::warn!(error = %e, "检查中断的文件替换失败");
             }
-            // 续作归入第一季的系列目录：先解析还没解析过的番剧（断网时跳过，下次启动再试）
-            match crate::library::series::resolve_pending(&state.db, &state.bangumi).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(n, "已解析番剧所属系列"),
-                Err(e) => tracing::warn!(error = %e, "解析番剧所属系列失败"),
-            }
-            // 旧版本入库的文件统一改成标准命名（可重复执行，已规整的不动）；挪文件期间与取消追番互斥
-            let migrated = {
-                let _guard = state.download_cleanup_lock.lock().await;
-                (crate::library::service::Library { db: &state.db })
-                    .migrate_layout(&settings.storage.library_dir)
-                    .await
-            };
-            match migrated {
-                Ok(0) => {}
-                Ok(n) => {
-                    tracing::info!(n, "已按统一命名整理旧文件");
-                    app.emit(EVENT_LIBRARY_CHANGED);
+            // 旧版本入库的文件统一改成标准命名（可重复执行，已规整的不动）
+            migrate_layout(&app).await;
+            // 续作归入第一季的系列目录：系列要联网解析，放到后台，不耽误下载；解析出新归属后再挪一次文件
+            let bg = app.clone();
+            Host::spawn(async move {
+                match crate::library::series::resolve_pending(&bg.db, &bg.bangumi).await {
+                    Ok(0) => {}
+                    Ok(n) => {
+                        tracing::info!(n, "已解析番剧所属系列");
+                        migrate_layout(&bg).await;
+                    }
+                    Err(e) => tracing::warn!(error = %e, "解析番剧所属系列失败"),
                 }
-                Err(e) => tracing::warn!(error = %e, "整理旧文件失败"),
-            }
+            });
             sweep_empty_task_dirs(&settings.storage.download_dir);
             if let Err(e) = (Downloads { db: &state.db }).reset_active_time().await {
                 tracing::warn!(error = %e, "重置无进度计时失败");
@@ -79,6 +72,23 @@ pub fn spawn(app: Host) {
         }
         tracing::info!("下载循环已停止");
     });
+}
+
+/// 按统一命名与系列目录整理媒体库里的文件；挪文件期间与取消追番互斥
+async fn migrate_layout(app: &Host) {
+    let library_dir = app.settings.read().await.storage.library_dir.clone();
+    let migrated = {
+        let _guard = app.download_cleanup_lock.lock().await;
+        (crate::library::service::Library { db: &app.db }).migrate_layout(&library_dir).await
+    };
+    match migrated {
+        Ok(0) => {}
+        Ok(n) => {
+            tracing::info!(n, "已按统一命名整理旧文件");
+            app.emit(EVENT_LIBRARY_CHANGED);
+        }
+        Err(e) => tracing::warn!(error = %e, "整理旧文件失败"),
+    }
 }
 
 async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, settings: &Settings, elapsed: i64) -> crate::core::AppResult<()> {

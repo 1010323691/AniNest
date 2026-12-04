@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use sqlx::SqlitePool;
 
-use super::fsutil::{episode_path, show_dir};
+use super::fsutil::{episode_path, show_dir, special_path};
 use crate::core::AppResult;
 use crate::providers::bangumi::Bangumi;
 use crate::subscription::matching::{normalize, season_number, strip_season};
@@ -40,13 +40,27 @@ pub struct Folder {
 
 impl Folder {
     /// 目录名不带季数（「第二季」「Season 2」等）：季数只体现在 `Season NN`。
-    /// 尚未解析系列时，季数取番名里的季数标记，没有则为第 1 季。
+    /// 已解析的季数 0 表示衍生作品（放进 `Specials`）；尚未解析系列时，季数取番名里的季数标记，没有则为第 1 季。
     pub fn from_row(title: String, year: Option<&str>, season: Option<i64>) -> Self {
         let marked = season_number(&title);
         Self {
             title: series_title(&title),
             year: year.and_then(|y| y.parse().ok()),
-            season: season.and_then(|s| u32::try_from(s).ok()).filter(|s| *s >= 1).or(marked).unwrap_or(1),
+            season: season.and_then(|s| u32::try_from(s).ok()).or(marked).unwrap_or(1),
+        }
+    }
+
+    /// 衍生作品（剧场版、OVA 等）：整部放进系列的 `Specials`
+    pub fn is_specials(&self) -> bool {
+        self.season == 0
+    }
+
+    /// 视频的位置：正片按集号放进 `Season NN`；衍生作品和没有集号的视频放进 `Specials`，
+    /// 按 [`special_path`] 取编号（会读目录，在阻塞线程里调用）
+    pub fn video_path(&self, library: &Path, episode: Option<u32>, ext: &str, src: &Path) -> PathBuf {
+        match episode.filter(|_| !self.is_specials()) {
+            Some(ep) => self.episode(library, ep, ext),
+            None => special_path(library, &self.title, self.year, ext, src),
         }
     }
 
@@ -104,10 +118,14 @@ pub async fn root(db: &SqlitePool, anime_id: i64) -> AppResult<Option<Root>> {
     .await?)
 }
 
-/// 解析并记下番剧所属系列（已解析过的不再请求）。返回是否新记下。
+/// 当前的解析规则版本：规则变化时加一，旧记录在后台重新解析（解析前沿用旧记录，目录不变）
+pub const RESOLVER_VERSION: i64 = 2;
+
+/// 解析并记下番剧所属系列（已按当前规则解析过的不再请求）。返回是否新记下或更新。
 pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppResult<bool> {
-    let known: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM anime_series WHERE anime_id = ?")
+    let known: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM anime_series WHERE anime_id = ? AND version >= ?")
         .bind(anime_id)
+        .bind(RESOLVER_VERSION)
         .fetch_optional(db)
         .await?;
     let exists: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM anime WHERE id = ?").bind(anime_id).fetch_optional(db).await?;
@@ -126,13 +144,16 @@ pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppRe
             root = first;
         }
     }
-    // 这一季已归给了别的番（关系或番名有歧义）：两部番同季会互相覆盖同名集，改为独立目录
-    let taken: Option<(i64,)> = sqlx::query_as("SELECT anime_id FROM anime_series WHERE root_id = ? AND season = ? AND anime_id <> ? LIMIT 1")
+    // 这一季已归给了别的番（关系或番名有歧义）：两部番同季会互相覆盖同名集，改为独立目录。
+    // 只看按当前规则解析的记录：旧记录稍后也会重新解析，不能挡住新的归属
+    let taken: Option<(i64,)> = sqlx::query_as("SELECT anime_id FROM anime_series WHERE root_id = ? AND season = ? AND anime_id <> ? AND version >= ? LIMIT 1")
         .bind(root.id)
         .bind(i64::from(season))
         .bind(anime_id)
+        .bind(RESOLVER_VERSION)
         .fetch_optional(db)
-        .await?;
+        .await?
+        .filter(|_| season > 0); // 衍生作品都放 Specials，编号各取空号，不会冲突
     if let Some((other,)) = taken {
         tracing::warn!(anime_id, other, root = root.id, season, "系列中这一季已被占用，按独立番剧整理");
         root.id = anime_id;
@@ -140,8 +161,9 @@ pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppRe
     }
     let own = root.id == anime_id;
     sqlx::query(
-        "INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(anime_id) DO NOTHING",
+        "INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season, version) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(anime_id) DO UPDATE SET root_id = excluded.root_id, root_name = excluded.root_name, root_name_cn = excluded.root_name_cn,
+             root_air_date = excluded.root_air_date, season = excluded.season, version = excluded.version, resolved_at = CURRENT_TIMESTAMP",
     )
     .bind(anime_id)
     .bind(root.id)
@@ -149,10 +171,13 @@ pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppRe
     .bind((!own).then_some(root.name_cn.as_str()))
     .bind(if own { None } else { root.air_date.as_deref() })
     .bind(i64::from(season))
+    .bind(RESOLVER_VERSION)
     .execute(db)
     .await?;
-    if !own {
-        tracing::info!(anime_id, root = root.id, season, "续作归入系列目录");
+    match (own, season) {
+        (true, _) => {}
+        (false, 0) => tracing::info!(anime_id, root = root.id, "衍生作品归入系列 Specials"),
+        (false, _) => tracing::info!(anime_id, root = root.id, season, "续作归入系列目录"),
     }
     Ok(true)
 }
@@ -197,14 +222,15 @@ async fn known_first_season(db: &SqlitePool, name_cn: &str, name: &str, exclude:
         }))
 }
 
-/// 媒体库里有下载整理的文件或有订阅、但还没解析系列的番剧逐个解析（失败的下次再试）。返回新解析的数量。
+/// 媒体库里有文件或有订阅、但还没按当前规则解析系列的番剧逐个解析（失败的下次再试）。返回新解析的数量。
 pub async fn resolve_pending(db: &SqlitePool, bangumi: &Bangumi) -> AppResult<usize> {
     let ids: Vec<(i64,)> = sqlx::query_as(
-        "SELECT a.id FROM anime a WHERE NOT EXISTS (SELECT 1 FROM anime_series sr WHERE sr.anime_id = a.id)
-           AND (EXISTS (SELECT 1 FROM media_file m WHERE m.anime_id = a.id AND m.source = 'download')
+        "SELECT a.id FROM anime a WHERE NOT EXISTS (SELECT 1 FROM anime_series sr WHERE sr.anime_id = a.id AND sr.version >= ?)
+           AND (EXISTS (SELECT 1 FROM media_file m WHERE m.anime_id = a.id AND m.missing = 0)
                 OR EXISTS (SELECT 1 FROM subscription s WHERE s.anime_id = a.id))
          ORDER BY a.air_date IS NULL, a.air_date",
     )
+    .bind(RESOLVER_VERSION)
     .fetch_all(db)
     .await?;
     let mut n = 0;
@@ -376,6 +402,121 @@ mod tests {
                 year: Some(2020),
                 season: 1
             }
+        );
+    }
+
+    async fn movie(db: &SqlitePool, id: i64, name_cn: &str, date: &str, platform: &str) {
+        cache(
+            db,
+            &format!("/v0/subjects/{id}"),
+            json!({"id": id, "name": name_cn, "name_cn": name_cn, "date": date, "platform": platform}),
+        )
+        .await;
+        sqlx::query("INSERT OR IGNORE INTO anime (id, name, name_cn, air_date) VALUES (?, ?, ?, ?)")
+            .bind(id)
+            .bind(name_cn)
+            .bind(name_cn)
+            .bind(date)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn derivatives_join_series_specials_and_chain_passes_through_movies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        // 刀剑神域：第二季 → 剧场版「序列之争」→ 爱丽丝篇 → 异界战争；外传与恶搞衍生番名不同，不并入
+        named(&db, 1, "SAO", "刀剑神域", "2012-07-07").await;
+        named(&db, 2, "SAO II", "刀剑神域 第二季", "2014-07-05").await;
+        movie(&db, 3, "刀剑神域 序列之争", "2017-02-18", "剧场版").await;
+        named(&db, 4, "SAO Alicization", "刀剑神域 爱丽丝篇", "2018-10-06").await;
+        named(&db, 5, "SAO WoU", "刀剑神域 爱丽丝篇 异界战争", "2019-10-12").await;
+        movie(&db, 6, "剧场版 刀剑神域 进击篇 无星之夜的咏叹调", "2021-10-30", "剧场版").await;
+        movie(&db, 7, "掉线神域", "2015-01-01", "WEB").await;
+        movie(&db, 8, "日在校园OVA 情人节", "2008-02-14", "OVA").await;
+        let rel = |pairs: &[(&str, i64)]| json!(pairs.iter().map(|(r, id)| json!({"id": id, "type": 2, "relation": r})).collect::<Vec<_>>());
+        cache(&db, "/v0/subjects/1/subjects", rel(&[("续集", 2)])).await;
+        cache(&db, "/v0/subjects/2/subjects", rel(&[("前传", 1), ("续集", 3), ("衍生", 7)])).await;
+        cache(&db, "/v0/subjects/3/subjects", rel(&[("前传", 2), ("续集", 4)])).await;
+        cache(&db, "/v0/subjects/4/subjects", rel(&[("前传", 3), ("续集", 5)])).await;
+        cache(&db, "/v0/subjects/5/subjects", rel(&[("前传", 4)])).await;
+        cache(&db, "/v0/subjects/6/subjects", rel(&[("主线故事", 1), ("续集", 9)])).await;
+        cache(
+            &db,
+            "/v0/subjects/9",
+            json!({"id": 9, "name": "SAO P2", "name_cn": "剧场版 刀剑神域 进击篇 黯淡黄昏的谐谑曲", "date": "2022-09-10", "platform": "剧场版"}),
+        )
+        .await;
+        cache(&db, "/v0/subjects/9/subjects", rel(&[("前传", 6)])).await;
+        cache(&db, "/v0/subjects/8/subjects", rel(&[])).await;
+
+        for id in [1, 2, 3, 4, 5, 6, 8] {
+            resolve(&db, &bangumi, id).await.unwrap();
+        }
+        let lib = Path::new("/lib");
+        let ep = |f: Folder, e| f.episode(lib, e, "mkv");
+        assert_eq!(
+            ep(folder(&db, 4).await.unwrap().unwrap(), 1),
+            Path::new("/lib/刀剑神域 (2012)/Season 03/刀剑神域 - S03E01.mkv"),
+            "穿过剧场版继续追溯"
+        );
+        assert_eq!(folder(&db, 5).await.unwrap().unwrap().season, 4);
+        for movie in [3, 6] {
+            let f = folder(&db, movie).await.unwrap().unwrap();
+            assert!(f.is_specials(), "{movie}");
+            assert_eq!(f.show_dir(lib), Path::new("/lib/刀剑神域 (2012)"));
+        }
+        // 找不到正篇的 OVA 单独成目录
+        assert_eq!(
+            folder(&db, 8).await.unwrap().unwrap(),
+            Folder {
+                title: "日在校园OVA 情人节".into(),
+                year: Some(2008),
+                season: 1
+            }
+        );
+
+        // 旧规则留下的记录（version 1）会按当前规则重新解析并原地更新
+        sqlx::query("UPDATE anime_series SET root_id = 4, root_name = 'SAO Alicization', root_name_cn = '刀剑神域 爱丽丝篇', season = 2, version = 1 WHERE anime_id = 5")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(folder(&db, 5).await.unwrap().unwrap().title, "刀剑神域 爱丽丝篇", "重新解析前沿用旧记录");
+        assert!(resolve(&db, &bangumi, 5).await.unwrap());
+        assert_eq!(
+            folder(&db, 5).await.unwrap().unwrap(),
+            Folder {
+                title: "刀剑神域".into(),
+                year: Some(2012),
+                season: 4
+            }
+        );
+
+        // 只有 1 集的 TV 特别篇不算一季：归入 Specials，也不让后面的季数加一
+        cache(
+            &db,
+            "/v0/subjects/10",
+            json!({"id": 10, "name": "SAO EE", "name_cn": "刀剑神域 Extra Edition", "date": "2013-12-31", "eps": 1, "platform": "TV"}),
+        )
+        .await;
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (10, 'SAO EE', '刀剑神域 Extra Edition')")
+            .execute(&db)
+            .await
+            .unwrap();
+        cache(&db, "/v0/subjects/10/subjects", rel(&[("前传", 1), ("续集", 2)])).await;
+        resolve(&db, &bangumi, 10).await.unwrap();
+        assert!(folder(&db, 10).await.unwrap().unwrap().is_specials());
+
+        // 衍生作品的视频按空号放进 Specials，不占正篇集号
+        let tmp_lib = tmp.path().join("lib");
+        let src = tmp.path().join("movie.mkv");
+        std::fs::write(&src, b"m").unwrap();
+        let f = folder(&db, 6).await.unwrap().unwrap();
+        assert_eq!(
+            f.video_path(&tmp_lib, Some(1), "mkv", &src),
+            tmp_lib.join("刀剑神域 (2012)/Specials/刀剑神域 - S00E01.mkv")
         );
     }
 }
