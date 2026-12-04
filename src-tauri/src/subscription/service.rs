@@ -424,8 +424,8 @@ fn series_numbered_groups<'a>(items: impl IntoIterator<Item = &'a FeedItem>, num
             continue;
         };
         let day = (published + Duration::hours(9)).date_naive();
-        // 按系列编号理解的那几集已播出，按本季编号理解的还要再等四周以上（超前点播、放送表误差都到不了这么远）
-        if day >= early - Duration::days(1) && day < late - Duration::days(28) {
+        // 按系列编号理解的那几集已播出，按本季编号理解的还要再等 28 天及以上（超前点播、放送表误差都到不了这么远）
+        if day >= early - Duration::days(1) && day <= late - Duration::days(28) {
             groups.insert(group);
         }
     }
@@ -1995,6 +1995,30 @@ mod tests {
         }
     }
 
+    /// 偏移恰为 4 的周更番：两种解释的播出日正好相差 28 天，当天发布也算系列编号的证据
+    #[test]
+    fn series_numbered_group_found_at_exactly_28_days() {
+        let numbering = Numbering {
+            offset: Some(4),
+            total: Some(16),
+            season: Some(2),
+        };
+        let start = NaiveDate::from_ymd_opt(2026, 10, 3).unwrap();
+        let chapters: Vec<Episode> = (1..=12)
+            .map(|n| Episode {
+                id: n,
+                sort: (n + 4) as f64,
+                ep: Some(n as f64),
+                name: String::new(),
+                name_cn: String::new(),
+                airdate: Some((start + Duration::weeks(n - 1)).format("%Y-%m-%d").to_string()),
+                duration: None,
+            })
+            .collect();
+        let items = [item("[系列组] 番剧 [05][1080p]", "2026-10-03T12:00:00Z")];
+        assert!(series_numbered_groups(&items, numbering, &chapters).contains("系列组"));
+    }
+
     /// 光阴之外 第二季：蜜柑没有番剧页，GM-Team 按系列绝对集号发布（第二季第 1 集写作 [27]），单集与合集混发
     #[test]
     fn series_numbered_group_releases_match_sequel() {
@@ -2690,13 +2714,26 @@ mod tests {
         };
         let a = guid_id("a").await;
         // 同一集没有别的版本：继续下载
-        assert_eq!(svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("keep"), Switch::Keep);
+        assert_eq!(
+            svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("keep"),
+            Switch::Keep
+        );
         // 只有不符合要求（繁体）的版本：不降级，继续下载
         insert(&db, id, "b", "【喵萌奶茶屋】[学生会也有洞][08][1080p][繁日双语]", "2026-11-30T14:45:00+00:00").await;
         let b = guid_id("b").await;
-        assert_eq!(svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("strict"), Switch::Keep);
+        assert_eq!(
+            svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("strict"),
+            Switch::Keep
+        );
         // 有符合要求的版本：换源；种子坏了的换源理由单独标出
-        insert(&db, id, "c", "[LoliHouse] 学生会也有洞 - 08 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕]", "2026-12-03T08:00:00+00:00").await;
+        insert(
+            &db,
+            id,
+            "c",
+            "[LoliHouse] 学生会也有洞 - 08 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕]",
+            "2026-12-03T08:00:00+00:00",
+        )
+        .await;
         let c = guid_id("c").await;
         match svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("switch") {
             Switch::To { release, reason } => {
@@ -2715,8 +2752,14 @@ mod tests {
             .execute(&db)
             .await
             .expect("reason");
-        assert_eq!(svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("once"), Switch::Keep);
-        assert!(matches!(svc.switch_target(&sub, &settings, a, 0, SwitchMode::BadTorrent).await.expect("bad"), Switch::To { .. }));
+        assert_eq!(
+            svc.switch_target(&sub, &settings, a, 100, SwitchMode::Stalled).await.expect("once"),
+            Switch::Keep
+        );
+        assert!(matches!(
+            svc.switch_target(&sub, &settings, a, 0, SwitchMode::BadTorrent).await.expect("bad"),
+            Switch::To { .. }
+        ));
         // 并行中零进度来源的轮换同样不受限制，理由单独标出
         match svc.switch_target(&sub, &settings, a, 100, SwitchMode::DeadSource).await.expect("dead") {
             Switch::To { reason, .. } => assert!(reason.starts_with("零进度换源"), "{reason}"),
@@ -2734,12 +2777,21 @@ mod tests {
             .execute(&db)
             .await
             .expect("task");
-        assert_eq!(svc.switch_target(&sub, &settings, a, 0, SwitchMode::BadTorrent).await.expect("same hash"), Switch::Keep);
+        assert_eq!(
+            svc.switch_target(&sub, &settings, a, 0, SwitchMode::BadTorrent).await.expect("same hash"),
+            Switch::Keep
+        );
         let _ = b;
         // 合集：已有进度不换，没有进度放弃后重选
         let d = guid_id("d").await;
-        assert_eq!(svc.switch_target(&sub, &settings, d, 100, SwitchMode::Stalled).await.expect("batch"), Switch::Keep);
-        assert_eq!(svc.switch_target(&sub, &settings, d, 0, SwitchMode::Stalled).await.expect("batch"), Switch::Reselect);
+        assert_eq!(
+            svc.switch_target(&sub, &settings, d, 100, SwitchMode::Stalled).await.expect("batch"),
+            Switch::Keep
+        );
+        assert_eq!(
+            svc.switch_target(&sub, &settings, d, 0, SwitchMode::Stalled).await.expect("batch"),
+            Switch::Reselect
+        );
     }
 
     #[tokio::test]
@@ -2786,7 +2838,10 @@ mod tests {
             .execute(&db)
             .await
             .expect("superseded task");
-        sqlx::raw_sql(include_str!("../../migrations/0021_revert_relaxed_switch.sql")).execute(&db).await.expect("migrate");
+        sqlx::raw_sql(include_str!("../../migrations/0021_revert_relaxed_switch.sql"))
+            .execute(&db)
+            .await
+            .expect("migrate");
         let sub = svc.get(id).await.expect("get");
         svc.auto_select(&sub, &quick_settings()).await.expect("select");
         // 第 8 集改回换源选上过的简体版本；原版本仍忽略；第 9、10、11 集不变

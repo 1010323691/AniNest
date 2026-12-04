@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
-use super::fsutil::{inside_library, is_subtitle, is_video, long_path, sanitize_component, special_path, subtitle_lang, subtitle_path};
+use super::fsutil::{discard, inside_library, is_subtitle, is_video, long_path, sanitize_component, special_path, subtitle_lang, subtitle_path};
 use super::series::Folder;
 use crate::core::{AppError, AppResult};
 use crate::providers::release_parser::parse_title;
@@ -223,15 +223,16 @@ impl Library<'_> {
     }
 
     /// 删除媒体文件：移入系统回收站（可恢复），并移除记录。
-    pub async fn delete_file(&self, id: i64) -> AppResult<()> {
+    /// 删除媒体文件：与洗版换下的旧文件一样经 [`discard`] 丢弃（回收站不可用时移到媒体库的回收目录）
+    pub async fn delete_file(&self, id: i64, library_dir: &Path) -> AppResult<()> {
         let f = self.file(id).await?;
         let path = PathBuf::from(&f.path);
         if path.exists() {
-            let p = path.clone();
-            tokio::task::spawn_blocking(move || trash::delete(&p))
+            let lib = library_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || discard(&path, &lib))
                 .await
                 .map_err(|e| AppError::Platform(e.to_string()))?
-                .map_err(|e| AppError::Platform(format!("无法移入回收站：{e}")))?;
+                .map_err(|e| AppError::Platform(format!("无法删除文件：{e}")))?;
         }
         sqlx::query("DELETE FROM media_file WHERE id = ?").bind(id).execute(self.db).await?;
         Ok(())
@@ -851,16 +852,28 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tmp");
         let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
         let l = Library { db: &db };
-        for (title, added) in [("旧番", "2026-11-01 00:00:00"), ("新番", "2026-12-04 00:00:00"), ("在看", "2026-11-15 00:00:00")] {
+        for (title, added) in [
+            ("旧番", "2026-11-01 00:00:00"),
+            ("新番", "2026-12-04 00:00:00"),
+            ("在看", "2026-11-15 00:00:00"),
+        ] {
             let p = tmp.path().join(format!("{title}.mkv"));
             std::fs::write(&p, b"x").expect("w");
             l.register(None, title, Some(1), &p, 1, "scan", None).await.expect("reg");
-            sqlx::query("UPDATE media_file SET added_at = ? WHERE title = ?").bind(added).bind(title).execute(&db).await.expect("u");
+            sqlx::query("UPDATE media_file SET added_at = ? WHERE title = ?")
+                .bind(added)
+                .bind(title)
+                .execute(&db)
+                .await
+                .expect("u");
         }
         let old = l.files_of(None, "旧番").await.expect("files")[0].id;
         let watching = l.files_of(None, "在看").await.expect("files")[0].id;
         l.save_progress(old, 300.0, Some(1400.0), false).await.expect("save");
-        sqlx::query("UPDATE playback_history SET updated_at = '2026-11-02 00:00:00'").execute(&db).await.expect("u");
+        sqlx::query("UPDATE playback_history SET updated_at = '2026-11-02 00:00:00'")
+            .execute(&db)
+            .await
+            .expect("u");
         l.save_progress(watching, 300.0, Some(1400.0), false).await.expect("save");
         let order: Vec<String> = l.entries().await.expect("entries").into_iter().map(|e| e.title).collect();
         // 播放过的按最近播放在前，没播过的（即使最新入库）排在后面

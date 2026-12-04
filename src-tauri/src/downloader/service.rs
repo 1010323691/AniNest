@@ -262,11 +262,20 @@ impl Downloads<'_> {
                         .fetch_optional(self.db)
                         .await?;
                     if owner.is_some() {
-                        sqlx::query("UPDATE download_task SET state = 'error', info_hash = NULL, error = ? WHERE id = ?")
+                        sqlx::query("UPDATE download_task SET state = 'error', info_hash = NULL, error = ?, dispatch_fatal = 0 WHERE id = ?")
                             .bind(DUPLICATE_TORRENT)
                             .bind(t.id)
                             .execute(self.db)
                             .await?;
+                        // 资源地址里看不出种子（info_hash 为空）时记下实际的种子：之后换源挑候选能按同种子排除它，
+                        // 不会再选上与正在下载的任务相同的种子
+                        if let Some(release_id) = t.release_id {
+                            sqlx::query("UPDATE release SET info_hash = ? WHERE id = ? AND info_hash IS NULL")
+                                .bind(&hash)
+                                .bind(release_id)
+                                .execute(self.db)
+                                .await?;
+                        }
                         continue;
                     }
                     let updated = sqlx::query(
@@ -501,6 +510,23 @@ impl Downloads<'_> {
         Ok(rows.into_iter().map(|(p,)| PathBuf::from(p)).find(|p| p.parent() == Some(specials)))
     }
 
+    /// 没有集号的单集衍生作品（剧场版等，Bangumi 集数不超过 1）此前下载整理进系列 Specials 的唯一文件：
+    /// 换版本时替换它，不留两份。多集的 OVA 或已有多个无集号文件时分不清对应哪个，不替换
+    async fn unnumbered_special_of(&self, anime_id: i64, specials: &Path) -> AppResult<Option<PathBuf>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT m.path FROM media_file m JOIN anime a ON a.id = m.anime_id
+             WHERE m.anime_id = ? AND m.episode IS NULL AND m.source = 'download' AND m.missing = 0 AND COALESCE(a.eps, 1) <= 1",
+        )
+        .bind(anime_id)
+        .fetch_all(self.db)
+        .await?;
+        let mut found = rows.into_iter().map(|(p,)| PathBuf::from(p)).filter(|p| p.parent() == Some(specials));
+        Ok(match (found.next(), found.next()) {
+            (Some(only), None) => Some(only),
+            _ => None,
+        })
+    }
+
     /// 这一集在媒体库里已有导入或扫描进来的文件
     async fn kept_in_library(&self, anime_id: Option<i64>, episode: Option<u32>) -> AppResult<bool> {
         let (Some(anime_id), Some(episode)) = (anime_id, episode) else {
@@ -541,8 +567,12 @@ impl Downloads<'_> {
             },
         };
         // 衍生作品的这一集已在系列 Specials 里（换了版本）：沿用原编号替换，不另占新编号
+        // 没有集号的（剧场版）只在这次只有一个视频时替换此前唯一的那个文件
+        let single_video = files.iter().filter(|x| is_video(Path::new(&x.path))).count() == 1;
+        let specials = folder.show_dir(library_dir).join("Specials");
         let previous = match (folder.is_specials(), t.anime_id, episode) {
-            (true, Some(anime_id), Some(ep)) => self.special_of(anime_id, ep, &folder.show_dir(library_dir).join("Specials")).await?,
+            (true, Some(anime_id), Some(ep)) => self.special_of(anime_id, ep, &specials).await?,
+            (true, Some(anime_id), None) if single_video => self.unnumbered_special_of(anime_id, &specials).await?,
             _ => None,
         };
         let dst = match &previous {
@@ -555,7 +585,7 @@ impl Downloads<'_> {
             }
         };
         // 换版本时旧版本可能是另一种封装（mp4 → mkv）或带着旧字幕：先移入回收站
-        let stale = if episode.is_some() && (!folder.is_specials() || previous.is_some()) {
+        let stale = if (episode.is_some() && !folder.is_specials()) || previous.is_some() {
             let d = dst.clone();
             tokio::task::spawn_blocking(move || stale_siblings(&d)).await.unwrap_or_default()
         } else {
@@ -862,10 +892,12 @@ impl Downloads<'_> {
 
     /// 旧版本把坏种保留为「已换源」记录：从未进入内核，直接删除（资源早已忽略）
     pub async fn purge_bad_records(&self) -> AppResult<u64> {
-        Ok(sqlx::query("DELETE FROM download_task WHERE superseded = 1 AND dispatched_at IS NULL AND dispatch_fatal = 1")
-            .execute(self.db)
-            .await?
-            .rows_affected())
+        Ok(
+            sqlx::query("DELETE FROM download_task WHERE superseded = 1 AND dispatched_at IS NULL AND dispatch_fatal = 1")
+                .execute(self.db)
+                .await?
+                .rows_affected(),
+        )
     }
 
     /// 并行换源：选上替代版本 `next`，原任务不移除，标记为与 `next` 并行下载（先下完的留下）。
@@ -1378,6 +1410,85 @@ mod tests {
         async fn shutdown(&self) {}
     }
 
+    /// 派发时内核 add 的结果由测试指定
+    struct AddEngine(std::sync::Mutex<Option<AppResult<String>>>);
+
+    #[async_trait::async_trait]
+    impl DownloadEngine for AddEngine {
+        async fn status(&self) -> super::super::engine::EngineStatus {
+            super::super::engine::EngineStatus::Running { version: "test".into() }
+        }
+        async fn add(&self, _: TorrentSource<'_>, _: &Path, _: &str) -> AppResult<String> {
+            self.0.lock().expect("lock").take().expect("add 只调用一次")
+        }
+        async fn torrents(&self) -> AppResult<Vec<TorrentInfo>> {
+            Ok(Vec::new())
+        }
+        async fn files(&self, _: &str) -> AppResult<Vec<super::super::engine::TorrentFile>> {
+            Ok(Vec::new())
+        }
+        async fn pause(&self, _: &str) -> AppResult<()> {
+            Ok(())
+        }
+        async fn resume(&self, _: &str) -> AppResult<()> {
+            Ok(())
+        }
+        async fn remove(&self, _: &str, _: bool) -> AppResult<()> {
+            Ok(())
+        }
+        async fn apply_settings(&self, _: &Settings) -> AppResult<()> {
+            Ok(())
+        }
+        async fn shutdown(&self) {}
+    }
+
+    /// 派发失败只有确定性错误（校验错误：4xx、无效种子）记为 `dispatch_fatal`；与另一任务同种子时清掉标记并给资源记下种子
+    #[tokio::test]
+    async fn dispatch_marks_fatal_failures_and_records_duplicate_hash() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        let http = Http::new(&Default::default(), db.clone()).expect("http");
+        d.enqueue_selected(&tmp.path().join("dl")).await.expect("enqueue");
+        let fatal = || async {
+            let (f,): (bool,) = sqlx::query_as("SELECT dispatch_fatal FROM download_task WHERE id = 1")
+                .fetch_one(&db)
+                .await
+                .expect("f");
+            f
+        };
+        let requeue = || sqlx::query("UPDATE download_task SET state = 'queued', attempts = 0 WHERE id = 1").execute(&db);
+        let run = |r: AppResult<String>| {
+            let engine = AddEngine(std::sync::Mutex::new(Some(r)));
+            let (d, http) = (&d, &http);
+            async move { d.dispatch(&engine, http, &[]).await.expect("dispatch") }
+        };
+
+        run(Err(AppError::validation("torrent", "下载到的不是有效的种子文件"))).await;
+        assert!(fatal().await, "确定性失败");
+        requeue().await.expect("u");
+        run(Err(AppError::Network("断网".into()))).await;
+        assert!(!fatal().await, "网络故障不算");
+
+        // 资源没带种子：派发后发现与另一条任务同种子
+        sqlx::raw_sql(
+            "UPDATE download_task SET state = 'queued', attempts = 0, dispatch_fatal = 1, info_hash = NULL WHERE id = 1;
+             UPDATE release SET info_hash = NULL WHERE id = 1;
+             INSERT INTO download_task (release_id, subscription_id, title, torrent_url, info_hash, tag, save_path) VALUES (3, 1, 't', 'x', 'dup', 'aninest-3', '/d')",
+        )
+        .execute(&db)
+        .await
+        .expect("u");
+        assert_eq!(run(Ok("DUP".into())).await, 0);
+        assert!(!fatal().await, "同种子不是坏种");
+        let (error, hash): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT t.error, r.info_hash FROM download_task t JOIN release r ON r.id = t.release_id WHERE t.id = 1")
+                .fetch_one(&db)
+                .await
+                .expect("row");
+        assert_eq!(error.as_deref(), Some(DUPLICATE_TORRENT));
+        assert_eq!(hash.as_deref(), Some("dup"));
+    }
+
     #[tokio::test]
     async fn organize_skips_task_removed_during_unsubscribe() {
         use super::super::engine::TorrentFile;
@@ -1513,6 +1624,59 @@ mod tests {
         let names: Vec<_> = std::fs::read_dir(&specials).expect("dir").map(|e| e.expect("e").file_name()).collect();
         assert_eq!(names, ["番剧 - S00E01.mkv"]);
         assert_eq!(std::fs::read(specials.join("番剧 - S00E01.mkv")).expect("sp"), b"v2");
+    }
+
+    #[tokio::test]
+    async fn organize_replaces_unnumbered_movie_in_specials() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        let save = tmp.path().join("dl");
+        d.enqueue_selected(&save).await.expect("enqueue");
+        let save = save.join("aninest-1");
+        sqlx::raw_sql(
+            "UPDATE anime SET name_cn = '番剧 剧场版', air_date = '2026-01-05', eps = 1;
+             INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season) VALUES (1, 9, 'n', '番剧', '2023-04-01', 0);
+             UPDATE release SET episode = NULL, title = '[G] 番剧 剧场版 [1080p]' WHERE id = 1;
+             UPDATE download_task SET info_hash = 'abc', episode = NULL, title = '[G] 番剧 剧场版 [1080p]', state = 'seeding', completed_at = CURRENT_TIMESTAMP, attempts = 1",
+        )
+        .execute(&db)
+        .await
+        .expect("u");
+        std::fs::create_dir_all(&save).expect("mkdir");
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("lib");
+        let specials = settings.storage.library_dir.join("番剧 (2023)/Specials");
+        // 换了版本（文件名、封装都不同）再整理：替换原来的文件，不另占新编号
+        for (name, body) in [
+            ("[G] 番剧 剧场版 [1080p].mp4", b"v1".as_slice()),
+            ("[H] 番剧 剧场版 [1080p].mkv", b"v2".as_slice()),
+        ] {
+            std::fs::write(save.join(name), body).expect("w");
+            let engine = FilesEngine(vec![TorrentFile {
+                path: name.into(),
+                size: 2,
+                progress: 1.0,
+            }]);
+            sqlx::query("UPDATE download_task SET organized = 0").execute(&db).await.expect("u");
+            assert_eq!(d.organize(&engine, &settings, 1).await.expect("organize"), 1);
+        }
+        let names: Vec<_> = std::fs::read_dir(&specials).expect("dir").map(|e| e.expect("e").file_name()).collect();
+        assert_eq!(names, ["番剧 - S00E01.mkv"]);
+        assert_eq!(std::fs::read(specials.join("番剧 - S00E01.mkv")).expect("sp"), b"v2");
+
+        // 多集的 OVA 分不清对应哪个文件，不替换
+        sqlx::query("UPDATE anime SET eps = 2").execute(&db).await.expect("u");
+        let name = "[I] 番剧 剧场版 [1080p].mkv";
+        std::fs::write(save.join(name), b"v3").expect("w");
+        let engine = FilesEngine(vec![TorrentFile {
+            path: name.into(),
+            size: 2,
+            progress: 1.0,
+        }]);
+        sqlx::query("UPDATE download_task SET organized = 0").execute(&db).await.expect("u");
+        assert_eq!(d.organize(&engine, &settings, 1).await.expect("organize"), 1);
+        assert_eq!(std::fs::read_dir(&specials).expect("dir").count(), 2);
     }
 
     #[tokio::test]
@@ -1724,7 +1888,10 @@ mod tests {
         let (_tmp, db, old, new) = racing_setup().await;
         let d = Downloads { db: &db };
         // 两个来源属于同一集
-        sqlx::query("UPDATE release SET episode = 1, locked = 1 WHERE id = 3").execute(&db).await.expect("u");
+        sqlx::query("UPDATE release SET episode = 1, locked = 1 WHERE id = 3")
+            .execute(&db)
+            .await
+            .expect("u");
         let tasks: Vec<i64> = d.episode_tasks(1, 1).await.expect("tasks").iter().map(|t| t.id).collect();
         assert_eq!(tasks, [old, new], "并行来源（换下的旧版本）排在主任务（新选的版本）之前");
         assert!(d.episode_tasks(1, 2).await.expect("other").is_empty());
@@ -1944,9 +2111,17 @@ mod tests {
             .await
             .expect("u");
         // 进过内核的已换源记录不动
-        sqlx::query("UPDATE download_task SET dispatched_at = CURRENT_TIMESTAMP WHERE id = ?").bind(id).execute(&db).await.expect("u");
+        sqlx::query("UPDATE download_task SET dispatched_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("u");
         assert_eq!(d.purge_bad_records().await.expect("purge"), 0);
-        sqlx::query("UPDATE download_task SET dispatched_at = NULL WHERE id = ?").bind(id).execute(&db).await.expect("u");
+        sqlx::query("UPDATE download_task SET dispatched_at = NULL WHERE id = ?")
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("u");
         assert_eq!(d.purge_bad_records().await.expect("purge"), 1);
         assert!(d.list().await.expect("list").is_empty());
     }

@@ -39,9 +39,10 @@ pub async fn save_playback(state: &Host, id: i64, position: f64, duration: Optio
     Ok(())
 }
 
-/// 删除媒体文件（移入系统回收站，可恢复）。
+/// 删除媒体文件（移入系统回收站或媒体库的回收目录，可恢复）。
 pub async fn delete_media_file(state: &Host, id: i64) -> AppResult<()> {
-    Library { db: &state.db }.delete_file(id).await?;
+    let library_dir = state.settings.read().await.storage.library_dir.clone();
+    Library { db: &state.db }.delete_file(id, &library_dir).await?;
     state.emit(EVENT_LIBRARY_CHANGED);
     Ok(())
 }

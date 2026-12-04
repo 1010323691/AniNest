@@ -12,6 +12,7 @@ use crate::subscription::service::{SubscriptionService, Switch, SwitchMode};
 pub const EVENT_DOWNLOADS_CHANGED: &str = "downloads-changed";
 pub const EVENT_LIBRARY_CHANGED: &str = "library-changed";
 const TICK: Duration = Duration::from_secs(2);
+const PURGE_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 
 pub fn spawn(app: Host) {
     Host::spawn(async move {
@@ -45,9 +46,20 @@ pub fn spawn(app: Host) {
             }
         }
         let mut last = std::time::Instant::now();
+        // 媒体库回收目录过期清理：启动时一次，之后每天一次
+        let mut last_purge: Option<std::time::Instant> = None;
         loop {
             let state = &app;
             let settings = state.settings.read().await.clone();
+            if last_purge.is_none_or(|t| t.elapsed() >= PURGE_INTERVAL) {
+                last_purge = Some(std::time::Instant::now());
+                let library = settings.storage.library_dir.clone();
+                let purge =
+                    tokio::task::spawn_blocking(move || crate::library::fsutil::purge_fallback_trash(&library, crate::library::fsutil::FALLBACK_TRASH_DAYS));
+                if let Ok(n @ 1..) = purge.await {
+                    tracing::info!(n, "已清除过期的媒体库回收目录");
+                }
+            }
             let downloads = Downloads { db: &state.db };
             {
                 // 取消追番清理任务期间，不为即将删除的订阅创建新任务
@@ -233,7 +245,10 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
             Switch::To { release, reason } => Some((release, reason)),
             Switch::Keep | Switch::Reselect => None,
         };
-        if !downloads.discard_undispatchable(t.id, next.as_ref().map(|(r, reason)| (*r, reason.as_str()))).await? {
+        if !downloads
+            .discard_undispatchable(t.id, next.as_ref().map(|(r, reason)| (*r, reason.as_str())))
+            .await?
+        {
             continue;
         }
         tracing::info!(id = t.id, title = %t.title, to = ?next.as_ref().map(|(r, _)| r), error = ?t.error, "坏种已清理并换源");

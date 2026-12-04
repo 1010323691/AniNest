@@ -882,7 +882,12 @@ impl Bangumi {
             let page: RawPage<RawSubject> = serde_json::from_str(&text)?;
             total = page.total;
             next += page.data.len() as i64;
-            items.extend(page.data.iter().filter(|s| web || s.platform.as_deref() != Some("WEB")).map(RawSubject::summary));
+            items.extend(
+                page.data
+                    .iter()
+                    .filter(|s| web || s.platform.as_deref() != Some("WEB"))
+                    .map(RawSubject::summary),
+            );
             if !items.is_empty() || page.data.is_empty() || next >= total {
                 break;
             }
@@ -1502,7 +1507,9 @@ pub(crate) mod tests {
             serde_json::from_value(json!({"id": 1, "name": "仙逆 年番3", "platform": "WEB", "eps": 52, "tags": tags})).unwrap()
         };
         // 一两个人误打的「剧场版」不算；多人打的、没有人数的（旧缓存）照常算
-        assert!(is_series_season(&subject(json!([{"name": "国产", "count": 39}, {"name": "剧场版", "count": 1}]))));
+        assert!(is_series_season(&subject(
+            json!([{"name": "国产", "count": 39}, {"name": "剧场版", "count": 1}])
+        )));
         assert!(!is_series_season(&subject(json!([{"name": "剧场版", "count": 30}]))));
         assert!(!is_series_season(&subject(json!([{"name": "剧场版"}]))));
     }

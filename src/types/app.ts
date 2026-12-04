@@ -6,6 +6,8 @@ export interface AppInfo {
   mode: "desktop" | "server";
   dataDir: string;
   logDir: string;
+  /** 服务端版设置了访问密码：复制给外部播放器的链接需要另填凭据 */
+  passwordProtected: boolean;
 }
 
 export type Location = "data" | "logs" | "download" | "library";
