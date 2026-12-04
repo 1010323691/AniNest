@@ -76,7 +76,7 @@ export interface Settings {
     switchWindowMinutes: number;
     /** 一个监测周期内至少应增加的进度（百分点），不足时追加其他版本并行下载 */
     switchMinProgress: number;
-    /** 已有两个来源并行下载时的监测周期（小时），周期内仍停滞才替换较差的来源 */
+    /** 自动洗版：一周内且尚未观看的集出现明显更好的版本时自动替换（同组修正版不换） */
     autoUpgrade: boolean;
   };
   player: {
