@@ -119,7 +119,7 @@ pub async fn root(db: &SqlitePool, anime_id: i64) -> AppResult<Option<Root>> {
 }
 
 /// 当前的解析规则版本：规则变化时加一，旧记录在后台重新解析（解析前沿用旧记录，目录不变）
-pub const RESOLVER_VERSION: i64 = 4;
+pub const RESOLVER_VERSION: i64 = 5;
 
 /// 解析并记下番剧所属系列（已按当前规则解析过的不再请求）。返回是否新记下或更新。
 pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppResult<bool> {
@@ -337,6 +337,14 @@ mod tests {
         assert_eq!(
             folder(&db, 7).await.unwrap().unwrap().episode(lib, 2, "mkv"),
             Path::new("/lib/进击的巨人 (2013)/Season 04/进击的巨人 - S04E02.mkv")
+        );
+        // 「第N部分」同样是季数：并入同名第一季目录，目录名不留残字
+        named(&db, 13, "Shingeki Part 5", "进击的巨人 第5部分", "2023-03-04").await;
+        cache(&db, "/v0/subjects/13/subjects", json!([])).await;
+        resolve(&db, &bangumi, 13).await.unwrap();
+        assert_eq!(
+            folder(&db, 13).await.unwrap().unwrap().episode(lib, 1, "mkv"),
+            Path::new("/lib/进击的巨人 (2013)/Season 05/进击的巨人 - S05E01.mkv")
         );
         named(&db, 10, "Other 2", "其他番 第二季", "2022-01-01").await;
         cache(&db, "/v0/subjects/10/subjects", json!([])).await;
