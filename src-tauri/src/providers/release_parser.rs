@@ -96,7 +96,7 @@ pub struct ParsedRelease {
 }
 
 /// 解析规则版本：规则变化后递增，已入库的资源会按新规则重新解析
-pub const PARSER_VERSION: i64 = 4;
+pub const PARSER_VERSION: i64 = 5;
 
 static GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[\[【]([^\]】]+)[\]】]").expect("regex"));
 static RES_2160: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)2160p|\b4k\b|3840x2160").expect("regex"));
@@ -202,6 +202,9 @@ fn detect_batch_range(t: &str) -> Option<(u32, u32)> {
 }
 
 pub fn parse_title(title: &str) -> ParsedRelease {
+    // 标题末尾带文件后缀（`[GB][4K].torrent`）时去掉，否则后缀会被当成番名
+    let title = FILE_SUFFIX.replace(title, "");
+    let title = title.as_ref();
     let group = GROUP.captures(title).and_then(|c| c.get(1)).map(|m| m.as_str().trim().to_owned());
 
     let resolution = if RES_2160.is_match(title) {
@@ -291,11 +294,12 @@ fn subtitle_text(body: &str, episode_pos: Option<usize>, title: Option<&str>) ->
     }
 }
 
+static FILE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\.(torrent|mkv|mp4|avi)\s*$").expect("regex"));
 static BRACKETED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\[【(（]([^\]】)）]*)[\]】)）]").expect("regex"));
 /// 方括号内常见的非标题标签
 static TAG_LIKE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^\s*(\d+(\s*v\d)?|\d{3,4}p|4k|web[- ]?(dl|rip)?|bd(rip)?|hevc|avc|x26[45]|aac|flac|mp4|mkv|chs|cht|gb|big5|[简繁][体體中日繁]?[中日]?(双语|雙語|内[封嵌]|內[封嵌]|外挂|外掛)?|.*(字幕|双语|雙語|内封|内嵌|內封|內嵌).*|招募.*|v\d)\s*$",
+        r"(?i)^\s*(\d+(\s*v\d)?|\d{3,4}p|4k|web[- ]?(dl|rip)?|bd(rip)?|hevc|avc|x26[45]|aac|flac|mp4|mkv|chs|cht|gb|big5|[简繁][体體中日繁]?[中日]?(双语|雙語|内[封嵌]|內[封嵌]|外挂|外掛)?|.*(字幕|双语|雙語|内封|内嵌|內封|內嵌).*|招募.*|v\d|国漫|國漫|国创|國創|国产|國產|国产动画|国产动漫|日漫|动画|動畫|动漫|動漫|新番|年番|番剧|番劇|[0-9]{1,2}月新番|\d{4}年?[0-9]{1,2}月新番|TV|TVアニメ)\s*$",
     )
     .expect("regex")
 });
@@ -347,6 +351,23 @@ mod tests {
 
     fn p(t: &str) -> ParsedRelease {
         parse_title(t)
+    }
+
+    #[test]
+    fn category_tags_and_file_suffix_are_not_titles() {
+        let r = p("[GM-Team][国漫][光阴之外][Beyond Time's Gaze][2025][40][GB][4K HEVC 10Bit]");
+        assert_eq!(r.title.as_deref(), Some("光阴之外"));
+        assert_eq!(r.episode, Some(40));
+        assert_eq!(r.resolution, Some(ParsedResolution::P2160));
+        assert_eq!(r.subtitle, Some(ParsedSubtitle::Hans));
+        let r = p("[GM-Team][国漫][光阴之外][Beyond Time's Gaze][2025][09-22][GB][4K HEVC 10Bit].torrent");
+        assert_eq!(r.title.as_deref(), Some("光阴之外"));
+        assert!(r.is_batch);
+        assert_eq!(r.batch_range, Some((9, 22)));
+        let r = p("[GM-Team][国漫][光阴之外][Beyond Time's Gaze][2025][49-50][GB][4K HEVC 10Bit]");
+        assert_eq!(r.title.as_deref(), Some("光阴之外"));
+        assert_eq!(r.batch_range, Some((49, 50)));
+        assert_eq!(r.episode, None);
     }
 
     #[test]
