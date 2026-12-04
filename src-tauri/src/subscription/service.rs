@@ -1397,13 +1397,30 @@ impl SubscriptionService<'_> {
             _ => settings.subscription.subtitle_language,
         };
         let (_, _, air_date, eps, _, ended_at) = self.anime_info(sub.anime_id).await?;
+        // 降级顺序只用全局设置：单部番指定了清晰度或字幕时只要指定的那一个
+        let s = &settings.subscription;
+        let resolution_fallback = if sub.resolution.is_some() {
+            Vec::new()
+        } else {
+            s.resolution_fallback.iter().filter(|r| **r != resolution).filter_map(|r| r.as_str()).collect()
+        };
+        let subtitle_fallback = if sub.subtitle.is_some() {
+            Vec::new()
+        } else {
+            let mut list: Vec<&'static str> = s.subtitle_fallback.iter().map(|f| f.as_str()).collect();
+            if s.allow_unknown_subtitle && !list.contains(&"unknown") {
+                list.push("unknown");
+            }
+            list
+        };
         Ok(Prefs {
             resolution,
             subtitle,
             group: sub.group_name.clone(),
             include: rules::split_words(&sub.include_words),
             exclude: rules::split_words(&sub.exclude_words),
-            allow_unknown_subtitle: settings.subscription.allow_unknown_subtitle,
+            resolution_fallback,
+            subtitle_fallback,
             wait: Duration::minutes(i64::from(settings.subscription.wait_minutes)),
             completed: is_completed(air_date.as_deref(), eps, ended_at, Utc::now()),
             total_eps: eps.and_then(|e| u32::try_from(e).ok()),
@@ -1504,7 +1521,7 @@ impl SubscriptionService<'_> {
     }
 
     /// 洗版：一周内发布、尚未观看、非手动选择的单集，出现同组修正版或明显更好的版本时替换。
-    /// 每集最多洗版一次（修正版不计）。返回被替换且未完成的下载任务 ID，由调用方立即移除；
+    /// 每集最多洗版一次（修正版、从降级档位洗回不计）。返回被替换且未完成的下载任务 ID，由调用方立即移除；
     /// 已完成的旧任务标记 `replaced_by`，新版本整理入库（旧文件移入回收站）后再移除。
     pub async fn upgrade(&self, sub: &Subscription, settings: &Settings) -> AppResult<(usize, Vec<i64>)> {
         let since = (Utc::now() - chrono::Duration::days(UPGRADE_DAYS)).to_rfc3339();
@@ -1540,7 +1557,9 @@ impl SubscriptionService<'_> {
                 .bind(r.episode)
                 .fetch_one(self.db)
                 .await?;
-            let Some(pick) = rules::upgrade(&prefs, &candidate(r), &pool, washed == 0) else {
+            // 降级选用的版本可以一直洗回更靠前的档位（档位只会前进，不会来回洗）
+            let cur = candidate(r);
+            let Some(pick) = rules::upgrade(&prefs, &cur, &pool, washed == 0 || rules::degraded(&prefs, &cur)) else {
                 continue;
             };
             let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;

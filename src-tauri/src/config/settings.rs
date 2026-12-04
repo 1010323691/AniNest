@@ -137,11 +137,48 @@ pub enum SubtitleLanguage {
     Any,
 }
 
+/// 字幕降级档位：另一种中文，或未标注字幕（生肉、日语等）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubtitleFallback {
+    #[serde(rename = "zh-Hans")]
+    ZhHans,
+    #[serde(rename = "zh-Hant")]
+    ZhHant,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+impl SubtitleFallback {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ZhHans => "zh-Hans",
+            Self::ZhHant => "zh-Hant",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl Resolution {
+    /// 资源标题解析出的清晰度写法；`Any` 为 `None`
+    pub fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::P2160 => Some("2160p"),
+            Self::P1080 => Some("1080p"),
+            Self::P720 => Some("720p"),
+            Self::Any => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SubscriptionSettings {
     pub preferred_resolution: Resolution,
+    /// 没有首选清晰度的版本时，依次接受的清晰度（按顺序）；为空则只要首选
+    pub resolution_fallback: Vec<Resolution>,
     pub subtitle_language: SubtitleLanguage,
+    /// 没有首选字幕语言的版本时，依次接受的字幕（按顺序）；为空则只要首选
+    pub subtitle_fallback: Vec<SubtitleFallback>,
     pub refresh_interval_minutes: u32,
     /// 资源来源：某个资源站的 ID，或 `all` 表示全部资源站（去重合并）
     pub source: String,
@@ -149,7 +186,7 @@ pub struct SubscriptionSettings {
     pub sites: Vec<crate::providers::sites::Site>,
     /// 新集首次出现后等待更好版本的时间（分钟），0 表示立即选择
     pub wait_minutes: u32,
-    /// 某集等待 24 小时仍无中文字幕资源时，允许选择未标注字幕的资源
+    /// 旧设置：允许选择未标注字幕的资源。已并入 `subtitle_fallback`，为真时视同降级顺序末尾有「未标注」
     pub allow_unknown_subtitle: bool,
     /// 下载太慢自动换源的阈值（小时）：按当前速度预计还要超过这个时长时换成同一集的其他版本
     pub stall_hours: u32,
@@ -180,7 +217,9 @@ impl Default for SubscriptionSettings {
     fn default() -> Self {
         Self {
             preferred_resolution: Resolution::P1080,
+            resolution_fallback: Vec::new(),
             subtitle_language: SubtitleLanguage::ZhHans,
+            subtitle_fallback: Vec::new(),
             refresh_interval_minutes: 30,
             source: crate::providers::sites::ALL.to_owned(),
             sites: Vec::new(),
@@ -322,6 +361,17 @@ impl Settings {
             return Err(AppError::validation("storage.downloadDir", "下载目录与媒体库目录不能互相包含"));
         }
 
+        let res = &self.subscription.resolution_fallback;
+        if res.contains(&Resolution::Any) || res.iter().enumerate().any(|(i, r)| res[..i].contains(r)) {
+            return Err(AppError::validation(
+                "subscription.resolutionFallback",
+                "清晰度降级顺序不能重复，也不能包含「不限」",
+            ));
+        }
+        let sub = &self.subscription.subtitle_fallback;
+        if sub.iter().enumerate().any(|(i, r)| sub[..i].contains(r)) {
+            return Err(AppError::validation("subscription.subtitleFallback", "字幕降级顺序不能重复"));
+        }
         if self.subscription.wait_minutes > SubscriptionSettings::MAX_WAIT_MINUTES {
             return Err(AppError::validation("subscription.waitMinutes", "等待时间需在 0 到 1440 分钟之间"));
         }
@@ -428,6 +478,23 @@ mod tests {
         assert_eq!(s.general.theme, Theme::Light);
         assert!(s.general.minimize_to_tray);
         assert_eq!(s.subscription.refresh_interval_minutes, 30);
+    }
+
+    #[test]
+    fn fallback_orders_parse_and_validate() {
+        let s: Settings =
+            serde_json::from_str(r#"{"subscription":{"resolutionFallback":["720p","2160p"],"subtitleFallback":["zh-Hant","unknown"]}}"#).expect("parse");
+        assert_eq!(s.subscription.resolution_fallback, vec![Resolution::P720, Resolution::P2160]);
+        assert_eq!(s.subscription.subtitle_fallback, vec![SubtitleFallback::ZhHant, SubtitleFallback::Unknown]);
+        s.validate().expect("valid");
+        let mut bad = s.clone();
+        bad.subscription.resolution_fallback = vec![Resolution::P720, Resolution::P720];
+        assert!(matches!(bad.validate(), Err(AppError::Validation { ref field, .. }) if field == "subscription.resolutionFallback"));
+        bad.subscription.resolution_fallback = vec![Resolution::Any];
+        assert!(bad.validate().is_err());
+        let mut bad = s;
+        bad.subscription.subtitle_fallback = vec![SubtitleFallback::Unknown, SubtitleFallback::Unknown];
+        assert!(matches!(bad.validate(), Err(AppError::Validation { ref field, .. }) if field == "subscription.subtitleFallback"));
     }
 
     #[test]

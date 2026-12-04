@@ -18,7 +18,8 @@ import { isTauri } from "@/services/runtime";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError, Location } from "@/types/app";
-import { ALL_SITES, type Settings } from "@/types/settings";
+import { ALL_SITES, type Resolution, type Settings, type SubtitleFallback } from "@/types/settings";
+import { Chip } from "@/components/ui/chip";
 import { Input } from "@/components/ui/input";
 import { CommitInput, DirectoryField, SettingRow, SettingsSection } from "./components";
 import { cn } from "@/lib/utils";
@@ -113,6 +114,62 @@ function SitesSection({ settings: s, patch }: { settings: Settings; patch: Retur
         </div>
       </SettingRow>
     </SettingsSection>
+  );
+}
+
+type Patch = ReturnType<typeof useUpdateSettings>["patch"];
+
+/** 按点选顺序排列的降级档位：点一下加到末尾，再点一下移除 */
+function FallbackOrder<T extends string>({ label, options, value, onChange }: { label: string; options: { value: T; label: string }[]; value: T[]; onChange: (next: T[]) => void }) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-wrap gap-2">
+      {options.map((o) => {
+        const i = value.indexOf(o.value);
+        return (
+          <Chip key={o.value} active={i >= 0} onClick={() => onChange(i >= 0 ? value.filter((v) => v !== o.value) : [...value, o.value])}>
+            {i >= 0 ? `${i + 1} · ${o.label}` : o.label}
+          </Chip>
+        );
+      })}
+    </div>
+  );
+}
+
+const RESOLUTION_LABEL: Record<Exclude<Resolution, "any">, string> = { "2160p": "4K", "1080p": "1080P", "720p": "720P" };
+
+function FallbackRows({ s, patch }: { s: Settings; patch: Patch }) {
+  const { t } = useTranslation();
+  const sub = s.subscription;
+  const resOptions = (["1080p", "720p", "2160p"] as const).filter((r) => r !== sub.preferredResolution).map((r) => ({ value: r, label: RESOLUTION_LABEL[r] }));
+  const subLabel: Record<SubtitleFallback, string> = {
+    "zh-Hans": t("settings.preference.subtitleHans"),
+    "zh-Hant": t("settings.preference.subtitleHant"),
+    unknown: t("settings.advanced.fallbackUnknown"),
+  };
+  const subChoices: SubtitleFallback[] = sub.subtitleLanguage === "zh-Hans" ? ["zh-Hant", "unknown"] : sub.subtitleLanguage === "zh-Hant" ? ["zh-Hans", "unknown"] : ["unknown"];
+  // 旧开关「允许未标注字幕」并入降级顺序：开着时视同末尾有「未标注」
+  const subValue = sub.allowUnknownSubtitle && !sub.subtitleFallback.includes("unknown") ? [...sub.subtitleFallback, "unknown" as const] : sub.subtitleFallback;
+  return (
+    <>
+      {sub.preferredResolution !== "any" && (
+        <SettingRow stacked label={t("settings.advanced.resolutionFallback")} hint={t("settings.advanced.fallbackHint")}>
+          <FallbackOrder
+            label={t("settings.advanced.resolutionFallback")}
+            options={resOptions}
+            value={sub.resolutionFallback.filter((r) => r !== sub.preferredResolution)}
+            onChange={(v) => void patch("subscription", { resolutionFallback: v })}
+          />
+        </SettingRow>
+      )}
+      <SettingRow stacked label={t("settings.advanced.subtitleFallback")} hint={t("settings.advanced.fallbackHint")}>
+        <FallbackOrder
+          label={t("settings.advanced.subtitleFallback")}
+          options={subChoices.map((v) => ({ value: v, label: subLabel[v] }))}
+          value={subValue.filter((v) => subChoices.includes(v))}
+          onChange={(v) => void patch("subscription", { subtitleFallback: v, allowUnknownSubtitle: false })}
+        />
+      </SettingRow>
+    </>
   );
 }
 
@@ -258,7 +315,7 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
 
 interface AdvancedProps {
   s: Settings;
-  patch: ReturnType<typeof useUpdateSettings>["patch"];
+  patch: Patch;
   fieldError: (field: string) => string | undefined;
   dirError: (key: "downloadDir" | "libraryDir") => string | undefined;
   commitInt: (field: string, raw: string, min: number, max: number, save: (n: number) => void) => void;
@@ -324,9 +381,7 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }
           <SettingRow label={t("settings.advanced.autoUpgrade")} hint={t("settings.advanced.autoUpgradeHint")} htmlFor="auto-upgrade">
             <Switch id="auto-upgrade" checked={s.subscription.autoUpgrade} onCheckedChange={(v) => void patch("subscription", { autoUpgrade: v })} />
           </SettingRow>
-          <SettingRow label={t("settings.advanced.unknownSub")} hint={t("settings.advanced.unknownSubHint")} htmlFor="unknown-sub">
-            <Switch id="unknown-sub" checked={s.subscription.allowUnknownSubtitle} onCheckedChange={(v) => void patch("subscription", { allowUnknownSubtitle: v })} />
-          </SettingRow>
+          <FallbackRows s={s} patch={patch} />
         </SettingsSection>
 
         <SettingsSection title={t("settings.sections.player")}>

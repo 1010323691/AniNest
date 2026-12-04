@@ -150,8 +150,10 @@
       "stallHint": "Hours; when the estimated time left exceeds this (queued not counted), switch to another release of the episode, relaxing preferences if needed",
       "autoUpgrade": "Auto-upgrade releases",
       "autoUpgradeHint": "Replaces unwatched episodes from the past week when a fixed or clearly better release appears; old files go to the trash",
-      "unknownSub": "Allow releases without subtitle tags",
-      "unknownSubHint": "Used only when no Chinese-subtitled release appears within 24 hours; may be raw or foreign subtitles"
+      "resolutionFallback": "Resolution fallback order",
+      "subtitleFallback": "Subtitle fallback order",
+      "fallbackUnknown": "Untagged (raw, Japanese, etc.)",
+      "fallbackHint": "When an episode has no preferred release, use these right away in the order clicked; switches back once a preferred release appears (requires auto upgrade). Leave empty to download preferred only"
     },
     "rangeError": "Enter a whole number from {{min}} to {{max}}",
     "sites": {

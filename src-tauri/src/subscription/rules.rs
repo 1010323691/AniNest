@@ -1,7 +1,9 @@
 //! 下载规则：从候选资源中为每一集挑选唯一的最佳版本。纯函数，便于测试。
 //!
-//! 硬条件：中文字幕（或用户允许的未标注字幕兜底）、清晰度不冲突、字幕组与关键字过滤、单集/合集规则。
-//! 比较：字幕语言 > 修正版 > 清晰度（体积异常小扣分）；同分时同组连贯 > 体积小 > 先发布。口碑、字幕形式、来源只写进理由。
+//! 硬条件：字幕语言与清晰度在首选或用户开启的降级档位内、字幕组与关键字过滤、单集/合集规则。
+//! 比较：字幕语言（首选 > 降级档位，按顺序）> 修正版 > 清晰度（同上，体积异常小扣分）；
+//! 同分时同组连贯 > 体积小 > 先发布。口碑、字幕形式、来源只写进理由。
+//! 降级是立即的：没有首选版本就选得分最高的降级档位；之后出现首选版本时由洗版换回。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -10,8 +12,10 @@ use chrono::{DateTime, Duration, Utc};
 use super::groups;
 use crate::config::{Resolution, SubtitleLanguage};
 
-/// 某集一直没有中文字幕资源时，等待多久才允许未标注字幕的资源
-pub const UNKNOWN_SUBTITLE_WAIT_HOURS: i64 = 24;
+/// 降级档位的扣分：远大于其他各项加分之和，档位严格优先（字幕档位 > 清晰度档位 > 其他），
+/// 首选档位的任何版本都胜过降级档位；也远大于洗版门槛 [`WASH_MARGIN`]，首选版本出现后能洗回
+const SUBTITLE_TIER_STEP: i64 = 10_000;
+const RESOLUTION_TIER_STEP: i64 = 1_000;
 
 #[derive(Debug, Clone)]
 pub struct Prefs {
@@ -21,7 +25,10 @@ pub struct Prefs {
     pub group: Option<String>,
     pub include: Vec<String>,
     pub exclude: Vec<String>,
-    pub allow_unknown_subtitle: bool,
+    /// 没有首选清晰度时依次接受的清晰度（`720p`、`2160p` 等），按顺序
+    pub resolution_fallback: Vec<&'static str>,
+    /// 没有首选字幕语言时依次接受的字幕：另一种中文（`zh-Hant` / `zh-Hans`）、未标注字幕（`unknown`），按顺序
+    pub subtitle_fallback: Vec<&'static str>,
     /// 新集首次出现后等待更好版本的时间
     pub wait: Duration,
     /// 已完结：允许选择覆盖全部缺集的合集
@@ -88,12 +95,47 @@ fn parse_time(s: &Option<String>) -> Option<DateTime<Utc>> {
     s.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&Utc))
 }
 
-/// 字幕语言是否满足偏好。`None` 表示未标注字幕，只有 `unknown_ok` 时才接受。
-fn subtitle_ok(p: &Prefs, c: &Candidate, unknown_ok: bool) -> bool {
-    match (p.subtitle, c.subtitle.as_deref()) {
-        (_, None) => unknown_ok,
-        (SubtitleLanguage::ZhHans, Some("zh-Hant")) | (SubtitleLanguage::ZhHant, Some("zh-Hans")) => false,
-        _ => true,
+/// 候选的字幕落在哪个降级档位：`None` 为首选（或偏好不限），`Some(i)` 为第 i 个降级档位。
+/// 返回 `Err(())` 表示不在任何开启的档位内。未标注字幕（生肉、日语等）只能作为降级档位。
+fn subtitle_tier(p: &Prefs, c: &Candidate) -> Result<Option<usize>, ()> {
+    let tier = match (p.subtitle, c.subtitle.as_deref()) {
+        (_, None) => "unknown",
+        (SubtitleLanguage::ZhHans, Some("zh-Hant")) => "zh-Hant",
+        (SubtitleLanguage::ZhHant, Some("zh-Hans")) => "zh-Hans",
+        _ => return Ok(None),
+    };
+    p.subtitle_fallback.iter().position(|t| *t == tier).map(Some).ok_or(())
+}
+
+/// 档位次序：0 为首选，i + 1 为第 i 个降级档位；不在开启档位内的（只出现在换源放宽兜底时）排在所有档位之后，
+/// 没有配置该项降级顺序时不分档，放宽兜底的排序与原来一致
+fn tiers(p: &Prefs, c: &Candidate) -> (usize, usize) {
+    let rank = |t: Result<Option<usize>, ()>, n: usize| match t {
+        Ok(None) => 0,
+        Ok(Some(i)) => i + 1,
+        Err(()) if n == 0 => 0,
+        Err(()) => n + 1,
+    };
+    (
+        rank(subtitle_tier(p, c), p.subtitle_fallback.len()),
+        rank(resolution_tier(p, c), p.resolution_fallback.len()),
+    )
+}
+
+/// 是否为降级选用的版本：洗回更靠前的档位不受「每集洗版一次」限制
+pub fn degraded(p: &Prefs, c: &Candidate) -> bool {
+    tiers(p, c) != (0, 0)
+}
+
+fn subtitle_ok(p: &Prefs, c: &Candidate) -> bool {
+    subtitle_tier(p, c).is_ok()
+}
+
+/// 候选的清晰度落在哪个降级档位，含义同 [`subtitle_tier`]。清晰度未知的资源不受限制（得分较低）。
+fn resolution_tier(p: &Prefs, c: &Candidate) -> Result<Option<usize>, ()> {
+    match (resolution_str(p.resolution), c.resolution.as_deref()) {
+        (Some(want), Some(got)) if want != got => p.resolution_fallback.iter().position(|r| *r == got).map(Some).ok_or(()),
+        _ => Ok(None),
     }
 }
 
@@ -106,16 +148,14 @@ fn subtitle_rank(c: &Candidate) -> i64 {
     }
 }
 
-/// 硬性条件（不含字幕语言与单集/合集规则，由调用方组合）。
+/// 硬性条件（不含字幕语言与单集/合集规则，由调用方组合）：字幕组、关键字与清晰度档位。
 fn passes_filters(p: &Prefs, c: &Candidate) -> bool {
     let title = c.title.to_lowercase();
     if p.exclude.iter().any(|w| title.contains(w)) || !p.include.iter().all(|w| title.contains(w)) {
         return false;
     }
-    if let (Some(want), Some(got)) = (resolution_str(p.resolution), c.resolution.as_deref()) {
-        if want != got {
-            return false;
-        }
+    if resolution_tier(p, c).is_err() {
+        return false;
     }
     if let Some(group) = p.group.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
         if !c.group.as_deref().is_some_and(|g| g.trim().eq_ignore_ascii_case(group)) {
@@ -158,6 +198,12 @@ fn score(p: &Prefs, c: &Candidate, continuity: Option<&str>) -> (Score, Vec<Stri
     };
     // 字幕语言优先于其他所有项（ADR 0005）：两档之间的差距大于修正版、清晰度等加分之和
     s += 100 * subtitle_rank(c);
+    // 降级档位排在首选档位的所有版本之后，按用户顺序依次递减
+    let (sub_tier, res_tier) = tiers(p, c);
+    s -= SUBTITLE_TIER_STEP * sub_tier as i64 + RESOLUTION_TIER_STEP * res_tier as i64;
+    if sub_tier + res_tier > 0 {
+        why.push("降级".to_owned());
+    }
 
     // 清晰度
     match (resolution_str(p.resolution), c.resolution.as_deref()) {
@@ -234,7 +280,9 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
             if !missing.is_empty() {
                 let best = candidates
                     .iter()
-                    .filter(|c| c.is_batch && passes_filters(p, c) && subtitle_ok(p, c, false))
+                    .filter(|c| c.is_batch && passes_filters(p, c) && subtitle_ok(p, c))
+                    // 合集只选首选档位的：降级档位的合集会挡掉同集的首选单集
+                    .filter(|c| !degraded(p, c))
                     // 合集要覆盖全部缺集，且不能包含手动锁定的集：下载整个合集会在整理时替换掉用户选的版本
                     .filter(|c| {
                         matches!((c.episode, c.ep_to), (Some(a), Some(b))
@@ -267,12 +315,10 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
     for list in by_ep.values() {
         let first_seen = list.iter().filter_map(|c| parse_time(&c.published_at)).min();
         let age = first_seen.map(|t| now - t);
-        let usable: Vec<&&Candidate> = list.iter().filter(|c| passes_filters(p, c)).collect();
-        let has_chinese = usable.iter().any(|c| subtitle_ok(p, c, false));
-        let unknown_ok = p.allow_unknown_subtitle && !has_chinese && age.is_some_and(|a| a >= Duration::hours(UNKNOWN_SUBTITLE_WAIT_HOURS));
-        let best = usable
-            .into_iter()
-            .filter(|c| subtitle_ok(p, c, unknown_ok))
+        // 不在开启档位内的不选；降级档位得分低，有首选时不会被选中
+        let best = list
+            .iter()
+            .filter(|c| passes_filters(p, c) && subtitle_ok(p, c))
             .map(|c| (*c, score(p, c, continuity)))
             .max_by(|(a, (sa, _)), (b, (sb, _))| pick_order((a, *sa), (b, *sb)));
         let Some((c, (_, why))) = best else { continue };
@@ -295,8 +341,8 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
 
 /// 换源：某集当前版本下载太慢时挑替代版本（`candidates` 已排除当前版本与被放弃的版本）。
 ///
-/// 先按正常规则从符合要求的版本里挑（不等待窗口）；没有就放宽要求（字幕语言、清晰度、字幕组、关键字都不限），
-/// 仍按得分、同组、体积排序，宁可降级也要能看。返回的布尔值表示是否降级。
+/// 先按正常规则（含用户开启的降级档位）从符合要求的版本里挑（不等待窗口）；没有就放宽要求（字幕语言、
+/// 清晰度、字幕组、关键字都不限），仍按得分、同组、体积排序，宁可降级也要能看。返回的布尔值表示是否放宽了要求。
 pub fn fallback(p: &Prefs, episode: u32, candidates: &[Candidate], continuity: Option<&str>) -> Option<(Selection, bool)> {
     let same_ep: Vec<&Candidate> = candidates.iter().filter(|c| !c.is_batch && c.episode == Some(episode)).collect();
     fn best<'a>(p: &Prefs, pool: Vec<&'a Candidate>, continuity: Option<&str>) -> Option<(&'a Candidate, (Score, Vec<String>))> {
@@ -304,11 +350,7 @@ pub fn fallback(p: &Prefs, episode: u32, candidates: &[Candidate], continuity: O
             .map(|c| (c, score(p, c, continuity)))
             .max_by(|(a, (sa, _)), (b, (sb, _))| pick_order((a, *sa), (b, *sb)))
     }
-    let strict = same_ep
-        .iter()
-        .copied()
-        .filter(|c| passes_filters(p, c) && subtitle_ok(p, c, p.allow_unknown_subtitle))
-        .collect();
+    let strict = same_ep.iter().copied().filter(|c| passes_filters(p, c) && subtitle_ok(p, c)).collect();
     let (pick, relaxed) = match best(p, strict, continuity) {
         Some(b) => (b, false),
         None => (best(p, same_ep, continuity)?, true),
@@ -343,12 +385,12 @@ pub fn upgrade(p: &Prefs, current: &Candidate, candidates: &[Candidate], allow_b
     candidates
         .iter()
         .filter(|c| c.id != current.id && !c.is_batch && c.episode == Some(ep))
-        .filter(|c| passes_filters(p, c) && subtitle_ok(p, c, false))
+        .filter(|c| passes_filters(p, c) && subtitle_ok(p, c))
         .filter_map(|c| {
             let (s, why) = score(p, c, None);
             let s = s.core;
-            // 修正版不能以字幕语言降级为代价
-            let fix = same_group(c) && c.version > current.version && subtitle_rank(c) >= subtitle_rank(current);
+            // 修正版不能以字幕语言或降级档位为代价
+            let fix = same_group(c) && c.version > current.version && subtitle_rank(c) >= subtitle_rank(current) && tiers(p, c) <= tiers(p, current);
             let kind = if fix {
                 "修正版"
             } else if allow_better && s - base >= WASH_MARGIN {
@@ -387,7 +429,8 @@ mod tests {
             group: None,
             include: vec![],
             exclude: vec![],
-            allow_unknown_subtitle: false,
+            resolution_fallback: vec![],
+            subtitle_fallback: vec![],
             wait: Duration::zero(),
             completed: false,
             total_eps: Some(12),
@@ -462,14 +505,10 @@ mod tests {
         let list = vec![c(1, "Raws", 1, "1080p", "", "2026-10-01")];
         assert!(select(&prefs(), &list, &[], now()).is_empty(), "生肉/英字不能被当作合格资源");
 
-        // 开启兜底：等待 24 小时仍无中字才使用
+        // 把未标注字幕加入降级顺序：没有中字时立即使用
         let mut p = prefs();
-        p.allow_unknown_subtitle = true;
+        p.subtitle_fallback = vec!["unknown"];
         assert_eq!(ids(select(&p, &list, &[], now())), vec![1]);
-        let mut fresh = c(1, "Raws", 1, "1080p", "", "2026-10-19");
-        fresh.published_at = Some("2026-10-19T12:00:00Z".into());
-        let fresh = vec![fresh];
-        assert!(select(&p, &fresh, &[], now()).is_empty());
         // 有中字时绝不使用未标注资源
         let mixed = vec![c(1, "Raws", 1, "1080p", "", "2026-10-01"), c(2, "B", 1, "1080p", "zh-Hans", "2026-10-02")];
         assert_eq!(ids(select(&p, &mixed, &[], now())), vec![2]);
@@ -520,7 +559,7 @@ mod tests {
 
     #[test]
     fn fallback_prefers_qualifying_then_relaxes() {
-        let p = prefs();
+        let mut p = prefs();
         let mut hans_big = c(1, "A", 3, "1080p", "zh-Hans", "2026-10-01");
         hans_big.size = Some(900 << 20);
         let mut hans_small = c(2, "B", 3, "1080p", "zh-Hans", "2026-10-02");
@@ -529,17 +568,84 @@ mod tests {
         let raw = c(4, "Raws", 3, "1080p", "", "2026-10-01");
         let other_ep = c(5, "B", 4, "1080p", "zh-Hans", "2026-10-01");
         // 有符合要求的：挑体积小的，不降级
-        let (sel, relaxed) = fallback(&p, 3, &[hans_big.clone(), hans_small, hant.clone(), raw.clone(), other_ep.clone()], None).unwrap();
+        let (sel, relaxed) = fallback(
+            &p,
+            3,
+            &[hans_big.clone(), hans_small.clone(), hant.clone(), raw.clone(), other_ep.clone()],
+            None,
+        )
+        .unwrap();
         assert_eq!((sel.id, relaxed), (2, false));
         assert!(sel.reason.starts_with("换源"));
         // 只剩不符合要求的：降级，中文字幕仍优先于未标注
-        let (sel, relaxed) = fallback(&p, 3, &[hant, raw.clone(), other_ep.clone()], None).unwrap();
+        let (sel, relaxed) = fallback(&p, 3, &[hant.clone(), raw.clone(), other_ep.clone()], None).unwrap();
         assert_eq!((sel.id, relaxed), (3, true));
         assert!(sel.reason.starts_with("降级换源"));
-        assert_eq!(fallback(&p, 3, &[raw], None).map(|(s, r)| (s.id, r)), Some((4, true)));
+        assert_eq!(fallback(&p, 3, std::slice::from_ref(&raw), None).map(|(s, r)| (s.id, r)), Some((4, true)));
+        // 用户开启的降级档位算作符合要求：按降级顺序挑，不算放宽
+        p.subtitle_fallback = vec!["unknown", "zh-Hant"];
+        let (sel, relaxed) = fallback(&p, 3, &[hant, raw, hans_small.clone()], None).unwrap();
+        assert_eq!((sel.id, relaxed), (2, false), "有首选时仍选首选");
+        let _ = hans_small;
         // 没有同一集的版本：不换
         assert!(fallback(&p, 3, &[other_ep], None).is_none());
         let _ = hans_big;
+    }
+
+    #[test]
+    fn resolution_fallback_follows_configured_order() {
+        let p1080 = c(1, "A", 3, "1080p", "zh-Hans", "2026-10-01");
+        let p720 = c(2, "B", 3, "720p", "zh-Hans", "2026-10-01");
+        let p2160 = c(3, "C", 3, "2160p", "zh-Hans", "2026-10-01");
+        // 默认只要首选：只有 2160p 时不选
+        assert!(select(&prefs(), std::slice::from_ref(&p2160), &[], now()).is_empty());
+        let mut p = prefs();
+        p.resolution_fallback = vec!["720p", "2160p"];
+        let only = select(&p, std::slice::from_ref(&p2160), &[], now());
+        assert!(only[0].reason.contains("降级"), "{}", only[0].reason);
+        assert_eq!(ids(only), vec![3], "只有 2160p：立即降级选用");
+        assert_eq!(ids(select(&p, &[p2160.clone(), p720.clone()], &[], now())), vec![2], "720p 排在 2160p 前");
+        assert_eq!(
+            ids(select(&p, &[p2160.clone(), p720.clone(), p1080.clone()], &[], now())),
+            vec![1],
+            "有首选时不降级"
+        );
+        p.resolution_fallback = vec!["2160p", "720p"];
+        assert_eq!(ids(select(&p, &[p2160.clone(), p720.clone()], &[], now())), vec![3]);
+        // 降级档位的修正版压不过首选的原版；同组降级档位的修正版也不会把首选洗掉
+        let mut p720_v3 = c(4, "A", 3, "720p", "zh-Hans", "2026-10-02");
+        p720_v3.version = 3;
+        assert_eq!(ids(select(&p, &[p720_v3.clone(), p1080.clone()], &[], now())), vec![1]);
+        assert!(upgrade(&p, &p1080, std::slice::from_ref(&p720_v3), true).is_none());
+        assert!(degraded(&p, &p2160) && !degraded(&p, &p1080));
+        // 首选版本出现后洗回
+        let sel = upgrade(&p, &p2160, &[p1080], true).expect("洗回首选");
+        assert_eq!(sel.id, 1);
+        assert!(upgrade(&p, &p2160, &[p720], true).is_none(), "不会洗到更靠后的档位");
+    }
+
+    #[test]
+    fn subtitle_fallback_follows_configured_order() {
+        let hans = c(1, "A", 3, "1080p", "zh-Hans", "2026-10-01");
+        let hant = c(2, "B", 3, "1080p", "zh-Hant", "2026-10-01");
+        let raw = c(3, "Raws", 3, "1080p", "", "2026-10-01");
+        let mut p = prefs();
+        p.subtitle_fallback = vec!["unknown", "zh-Hant"];
+        assert_eq!(ids(select(&p, &[hant.clone(), raw.clone()], &[], now())), vec![3], "按用户顺序：未标注在繁体前");
+        p.subtitle_fallback = vec!["zh-Hant", "unknown"];
+        assert_eq!(ids(select(&p, &[hant.clone(), raw.clone()], &[], now())), vec![2]);
+        assert_eq!(ids(select(&p, &[hant.clone(), raw, hans.clone()], &[], now())), vec![1], "有简体时不降级");
+        // 同组繁体修正版不会把简体洗掉
+        let mut hant_v2 = c(4, "A", 3, "1080p", "zh-Hant", "2026-10-02");
+        hant_v2.version = 2;
+        assert!(upgrade(&p, &hans, &[hant_v2], true).is_none());
+        // 先下了繁体，出现简体后洗回；首选繁体时简体是降级档位
+        assert_eq!(upgrade(&p, &hant, std::slice::from_ref(&hans), true).map(|s| s.id), Some(1));
+        let mut hant_first = prefs();
+        hant_first.subtitle = SubtitleLanguage::ZhHant;
+        assert!(select(&hant_first, std::slice::from_ref(&hans), &[], now()).is_empty());
+        hant_first.subtitle_fallback = vec!["zh-Hans"];
+        assert_eq!(ids(select(&hant_first, &[hans], &[], now())), vec![1]);
     }
 
     #[test]
@@ -683,5 +789,40 @@ mod tests {
         assert!(upgrade(&p, &cur, std::slice::from_ref(&hans), false).is_none(), "已洗过一次");
         cur.version = 2;
         assert!(upgrade(&p, &cur, &[v2], true).is_none());
+    }
+
+    #[test]
+    fn degraded_batches_do_not_block_preferred_episodes() {
+        let mut p = prefs();
+        p.completed = true;
+        p.total_eps = Some(3);
+        p.resolution_fallback = vec!["720p"];
+        p.subtitle_fallback = vec!["unknown"];
+        let mut batch = c(9, "Raws", 1, "720p", "", "2026-10-01");
+        batch.is_batch = true;
+        batch.ep_to = Some(3);
+        let list = vec![
+            c(1, "A", 1, "1080p", "zh-Hans", "2026-10-01"),
+            c(2, "A", 2, "1080p", "zh-Hans", "2026-10-01"),
+            c(3, "A", 3, "1080p", "zh-Hans", "2026-10-01"),
+            batch,
+        ];
+        assert_eq!(ids(select(&p, &list, &[], now())), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn relaxed_pool_ranks_enabled_tiers_above_disabled() {
+        // 换源放宽兜底：开启的繁体档位排在未开启的未标注之前
+        let mut p = prefs();
+        p.subtitle_fallback = vec!["zh-Hant"];
+        p.group = Some("A".into());
+        let hant = c(1, "B", 3, "1080p", "zh-Hant", "2026-10-01");
+        let raw = c(2, "C", 3, "1080p", "", "2026-10-01");
+        let (sel, relaxed) = fallback(&p, 3, &[raw, hant.clone()], None).unwrap();
+        assert_eq!((sel.id, relaxed), (1, true));
+        // 未配置降级顺序：放宽兜底与原来一致，字幕语言先于清晰度（繁体 1080p 胜过简体 720p）
+        let hans_720 = c(3, "D", 3, "720p", "zh-Hans", "2026-10-01");
+        let (sel, relaxed) = fallback(&prefs(), 3, &[hans_720, hant], None).unwrap();
+        assert_eq!((sel.id, relaxed), (1, true));
     }
 }
