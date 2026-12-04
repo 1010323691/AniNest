@@ -26,19 +26,57 @@ pub async fn skip_times(state: &AppState, media_id: i64, duration: f64) -> AppRe
     let (Some(anime_id), Some(episode)) = (file.anime_id, file.episode.and_then(|e| u32::try_from(e).ok()).filter(|e| *e > 0)) else {
         return Ok(SkipTimes::default());
     };
-    let air_date: Option<String> = sqlx::query_scalar("SELECT air_date FROM anime WHERE id = ?")
+    let Some((air_date, eps)) = sqlx::query_as::<_, (Option<String>, Option<i64>)>("SELECT air_date, eps FROM anime WHERE id = ?")
         .bind(anime_id)
         .fetch_optional(&state.db)
         .await?
-        .flatten();
+    else {
+        return Ok(SkipTimes::default());
+    };
+    // 集号超出这个条目的集数：多半是按系列总集数编的文件，对不上 MAL 的集号，不查
+    if eps.is_some_and(|n| n > 0 && i64::from(episode) > n) {
+        return Ok(SkipTimes::default());
+    }
     let Some(mal_id) = state.bangumi.data.mal_id(anime_id, air_date.as_deref()).await else {
         return Ok(SkipTimes::default());
     };
+    let mal_ep = mal_episode(state, anime_id, mal_id, episode).await?;
     let length = duration.round() as u32;
     let now = Utc::now().timestamp();
-    let miss_ttl = if recently_aired(air_date.as_deref(), episode, now) { RECENT_MISS_TTL } else { OLD_MISS_TTL };
-    let body = cached_or_fetch(&state.db, now, miss_ttl, mal_id, episode, length, || aniskip::fetch(&state.http, mal_id, episode, length)).await?;
+    let miss_ttl = if recently_aired(air_date.as_deref(), episode, now) {
+        RECENT_MISS_TTL
+    } else {
+        OLD_MISS_TTL
+    };
+    let body = cached_or_fetch(&state.db, now, miss_ttl, mal_id, mal_ep, length, || {
+        aniskip::fetch(&state.http, mal_id, mal_ep, length)
+    })
+    .await?;
     Ok(body.map(|b| aniskip::parse(&b, duration)).unwrap_or_default())
+}
+
+/// 这一集在 MAL 条目里的集号。分割放送的后几部分在 Bangumi 是单独的条目，MAL 多数也分开；
+/// MAL 把几部分合成一个条目（与这一季第一部分是同一个 MAL ID）时，集号要接着前几部分往下数
+async fn mal_episode(state: &AppState, anime_id: i64, mal_id: u64, episode: u32) -> AppResult<u32> {
+    let head: Option<(i64, Option<String>, i64)> = sqlx::query_as(
+        "SELECT h.anime_id, a.air_date, s.episode_offset FROM anime_series s
+         JOIN anime_series h ON h.root_id = s.root_id AND h.season = s.season AND h.episode_offset = 0 AND h.anime_id <> s.anime_id
+         JOIN anime a ON a.id = h.anime_id
+         WHERE s.anime_id = ? AND s.season > 0 AND s.episode_offset > 0 ORDER BY h.anime_id LIMIT 1",
+    )
+    .bind(anime_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((head_id, head_air, offset)) = head else { return Ok(episode) };
+    let shared = state.bangumi.data.mal_id(head_id, head_air.as_deref()).await == Some(mal_id);
+    Ok(shift_episode(episode, offset, shared))
+}
+
+fn shift_episode(episode: u32, offset: i64, shared_mal: bool) -> u32 {
+    match u32::try_from(offset) {
+        Ok(offset) if shared_mal => episode.saturating_add(offset),
+        _ => episode,
+    }
 }
 
 /// 按开播日与每周一集推算这一集是否在两周内播出；没有开播日时按较早处理
@@ -161,7 +199,10 @@ mod tests {
 
     #[test]
     fn skipper_hints_skips_once_and_respects_rewinds() {
-        let times = SkipTimes { op: Some((10.0, 100.0)), ed: Some((1300.0, 1390.0)) };
+        let times = SkipTimes {
+            op: Some((10.0, 100.0)),
+            ed: Some((1300.0, 1390.0)),
+        };
         // 不自动跳：进入区间时提示一次，按键跳到终点
         let mut s = Skipper::new(times);
         assert_eq!(s.on_time(5.0, false), None);
@@ -181,8 +222,20 @@ mod tests {
     }
 
     #[test]
+    fn split_cour_episodes_continue_only_on_a_shared_mal_entry() {
+        assert_eq!(shift_episode(1, 13, true), 14, "MAL 合成一个条目：接着前一部分数");
+        assert_eq!(shift_episode(1, 13, false), 1, "MAL 也分开：用本条目的集号");
+        assert_eq!(shift_episode(3, 0, true), 3);
+    }
+
+    #[test]
     fn recent_episodes_are_rechecked_sooner() {
-        let now = NaiveDate::from_ymd_opt(2026, 10, 30).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+        let now = NaiveDate::from_ymd_opt(2026, 10, 30)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp();
         assert!(recently_aired(Some("2026-10-03"), 4, now), "第 4 集 10-24 播出");
         assert!(!recently_aired(Some("2026-10-03"), 1, now), "第 1 集已播出四周");
         assert!(!recently_aired(None, 4, now));
@@ -201,7 +254,10 @@ mod tests {
         // 有效期内直接用缓存
         assert_eq!(cached_or_fetch(&db, 100, 10, 1, 1, 1420, never).await.expect("cached").as_deref(), Some("body"));
         // 过期后请求失败：用旧缓存
-        assert_eq!(cached_or_fetch(&db, FOUND_TTL + 1, 10, 1, 1, 1420, fail).await.expect("stale").as_deref(), Some("body"));
+        assert_eq!(
+            cached_or_fetch(&db, FOUND_TTL + 1, 10, 1, 1, 1420, fail).await.expect("stale").as_deref(),
+            Some("body")
+        );
         // 查不到也缓存，按 miss_ttl 过期
         let miss = || async { Ok(None) };
         assert_eq!(cached_or_fetch(&db, 0, 10, 1, 2, 1420, miss).await.expect("miss"), None);

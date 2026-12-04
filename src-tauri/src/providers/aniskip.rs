@@ -71,7 +71,10 @@ pub fn parse(body: &str, length: f64) -> SkipTimes {
             .map(|r| (r.interval.start_time.max(0.0), r.interval.end_time.min(length)))
             .find(|(s, e)| (MIN_SPAN..=MAX_SPAN).contains(&(e - s)))
     };
-    SkipTimes { op: pick("op"), ed: pick("ed") }
+    SkipTimes {
+        op: pick("op"),
+        ed: pick("ed"),
+    }
 }
 
 #[cfg(test)]
@@ -98,6 +101,9 @@ mod tests {
 
     #[test]
     fn query_url_rounds_length() {
-        assert_eq!(url(52991, 3, 1420), "https://api.aniskip.com/v2/skip-times/52991/3?types[]=op&types[]=ed&episodeLength=1420");
+        assert_eq!(
+            url(52991, 3, 1420),
+            "https://api.aniskip.com/v2/skip-times/52991/3?types[]=op&types[]=ed&episodeLength=1420"
+        );
     }
 }

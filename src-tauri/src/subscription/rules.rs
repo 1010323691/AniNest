@@ -364,11 +364,7 @@ fn revision(p: &Prefs, c: &Candidate, current: &Candidate) -> bool {
         (Some(a), Some(b)) => a.trim().eq_ignore_ascii_case(b.trim()),
         _ => false,
     };
-    same_group
-        && c.version != current.version
-        && c.subtitle == current.subtitle
-        && c.resolution == current.resolution
-        && tiers(p, c) == tiers(p, current)
+    same_group && c.version != current.version && c.subtitle == current.subtitle && c.resolution == current.resolution && tiers(p, c) == tiers(p, current)
 }
 
 /// 洗版时新版本需要比现有版本高出的分数（约等于字幕语言从「中文」升到明确的简/繁，
@@ -811,5 +807,4 @@ mod tests {
         ];
         assert_eq!(ids(select(&p, &list, &[], now())), vec![1, 2, 3]);
     }
-
 }

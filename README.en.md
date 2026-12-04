@@ -53,7 +53,7 @@ The UI also comes in English; the screenshots below show the Simplified Chinese 
   </tr>
   <tr>
     <td width="50%"><img src="docs/images/screenshot-subscription.webp" alt="Following list"><p align="center"><sub>Following: every show you follow at a glance, check them all in one click</sub></p></td>
-    <td width="50%"><img src="docs/images/screenshot-library.webp" alt="Library and continue watching"><p align="center"><sub>Library: continue watching, organized shows and disk usage</sub></p></td>
+    <td width="50%"><img src="docs/images/screenshot-library.webp" alt="Library"><p align="center"><sub>Library: organized shows and disk usage, recently played first</sub></p></td>
   </tr>
 </table>
 

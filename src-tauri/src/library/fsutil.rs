@@ -332,17 +332,28 @@ pub fn place(src: &Path, dst: &Path, mode: OrganizeMode, library: &Path) -> AppR
 /// 媒体库内无回收站可用时（SMB、NAS 等网络盘）的替代位置
 pub const FALLBACK_TRASH: &str = ".aninest-trash";
 
-/// 丢弃媒体库中的旧文件：优先移入系统回收站；网络盘等没有回收站时，移到媒体库根目录下的
-/// `.aninest-trash/<时间>/`，用户可自行恢复或清空。测试中直接删除，避免污染系统回收站。
+/// 回收目录里的文件保留的天数，过期由 [`purge_fallback_trash`] 清除
+pub const FALLBACK_TRASH_DAYS: i64 = 30;
+const TRASH_STAMP: &str = "%Y%m%d-%H%M%S";
+
+/// 丢弃媒体库中的旧文件：桌面版优先移入系统回收站；网络盘等没有回收站时，移到媒体库根目录下的
+/// `.aninest-trash/<时间>/`，用户可自行恢复，[`FALLBACK_TRASH_DAYS`] 天后自动清除。
+/// 服务端版（Docker、NAS）不用系统回收站：容器里会移进挂载点下没人清空的 `.Trash-<uid>`，空间永不释放。
+/// 测试中直接删除，避免污染系统回收站。
 pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
     if cfg!(test) {
         return std::fs::remove_file(long_path(path));
     }
-    match trash::delete(path) {
+    let trashed = if cfg!(feature = "desktop") {
+        trash::delete(path).map_err(|e| e.to_string())
+    } else {
+        Err("服务端版不使用系统回收站".to_owned())
+    };
+    match trashed {
         Ok(()) => Ok(()),
         Err(e) => {
             tracing::debug!(error = %e, "回收站不可用，移到媒体库内的回收目录");
-            let dir = library.join(FALLBACK_TRASH).join(chrono::Local::now().format("%Y%m%d-%H%M%S").to_string());
+            let dir = library.join(FALLBACK_TRASH).join(chrono::Local::now().format(TRASH_STAMP).to_string());
             std::fs::create_dir_all(long_path(&dir))?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
             let name = name.trim_end_matches(".aninest-old").to_owned();
@@ -357,6 +368,31 @@ pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
     }
 }
 
+/// 清除回收目录里超过 `max_days` 天的批次（按目录名里的时间），返回清除的批次数
+pub fn purge_fallback_trash(library: &Path, max_days: i64) -> usize {
+    purge_trash_before(library, chrono::Local::now().naive_local() - chrono::Duration::days(max_days))
+}
+
+fn purge_trash_before(library: &Path, cutoff: chrono::NaiveDateTime) -> usize {
+    let Ok(entries) = std::fs::read_dir(long_path(&library.join(FALLBACK_TRASH))) else {
+        return 0;
+    };
+    let mut purged = 0;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Ok(at) = chrono::NaiveDateTime::parse_from_str(&name, TRASH_STAMP) else {
+            continue;
+        };
+        if at < cutoff && e.path().is_dir() {
+            match std::fs::remove_dir_all(e.path()) {
+                Ok(()) => purged += 1,
+                Err(err) => tracing::warn!(dir = %e.path().display(), error = %err, "清除过期的回收目录失败"),
+            }
+        }
+    }
+    purged
+}
+
 /// 检查剩余空间：需要 `size` 字节外加 64MB 余量（硬链接时 `size` 为 0）。
 fn check_space(dir: &Path, size: u64) -> AppResult<()> {
     let need = size + (64 << 20);
@@ -369,6 +405,21 @@ fn check_space(dir: &Path, size: u64) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn purges_only_expired_trash_batches() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let trash = tmp.path().join(FALLBACK_TRASH);
+        for d in ["20260101-000000", "20261201-120000", "not-a-stamp"] {
+            std::fs::create_dir_all(trash.join(d)).expect("mkdir");
+            std::fs::write(trash.join(d).join("a.mkv"), b"x").expect("write");
+        }
+        let cutoff = chrono::NaiveDateTime::parse_from_str("20261101-000000", TRASH_STAMP).expect("cutoff");
+        assert_eq!(purge_trash_before(tmp.path(), cutoff), 1);
+        assert!(!trash.join("20260101-000000").exists());
+        assert!(trash.join("20261201-120000").exists());
+        assert!(trash.join("not-a-stamp").exists(), "用户自己放进去的目录不动");
+    }
 
     #[test]
     fn sanitizes_windows_names() {

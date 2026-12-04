@@ -62,9 +62,30 @@ impl IntoResponse for AppError {
     }
 }
 
-async fn invoke(State(app): State<App>, Path(cmd): Path<String>, body: Option<axum::Json<Value>>) -> Result<axum::Json<Value>, AppError> {
-    let args = body.map(|b| b.0).unwrap_or(Value::Null);
+/// 请求体必须是 JSON（`Content-Type: application/json`）：跨站网页不经预检发不出这样的请求，
+/// 不带请求体的空 POST 也会被拒绝，免得别的网页借用户的浏览器执行无参命令（如重置设置）
+async fn invoke(State(app): State<App>, Path(cmd): Path<String>, axum::Json(args): axum::Json<Value>) -> Result<axum::Json<Value>, AppError> {
     crate::commands::dispatch(&app.host, &cmd, args).await.map(axum::Json)
+}
+
+/// 拒绝来自其他网站的写请求：带 `Origin` 的请求，其主机必须与 `Host` 相同（反向代理需保留 Host）
+async fn same_origin(req: Request, next: Next) -> Response {
+    if req.method() != axum::http::Method::GET && req.method() != axum::http::Method::HEAD && !origin_matches(req.headers()) {
+        return (StatusCode::FORBIDDEN, "cross-origin request rejected").into_response();
+    }
+    next.run(req).await
+}
+
+fn origin_matches(headers: &axum::http::HeaderMap) -> bool {
+    let Some(origin) = headers.get(header::ORIGIN) else { return true };
+    let Some(host) = headers.get(header::HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    origin
+        .to_str()
+        .ok()
+        .and_then(|o| o.split_once("://"))
+        .is_some_and(|(_, authority)| authority.eq_ignore_ascii_case(host))
 }
 
 async fn events(State(app): State<App>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
@@ -132,6 +153,7 @@ fn router(app: App, web_dir: PathBuf) -> Router {
         .route("/api/media/{id}", get(media))
         // 前端路由刷新时回到 index.html
         .fallback_service(ServeDir::new(web_dir).fallback(ServeFile::new(index)))
+        .layer(middleware::from_fn(same_origin))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app)
 }
@@ -191,6 +213,25 @@ pub async fn run() -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_origin() {
+        use axum::http::HeaderMap;
+        let h = |origin: Option<&str>, host: &str| {
+            let mut m = HeaderMap::new();
+            m.insert(header::HOST, HeaderValue::from_str(host).expect("host"));
+            if let Some(o) = origin {
+                m.insert(header::ORIGIN, HeaderValue::from_str(o).expect("origin"));
+            }
+            m
+        };
+        assert!(origin_matches(&h(None, "nas:8686")));
+        assert!(origin_matches(&h(Some("http://nas:8686"), "nas:8686")));
+        assert!(origin_matches(&h(Some("https://NAS:8686"), "nas:8686")));
+        assert!(!origin_matches(&h(Some("https://evil.example"), "nas:8686")));
+        assert!(!origin_matches(&h(Some("http://nas:8687"), "nas:8686")));
+        assert!(!origin_matches(&h(Some("null"), "nas:8686")));
+    }
 
     #[test]
     fn compares_passwords() {

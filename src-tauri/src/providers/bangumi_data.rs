@@ -379,7 +379,11 @@ impl BangumiData {
         }
         let date = NaiveDate::parse_from_str(air_date?, "%Y-%m-%d").ok()?;
         let mut months = Vec::new();
-        for d in [date, date - chrono::Days::new(MAX_DATE_DRIFT_DAYS as u64), date + chrono::Days::new(MAX_DATE_DRIFT_DAYS as u64)] {
+        for d in [
+            date,
+            date - chrono::Days::new(MAX_DATE_DRIFT_DAYS as u64),
+            date + chrono::Days::new(MAX_DATE_DRIFT_DAYS as u64),
+        ] {
             let m = (d.year(), d.month());
             if !months.contains(&m) {
                 months.push(m);
