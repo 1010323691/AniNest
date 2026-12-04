@@ -15,7 +15,7 @@ export interface UpdateInfo {
   version: string;
   currentVersion: string;
   notes: string | null;
-  /** 分语言的更新说明，打包脚本从 changelog.ts 生成 */
+  /** 分语言的更新说明，打包脚本从 changelog.json 生成 */
   notesI18n: Partial<Record<"zh-CN" | "en-US", string[]>> | null;
   date: string | null;
 }
@@ -26,7 +26,7 @@ export interface UpdateProgress {
   total: number | null;
 }
 
-export type Location ="data" | "logs" | "download" | "library";
+export type Location = "data" | "logs" | "download" | "library";
 
 /** Rust 端 `AppError` 的序列化形态。 */
 export interface AppError {
