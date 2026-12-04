@@ -4,6 +4,8 @@ export type Theme = "dark" | "light" | "system";
 export type OrganizeMode = "hardlinkFirst" | "copy";
 export type Resolution = "2160p" | "1080p" | "720p" | "any";
 export type SubtitleLanguage = "zh-Hans" | "zh-Hant" | "any";
+/** 字幕降级档位：另一种中文，或未标注字幕（生肉、日语等） */
+export type SubtitleFallback = "zh-Hans" | "zh-Hant" | "unknown";
 export type BangumiMirror = "off" | "bgmLat" | "anibt" | "custom";
 /** 预设备用源的图片地址，与后端 `NetworkSettings::mirror_hosts` 一致 */
 const MIRROR_IMAGE_HOSTS: Record<Exclude<BangumiMirror, "off" | "custom">, string> = {
@@ -57,14 +59,18 @@ export interface Settings {
   };
   subscription: {
     preferredResolution: Resolution;
+    /** 没有首选清晰度的版本时依次接受的清晰度，按顺序；为空则只要首选 */
+    resolutionFallback: Exclude<Resolution, "any">[];
     subtitleLanguage: SubtitleLanguage;
+    /** 没有首选字幕的版本时依次接受的字幕，按顺序；为空则只要首选 */
+    subtitleFallback: SubtitleFallback[];
     refreshIntervalMinutes: number;
     /** 某个资源站的 id，或 "all" */
     source: string;
     sites: Site[];
     /** 新集出现后等待更好版本的分钟数，0 表示立即选择 */
     waitMinutes: number;
-    /** 等待 24 小时仍无中字时允许未标注字幕的资源 */
+    /** 旧设置，已并入 subtitleFallback：为真时视同降级顺序末尾有 "unknown" */
     allowUnknownSubtitle: boolean;
     /** 下载多久无进度就自动换源（小时） */
     stallHours: number;

@@ -150,8 +150,10 @@
       "stallHint": "小时；预计还要超过这个时长（排队中不算）时改用同一集的其他版本，没有符合要求的就降级选用",
       "autoUpgrade": "自动洗版",
       "autoUpgradeHint": "一周内尚未观看的集出现修正版或明显更好的版本时自动替换，旧文件移入回收站",
-      "unknownSub": "允许未标注字幕的资源",
-      "unknownSubHint": "某集 24 小时内仍无中文字幕版本时使用，可能是生肉或外语字幕"
+      "resolutionFallback": "清晰度降级顺序",
+      "subtitleFallback": "字幕降级顺序",
+      "fallbackUnknown": "未标注（生肉、日语等）",
+      "fallbackHint": "某集没有首选版本时，按点选顺序立即改用；之后出现首选版本会自动换回（需开启自动洗版）。不选则只下首选"
     },
     "rangeError": "请输入 {{min}} 到 {{max}} 之间的整数",
     "sites": {

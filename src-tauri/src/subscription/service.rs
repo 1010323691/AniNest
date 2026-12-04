@@ -1397,13 +1397,30 @@ impl SubscriptionService<'_> {
             _ => settings.subscription.subtitle_language,
         };
         let (_, _, air_date, eps, _, ended_at) = self.anime_info(sub.anime_id).await?;
+        // 降级顺序只用全局设置：单部番指定了清晰度或字幕时只要指定的那一个
+        let s = &settings.subscription;
+        let resolution_fallback = if sub.resolution.is_some() {
+            Vec::new()
+        } else {
+            s.resolution_fallback.iter().filter(|r| **r != resolution).filter_map(|r| r.as_str()).collect()
+        };
+        let subtitle_fallback = if sub.subtitle.is_some() {
+            Vec::new()
+        } else {
+            let mut list: Vec<&'static str> = s.subtitle_fallback.iter().map(|f| f.as_str()).collect();
+            if s.allow_unknown_subtitle && !list.contains(&"unknown") {
+                list.push("unknown");
+            }
+            list
+        };
         Ok(Prefs {
             resolution,
             subtitle,
             group: sub.group_name.clone(),
             include: rules::split_words(&sub.include_words),
             exclude: rules::split_words(&sub.exclude_words),
-            allow_unknown_subtitle: settings.subscription.allow_unknown_subtitle,
+            resolution_fallback,
+            subtitle_fallback,
             wait: Duration::minutes(i64::from(settings.subscription.wait_minutes)),
             completed: is_completed(air_date.as_deref(), eps, ended_at, Utc::now()),
             total_eps: eps.and_then(|e| u32::try_from(e).ok()),
