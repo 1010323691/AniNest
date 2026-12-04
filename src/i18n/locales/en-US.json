@@ -129,7 +129,7 @@
       "mirror": "Fallback data source",
       "mirrorHint": "For regions where Bangumi is blocked; used only when the official API is unreachable",
       "bangumiWeb": "Bangumi web anime (WEB)",
-      "bangumiWebHint": "Not recommended: adds many unwanted entries such as Western and kids' shows. Turn on only if you follow web-first shows such as Chinese donghua",
+      "bangumiWebHint": "Not recommended: adds many unwanted entries such as Western and kids' shows. Turn on only if you follow web-first shows",
       "mirrorOff": "None",
       "mirrorBgmLat": "bgm.lat (third party)",
       "mirrorAnibt": "AniBT (third party)",
