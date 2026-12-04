@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::engine::{DownloadEngine, EngineStatus, TorrentInfo, TorrentState};
+use super::engine::{DownloadEngine, EngineStatus, TorrentState};
 use super::service::Downloads;
 use crate::config::Settings;
 use crate::core::host::Host;
@@ -97,9 +97,6 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     let sent = downloads.dispatch(engine, &state.http, &site_hosts).await?;
     let torrents = engine.torrents().await?;
     let completed = downloads.sync(&torrents).await?;
-    downloads
-        .add_active_time(&torrents, elapsed, i64::from(settings.subscription.stall_hours) * 3600)
-        .await?;
 
     // 「完成后不做种」：只在任务刚完成时暂停一次，用户之后手动恢复的不再干预
     if !settings.download.seed_after_complete {
@@ -112,16 +109,12 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
         }
     }
 
-    let switched = switch_stalled(state, engine, &downloads, settings).await? + switch_undispatchable(state, &downloads, settings).await?;
-
-    yield_racing_slots(engine, &downloads, &torrents).await?;
-
-    // 并行换源：旧版本先下完就留下旧版本；新版本已下完的，旧任务连同文件移除
+    // 并行下载：任一来源下完即留下它，另一个来源连同文件立即移除
     let mut raced = downloads.fix_races().await?;
     for id in downloads.settle_races().await? {
         raced += 1;
         if let Err(e) = crate::commands::downloads::remove_task(state, id, true).await {
-            tracing::debug!(id, error = %e, "移除换源中落后的旧版本失败，下轮重试");
+            tracing::debug!(id, error = %e, "移除并行下载中落后的来源失败，下轮重试");
         }
     }
 
@@ -130,11 +123,16 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
         match crate::commands::downloads::remove_task(state, id, true).await {
             Ok(()) => {
                 cleaned += 1;
-                tracing::info!(id, "移除已不再选用的旧版本任务");
+                tracing::info!(id, "移除已不再选用的版本或多余的并行来源");
             }
             Err(e) => tracing::debug!(id, error = %e, "移除旧版本任务失败，下轮重试"),
         }
     }
+
+    // 换源放在并行收敛之后：同一轮里刚下完的来源先定胜负，不为已经下完的一集再换源
+    let switched = switch_stalled(state, engine, &downloads, settings, elapsed).await? + switch_undispatchable(state, &downloads, settings).await?;
+
+    apply_extra_slots(engine, &downloads).await?;
 
     let mut organized = 0;
     for id in downloads.unorganized_completed().await? {
@@ -186,23 +184,18 @@ fn sweep_empty_task_dirs(download_dir: &std::path::Path) {
     }
 }
 
-/// 并行换源中的旧任务不挤占活跃下载名额：有其他任务在自动队列中等待时，把正在下载的旧任务移到队列末尾。
-/// 每轮检查而非只在换源时做一次：重启后内核按加载顺序重新排队
-async fn yield_racing_slots(engine: &dyn DownloadEngine, downloads: &Downloads<'_>, torrents: &[TorrentInfo]) -> crate::core::AppResult<()> {
-    let racing = downloads.racing_hashes().await?;
-    if racing.is_empty() {
-        return Ok(());
-    }
-    let is_racing = |t: &TorrentInfo| racing.iter().any(|h| h.eq_ignore_ascii_case(&t.hash));
-    if !torrents.iter().any(|t| t.queued && !t.finished && !is_racing(t)) {
-        return Ok(());
-    }
-    for t in torrents
-        .iter()
-        .filter(|t| !t.queued && !t.finished && t.state == TorrentState::Downloading && is_racing(t))
-    {
-        if let Err(e) = engine.queue_bottom(&t.hash).await {
-            tracing::debug!(hash = %t.hash, error = %e, "调整换源中旧任务的排队位置失败");
+/// 换源产生的额外来源不占用常规下载名额：同时下载的组里最早的来源受同时下载数限制，其余移出内核自动队列直接下载
+/// （所有任务都在并行下载时，实际同时下载数最多为设定的两倍）。组解散后剩下的来源回到自动队列。
+/// 每轮按任务状态对齐而非只在换源时做一次：用户暂停后继续、重启后都会恢复成自动管理
+async fn apply_extra_slots(engine: &dyn DownloadEngine, downloads: &Downloads<'_>) -> crate::core::AppResult<()> {
+    let extra = downloads.extra_hashes().await?;
+    // 只调整正在下载（含内核队列中等待）的任务：暂停、出错、已完成的保持原样
+    for t in engine.torrents().await?.iter().filter(|t| t.state == TorrentState::Downloading && !t.finished) {
+        let want = extra.iter().any(|h| h.eq_ignore_ascii_case(&t.hash));
+        if want == t.managed {
+            if let Err(e) = engine.set_extra(&t.hash, want).await {
+                tracing::debug!(hash = %t.hash, error = %e, "调整并行来源的下载名额失败");
+            }
         }
     }
     Ok(())
@@ -210,7 +203,7 @@ async fn yield_racing_slots(engine: &dyn DownloadEngine, downloads: &Downloads<'
 
 const UNDISPATCHABLE_INTERVAL: Duration = Duration::from_secs(60);
 
-/// 种子始终拿不到的任务（派发重试用尽）自动换成同一集的其他版本，规则与下载太慢换源相同（必要时降级）；
+/// 种子始终拿不到的任务（派发重试用尽）自动换成同一集的其他版本，规则与下载停滞换源相同（必要时降级）；
 /// 任务从未进入内核，没有可保留的数据，直接放弃并保留为「已换源」记录。没有替代版本时保持失败，等用户处理。
 async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, settings: &Settings) -> crate::core::AppResult<usize> {
     // 没有替代版本的任务会一直留在这里：不必每轮都查，新资源随订阅刷新才出现
@@ -265,45 +258,55 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
     Ok(switched)
 }
 
-/// 「下载太慢」持续多久才换源：给刚开始的任务留出找节点、拿种子信息的时间，也避免速度短暂波动就换
-const SLOW_GRACE_SECS: i64 = 30 * 60;
-
-/// 下载太慢自动换源：按当前速度预计还要超过设定时长（排队中不算）、且持续一段时间的任务，
-/// 换成同一集的其他版本；没有符合要求的就降级选用，一个替代版本都没有时继续下载原版本。
-/// 单集换源时原任务不移除，与新版本同时下载，先下完的留下（见 [`Downloads::settle_races`]）；
-/// 每集最多保留一个并行的旧任务：新版本也太慢再换时，两个里已下载少的那个移除。
-async fn switch_stalled(state: &AppState, engine: &dyn DownloadEngine, downloads: &Downloads<'_>, settings: &Settings) -> crate::core::AppResult<usize> {
+/// 下载停滞自动换源：下载中的任务在一个监测周期内进度增加不足设定值时，追加同一集的其他版本并行下载
+/// （没有符合要求的就降级选用），原来源继续下载，先下完的留下（见 [`Downloads::settle_races`]）。
+/// 已在并行下载时监测周期改为更长的 `switch_parallel_window_hours`，周期内整组仍停滞才换上新的版本，替换两个来源中表现较差的一个（每集最多两个来源同时下载）。
+/// 每次换源后重新开始监测周期；已淘汰的版本不会再选（资源已忽略）；没有可换的版本时维持现状，下个周期再看。
+async fn switch_stalled(
+    state: &AppState,
+    engine: &dyn DownloadEngine,
+    downloads: &Downloads<'_>,
+    settings: &Settings,
+    elapsed: i64,
+) -> crate::core::AppResult<usize> {
+    let window = i64::from(settings.subscription.switch_window_minutes) * 60;
+    let parallel = i64::from(settings.subscription.switch_parallel_window_hours) * 3600;
+    let min_gain = f64::from(settings.subscription.switch_min_progress) / 100.0;
     let svc = SubscriptionService { db: &state.db };
     let mut reselect = Vec::new();
     let mut switched = 0;
-    for t in downloads.stalled(SLOW_GRACE_SECS).await? {
+    for g in downloads.watch(elapsed, window, parallel, min_gain).await? {
+        let t = &g.primary;
         let (Some(sub_id), Some(release)) = (t.subscription_id, t.release_id) else {
-            downloads.reset_slow(t.id).await?;
+            downloads.restart_window(&g).await?;
             continue;
         };
         let sub = svc.get(sub_id).await?;
         let target = if sub.status == "active" {
-            svc.switch_target(&sub, settings, release, t.downloaded).await?
+            svc.switch_target(&sub, settings, release, g.members().map(|m| m.downloaded).max().unwrap_or(0))
+                .await?
         } else {
             Switch::Keep
         };
         match &target {
             Switch::Keep => {
-                // 没有可换的版本：继续下载，过一段时间再看
-                downloads.reset_slow(t.id).await?;
+                // 没有可换的版本：继续下载，下个周期再看
+                downloads.restart_window(&g).await?;
             }
             Switch::To { release: next, reason } => {
+                // 已有两个来源：换下表现较差的一个（换源前按本周期的数据判断）
+                let drop = (!g.racers.is_empty()).then(|| g.worst(parallel).id);
                 if !downloads.race(t.id, *next, reason).await? {
-                    // 替代版本刚好已被选走或忽略：继续下载，下轮再看
-                    downloads.reset_slow(t.id).await?;
+                    // 替代版本刚好已被选走或忽略：继续下载，下个周期再看
+                    downloads.restart_window(&g).await?;
                     continue;
                 }
-                tracing::info!(id = t.id, title = %t.title, to = next, %reason, "下载太慢，自动换源，原版本继续下载");
-                for (old, _) in downloads.racers(*next).await?.into_iter().skip(1) {
+                tracing::info!(id = t.id, title = %t.title, to = next, %reason, ?drop, "下载停滞，追加其他版本并行下载");
+                if let Some(old) = drop {
                     match crate::commands::downloads::remove_task(state, old, true).await {
-                        Ok(()) => tracing::info!(id = old, "并行下载的旧版本过多，移除已下载较少的一个"),
-                        // 留着不影响结果：哪个版本先下完，其余的都会一并移除
-                        Err(e) => tracing::warn!(id = old, error = %e, "移除并行下载的旧版本失败"),
+                        Ok(()) => tracing::info!(id = old, "并行下载已有两个来源，移除表现较差的一个"),
+                        // 下载循环会按「每集最多两个来源」继续清理
+                        Err(e) => tracing::warn!(id = old, error = %e, "移除表现较差的来源失败"),
                     }
                 }
                 switched += 1;
@@ -318,12 +321,12 @@ async fn switch_stalled(state: &AppState, engine: &dyn DownloadEngine, downloads
                             .await
                             .is_ok_and(|list| !list.iter().any(|x| x.hash.eq_ignore_ascii_case(hash)));
                         if !gone {
-                            tracing::warn!(id = t.id, error = %e, "移除下载太慢的任务失败，暂不换源");
+                            tracing::warn!(id = t.id, error = %e, "移除停滞的任务失败，暂不换源");
                             continue;
                         }
                     }
                 }
-                downloads.supersede(t.id, "下载太慢，已自动换源", None).await?;
+                downloads.supersede(t.id, "下载停滞，已自动换源", None).await?;
                 tracing::info!(id = t.id, title = %t.title, "合集没有进度，放弃后重新选择");
                 if !reselect.contains(&sub_id) {
                     reselect.push(sub_id);

@@ -260,9 +260,9 @@ impl DownloadEngine for LibtorrentEngine {
         self.call(move |inner| inner.session.resume(&hash).map_err(ffi_err)).await
     }
 
-    async fn queue_bottom(&self, hash: &str) -> AppResult<()> {
+    async fn set_extra(&self, hash: &str, extra: bool) -> AppResult<()> {
         let hash = hash.to_ascii_lowercase();
-        self.call(move |inner| inner.session.queue_bottom(&hash).map_err(ffi_err)).await
+        self.call(move |inner| inner.session.set_extra(&hash, extra).map_err(ffi_err)).await
     }
 
     async fn remove(&self, hash: &str, delete_files: bool) -> AppResult<()> {
@@ -353,6 +353,7 @@ fn to_info(inner: &Inner, t: lt::LtTorrent) -> TorrentInfo {
         eta: (t.download_rate > 0 && t.has_metadata).then(|| remaining / t.download_rate),
         save_path: t.save_path,
         queued: t.queued,
+        managed: t.auto_managed,
     }
 }
 
@@ -602,9 +603,10 @@ mod tests {
         engine.shutdown().await;
     }
 
-    /// 真实内核：超出同时下载数的任务在自动队列中排队（queued）；移到队列末尾后让出名额
+    /// 真实内核：超出同时下载数的任务在自动队列中排队（queued）；额外来源不占名额直接下载，
+    /// 回到自动队列时排在最前、接替名额
     #[tokio::test(flavor = "multi_thread")]
-    async fn active_download_limit_queues_extra_torrents_and_queue_bottom_yields() {
+    async fn active_download_limit_queues_torrents_and_extra_sources_bypass_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let save = dir.path().join("downloads");
         let mut settings = Settings::default();
@@ -615,21 +617,27 @@ mod tests {
             let magnet = format!("magnet:?xt=urn:btih:{h}");
             hashes.push(engine.add(TorrentSource::Magnet(&magnet), &save, &format!("aninest-q{i}")).await.expect("add"));
         }
-        let wait_for = async |want: &str| {
+        let wait_for = async |want: &[&str]| {
             let mut last = Vec::new();
             for _ in 0..100 {
                 last = engine.torrents().await.expect("torrents");
-                let active: Vec<&str> = last.iter().filter(|t| !t.queued).map(|t| t.hash.as_str()).collect();
-                if active == [want] && last.iter().filter(|t| t.queued).count() == 2 {
-                    return;
+                let mut active: Vec<&str> = last.iter().filter(|t| !t.queued).map(|t| t.hash.as_str()).collect();
+                active.sort_unstable();
+                if active == want && last.iter().filter(|t| t.queued).count() == 3 - want.len() {
+                    return last;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
-            panic!("期望只有 {want} 在下载：{last:?}");
+            panic!("期望在下载的是 {want:?}：{last:?}");
         };
-        wait_for(&hashes[0]).await;
-        engine.queue_bottom(&hashes[0]).await.expect("bottom");
-        wait_for(&hashes[1]).await;
+        wait_for(&[&hashes[0]]).await;
+        engine.set_extra(&hashes[2], true).await.expect("extra");
+        let list = wait_for(&[&hashes[0], &hashes[2]]).await;
+        assert!(list.iter().all(|t| t.managed == (t.hash != hashes[2])), "{list:?}");
+        assert!(list.iter().all(|t| t.state == TorrentState::Downloading));
+        // 回到自动队列：排在最前，接替名额
+        engine.set_extra(&hashes[2], false).await.expect("managed");
+        wait_for(&[&hashes[2]]).await;
         engine.shutdown().await;
     }
 

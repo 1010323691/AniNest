@@ -311,7 +311,7 @@ fn candidate(r: &ReleaseView) -> Candidate {
     }
 }
 
-/// 下载太慢时的处理
+/// 下载停滞时的处理
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Switch {
     /// 换成这个版本
@@ -1489,7 +1489,7 @@ impl SubscriptionService<'_> {
         Ok(picks.len())
     }
 
-    /// 下载太慢的版本该换成什么：单集按 [`rules::fallback`] 挑同一集的替代版本（必要时降级），
+    /// 下载停滞的版本该换成什么：单集按 [`rules::fallback`] 挑同一集的替代版本（必要时降级），
     /// 找不到就返回 `None`，继续下载原版本。合集已有进度时不换，没有进度时放弃后按正常规则重选。
     pub async fn switch_target(&self, sub: &Subscription, settings: &Settings, release_id: i64, downloaded: i64) -> AppResult<Switch> {
         let Some(stuck) = sqlx::query_as::<_, ReleaseView>(sqlx::AssertSqlSafe(format!("SELECT {RELEASE_COLUMNS} FROM release WHERE id = ?")))
@@ -2276,7 +2276,7 @@ mod tests {
         svc.auto_select(&sub, &quick_settings()).await.expect("select");
         assert_eq!(selected(&db, id).await, vec!["a"]);
         let (b_id,): (i64,) = sqlx::query_as("SELECT id FROM release WHERE guid = 'b'").fetch_one(&db).await.expect("b");
-        // a 下载太慢，原任务 x 正与 a 并行下载；手动指定 b 时 x 不再保留，交给调用方移除
+        // a 下载停滞，原任务 x 正与 a 并行下载；手动指定 b 时 x 不再保留，交给调用方移除
         let (a_id,): (i64,) = sqlx::query_as("SELECT id FROM release WHERE guid = 'a'").fetch_one(&db).await.expect("a");
         sqlx::query("INSERT INTO download_task (id, subscription_id, title, torrent_url, tag, save_path, racing, replaced_by) VALUES (99, ?, 't', 'x', 'aninest-x', '/d', 1, ?)")
             .bind(id)

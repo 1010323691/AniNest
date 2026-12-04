@@ -51,6 +51,8 @@ pub struct TorrentInfo {
     pub save_path: String,
     /// 在内核的自动队列中等待，尚未开始传输
     pub queued: bool,
+    /// 受内核自动队列管理（计入同时下载数）；换源的额外来源为 false
+    pub managed: bool,
     /// 所选文件已全部下载并通过校验（判定「完成」以此为准，而不是进度数值）
     pub finished: bool,
 }
@@ -79,7 +81,7 @@ pub trait DownloadEngine: Send + Sync {
     async fn pause(&self, hash: &str) -> AppResult<()>;
     async fn resume(&self, hash: &str) -> AppResult<()>;
     /// 移到自动队列末尾，把活跃下载名额让给其他任务
-    async fn queue_bottom(&self, _hash: &str) -> AppResult<()> {
+    async fn set_extra(&self, _hash: &str, _extra: bool) -> AppResult<()> {
         Ok(())
     }
     async fn remove(&self, hash: &str, delete_files: bool) -> AppResult<()>;

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDown, ArrowUp, Download, HardDrive, Pause, Pin, Play, RotateCw, Trash2 } from "lucide-react";
 import { AlertDialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { Page } from "@/components/page";
 import { Cover } from "@/components/anime/cover";
 import { EmptyState } from "@/components/feedback/empty-state";
@@ -24,12 +25,34 @@ import { cn } from "@/lib/utils";
 type Filter = "active" | "done";
 const isDone = (t: DownloadTask) => t.state === "seeding" || t.state === "completed";
 
+/** 列表条目：普通任务，或下载停滞后并行下载的一组来源（主任务在前，其余按加入先后） */
+interface Entry {
+  task: DownloadTask;
+  sources: DownloadTask[];
+}
+
+/** 把并行下载的来源并入它的主任务，合成一个级联条目；主任务还没建立的来源单独显示 */
+function toEntries(tasks: DownloadTask[]): Entry[] {
+  const ids = new Set(tasks.map((t) => t.id));
+  const racers = new Map<number, DownloadTask[]>();
+  for (const t of tasks) {
+    if (t.raceWith != null && ids.has(t.raceWith)) racers.set(t.raceWith, [...(racers.get(t.raceWith) ?? []), t]);
+  }
+  return tasks
+    .filter((t) => t.raceWith == null || !ids.has(t.raceWith))
+    .map((t) => {
+      const others = racers.get(t.id);
+      return { task: t, sources: others ? [t, ...others].sort((a, b) => a.id - b.id) : [] };
+    });
+}
+
 export function DownloadPage() {
   const { t } = useTranslation();
   const [filter, setFilter] = useState<Filter>("active");
   const query = useQuery<DownloadOverview, AppError>({ queryKey: queryKeys.downloads, queryFn: ipc.getDownloads, refetchInterval: 5000 });
 
-  const list = useMemo(() => (query.data?.tasks ?? []).filter((x) => (filter === "done" ? isDone(x) : !isDone(x))), [query.data, filter]);
+  const entries = useMemo(() => toEntries(query.data?.tasks ?? []), [query.data]);
+  const list = useMemo(() => entries.filter((x) => (filter === "done" ? isDone(x.task) : !isDone(x.task))), [entries, filter]);
   const o = query.data;
 
   return (
@@ -68,7 +91,7 @@ export function DownloadPage() {
           <div className="mb-5 flex gap-2">
             {(["active", "done"] as const).map((f) => (
               <Chip key={f} active={filter === f} onClick={() => setFilter(f)}>
-                {t(`download.filter.${f}`)} {query.data.tasks.filter((x) => (f === "done" ? isDone(x) : !isDone(x))).length || ""}
+                {t(`download.filter.${f}`)} {entries.filter((x) => (f === "done" ? isDone(x.task) : !isDone(x.task))).length || ""}
               </Chip>
             ))}
           </div>
@@ -76,9 +99,7 @@ export function DownloadPage() {
             <EmptyState illustration={filter === "active" ? "download" : undefined} icon={Download} title={filter === "active" ? t("pages.download.emptyTitle") : t("download.noneDone")} description={filter === "active" ? t("pages.download.emptyDesc") : undefined} />
           ) : (
             <ul className="flex flex-col gap-2">
-              {list.map((task) => (
-                <TaskRow key={task.id} task={task} />
-              ))}
+              {list.map((e) => (e.sources.length > 1 ? <GroupRow key={e.task.id} primary={e.task} sources={e.sources} /> : <TaskRow key={e.task.id} task={e.task} />))}
             </ul>
           )}
         </div>
@@ -120,16 +141,129 @@ function DownloadSkeleton() {
   );
 }
 
-function TaskRow({ task }: { task: DownloadTask }) {
+function useTaskAction() {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const act = useMutation<void, AppError, () => Promise<void>>({
+  return useMutation<void, AppError, () => Promise<void>>({
     mutationFn: (fn) => fn(),
     onSettled: () => void qc.invalidateQueries({ queryKey: queryKeys.downloads }),
     onError: (e) => toast.error(t("common.errorTitle"), e.message),
   });
+}
 
-  const title = task.animeTitle ? `${task.animeTitle}${task.episode != null ? ` · ${t("anime.episodeN", { n: task.episode })}` : ""}` : task.title;
+const entryTitle = (task: DownloadTask, t: TFunction) =>
+  task.animeTitle ? `${task.animeTitle}${task.episode != null ? ` · ${t("anime.episodeN", { n: task.episode })}` : ""}` : task.title;
+
+/** 单个来源在组内的状态：内核排队中、尚未提交给内核的都算等待 */
+function sourceState(task: DownloadTask): "downloading" | "queued" | "paused" | "error" | "done" {
+  if (isDone(task)) return "done";
+  if (task.state === "error") return "error";
+  if (task.state === "paused") return "paused";
+  if (task.state === "queued" || task.queued) return "queued";
+  return "downloading";
+}
+
+/**
+ * 下载停滞后两个来源并行下载的一集：整体进度取较快的来源，下面逐个列出来源的进度、速度与状态。
+ * 暂停 / 继续 / 删除作用于整组；单个来源可「只保留此来源」。
+ */
+function GroupRow({ primary, sources }: { primary: DownloadTask; sources: DownloadTask[] }) {
+  const { t } = useTranslation();
+  const act = useTaskAction();
+  const title = entryTitle(primary, t);
+  const states = sources.map(sourceState);
+  const running = states.includes("downloading");
+  const paused = !running && states.some((s) => s === "paused");
+  const best = Math.max(...sources.map((s) => s.progress));
+  const speed = sources.reduce((n, s) => n + (sourceState(s) === "downloading" ? s.dlSpeed : 0), 0);
+  const stats = [`${Math.floor(best * 100)}%`, speed > 0 ? formatSpeed(speed) : null, t("download.sourceCount", { count: sources.length })].filter(Boolean);
+
+  return (
+    <li className="flex animate-fade-in items-start gap-4 rounded-xl border border-border bg-surface-2 p-3 pr-4 shadow-card">
+      <Cover src={primary.cover} alt={title} className="h-16 w-11 shrink-0 rounded-md" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-4">
+          <p className="truncate text-[14px] font-medium">{title}</p>
+          <span className="shrink-0 text-xs text-fg-muted">{running ? t("download.state.parallel") : paused ? t("download.state.paused") : t("download.state.queued")}</span>
+        </div>
+        <p className="mt-0.5 truncate text-xs text-fg-subtle">{t("download.parallelHint")}</p>
+        <Progress value={best} tone={running ? "accent" : "muted"} className="mt-2.5" />
+        <p className="mt-1.5 text-xs text-fg-muted tabular-nums">{stats.join(" · ")}</p>
+        <ul className="mt-2.5 flex flex-col gap-2 border-l-2 border-border pl-3">
+          {sources.map((s, i) => (
+            <SourceLine key={s.id} task={s} index={i + 1} onKeep={() => act.mutate(() => ipc.keepDownloadSource(s.id))} />
+          ))}
+        </ul>
+      </div>
+      {/* 与普通条目相同的三个槽位，按钮位置不随状态变化 */}
+      <div className="flex shrink-0 items-center gap-1 self-center">
+        <span aria-hidden className="size-9" />
+        {running ? (
+          <IconAction label={t("download.pause")} onClick={() => act.mutate(() => ipc.pauseDownload(primary.id))}>
+            <Pause />
+          </IconAction>
+        ) : paused ? (
+          <IconAction label={t("download.resume")} onClick={() => act.mutate(() => ipc.resumeDownload(primary.id))}>
+            <Play />
+          </IconAction>
+        ) : (
+          <span aria-hidden className="size-9" />
+        )}
+        <RemoveDialog onConfirm={(deleteFiles) => act.mutate(() => ipc.removeDownload(primary.id, deleteFiles))} />
+      </div>
+    </li>
+  );
+}
+
+function SourceLine({ task, index, onKeep }: { task: DownloadTask; index: number; onKeep: () => void }) {
+  const { t } = useTranslation();
+  const state = sourceState(task);
+  const stats = [
+    `${Math.floor(task.progress * 100)}%`,
+    task.size ? `${formatBytes(task.downloaded)} / ${formatBytes(task.size)}` : null,
+    state === "downloading" ? formatSpeed(task.dlSpeed) : null,
+    state === "downloading" && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
+  ].filter(Boolean);
+  return (
+    <li className="flex items-center gap-2">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline justify-between gap-3 text-xs">
+          <p data-selectable className="truncate text-fg-subtle" title={task.error ?? task.title}>
+            <span className="mr-1.5 font-medium text-fg-muted">{t("download.sourceN", { n: index })}</span>
+            {task.title}
+          </p>
+          <span className={cn("shrink-0", state === "error" ? "text-danger" : "text-fg-muted")}>{t(`download.sourceState.${state}`)}</span>
+        </div>
+        {task.error && (
+          <p className={cn("mt-0.5 truncate text-[11px]", state === "error" ? "text-danger" : "text-warning")} title={task.error}>
+            {task.error}
+          </p>
+        )}
+        <Progress value={task.progress} tone={state === "error" ? "danger" : state === "downloading" ? "accent" : "muted"} className="mt-1.5 h-1" />
+        <p className="mt-1 text-[11px] text-fg-muted tabular-nums">{stats.join(" · ")}</p>
+      </div>
+      <ConfirmDialog
+        title={t("download.keepSourceTitle")}
+        description={t("download.keepSourceDesc")}
+        confirmLabel={t("download.keepSource")}
+        onConfirm={onKeep}
+        trigger={
+          <span>
+            <IconAction label={t("download.keepSource")} onClick={() => {}}>
+              <Pin />
+            </IconAction>
+          </span>
+        }
+      />
+    </li>
+  );
+}
+
+function TaskRow({ task }: { task: DownloadTask }) {
+  const { t } = useTranslation();
+  const act = useTaskAction();
+
+  const title = entryTitle(task, t);
   const failed = task.state === "error" && !task.superseded;
   // 已提交给内核、但超出同时下载数在排队等待
   const waiting = task.state === "downloading" && task.queued;

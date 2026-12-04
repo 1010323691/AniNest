@@ -60,6 +60,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "pause_download" => downloads::pause_download, id: i64;
         "resume_download" => downloads::resume_download, id: i64;
         "retry_download" => downloads::retry_download, id: i64;
+        "keep_download_source" => downloads::keep_download_source, id: i64;
         "remove_download" => downloads::remove_download, id: i64, delete_files: bool;
         "list_library" => library::list_library;
         "list_library_files" => library::list_library_files, anime_id: Option<i64>, title: String;

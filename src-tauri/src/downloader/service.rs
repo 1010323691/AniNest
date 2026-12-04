@@ -41,8 +41,10 @@ pub struct DownloadTask {
     pub organize_note: Option<String>,
     /// 无人做种被自动换源：任务保留作记录，不能重试（旧版本的换源方式，现仅用于没有进度的合集）
     pub superseded: bool,
-    /// 下载太慢已自动换源，在新版本下完前继续下载：先下完的版本留下，另一个连同文件移除
+    /// 下载停滞已追加其他版本并行下载的来源（不再是这一集选中的版本）：先下完的版本留下，另一个连同文件移除
     pub racing: bool,
+    /// 并行下载中：与之同时下载这一集的主任务 ID（界面合并为一个条目）
+    pub race_with: Option<i64>,
     /// 超出同时下载数，在内核队列中排队等待（`state` 仍为 downloading）
     pub queued: bool,
     pub created_at: String,
@@ -87,6 +89,14 @@ pub struct DownloadTask {
     pub release_end: Option<i64>,
     #[serde(skip)]
     pub episode_pending: Option<bool>,
+    #[serde(skip)]
+    pub release_locked: Option<bool>,
+    /// 本监测周期已下载的时长（秒，排队、暂停不计；并行下载时记在主任务上）
+    #[serde(skip)]
+    pub active_secs: i64,
+    /// 本监测周期开始时的进度；为空表示尚未开始计
+    #[serde(skip)]
+    pub watch_progress: Option<f64>,
 }
 
 /// 种子始终拿不到：派发重试用尽、从未进入内核（绑定 MAX_ATTEMPTS）。
@@ -95,11 +105,14 @@ pub struct DownloadTask {
 const UNDISPATCHABLE: &str = "t.state = 'error' AND t.superseded = 0 AND t.dispatched_at IS NULL AND t.attempts >= ? AND t.dispatch_fatal = 1";
 
 const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state, t.progress, t.size, t.downloaded, t.dl_speed, t.up_speed, t.eta, t.error,
-    t.organized, t.organize_error, t.organize_note, t.superseded, t.racing, t.engine_queued AS queued, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover,
+    t.organized, t.organize_error, t.organize_note, t.superseded, t.racing,
+    CASE WHEN t.racing = 1 AND t.completed_at IS NULL THEN (SELECT n.id FROM download_task n WHERE n.release_id = t.replaced_by AND n.id <> t.id
+      AND n.racing = 0 AND n.superseded = 0 AND n.completed_at IS NULL ORDER BY n.id LIMIT 1) END AS race_with,
+    t.engine_queued AS queued, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover,
     COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name) AS folder_title,
     substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
-    a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending
+    a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress
     FROM download_task t LEFT JOIN anime a ON a.id = t.anime_id LEFT JOIN anime_series sr ON sr.anime_id = t.anime_id LEFT JOIN release r ON r.id = t.release_id
     LEFT JOIN subscription s ON s.id = t.subscription_id";
 
@@ -185,6 +198,9 @@ impl Downloads<'_> {
         let queued: Vec<DownloadTask> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{TASK_SELECT} WHERE t.state = 'queued' AND t.attempts < ?
                AND (r.id IS NULL OR (r.status <> 'ignored' AND r.episode_pending = 0))
+               -- 并行下载的另一个来源已被用户暂停（整组暂停）：继续时再派发
+               AND NOT EXISTS (SELECT 1 FROM download_task p WHERE p.racing = 1 AND p.replaced_by = t.release_id
+                 AND p.state = 'paused' AND p.completed_at IS NULL)
              ORDER BY t.error IS NOT NULL, t.id LIMIT 20"
         )))
         .bind(MAX_ATTEMPTS)
@@ -615,42 +631,80 @@ impl Downloads<'_> {
         Ok(rows.into_iter().map(|(i,)| i).collect())
     }
 
-    /// 启动时清零无进度计时：程序关闭期间不计入
+    /// 启动时重新开始监测周期：程序关闭期间不计入
     pub async fn reset_active_time(&self) -> AppResult<()> {
-        sqlx::query("UPDATE download_task SET active_secs = 0 WHERE active_secs <> 0")
+        sqlx::query("UPDATE download_task SET active_secs = 0, watch_progress = NULL WHERE active_secs <> 0 OR watch_progress IS NOT NULL")
             .execute(self.db)
             .await?;
         Ok(())
     }
 
-    /// 累计「下载太慢」的持续时间：内核中正在传输（未暂停、未在自动队列中等待）的任务，
-    /// 按当前速度预计还要超过 `limit_secs` 秒（或完全没有速度）时累加；速度恢复正常即清零。
-    pub async fn add_active_time(&self, torrents: &[TorrentInfo], secs: i64, limit_secs: i64) -> AppResult<()> {
-        for t in torrents.iter().filter(|t| t.state == TorrentState::Downloading && !t.queued && !t.finished) {
-            // 预计剩余时间未知（还没拿到种子信息或速度为零）也算慢
-            let slow = t.eta.is_none_or(|eta| eta > limit_secs);
-            let query = if slow {
-                sqlx::query(
-                    "UPDATE download_task SET active_secs = active_secs + ? WHERE (tag = ? OR info_hash = ?) AND state = 'downloading' AND superseded = 0 AND racing = 0",
-                )
-                .bind(secs)
-            } else {
-                sqlx::query("UPDATE download_task SET active_secs = 0 WHERE (tag = ? OR info_hash = ?) AND active_secs <> 0")
-            };
-            query.bind(&t.tag).bind(t.hash.to_ascii_lowercase()).execute(self.db).await?;
-        }
-        Ok(())
+    /// 未完成的下载组：主任务（这一集选中的版本）及与它并行下载的来源
+    async fn groups(&self) -> AppResult<Vec<SourceGroup>> {
+        let primaries: Vec<DownloadTask> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{TASK_SELECT} WHERE t.racing = 0 AND t.superseded = 0 AND t.completed_at IS NULL AND t.state IN ('queued', 'downloading', 'paused')"
+        )))
+        .fetch_all(self.db)
+        .await?;
+        let mut racers: Vec<DownloadTask> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{TASK_SELECT} WHERE t.racing = 1 AND t.completed_at IS NULL AND t.replaced_by IS NOT NULL ORDER BY t.id"
+        )))
+        .fetch_all(self.db)
+        .await?;
+        Ok(primaries
+            .into_iter()
+            .map(|primary| {
+                let (mine, rest) = racers.drain(..).partition(|r| primary.release_id.is_some() && r.race_with == Some(primary.id));
+                racers = rest;
+                SourceGroup { primary, racers: mine }
+            })
+            .collect())
     }
 
-    /// 持续「下载太慢」超过 `grace_secs` 秒的任务；手动选择的版本、已换源并行下载中的旧版本不自动换源
-    pub async fn stalled(&self, grace_secs: i64) -> AppResult<Vec<DownloadTask>> {
-        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{TASK_SELECT} WHERE t.state = 'downloading' AND t.superseded = 0 AND t.racing = 0 AND COALESCE(r.episode_pending, 0) = 0
-             AND t.active_secs >= ? AND NOT EXISTS (SELECT 1 FROM release r WHERE r.id = t.release_id AND r.locked = 1)"
-        )))
-        .bind(grace_secs)
-        .fetch_all(self.db)
-        .await?)
+    /// 推进下载停滞的监测周期（`elapsed` 为距上次的秒数），返回周期已满、进度增量不足 `min_gain` 的组。
+    /// 周期长度：单个来源为 `window_secs`；已有两个来源并行下载时为 `parallel_secs`（并行后等更久再替换）。
+    /// 只在组内有来源正在下载（未暂停、未在内核队列中等待）时计时，否则重新开始；
+    /// 有来源的周期尚未开始（新加入的来源、刚启动）时，整组从现在重新开始。
+    /// 进度取组内最好的来源：并行下载时任一来源进展正常都不算停滞。
+    pub async fn watch(&self, elapsed: i64, window_secs: i64, parallel_secs: i64, min_gain: f64) -> AppResult<Vec<SourceGroup>> {
+        let mut due = Vec::new();
+        for g in self.groups().await? {
+            let members: Vec<&DownloadTask> = g.members().collect();
+            let active = members.iter().any(|t| t.state == "downloading" && !t.queued);
+            if !active || members.iter().any(|t| t.watch_progress.is_none()) {
+                if g.primary.active_secs != 0 || members.iter().any(|t| t.watch_progress != Some(t.progress)) {
+                    self.restart_window(&g).await?;
+                }
+                continue;
+            }
+            let secs = g.primary.active_secs + elapsed;
+            if secs < (if g.racers.is_empty() { window_secs } else { parallel_secs }) {
+                sqlx::query("UPDATE download_task SET active_secs = ? WHERE id = ?")
+                    .bind(secs)
+                    .bind(g.primary.id)
+                    .execute(self.db)
+                    .await?;
+                continue;
+            }
+            // 手动选择、集号待确认的版本不自动换源
+            if g.gain() >= min_gain || g.primary.release_locked == Some(true) || g.primary.episode_pending == Some(true) {
+                self.restart_window(&g).await?;
+                continue;
+            }
+            due.push(g);
+        }
+        Ok(due)
+    }
+
+    /// 重新开始监测周期：各来源以当前进度为起点
+    pub async fn restart_window(&self, g: &SourceGroup) -> AppResult<()> {
+        for t in g.members() {
+            sqlx::query("UPDATE download_task SET active_secs = 0, watch_progress = progress WHERE id = ?")
+                .bind(t.id)
+                .execute(self.db)
+                .await?;
+        }
+        Ok(())
     }
 
     /// 种子始终拿不到（地址失效、下载到的不是有效种子等，派发重试用尽）、从未进入内核的任务；
@@ -664,18 +718,8 @@ impl Downloads<'_> {
         .await?)
     }
 
-    /// 暂时找不到替代版本：重新计时，过一段时间再看
-    pub async fn reset_slow(&self, id: i64) -> AppResult<()> {
-        sqlx::query("UPDATE download_task SET active_secs = 0 WHERE id = ?")
-            .bind(id)
-            .execute(self.db)
-            .await?;
-        Ok(())
-    }
-
-    /// 洗版后等待替换的旧任务：新版本（`release_id`）已整理入库时返回
-    /// 资源已不再选用（被洗版、手动换版或忽略）却还留着的未完成任务，以及并行换源中输掉的旧任务
-    /// （新版本已下完并整理入库）。
+    /// 资源已不再选用（被洗版、手动换版或忽略）却还留着的未完成任务，并行下载中输掉的来源（主任务已下完），
+    /// 以及超出并行上限的来源（每集最多两个来源同时下载，多出的留下载得多的）。
     /// 正常情况下切换时已立即移除；内核不可用、应用中途退出等导致没移掉的，由下载循环据此重试，直到移除成功。
     pub async fn orphaned(&self) -> AppResult<Vec<i64>> {
         let rows: Vec<(i64,)> = sqlx::query_as(
@@ -683,8 +727,10 @@ impl Downloads<'_> {
              WHERE r.status = 'ignored' AND t.completed_at IS NULL AND t.superseded = 0 AND t.racing = 0
              UNION
              SELECT t.id FROM download_task t WHERE t.racing = 1 AND EXISTS (
-               SELECT 1 FROM download_task n WHERE n.release_id = t.replaced_by AND n.id <> t.id
-                 AND n.completed_at IS NOT NULL AND n.organized = 1 AND n.organize_error IS NULL)",
+               SELECT 1 FROM download_task n WHERE n.release_id = t.replaced_by AND n.id <> t.id AND n.completed_at IS NOT NULL)
+             UNION
+             SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY replaced_by ORDER BY downloaded DESC, id) AS n
+               FROM download_task WHERE racing = 1 AND completed_at IS NULL AND replaced_by IS NOT NULL) WHERE n > 1",
         )
         .fetch_all(self.db)
         .await?;
@@ -775,36 +821,58 @@ impl Downloads<'_> {
             .bind(own)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("UPDATE download_task SET racing = 1, replaced_by = ?, active_secs = 0 WHERE id = ?")
-            .bind(next)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE download_task SET racing = 1, replaced_by = ?, active_secs = 0, watch_progress = NULL WHERE (replaced_by = ? AND racing = 1) OR id = ?",
+        )
+        .bind(next)
+        .bind(next)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(true)
     }
 
-    /// 并行下载中、尚未完成的旧任务的 info hash
-    pub async fn racing_hashes(&self) -> AppResult<Vec<String>> {
-        let rows: Vec<(String,)> = sqlx::query_as("SELECT info_hash FROM download_task WHERE racing = 1 AND completed_at IS NULL AND info_hash IS NOT NULL")
-            .fetch_all(self.db)
-            .await?;
+    /// 应作为额外来源下载的任务（info hash）：同时下载的组里最早的来源占用常规下载名额，其余不占
+    pub async fn extra_hashes(&self) -> AppResult<Vec<String>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "WITH m AS (
+               SELECT id, info_hash, replaced_by AS g FROM download_task WHERE racing = 1 AND completed_at IS NULL AND replaced_by IS NOT NULL
+               UNION ALL
+               SELECT t.id, t.info_hash, t.release_id FROM download_task t WHERE t.racing = 0 AND t.superseded = 0 AND t.completed_at IS NULL
+                 AND EXISTS (SELECT 1 FROM download_task r WHERE r.racing = 1 AND r.replaced_by = t.release_id AND r.completed_at IS NULL))
+             SELECT info_hash FROM m WHERE info_hash IS NOT NULL AND id > (SELECT MIN(id) FROM m AS o WHERE o.g = m.g)",
+        )
+        .fetch_all(self.db)
+        .await?;
         Ok(rows.into_iter().map(|(h,)| h).collect())
     }
 
-    /// 与 `release` 并行下载、尚未完成的旧任务，已下载多的在前
-    pub async fn racers(&self, release: i64) -> AppResult<Vec<(i64, i64)>> {
-        Ok(sqlx::query_as(
-            "SELECT id, downloaded FROM download_task WHERE racing = 1 AND replaced_by = ? AND completed_at IS NULL ORDER BY downloaded DESC, id",
-        )
-        .bind(release)
-        .fetch_all(self.db)
-        .await?)
+    /// 任务所在下载组的全部来源：主任务在前（传入并行来源时找到它的主任务）；不在并行下载中时只有它自己
+    pub async fn group_of(&self, id: i64) -> AppResult<Vec<DownloadTask>> {
+        let t = self.get(id).await?;
+        let primary = match t.race_with {
+            Some(p) => self.get(p).await?,
+            None => t,
+        };
+        let racers = if primary.completed_at.is_none() && !primary.racing {
+            sqlx::query_as::<_, DownloadTask>(sqlx::AssertSqlSafe(format!(
+                "{TASK_SELECT} WHERE t.racing = 1 AND t.completed_at IS NULL AND t.replaced_by = ? AND t.id <> ? ORDER BY t.id"
+            )))
+            .bind(primary.release_id)
+            .bind(primary.id)
+            .fetch_all(self.db)
+            .await?
+        } else {
+            Vec::new()
+        };
+        let id = primary.id;
+        Ok(std::iter::once(primary).chain(racers.into_iter().filter(|r| r.race_with == Some(id))).collect())
     }
 
-    /// 并行换源中先下完的旧任务：新版本还没有下完（或下完了但整理失败）时旧版本胜出，恢复选用，
-    /// 新版本改为忽略（它未完成的任务由 [`Self::orphaned`] 清理）。新版本已整理入库、或已改为手动选择的版本时
-    /// 旧任务作废，不再整理，返回需要移除的任务。新版本已下完、尚待整理时先不处理，等整理结果。
+    /// 并行下载中先下完的来源：主任务还没有下完时它胜出，恢复选用，主任务的版本改为忽略
+    /// （未完成的任务由 [`Self::orphaned`] 立即清理）。主任务也已下完、或已改为手动选择的版本时
+    /// 它作废，不再整理，返回需要移除的任务。
     pub async fn settle_races(&self) -> AppResult<Vec<i64>> {
         let done: Vec<(i64, i64, i64)> = sqlx::query_as(
             "SELECT id, release_id, replaced_by FROM download_task
@@ -819,19 +887,17 @@ impl Downloads<'_> {
             if !still_racing(&mut tx, id, target).await? {
                 continue;
             }
-            let (target_placed, target_organizing, target_locked): (bool, bool, bool) = sqlx::query_as(
-                "SELECT EXISTS (SELECT 1 FROM download_task WHERE release_id = ?1 AND completed_at IS NOT NULL AND organized = 1 AND organize_error IS NULL),
-                        EXISTS (SELECT 1 FROM download_task WHERE release_id = ?1 AND completed_at IS NOT NULL AND organized = 0),
+            let (target_done, target_locked): (bool, bool) = sqlx::query_as(
+                "SELECT EXISTS (SELECT 1 FROM download_task WHERE release_id = ?1 AND id <> ?2 AND completed_at IS NOT NULL),
                         COALESCE((SELECT locked FROM release WHERE id = ?1), 0)",
             )
             .bind(target)
+            .bind(id)
             .fetch_one(&mut *tx)
             .await?;
-            if target_organizing && !target_placed && !target_locked {
-                continue;
-            }
-            if target_placed || target_locked {
-                sqlx::query("UPDATE download_task SET organized = 1, organize_note = '换上的版本已下完，此版本不再整理' WHERE id = ?")
+            // 同一轮里两个来源都下完时主任务胜出，避免重复整理
+            if target_done || target_locked {
+                sqlx::query("UPDATE download_task SET organized = 1, organize_note = '另一个来源已先下完，此来源不再整理' WHERE id = ?")
                     .bind(id)
                     .execute(&mut *tx)
                     .await?;
@@ -916,7 +982,7 @@ impl Downloads<'_> {
                         .bind(own)
                         .execute(&mut *tx)
                         .await?;
-                    sqlx::query("UPDATE download_task SET racing = 0, replaced_by = NULL, active_secs = 0 WHERE id = ?")
+                    sqlx::query("UPDATE download_task SET racing = 0, replaced_by = NULL, active_secs = 0, watch_progress = NULL WHERE id = ?")
                         .bind(id)
                         .execute(&mut *tx)
                         .await?;
@@ -943,7 +1009,7 @@ impl Downloads<'_> {
 
     /// 重试：下载失败的任务重新排队；整理失败的任务重新整理。
     pub async fn retry(&self, id: i64) -> AppResult<()> {
-        sqlx::query("UPDATE download_task SET state = 'queued', attempts = 0, error = NULL, superseded = 0, active_secs = 0 WHERE id = ? AND state = 'error'")
+        sqlx::query("UPDATE download_task SET state = 'queued', attempts = 0, error = NULL, superseded = 0, active_secs = 0, watch_progress = NULL WHERE id = ? AND state = 'error'")
             .bind(id)
             .execute(self.db)
             .await?;
@@ -963,6 +1029,42 @@ impl Downloads<'_> {
             .await?;
         sqlx::query("DELETE FROM download_task WHERE id = ?").bind(id).execute(self.db).await?;
         Ok(t)
+    }
+}
+
+/// 一集正在下载的来源：主任务（这一集选中的版本）与并行下载的其他来源（每集最多两个来源同时下载）
+#[derive(Debug, Clone)]
+pub struct SourceGroup {
+    pub primary: DownloadTask,
+    pub racers: Vec<DownloadTask>,
+}
+
+impl SourceGroup {
+    pub fn members(&self) -> impl Iterator<Item = &DownloadTask> {
+        std::iter::once(&self.primary).chain(&self.racers)
+    }
+
+    /// 本周期的进度增量：组内最好的进度相对周期开始时的最好进度
+    pub fn gain(&self) -> f64 {
+        let best = |f: fn(&DownloadTask) -> f64| self.members().map(f).fold(0.0, f64::max);
+        best(|t| t.progress) - best(|t| t.watch_progress.unwrap_or(t.progress))
+    }
+
+    /// 表现最差的来源：停滞（没有在传输或速度为零）的最差；其次比本周期的进度增量加上按当前速度
+    /// 一个周期能增加的进度；再相同时进度少的、后加入的较差
+    pub fn worst(&self, window_secs: i64) -> &DownloadTask {
+        let rank = |t: &DownloadTask| {
+            let moving = t.state == "downloading" && !t.queued && t.dl_speed > 0;
+            let gain = (t.progress - t.watch_progress.unwrap_or(t.progress)).max(0.0);
+            let pace = match t.size {
+                Some(size) if size > 0 && moving => t.dl_speed as f64 * window_secs as f64 / size as f64,
+                _ => 0.0,
+            };
+            (moving, gain + pace, t.progress, std::cmp::Reverse(t.id))
+        };
+        self.members()
+            .min_by(|a, b| rank(a).partial_cmp(&rank(b)).unwrap_or(std::cmp::Ordering::Equal))
+            .unwrap_or(&self.primary)
     }
 }
 
@@ -994,6 +1096,7 @@ mod tests {
             eta: Some(30),
             save_path: "/d".into(),
             queued: false,
+            managed: true,
             finished: progress >= 1.0,
         }
     }
@@ -1135,20 +1238,17 @@ mod tests {
         );
         assert!(list.iter().all(|t| t.state == "downloading"));
         assert_eq!(list.iter().map(|t| t.queued).collect::<Vec<_>>(), [false, true]);
-        // 排队中的任务不计下载太慢
-        d.add_active_time(
-            &[{
-                let mut t = torrent("aninest-1", TorrentState::Downloading, 0.1);
-                t.queued = true;
-                t.eta = None;
-                t
-            }],
-            3600,
-            60,
-        )
-        .await
-        .expect("time");
-        assert!(d.stalled(1800).await.expect("stalled").is_empty());
+        // 排队中的任务不计停滞：开始计时后只有正在下载的那个到期
+        d.watch(0, 600, 3600, 0.2).await.expect("start");
+        assert_eq!(
+            d.watch(600, 600, 3600, 0.2)
+                .await
+                .expect("due")
+                .iter()
+                .map(|g| g.primary.release_id)
+                .collect::<Vec<_>>(),
+            [Some(3)]
+        );
     }
 
     #[tokio::test]
@@ -1435,46 +1535,56 @@ mod tests {
         assert_eq!(rows, [(1, "import".to_owned()), (2, "download".to_owned())]);
     }
 
+    async fn set_progress(db: &SqlitePool, id: i64, progress: f64) {
+        sqlx::query("UPDATE download_task SET progress = ? WHERE id = ?")
+            .bind(progress)
+            .bind(id)
+            .execute(db)
+            .await
+            .expect("progress");
+    }
+
     #[tokio::test]
-    async fn slow_tasks_are_switched_to_the_given_release() {
+    async fn stalled_tasks_are_switched_to_the_given_release() {
         let (tmp, db) = setup().await;
         let d = Downloads { db: &db };
         d.enqueue_selected(&tmp.path().join("dl")).await.expect("enqueue");
-        sqlx::query("UPDATE download_task SET state = 'downloading', attempts = 1, tag = 'aninest-1'")
+        sqlx::query("UPDATE download_task SET state = 'downloading', attempts = 1, progress = 0.1")
             .execute(&db)
             .await
             .expect("u");
-        let limit = 6 * 3600;
-        let slow = |eta: Option<i64>| {
-            let mut t = torrent("aninest-1", TorrentState::Downloading, 0.2);
-            t.eta = eta;
-            t
-        };
-        // 排队中不算
-        let mut queued = slow(None);
-        queued.queued = true;
-        d.add_active_time(&[queued], 3600, limit).await.expect("queued");
-        assert!(d.stalled(1800).await.expect("stalled").is_empty());
-        // 预计还要超过设定时长（或速度为零）才累计；速度恢复正常即清零
-        d.add_active_time(&[slow(Some(limit + 1))], 1200, limit).await.expect("slow");
-        assert!(d.stalled(1800).await.expect("stalled").is_empty());
-        d.add_active_time(&[slow(Some(600))], 60, limit).await.expect("fast");
-        d.add_active_time(&[slow(None)], 1200, limit).await.expect("stuck");
-        assert!(d.stalled(1800).await.expect("stalled").is_empty());
-        d.add_active_time(&[slow(None)], 1200, limit).await.expect("stuck");
-        let stalled = d.stalled(1800).await.expect("stalled");
-        assert_eq!(stalled.len(), 1);
-        assert_eq!(stalled[0].subscription_id, Some(1));
+        let (window, gain) = (600, 0.2);
+        // 第一轮只记下周期起点
+        assert!(d.watch(2, window, 6 * window, gain).await.expect("start").is_empty());
+        // 一个周期内进度增加够了：不换，重新开始周期
+        set_progress(&db, 1, 0.35).await;
+        assert!(d.watch(300, window, 6 * window, gain).await.expect("half").is_empty());
+        assert!(d.watch(300, window, 6 * window, gain).await.expect("ok").is_empty());
+        // 暂停期间不计时，恢复后从头开始
+        sqlx::query("UPDATE download_task SET state = 'paused'").execute(&db).await.expect("u");
+        assert!(d.watch(3600, window, 6 * window, gain).await.expect("paused").is_empty());
+        sqlx::query("UPDATE download_task SET state = 'downloading'").execute(&db).await.expect("u");
+        // 周期内只增加 15 个百分点：周期满时立即触发
+        set_progress(&db, 1, 0.5).await;
+        assert!(d.watch(599, window, 6 * window, gain).await.expect("not yet").is_empty());
+        let due = d.watch(1, window, 6 * window, gain).await.expect("due");
+        assert_eq!(due.len(), 1);
+        assert!((due[0].gain() - 0.15).abs() < 1e-9);
+        assert_eq!(due[0].primary.subscription_id, Some(1));
+        // 手动选择的版本不自动换源
+        sqlx::query("UPDATE release SET locked = 1 WHERE id = 1").execute(&db).await.expect("u");
+        assert!(d.watch(window, window, 6 * window, gain).await.expect("locked").is_empty());
+        sqlx::query("UPDATE release SET locked = 0 WHERE id = 1").execute(&db).await.expect("u");
 
-        // 换源：替代版本在同一事务里选上，原版本忽略但任务继续下载，不再计时
-        assert!(d.race(stalled[0].id, 3, "降级换源 · 1080p").await.expect("race"));
-        let t = d.get(stalled[0].id).await.expect("get");
+        // 换源：替代版本在同一事务里选上，原版本忽略但任务继续下载，与新版本合为一组
+        assert!(d.race(1, 3, "降级换源 · 1080p").await.expect("race"));
+        let t = d.get(1).await.expect("get");
         assert!(t.racing && !t.superseded && t.state == "downloading");
+        assert_eq!(t.race_with, None, "新版本的任务建立前不属于任何组");
         assert_eq!(statuses(&db).await, [(1, "ignored".to_owned()), (3, "selected".to_owned())]);
-        assert!(d.stalled(1800).await.expect("again").is_empty());
         assert!(d.orphaned().await.expect("orphaned").is_empty());
         // 替代版本已被选走时不换
-        assert!(!d.race(stalled[0].id, 3, "x").await.expect("race again"));
+        assert!(!d.race(1, 3, "x").await.expect("race again"));
     }
 
     async fn statuses(db: &SqlitePool) -> Vec<(i64, String)> {
@@ -1540,10 +1650,7 @@ mod tests {
             .execute(&db)
             .await
             .expect("u");
-        // 新版本入库后由下载循环按 replaced_by 移除旧任务
-        assert_eq!(d.replaced_by(3).await.expect("replaced"), [old]);
-        assert!(d.orphaned().await.expect("orphaned").is_empty());
-        d.set_organized(new, None).await.expect("organized");
+        // 主任务一下完，另一个来源立即移除，不等整理
         assert_eq!(d.orphaned().await.expect("orphaned"), [old]);
         // 旧任务随后也下完：作废，不整理，交给调用方移除
         sqlx::query("UPDATE download_task SET completed_at = CURRENT_TIMESTAMP WHERE id = ?")
@@ -1553,7 +1660,7 @@ mod tests {
             .expect("u");
         assert_eq!(d.settle_races().await.expect("settle"), [old]);
         assert_eq!(statuses(&db).await, [(1, "ignored".to_owned()), (3, "selected".to_owned())]);
-        assert_eq!(d.unorganized_completed().await.expect("unorganized"), Vec::<i64>::new());
+        assert_eq!(d.unorganized_completed().await.expect("unorganized"), [new], "只整理主任务");
     }
 
     #[tokio::test]
@@ -1570,7 +1677,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn original_wins_when_replacement_fails_to_organize() {
+    async fn primary_wins_when_both_finish_in_the_same_round() {
         let (_tmp, db, old, new) = racing_setup().await;
         let d = Downloads { db: &db };
         sqlx::query("UPDATE download_task SET completed_at = CURRENT_TIMESTAMP WHERE id IN (?, ?)")
@@ -1579,14 +1686,80 @@ mod tests {
             .execute(&db)
             .await
             .expect("u");
-        // 新版本已下完、尚待整理：先不处理
-        assert!(d.settle_races().await.expect("settle").is_empty());
-        assert!(d.get(old).await.expect("get").racing);
-        // 新版本整理失败：原版本胜出
-        d.set_organized(new, Some("磁盘写入失败")).await.expect("organize failed");
-        assert!(d.settle_races().await.expect("settle").is_empty());
-        assert!(!d.get(old).await.expect("get").racing);
-        assert_eq!(statuses(&db).await, [(1, "selected".to_owned()), (3, "ignored".to_owned())]);
+        // 只整理一次：另一个来源作废，不再整理
+        assert_eq!(d.settle_races().await.expect("settle"), [old]);
+        assert_eq!(d.unorganized_completed().await.expect("unorganized"), [new]);
+        assert_eq!(statuses(&db).await, [(1, "ignored".to_owned()), (3, "selected".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn racing_sources_show_as_one_group_and_only_the_first_takes_a_slot() {
+        let (_tmp, db, old, new) = racing_setup().await;
+        let d = Downloads { db: &db };
+        sqlx::query("UPDATE download_task SET info_hash = 'h' || id").execute(&db).await.expect("u");
+        assert_eq!(d.get(old).await.expect("old").race_with, Some(new));
+        let ids = |g: Vec<DownloadTask>| g.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(d.group_of(new).await.expect("group")), [new, old]);
+        assert_eq!(ids(d.group_of(old).await.expect("group")), [new, old], "从任一来源都找到整组，主任务在前");
+        // 较早的来源（原任务）占用常规名额，换源追加的来源不占
+        assert_eq!(d.extra_hashes().await.expect("extra"), [format!("h{new}")]);
+        // 组解散后不再有额外来源
+        sqlx::query("UPDATE download_task SET completed_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(new)
+            .execute(&db)
+            .await
+            .expect("u");
+        assert!(d.extra_hashes().await.expect("extra").is_empty());
+        assert_eq!(ids(d.group_of(new).await.expect("group")), [new]);
+    }
+
+    #[tokio::test]
+    async fn group_is_watched_as_a_whole_and_the_worse_source_is_found() {
+        let (_tmp, db, old, new) = racing_setup().await;
+        let d = Downloads { db: &db };
+        let (window, parallel, gain) = (600, 6 * 3600, 0.2);
+        set_progress(&db, old, 0.3).await;
+        assert!(d.watch(2, window, parallel, gain).await.expect("start").is_empty());
+        // 任一来源进展正常就不算停滞
+        set_progress(&db, old, 0.55).await;
+        assert!(d.watch(parallel, window, parallel, gain).await.expect("fine").is_empty());
+        // 两个来源都没什么进展：并行时要等满更长的周期才到期
+        set_progress(&db, old, 0.6).await;
+        set_progress(&db, new, 0.1).await;
+        assert!(d.watch(window, window, parallel, gain).await.expect("short window").is_empty());
+        let due = d.watch(parallel - window, window, parallel, gain).await.expect("due");
+        assert_eq!(due.len(), 1);
+        let g = &due[0];
+        assert_eq!((g.primary.id, g.racers.iter().map(|r| r.id).collect::<Vec<_>>()), (new, vec![old]));
+        // 进度增量相近时，速度为零（停滞）的较差
+        sqlx::query("UPDATE download_task SET size = 1000, dl_speed = CASE WHEN id = ? THEN 0 ELSE 1 END")
+            .bind(old)
+            .execute(&db)
+            .await
+            .expect("u");
+        let g = &d.watch(parallel, window, parallel, gain).await.expect("due")[0];
+        assert_eq!(g.worst(parallel).id, old);
+        // 都在传输时比本周期增量加上按速度一个周期能增加的进度：主任务速度快得多
+        sqlx::query("UPDATE download_task SET dl_speed = CASE WHEN id = ? THEN 1 ELSE 2 END")
+            .bind(old)
+            .execute(&db)
+            .await
+            .expect("u");
+        set_progress(&db, old, 0.62).await;
+        let g = &d.watch(parallel, window, parallel, gain).await.expect("due")[0];
+        assert_eq!(g.worst(parallel).id, old);
+        // 换源后：第三个来源加入，表现较差的那个由调用方移除；多出的来源也会被清理（留下载得多的）
+        sqlx::query("INSERT INTO release (id, subscription_id, guid, title, torrent_url, info_hash, episode, status) VALUES (4, 1, 'g4', 't', 'magnet:?x', 'h4', 1, 'available')")
+            .execute(&db)
+            .await
+            .expect("r");
+        assert!(d.race(new, 4, "换源").await.expect("race"));
+        sqlx::query("UPDATE download_task SET downloaded = CASE WHEN id = ? THEN 10 ELSE 5 END")
+            .bind(old)
+            .execute(&db)
+            .await
+            .expect("u");
+        assert_eq!(d.orphaned().await.expect("orphaned"), [new]);
     }
 
     #[tokio::test]

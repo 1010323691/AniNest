@@ -42,27 +42,67 @@ pub async fn get_downloads(state: &Host) -> AppResult<DownloadOverview> {
     })
 }
 
-async fn with_hash(state: &AppState, id: i64) -> AppResult<String> {
-    Downloads { db: &state.db }
-        .get(id)
-        .await?
-        .info_hash
-        .ok_or_else(|| AppError::Platform("任务尚未开始".into()))
-}
-
+/// 暂停任务；并行下载中的任务两个来源一起暂停
 pub async fn pause_download(state: &Host, id: i64) -> AppResult<()> {
-    let hash = with_hash(state, id).await?;
-    state.engine.pause(&hash).await?;
+    let group = Downloads { db: &state.db }.group_of(id).await?;
+    let targets: Vec<&str> = group
+        .iter()
+        .filter(|t| t.attempts > 0 && matches!(t.state.as_str(), "downloading" | "seeding"))
+        .filter_map(|t| t.info_hash.as_deref())
+        .collect();
+    if targets.is_empty() {
+        return Err(AppError::Platform("任务尚未开始".into()));
+    }
+    for hash in targets {
+        state.engine.pause(hash).await?;
+    }
     state.download_notify.notify_one();
     state.emit(EVENT_DOWNLOADS_CHANGED);
     Ok(())
 }
 
+/// 继续下载（或继续做种）；并行下载中的任务两个来源一起继续
 pub async fn resume_download(state: &Host, id: i64) -> AppResult<()> {
-    let hash = with_hash(state, id).await?;
-    state.engine.resume(&hash).await?;
+    let group = Downloads { db: &state.db }.group_of(id).await?;
+    let targets: Vec<&str> = group
+        .iter()
+        .filter(|t| t.attempts > 0 && matches!(t.state.as_str(), "paused" | "completed"))
+        .filter_map(|t| t.info_hash.as_deref())
+        .collect();
+    if targets.is_empty() {
+        return Err(AppError::Platform("任务尚未开始".into()));
+    }
+    for hash in targets {
+        state.engine.resume(hash).await?;
+    }
     state.download_notify.notify_one();
     state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(())
+}
+
+/// 并行下载中只保留这个来源：视同手动选择（锁定）这个版本，同一集的其他来源连同已下载的部分移除
+pub async fn keep_download_source(state: &Host, id: i64) -> AppResult<()> {
+    // 会移除其他来源，与下载整理互斥
+    let _guard = state.download_cleanup_lock.lock().await;
+    keep_source(state, id).await?;
+    state.download_notify.notify_one();
+    state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(())
+}
+
+async fn keep_source(state: &AppState, id: i64) -> AppResult<()> {
+    let downloads = Downloads { db: &state.db };
+    let group = downloads.group_of(id).await?;
+    let Some(release) = downloads.get(id).await?.release_id else {
+        return Ok(());
+    };
+    let mut others = (SubscriptionService { db: &state.db }).choose_release(release, None).await?;
+    others.extend(group.iter().map(|t| t.id));
+    others.sort_unstable();
+    others.dedup();
+    for other in others.into_iter().filter(|o| *o != id) {
+        remove_task(state, other, true).await?;
+    }
     Ok(())
 }
 
@@ -71,16 +111,9 @@ pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
     let _guard = state.download_cleanup_lock.lock().await;
     let downloads = Downloads { db: &state.db };
     let task = downloads.get(id).await?;
-    // 已自动换源的版本（或换源后仍在并行下载的原版本）：用户坚持要这个版本时，视同手动选择（锁定），
-    // 并取消自动换上的版本
+    // 已自动换源的版本：用户坚持要这个版本时，视同手动选择（锁定），并取消自动换上的版本
     if task.superseded || task.racing {
-        if let Some(release) = task.release_id {
-            for other in (SubscriptionService { db: &state.db }).choose_release(release, None).await? {
-                if other != id {
-                    remove_task(state, other, true).await?;
-                }
-            }
-        }
+        keep_source(state, id).await?;
     }
     // 内核里仍有该任务（例如磁盘写入失败后报错）：清除内核错误并继续，不重新派发
     if let (false, Some(hash), "error") = (task.superseded, task.info_hash.as_deref(), task.state.as_str()) {
@@ -101,11 +134,16 @@ pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
     Ok(())
 }
 
-/// 删除任务。`delete_files` 为真时同时删除下载目录中的文件（媒体库中的硬链接/副本不受影响）。
+/// 删除任务（并行下载中的连同其他来源）。`delete_files` 为真时同时删除下载目录中的文件（媒体库中的硬链接/副本不受影响）。
 pub async fn remove_download(state: &Host, id: i64, delete_files: bool) -> AppResult<()> {
     // 与下载整理互斥：避免整理写完文件后才发现任务已删除，留下未登记的媒体库文件
     let _guard = state.download_cleanup_lock.lock().await;
-    remove_task(state, id, delete_files).await?;
+    // 并行下载中的任务整组删除（先删其他来源，否则主任务删除后其他来源会转正继续下载）
+    let mut group = Downloads { db: &state.db }.group_of(id).await?;
+    group.reverse();
+    for t in group {
+        remove_task(state, t.id, delete_files).await?;
+    }
     state.emit(EVENT_DOWNLOADS_CHANGED);
     Ok(())
 }

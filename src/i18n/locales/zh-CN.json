@@ -146,14 +146,18 @@
       "version": "版本 {{version}}",
       "wait": "等待更好版本",
       "waitHint": "分钟；新集出现后先收集一会儿候选再选，0 表示立即选",
-      "stall": "下载太慢自动换源",
-      "stallHint": "小时；预计还要超过这个时长（排队中不算）时改用同一集的其他版本，没有符合要求的就降级选用",
+      "switchWindow": "停滞换源监测周期",
+      "switchWindowHint": "分钟；下载中的任务（排队、暂停不算）在一个周期内进度增加不足下面的值，就追加同一集的其他版本并行下载，先下完的留下",
+      "switchProgress": "每周期最低进度增量",
+      "switchProgressHint": "百分点；一个周期内进度增加不足这个值就算停滞",
       "autoUpgrade": "自动洗版",
       "autoUpgradeHint": "一周内尚未观看的集出现修正版或明显更好的版本时自动替换，旧文件移入回收站",
       "resolutionFallback": "清晰度降级顺序",
       "subtitleFallback": "字幕降级顺序",
       "fallbackUnknown": "未标注（生肉、日语等）",
-      "fallbackHint": "某集没有首选版本时，按点选顺序立即改用；之后出现首选版本会自动换回（需开启自动洗版）。不选则只下首选"
+      "fallbackHint": "某集没有首选版本时，按点选顺序立即改用；之后出现首选版本会自动换回（需开启自动洗版）。不选则只下首选",
+      "switchParallel": "并行后替换等待",
+      "switchParallelHint": "小时；已有两个版本同时下载时改按这个周期判断，期间进度增加仍不足才换上新版本替换较差的一个，没有可换的版本就维持现状"
     },
     "rangeError": "请输入 {{min}} 到 {{max}} 之间的整数",
     "sites": {
@@ -344,7 +348,8 @@
       "completed": "已完成",
       "error": "出错",
       "superseded": "已换源",
-      "racing": "换源中"
+      "racing": "换源中",
+      "parallel": "并行下载中"
     },
     "organizeFailed": "未整理到媒体库：{{reason}}",
     "resumeSeeding": "继续做种",
@@ -354,7 +359,20 @@
     "racingHint": "已换上其他版本，这个版本继续下载，哪个先下完就留哪个",
     "keep": "保留此版本",
     "keepTitle": "保留这个版本？",
-    "keepDesc": "自动换上的版本会被取消，它已下载的部分会删除；这一集改为手动指定当前版本。"
+    "keepDesc": "自动换上的版本会被取消，它已下载的部分会删除；这一集改为手动指定当前版本。",
+    "sourceCount": "{{count}} 个来源",
+    "sourceN": "来源 {{n}}",
+    "parallelHint": "下载停滞，已追加其他版本同时下载，先下完的留下",
+    "keepSource": "只保留此来源",
+    "keepSourceTitle": "只保留这个来源？",
+    "keepSourceDesc": "另一个来源会被取消，它已下载的部分会删除；这一集改为手动指定这个版本。",
+    "sourceState": {
+      "downloading": "下载中",
+      "queued": "等待中",
+      "paused": "已暂停",
+      "error": "出错",
+      "done": "已完成"
+    }
   },
   "library": {
     "correction": {
