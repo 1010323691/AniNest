@@ -490,9 +490,19 @@ fn is_series_season(subject: &RawSubject) -> bool {
 fn is_recap(subject: &RawSubject) -> bool {
     [subject.name.as_str(), subject.name_cn.as_str()].into_iter().any(|s| {
         let lower = s.to_lowercase();
-        ["特別編集", "特别编辑", "特別編集版", "柱合会議", "柱合会议", "振り返り", "memories", "digest", "ダイジェスト"]
-            .iter()
-            .any(|tag| lower.contains(tag))
+        [
+            "特別編集",
+            "特别编辑",
+            "特別編集版",
+            "柱合会議",
+            "柱合会议",
+            "振り返り",
+            "memories",
+            "digest",
+            "ダイジェスト",
+        ]
+        .iter()
+        .any(|tag| lower.contains(tag))
     })
 }
 
@@ -1186,7 +1196,10 @@ pub(crate) mod tests {
             [(1, 0), (1, 13)]
         );
         assert_eq!(
-            places(&[("憂国のモリアーティ", "忧国的莫里亚蒂", 11), ("憂国のモリアーティ 2クール目", "忧国的莫里亚蒂 第二季", 13)]),
+            places(&[
+                ("憂国のモリアーティ", "忧国的莫里亚蒂", 11),
+                ("憂国のモリアーティ 2クール目", "忧国的莫里亚蒂 第二季", 13)
+            ]),
             [(1, 0), (1, 11)]
         );
         // 前编/后编是同一季的两部分；只有日文名时也认得「シーズン」「Second Season」
