@@ -12,6 +12,10 @@
 </p>
 
 <p>
+  <b>简体中文</b> · <a href="README.en.md">English</a>
+</p>
+
+<p>
   <a href="#快速开始">快速开始</a> ·
   <a href="#首次使用必做配置">首次配置</a> ·
   <a href="#功能">功能</a> ·
