@@ -2557,6 +2557,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn migration_reverts_unfinished_relaxed_switches() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        let at = "2025-12-26T00:00:00+00:00";
+        // 第 8 集：原版本与换源选上的简体版本都已忽略，当前是降级换源的生肉，还没下完
+        insert(&db, id, "a", "[LoliHouse] 学生会也有洞 - 08 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕]", at).await;
+        insert(&db, id, "b", "[云光字幕组] 学生会也有洞！ [08][简体双语][1080p]", at).await;
+        insert(&db, id, "c", "[Raws] 学生会也有洞！ - 08 (CR 1920x1080 AVC AAC MKV)", at).await;
+        // 第 9 集：同样情况但已下完，不动；第 10 集：没有可恢复的版本，不动
+        insert(&db, id, "d", "[云光字幕组] 学生会也有洞！ [09][简体双语][1080p]", at).await;
+        insert(&db, id, "e", "[Raws] 学生会也有洞！ - 09 (CR 1920x1080 AVC AAC MKV)", at).await;
+        insert(&db, id, "f", "[Raws] 学生会也有洞！ - 10 (CR 1920x1080 AVC AAC MKV)", at).await;
+        // 第 11 集：换源选上过的版本仍留有任务记录（换源前的旧任务），不算可恢复，不动
+        insert(&db, id, "g", "[云光字幕组] 学生会也有洞！ [11][简体双语][1080p]", at).await;
+        insert(&db, id, "h", "[Raws] 学生会也有洞！ - 11 (CR 1920x1080 AVC AAC MKV)", at).await;
+        for (g, status, reason) in [
+            ("a", "ignored", "简繁内封 · 1080p"),
+            ("b", "ignored", "换源 · 简体内嵌 · 1080p"),
+            ("c", "selected", "降级换源 · 未标注字幕 · 1080p"),
+            ("d", "ignored", "换源 · 简体内嵌 · 1080p"),
+            ("e", "selected", "降级换源 · 未标注字幕 · 1080p"),
+            ("f", "selected", "降级换源 · 未标注字幕 · 1080p"),
+            ("g", "ignored", "换源 · 简体内嵌 · 1080p"),
+            ("h", "selected", "降级换源 · 未标注字幕 · 1080p"),
+        ] {
+            sqlx::query("UPDATE release SET status = ?, select_reason = ? WHERE guid = ?")
+                .bind(status)
+                .bind(reason)
+                .bind(g)
+                .execute(&db)
+                .await
+                .expect("u");
+        }
+        sqlx::query("INSERT INTO download_task (release_id, subscription_id, title, torrent_url, tag, save_path, completed_at) SELECT id, ?, 't', 'x', 'aninest-e', '/d', CURRENT_TIMESTAMP FROM release WHERE guid = 'e'")
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("task");
+        sqlx::query("INSERT INTO download_task (release_id, subscription_id, title, torrent_url, tag, save_path, superseded) SELECT id, ?, 't', 'x', 'aninest-g', '/d', 1 FROM release WHERE guid = 'g'")
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("superseded task");
+        sqlx::raw_sql(include_str!("../../migrations/0021_revert_relaxed_switch.sql")).execute(&db).await.expect("migrate");
+        let sub = svc.get(id).await.expect("get");
+        svc.auto_select(&sub, &quick_settings()).await.expect("select");
+        // 第 8 集改回换源选上过的简体版本；原版本仍忽略；第 9、10、11 集不变
+        assert_eq!(selected(&db, id).await, vec!["b", "e", "f", "h"]);
+    }
+
+    #[tokio::test]
     async fn update_validates_and_resets_locator() {
         let (_tmp, db, id) = setup().await;
         let svc = SubscriptionService { db: &db };
