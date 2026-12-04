@@ -345,6 +345,29 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }
           <SettingRow stacked label={t("settings.advanced.proxy")} hint={t("settings.advanced.proxyHint")} error={fieldError("network.proxyUrl")} htmlFor="proxy">
             <CommitInput id="proxy" className="w-full font-mono" placeholder="http://127.0.0.1:7890" invalid={!!fieldError("network.proxyUrl")} value={s.network.proxyUrl} onCommit={(r) => void patch("network", { proxyUrl: r })} />
           </SettingRow>
+          <SettingRow label={t("settings.advanced.mirror")} hint={t("settings.advanced.mirrorHint")}>
+            <Select
+              aria-label={t("settings.advanced.mirror")}
+              value={s.network.bangumiMirror}
+              onChange={(v) => void patch("network", { bangumiMirror: v })}
+              options={[
+                { value: "off", label: t("settings.advanced.mirrorOff") },
+                { value: "bgmLat", label: t("settings.advanced.mirrorBgmLat") },
+                { value: "anibt", label: t("settings.advanced.mirrorAnibt") },
+                { value: "custom", label: t("settings.advanced.mirrorCustom") },
+              ]}
+            />
+          </SettingRow>
+          {s.network.bangumiMirror === "custom" && (
+            <>
+              <SettingRow stacked label={t("settings.advanced.mirrorApi")} hint={t("settings.advanced.mirrorApiHint")} error={fieldError("network.bangumiApiUrl")} htmlFor="mirror-api">
+                <CommitInput id="mirror-api" className="w-full font-mono" placeholder="https://api.example.com" invalid={!!fieldError("network.bangumiApiUrl")} value={s.network.bangumiApiUrl} onCommit={(r) => void patch("network", { bangumiApiUrl: r })} />
+              </SettingRow>
+              <SettingRow stacked label={t("settings.advanced.mirrorImage")} hint={t("settings.advanced.mirrorImageHint")} error={fieldError("network.bangumiImageUrl")} htmlFor="mirror-image">
+                <CommitInput id="mirror-image" className="w-full font-mono" placeholder="https://img.example.com" invalid={!!fieldError("network.bangumiImageUrl")} value={s.network.bangumiImageUrl} onCommit={(r) => void patch("network", { bangumiImageUrl: r })} />
+              </SettingRow>
+            </>
+          )}
         </SettingsSection>
 
         <SettingsSection title={t("settings.advanced.diagnostics")}>

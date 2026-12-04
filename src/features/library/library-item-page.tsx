@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronLeft } from "lucide-react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
-import { Cover } from "@/components/anime/cover";
+import { Cover, CoverBackdrop } from "@/components/anime/cover";
 import { ErrorState } from "@/components/feedback/error-state";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -46,7 +46,7 @@ function LocalAnime({ title }: { title: string }) {
     <div className="relative h-full overflow-y-auto">
       {cover && (
         <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-[420px] overflow-hidden">
-          <img src={cover} alt="" className="size-full scale-110 object-cover opacity-25 blur-3xl dark:opacity-30" referrerPolicy="no-referrer" />
+          <CoverBackdrop src={cover} />
           <div className="absolute inset-0 bg-gradient-to-b from-transparent to-bg" />
         </div>
       )}
