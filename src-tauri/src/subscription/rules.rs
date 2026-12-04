@@ -107,10 +107,22 @@ fn subtitle_tier(p: &Prefs, c: &Candidate) -> Result<Option<usize>, ()> {
     p.subtitle_fallback.iter().position(|t| *t == tier).map(Some).ok_or(())
 }
 
-/// 档位次序：0 为首选，i + 1 为第 i 个降级档位；不在开启档位内的不会走到这里
+/// 档位次序：0 为首选，i + 1 为第 i 个降级档位；不在开启档位内的（只出现在换源放宽兜底时）排在所有档位之后
 fn tiers(p: &Prefs, c: &Candidate) -> (usize, usize) {
-    let rank = |t: Result<Option<usize>, ()>| t.ok().flatten().map_or(0, |i| i + 1);
-    (rank(subtitle_tier(p, c)), rank(resolution_tier(p, c)))
+    let rank = |t: Result<Option<usize>, ()>, n: usize| match t {
+        Ok(None) => 0,
+        Ok(Some(i)) => i + 1,
+        Err(()) => n + 1,
+    };
+    (
+        rank(subtitle_tier(p, c), p.subtitle_fallback.len()),
+        rank(resolution_tier(p, c), p.resolution_fallback.len()),
+    )
+}
+
+/// 是否为降级选用的版本：洗回更靠前的档位不受「每集洗版一次」限制
+pub fn degraded(p: &Prefs, c: &Candidate) -> bool {
+    tiers(p, c) != (0, 0)
 }
 
 fn subtitle_ok(p: &Prefs, c: &Candidate) -> bool {
@@ -267,6 +279,8 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
                 let best = candidates
                     .iter()
                     .filter(|c| c.is_batch && passes_filters(p, c) && subtitle_ok(p, c))
+                    // 合集只选首选档位的：降级档位的合集会挡掉同集的首选单集
+                    .filter(|c| !degraded(p, c))
                     // 合集要覆盖全部缺集，且不能包含手动锁定的集：下载整个合集会在整理时替换掉用户选的版本
                     .filter(|c| {
                         matches!((c.episode, c.ep_to), (Some(a), Some(b))
@@ -601,6 +615,7 @@ mod tests {
         p720_v3.version = 3;
         assert_eq!(ids(select(&p, &[p720_v3.clone(), p1080.clone()], &[], now())), vec![1]);
         assert!(upgrade(&p, &p1080, std::slice::from_ref(&p720_v3), true).is_none());
+        assert!(degraded(&p, &p2160) && !degraded(&p, &p1080));
         // 首选版本出现后洗回
         let sel = upgrade(&p, &p2160, &[p1080], true).expect("洗回首选");
         assert_eq!(sel.id, 1);
@@ -772,5 +787,36 @@ mod tests {
         assert!(upgrade(&p, &cur, std::slice::from_ref(&hans), false).is_none(), "已洗过一次");
         cur.version = 2;
         assert!(upgrade(&p, &cur, &[v2], true).is_none());
+    }
+
+    #[test]
+    fn degraded_batches_do_not_block_preferred_episodes() {
+        let mut p = prefs();
+        p.completed = true;
+        p.total_eps = Some(3);
+        p.resolution_fallback = vec!["720p"];
+        p.subtitle_fallback = vec!["unknown"];
+        let mut batch = c(9, "Raws", 1, "720p", "", "2026-10-01");
+        batch.is_batch = true;
+        batch.ep_to = Some(3);
+        let list = vec![
+            c(1, "A", 1, "1080p", "zh-Hans", "2026-10-01"),
+            c(2, "A", 2, "1080p", "zh-Hans", "2026-10-01"),
+            c(3, "A", 3, "1080p", "zh-Hans", "2026-10-01"),
+            batch,
+        ];
+        assert_eq!(ids(select(&p, &list, &[], now())), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn relaxed_pool_ranks_enabled_tiers_above_disabled() {
+        // 换源放宽兜底：开启的繁体档位排在未开启的未标注之前
+        let mut p = prefs();
+        p.subtitle_fallback = vec!["zh-Hant"];
+        p.group = Some("A".into());
+        let hant = c(1, "B", 3, "1080p", "zh-Hant", "2026-10-01");
+        let raw = c(2, "C", 3, "1080p", "", "2026-10-01");
+        let (sel, relaxed) = fallback(&p, 3, &[raw, hant], None).unwrap();
+        assert_eq!((sel.id, relaxed), (1, true));
     }
 }
