@@ -72,8 +72,10 @@ export interface Settings {
     waitMinutes: number;
     /** 旧设置，已并入 subtitleFallback：为真时视同降级顺序末尾有 "unknown" */
     allowUnknownSubtitle: boolean;
-    /** 下载多久无进度就自动换源（小时） */
-    stallHours: number;
+    /** 下载停滞换源的监测周期（分钟） */
+    switchWindowMinutes: number;
+    /** 一个监测周期内至少应增加的进度（百分点），不足时追加其他版本并行下载 */
+    switchMinProgress: number;
     autoUpgrade: boolean;
   };
   player: {

@@ -25,8 +25,10 @@ export interface DownloadTask {
   organizeNote: string | null;
   /** 无人做种已自动换源；重试即改回这个版本（视同手动选择） */
   superseded: boolean;
-  /** 下载太慢已自动换源，新版本下完前继续下载；先下完的版本留下 */
+  /** 下载停滞后追加了其他版本并行下载的来源（不再是选中的版本）；先下完的版本留下 */
   racing: boolean;
+  /** 并行下载中：与之同时下载这一集的主任务 ID，界面合并为一个条目 */
+  raceWith: number | null;
   /** 超出同时下载数，在下载内核中排队等待（state 仍为 downloading） */
   queued: boolean;
   createdAt: string;

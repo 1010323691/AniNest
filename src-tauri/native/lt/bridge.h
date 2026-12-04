@@ -34,7 +34,7 @@ public:
   rust::Vec<LtFile> files(rust::Str hash) const;
   void pause(rust::Str hash) const;
   void resume(rust::Str hash) const;
-  void queue_bottom(rust::Str hash) const;
+  void set_extra(rust::Str hash, bool extra) const;
   void remove(rust::Str hash, bool delete_files) const;
   rust::Vec<LtEvent> pump(std::int32_t wait_ms) const;
   void save_resume(bool all) const;

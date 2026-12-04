@@ -33,6 +33,8 @@ pub mod bridge {
         paused: bool,
         /// 在自动管理队列中等待（未真正开始传输）
         queued: bool,
+        /// 受自动队列管理（计入同时下载数）
+        auto_managed: bool,
         has_metadata: bool,
         progress: f64,
         total_wanted: i64,
@@ -79,8 +81,8 @@ pub mod bridge {
         fn files(self: &Session, hash: &str) -> Result<Vec<LtFile>>;
         fn pause(self: &Session, hash: &str) -> Result<()>;
         fn resume(self: &Session, hash: &str) -> Result<()>;
-        /// 移到自动队列末尾：活跃名额不够时最后才轮到它
-        fn queue_bottom(self: &Session, hash: &str) -> Result<()>;
+        /// extra=true：移出自动队列直接下载，不占用同时下载数；false：回到自动队列（排在最前）
+        fn set_extra(self: &Session, hash: &str, extra: bool) -> Result<()>;
         fn remove(self: &Session, hash: &str, delete_files: bool) -> Result<()>;
         /// 等待最多 wait_ms 毫秒并取出内核事件
         fn pump(self: &Session, wait_ms: i32) -> Result<Vec<LtEvent>>;

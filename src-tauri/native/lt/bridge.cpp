@@ -183,6 +183,7 @@ rust::Vec<LtTorrent> Session::torrents() const {
     // 自动管理队列中暂时排队的任务不算「已暂停」
     t.paused = (st.flags & lt::torrent_flags::paused) && !(st.flags & lt::torrent_flags::auto_managed);
     t.queued = (st.flags & lt::torrent_flags::paused) && (st.flags & lt::torrent_flags::auto_managed);
+    t.auto_managed = static_cast<bool>(st.flags & lt::torrent_flags::auto_managed);
     t.has_metadata = st.has_metadata;
     t.progress = st.progress;
     t.total_wanted = st.total_wanted;
@@ -231,8 +232,17 @@ void Session::resume(rust::Str hash) const {
   h.resume();
 }
 
-void Session::queue_bottom(rust::Str hash) const {
-  find(hash).queue_position_bottom();
+void Session::set_extra(rust::Str hash, bool extra) const {
+  auto h = find(hash);
+  if (extra) {
+    // 不受自动队列管理：不占用、也不受同时下载数限制，直接开始传输
+    h.unset_flags(lt::torrent_flags::auto_managed);
+    h.resume();
+  } else {
+    // 回到自动队列，排在最前：它本就在下载，接替原来的名额而不是重新排队
+    h.queue_position_top();
+    h.set_flags(lt::torrent_flags::auto_managed);
+  }
 }
 
 void Session::remove(rust::Str hash, bool delete_files) const {

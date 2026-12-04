@@ -188,8 +188,11 @@ pub struct SubscriptionSettings {
     pub wait_minutes: u32,
     /// 旧设置：允许选择未标注字幕的资源。已并入 `subtitle_fallback`，为真时视同降级顺序末尾有「未标注」
     pub allow_unknown_subtitle: bool,
-    /// 下载太慢自动换源的阈值（小时）：按当前速度预计还要超过这个时长时换成同一集的其他版本
-    pub stall_hours: u32,
+    /// 下载停滞换源的监测周期（分钟）：下载中的任务在一个周期内进度增加不足 [`Self::switch_min_progress`] 时，
+    /// 追加同一集的其他版本并行下载
+    pub switch_window_minutes: u32,
+    /// 一个监测周期内至少应增加的进度（百分点）
+    pub switch_min_progress: u32,
     /// 自动洗版：一周内且尚未观看的集，出现修正版或明显更好的版本时自动替换
     pub auto_upgrade: bool,
 }
@@ -209,8 +212,9 @@ impl SubscriptionSettings {
     pub const MIN_REFRESH_MINUTES: u32 = 10;
     pub const MAX_REFRESH_MINUTES: u32 = 24 * 60;
     pub const MAX_WAIT_MINUTES: u32 = 24 * 60;
-    pub const MIN_STALL_HOURS: u32 = 1;
-    pub const MAX_STALL_HOURS: u32 = 72;
+    pub const MIN_SWITCH_WINDOW_MINUTES: u32 = 1;
+    pub const MAX_SWITCH_WINDOW_MINUTES: u32 = 24 * 60;
+    pub const MAX_SWITCH_MIN_PROGRESS: u32 = 100;
 }
 
 impl Default for SubscriptionSettings {
@@ -225,7 +229,8 @@ impl Default for SubscriptionSettings {
             sites: Vec::new(),
             wait_minutes: 60,
             allow_unknown_subtitle: false,
-            stall_hours: 6,
+            switch_window_minutes: 10,
+            switch_min_progress: 20,
             auto_upgrade: true,
         }
     }
@@ -375,8 +380,12 @@ impl Settings {
         if self.subscription.wait_minutes > SubscriptionSettings::MAX_WAIT_MINUTES {
             return Err(AppError::validation("subscription.waitMinutes", "等待时间需在 0 到 1440 分钟之间"));
         }
-        if !(SubscriptionSettings::MIN_STALL_HOURS..=SubscriptionSettings::MAX_STALL_HOURS).contains(&self.subscription.stall_hours) {
-            return Err(AppError::validation("subscription.stallHours", "换源等待需在 1 到 72 小时之间"));
+        let window = self.subscription.switch_window_minutes;
+        if !(SubscriptionSettings::MIN_SWITCH_WINDOW_MINUTES..=SubscriptionSettings::MAX_SWITCH_WINDOW_MINUTES).contains(&window) {
+            return Err(AppError::validation("subscription.switchWindowMinutes", "监测周期需在 1 到 1440 分钟之间"));
+        }
+        if !(1..=SubscriptionSettings::MAX_SWITCH_MIN_PROGRESS).contains(&self.subscription.switch_min_progress) {
+            return Err(AppError::validation("subscription.switchMinProgress", "最低进度增量需在 1 到 100 之间"));
         }
 
         let r = &self.subscription.refresh_interval_minutes;

@@ -146,8 +146,10 @@
       "version": "Version {{version}}",
       "wait": "Wait for better releases",
       "waitHint": "Minutes to collect candidates after a new episode appears; 0 picks immediately",
-      "stall": "Switch release when too slow",
-      "stallHint": "Hours; when the estimated time left exceeds this (queued not counted), switch to another release of the episode, relaxing preferences if needed",
+      "switchWindow": "Stall check period",
+      "switchWindowHint": "Minutes; if a downloading task (queued or paused not counted) gains less than the value below within one period, another release of the episode is downloaded alongside it and whichever finishes first is kept",
+      "switchProgress": "Minimum progress per period",
+      "switchProgressHint": "Percentage points; if it stalls again while two sources run, a new release replaces the worse one; with no alternative, nothing changes",
       "autoUpgrade": "Auto-upgrade releases",
       "autoUpgradeHint": "Replaces unwatched episodes from the past week when a fixed or clearly better release appears; old files go to the trash",
       "resolutionFallback": "Resolution fallback order",
@@ -344,7 +346,8 @@
       "completed": "Completed",
       "error": "Error",
       "superseded": "Replaced",
-      "racing": "Racing"
+      "racing": "Racing",
+      "parallel": "Parallel"
     },
     "organizeFailed": "Not added to library: {{reason}}",
     "resumeSeeding": "Resume seeding",
@@ -354,7 +357,20 @@
     "racingHint": "Another version was picked; this one keeps downloading, whichever finishes first is kept",
     "keep": "Keep this version",
     "keepTitle": "Keep this version?",
-    "keepDesc": "The replacement version will be cancelled and its partial download deleted; this episode will be pinned to this version."
+    "keepDesc": "The replacement version will be cancelled and its partial download deleted; this episode will be pinned to this version.",
+    "sourceCount": "{{count}} sources",
+    "sourceN": "Source {{n}}",
+    "parallelHint": "Download stalled; another release is downloading alongside, whichever finishes first is kept",
+    "keepSource": "Keep only this source",
+    "keepSourceTitle": "Keep only this source?",
+    "keepSourceDesc": "The other source will be cancelled and its partial download deleted; this episode will be pinned to this release.",
+    "sourceState": {
+      "downloading": "Downloading",
+      "queued": "Waiting",
+      "paused": "Paused",
+      "error": "Error",
+      "done": "Done"
+    }
   },
   "library": {
     "correction": {

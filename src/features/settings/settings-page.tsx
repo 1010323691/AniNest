@@ -375,8 +375,11 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }
           <SettingRow label={t("settings.advanced.wait")} hint={t("settings.advanced.waitHint")} error={fieldError("subscription.waitMinutes")} htmlFor="wait">
             <CommitInput id="wait" type="number" min={0} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.waitMinutes")} value={s.subscription.waitMinutes} onCommit={(r) => commitInt("subscription.waitMinutes", r, 0, 1440, (n) => void patch("subscription", { waitMinutes: n }))} />
           </SettingRow>
-          <SettingRow label={t("settings.advanced.stall")} hint={t("settings.advanced.stallHint")} error={fieldError("subscription.stallHours")} htmlFor="stall">
-            <CommitInput id="stall" type="number" min={1} max={72} className="w-28 text-right" invalid={!!fieldError("subscription.stallHours")} value={s.subscription.stallHours} onCommit={(r) => commitInt("subscription.stallHours", r, 1, 72, (n) => void patch("subscription", { stallHours: n }))} />
+          <SettingRow label={t("settings.advanced.switchWindow")} hint={t("settings.advanced.switchWindowHint")} error={fieldError("subscription.switchWindowMinutes")} htmlFor="switch-window">
+            <CommitInput id="switch-window" type="number" min={1} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.switchWindowMinutes")} value={s.subscription.switchWindowMinutes} onCommit={(r) => commitInt("subscription.switchWindowMinutes", r, 1, 1440, (n) => void patch("subscription", { switchWindowMinutes: n }))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.switchProgress")} hint={t("settings.advanced.switchProgressHint")} error={fieldError("subscription.switchMinProgress")} htmlFor="switch-progress">
+            <CommitInput id="switch-progress" type="number" min={1} max={100} className="w-28 text-right" invalid={!!fieldError("subscription.switchMinProgress")} value={s.subscription.switchMinProgress} onCommit={(r) => commitInt("subscription.switchMinProgress", r, 1, 100, (n) => void patch("subscription", { switchMinProgress: n }))} />
           </SettingRow>
           <SettingRow label={t("settings.advanced.autoUpgrade")} hint={t("settings.advanced.autoUpgradeHint")} htmlFor="auto-upgrade">
             <Switch id="auto-upgrade" checked={s.subscription.autoUpgrade} onCheckedChange={(v) => void patch("subscription", { autoUpgrade: v })} />
