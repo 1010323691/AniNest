@@ -162,13 +162,32 @@ pub fn independent_title(child: &[&str], parent: &[&str]) -> bool {
         if common.chars().count() < 2 || !attached || has_season_marker(c) || markers(c).iter().any(|m| m == "sequel") {
             return false;
         }
-        let suffix = normalize(rest);
-        let numeral = suffix
-            .chars()
-            .all(|ch| ch.is_ascii_digit() || ('Ⅰ'..='Ⅻ').contains(&ch) || ('ⅰ'..='ⅻ').contains(&ch))
-            || ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"].contains(&suffix.as_str());
+        // 全角字母数字（「２」「ＩＩ」）按半角看；新字样只是季数（「2」「Ⅱ」「2期」「SEASON2」）时仍是续季
+        let half: String = rest.chars().map(fold_fullwidth).collect();
+        if has_season_marker(&half) {
+            return false;
+        }
+        let suffix = normalize(&half);
+        let core = suffix
+            .trim_start_matches("season")
+            .trim_end_matches("期目")
+            .trim_end_matches(['期', '季'])
+            .trim_end_matches("season");
+        let numeral = !core.is_empty()
+            && (core
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || ('Ⅰ'..='Ⅻ').contains(&ch) || ('ⅰ'..='ⅻ').contains(&ch))
+                || ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"].contains(&core));
         !numeral
     })
+}
+
+/// 全角 ASCII（！到～）转成半角
+fn fold_fullwidth(ch: char) -> char {
+    match ch {
+        '\u{FF01}'..='\u{FF5E}' => char::from_u32(ch as u32 - 0xFEE0).unwrap_or(ch),
+        _ => ch,
+    }
 }
 
 #[cfg(test)]
@@ -253,6 +272,10 @@ mod tests {
         assert!(!ind(["黒執事Ⅱ", "黑执事Ⅱ"], ["黒執事", "黑执事"]));
         assert!(!ind(["Show 2", "某番2"], ["Show", "某番"]));
         assert!(!ind(["かぐや様は告らせたい？", ""], ["かぐや様は告らせたい", ""]));
+        assert!(!ind(["ストライクウィッチーズ２", "强袭魔女２"], ["ストライクウィッチーズ", "强袭魔女"]));
+        assert!(!ind(["オーバーロードＩＩ", "不死者之王ＩＩ"], ["オーバーロード", "不死者之王"]));
+        assert!(!ind(["Show2期", "某番2期"], ["Show", "某番"]));
+        assert!(!ind(["ShowSEASON2", "某番SEASON2"], ["Show", "某番"]));
     }
 
     #[test]
