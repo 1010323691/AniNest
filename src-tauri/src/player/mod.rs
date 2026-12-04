@@ -3,6 +3,7 @@
 
 pub mod ipc;
 pub mod session;
+pub mod skip;
 
 use std::path::{Path, PathBuf};
 

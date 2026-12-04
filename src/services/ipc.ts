@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/services/runtime";
 import type { AppError, AppInfo, Location } from "@/types/app";
 import type { DetectedSite, Settings, SettingsPatch } from "@/types/settings";
-import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport } from "@/types/library";
+import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 const fetchArgs = (mode: FetchMode) => ({ refresh: mode !== "cached", force: mode === "force" });
@@ -92,5 +92,6 @@ export const ipc = {
 
   playMedia: (id: number) => call<void>("play_media", { id }),
   stopPlayer: () => call<void>("stop_player"),
+  getSkipTimes: (id: number, duration: number) => call<SkipTimes>("get_skip_times", { id, duration }),
   getPlayerState: () => call<{ available: boolean; playingMediaId: number | null }>("get_player_state"),
 };

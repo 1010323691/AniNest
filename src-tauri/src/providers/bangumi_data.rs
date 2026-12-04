@@ -73,6 +73,8 @@ pub struct Entry {
     /// 这一条就是 TMDB 上的整部剧（或其第一季、且从第 1 集开始）时的 TMDB 剧集 ID：
     /// 只有这种情况能让媒体服务器按 ID 准确刮削，拆季、续作并入同一季的不给
     pub tmdb_show: Option<u64>,
+    /// MyAnimeList 条目 ID（用于按集查询片头片尾时间，见 [`super::aniskip`]）
+    pub mal: Option<u64>,
 }
 
 /// 资源站搜索词适用的站点格式（按站点 RSS 路径区分，不涉及站点地址）
@@ -203,6 +205,7 @@ impl RawItem {
             hant,
             season: season.filter(|s| *s > 1),
             tmdb_show,
+            mal: id_of("mal").and_then(|s| s.parse().ok()).filter(|id| *id > 0),
         };
         Some((bangumi_id, entry))
     }
@@ -367,6 +370,36 @@ impl BangumiData {
         Some(entry.clone())
     }
 
+    /// Bangumi 条目对应的 MAL ID。索引里没有（较早的番不在常规读取范围内）时，
+    /// 按 Bangumi 开播日读取那个月（及相差不超过 3 天的相邻月）的文件，长期缓存
+    pub async fn mal_id(&self, id: i64, air_date: Option<&str>) -> Option<u64> {
+        let now = Utc::now().timestamp();
+        if let Some(e) = self.entry(id, air_date, now) {
+            return e.mal;
+        }
+        let date = NaiveDate::parse_from_str(air_date?, "%Y-%m-%d").ok()?;
+        let mut months = Vec::new();
+        for d in [date, date - chrono::Days::new(MAX_DATE_DRIFT_DAYS as u64), date + chrono::Days::new(MAX_DATE_DRIFT_DAYS as u64)] {
+            let m = (d.year(), d.month());
+            if !months.contains(&m) {
+                months.push(m);
+            }
+        }
+        let mut found: Vec<Entry> = Vec::new();
+        for m in months {
+            let Ok((body, _)) = self.http.cached_entry(&Self::key(m), PAST_TTL, false, || self.fetch(m)).await else {
+                continue;
+            };
+            found.extend(parse_month(&body).into_iter().filter(|(bid, _)| *bid == id).map(|(_, e)| e));
+        }
+        found
+            .into_iter()
+            .filter(|e| jst_date(e.begin).is_some_and(|b| (b - date).num_days().abs() <= MAX_DATE_DRIFT_DAYS))
+            .filter(|e| e.begin <= now)
+            .max_by_key(|e| e.begin)
+            .and_then(|e| e.mal)
+    }
+
     /// 给列表里的番剧补上放送信息
     pub fn annotate(&self, items: &mut [AnimeSummary]) {
         let now = Utc::now().timestamp();
@@ -393,7 +426,7 @@ mod tests {
     pub(crate) const SAMPLE: &str = r#"[
       {"title":"転生したら剣でした II","titleTranslate":{"zh-Hans":["转生成为魔剑 第二季","转生就是剑 第二季"],"zh-Hant":["轉生就是劍 第二季"],"en":["Reincarnated as a Sword Season 2"]},
        "type":"tv","lang":"ja","officialSite":"","begin":"2026-10-07T15:00:00.000Z","broadcast":"R/2026-10-07T15:00:00.000Z/P7D","end":"","comment":"",
-       "sites":[{"site":"bangumi","id":"412008"},{"site":"mikan","id":"4056"},{"site":"dmhy","id":"轉生 劍|魔劍"},{"site":"tmdb","id":"tv/134667/season/2"}]},
+       "sites":[{"site":"bangumi","id":"412008"},{"site":"mikan","id":"4056"},{"site":"dmhy","id":"轉生 劍|魔劍"},{"site":"tmdb","id":"tv/134667/season/2"},{"site":"mal","id":"54112"}]},
       {"title":"紫禁・御猫房","titleTranslate":{},"type":"web","begin":"2026-10-10T04:00:00.000Z","broadcast":"R/2026-10-14T04:00:00.000Z/P7D","end":"",
        "sites":[{"site":"bangumi","id":"434816"}]},
       {"title":"剧场版","titleTranslate":{},"type":"movie","begin":"2026-10-10T00:00:00.000Z","broadcast":"R/2026-10-10T00:00:00.000Z/P0D","end":"",
@@ -421,6 +454,8 @@ mod tests {
         assert_eq!(e.kind, Kind::Tv);
         assert_eq!(e.weekly, Some(at("2026-10-07T15:00:00Z")));
         assert_eq!(e.page_id.as_deref(), Some("4056"));
+        assert_eq!(e.mal, Some(54112));
+        assert_eq!(d.entry(434816, None, now).expect("web").mal, None);
         assert_eq!(e.search_terms, vec![(SearchDialect::Topics, "轉生 劍|魔劍".to_owned())]);
         assert_eq!(e.hant.as_deref(), Some("轉生就是劍 第二季"));
         assert_eq!(e.season, Some(2));

@@ -73,5 +73,6 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "play_media" => player::play_media, id: i64;
         "stop_player" => player::stop_player;
         "get_player_state" => player::get_player_state;
+        "get_skip_times" => player::get_skip_times, id: i64, duration: f64;
     }
 }

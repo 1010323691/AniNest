@@ -1,3 +1,4 @@
+pub mod aniskip;
 pub mod bangumi;
 pub mod bangumi_data;
 pub mod http;
