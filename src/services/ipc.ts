@@ -54,9 +54,9 @@ export const ipc = {
     if (isTauri) return call<void>("open_repo");
     window.open(REPO_URL, "_blank", "noopener,noreferrer");
   },
-  /** 检查新版本（仅桌面版；网页版由镜像更新，始终返回 null） */
-  checkUpdate: async () => (isTauri ? call<UpdateInfo | null>("check_update") : null),
-  /** 下载并安装上次检查到的新版本，成功后应用自动重启 */
+  /** 检查新版本：桌面版读安装包更新源，网页版（Docker）另外确认镜像已发布 */
+  checkUpdate: () => call<UpdateInfo | null>("check_update"),
+  /** 桌面版：下载并安装上次检查到的新版本，成功后应用自动重启；网页版：让更新器拉取新镜像并重建容器 */
   installUpdate: () => call<void>("install_update"),
   /** 网页版选择目录：列出服务器上的子目录 */
   listDirs: (path?: string) => call<DirListing>("list_dirs", { path: path ?? null }),

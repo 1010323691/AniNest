@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import { ipc } from "@/services/ipc";
+import { isWeb } from "@/services/runtime";
 import type { AppError, UpdateInfo, UpdateProgress } from "@/types/app";
+
+/** 网页版：更新器拉镜像、重建容器后页面会自动刷新；这么久还没刷新就当作失败 */
+const WEB_UPDATE_TIMEOUT = 10 * 60 * 1000;
 
 export type UpdatePhase = "idle" | "checking" | "downloading" | "installing" | "error";
 
@@ -47,9 +51,14 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   install: async () => {
     set({ phase: "downloading", progress: null, error: null });
     try {
-      // 成功时应用会重启，这个调用不会正常返回
+      // 桌面版成功时应用会重启，这个调用不会正常返回；网页版返回表示更新器已开始更新，等服务恢复后页面自动刷新
       await ipc.installUpdate();
       set({ phase: "installing" });
+      if (isWeb) {
+        window.setTimeout(() => {
+          if (get().phase === "installing") set({ phase: "error", error: "更新没有完成，请查看 aninest-updater 容器的日志" });
+        }, WEB_UPDATE_TIMEOUT);
+      }
     } catch (e) {
       set({ phase: "error", error: (e as AppError).message });
     }

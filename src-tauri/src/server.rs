@@ -65,7 +65,11 @@ impl IntoResponse for AppError {
 /// 请求体必须是 JSON（`Content-Type: application/json`）：跨站网页不经预检发不出这样的请求，
 /// 不带请求体的空 POST 也会被拒绝，免得别的网页借用户的浏览器执行无参命令（如重置设置）
 async fn invoke(State(app): State<App>, Path(cmd): Path<String>, axum::Json(args): axum::Json<Value>) -> Result<axum::Json<Value>, AppError> {
-    crate::commands::dispatch(&app.host, &cmd, args).await.map(axum::Json)
+    match cmd.as_str() {
+        "check_update" => Ok(axum::Json(serde_json::to_value(crate::server_update::check(&app.host).await?)?)),
+        "install_update" => crate::server_update::install().await.map(|()| axum::Json(Value::Null)),
+        _ => crate::commands::dispatch(&app.host, &cmd, args).await.map(axum::Json),
+    }
 }
 
 /// 拒绝来自其他网站的写请求：带 `Origin` 的请求，其主机必须与 `Host` 相同（反向代理需保留 Host）

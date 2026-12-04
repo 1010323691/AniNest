@@ -99,7 +99,7 @@ Anime/
 | --- | --- | --- |
 | Windows | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_x64-setup.exe` 双击安装，详见 [Windows 部署](docs/windows.md) |
 | macOS（Apple 芯片） | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_aarch64.dmg`，拖进「应用程序」 |
-| NAS / Docker | 服务端版 | `docker compose up -d`（镜像 `ghcr.io/1010323691/aninest`，自动更新），浏览器打开 `http://<主机地址>:8686` |
+| NAS / Docker | 服务端版 | `docker compose up -d`（镜像 `ghcr.io/1010323691/aninest`），浏览器打开 `http://<主机地址>:8686` |
 
 安装包附带 `.sha256` 校验文件。也可以从源码构建：桌面版需要 [Node.js](https://nodejs.org/) 20+、[Rust](https://rustup.rs/) 1.85+ 与 [Tauri 2 前置依赖](https://v2.tauri.app/start/prerequisites/)；Docker 部署只需要 Docker。
 
@@ -114,7 +114,7 @@ cp .env.example .env    # 按需修改端口、访问密码、媒体目录
 docker compose up -d
 ```
 
-镜像从 GHCR 拉取（linux/amd64），自带的更新器每 6 小时检查一次新版本并自动更新，数据不受影响。三端都会自动更新：桌面版发现新版本会弹窗，一键安装。媒体目录的放法、从源码构建、与 Jellyfin 等媒体服务器的配合、不用 Docker 直接运行，见 [部署方式](docs/deploy.md)。
+镜像从 GHCR 拉取（linux/amd64）。三端更新方式一致：发现新版本时弹窗展示更新内容，点「立即更新」即可，数据不受影响。媒体目录的放法、从源码构建、与 Jellyfin 等媒体服务器的配合、不用 Docker 直接运行，见 [部署方式](docs/deploy.md)。
 
 > [!WARNING]
 > 需要从外网访问时，务必在 `.env` 里设置 `PASSWORD`，并优先通过 VPN 或反向代理访问，不要直接把端口暴露到公网。

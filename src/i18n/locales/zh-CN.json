@@ -342,7 +342,11 @@
     "failed": "更新失败：{{message}}",
     "check": "检查更新",
     "upToDate": "已是最新版本",
-    "checkFailed": "检查更新失败"
+    "checkFailed": "检查更新失败",
+    "webInstalling": "正在拉取新版本并重启服务，完成后页面会自动刷新…",
+    "webRestartHint": "更新期间服务会短暂中断，完成后页面自动刷新；设置、媒体库和下载任务都会保留。",
+    "manualHint": "在 docker-compose.yml 所在目录执行下面的命令完成更新，或在 NAS 的 Docker 管理界面更新镜像：",
+    "gotIt": "知道了"
   },
   "tray": {
     "title": "关闭窗口后继续在后台运行？",

@@ -24,7 +24,7 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
    | `CONFIG_DIR` | `./config` | 数据库、设置、日志 |
    | `MEDIA_DIR` | `./media` | 媒体根目录，其下自动建 `Downloads`（下载中）与 `Anime`（整理好的番剧） |
    | `IMAGE` | `ghcr.io/1010323691/aninest:latest` | 镜像；写成带版本号的标签（如 `:0.2.0`）即固定在该版本 |
-   | `UPDATE_INTERVAL` | 21600 | 自动更新的检查间隔（秒） |
+   | `UPDATER_TOKEN` | `aninest-updater` | AniNest 调用更新器的口令，可改成任意随机字符串 |
 
 2. 启动：
 
@@ -34,16 +34,15 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
 
 3. 浏览器打开 `http://<主机地址>:8686`，先到「设置 → 资源站」粘贴资源站链接添加（程序不内置资源站，详见 README）。
 
-### 自动更新
+### 更新
 
-compose 里自带一个更新器容器 `aninest-updater`（[Watchtower 社区维护版](https://github.com/nicholas-fedor/watchtower)），每隔 `UPDATE_INTERVAL` 秒检查一次镜像仓库，有新版本就拉取镜像、按原配置重建 AniNest 容器，并删除旧镜像。不需要任何操作：
+和桌面版一样：网页打开后、之后每 6 小时检查一次新版本（「设置 → 高级设置」底部也能手动「检查更新」），发现新版本会弹窗展示更新内容，点「立即更新」才更新。
 
-- 只管理带 `aninest` 范围标签的 AniNest 容器，NAS 上的其他容器不受影响；更新器不开端口。
-- 配置与媒体都在挂载目录里，重建容器不影响数据；下载任务在重启后自动续传。
-- 打开着的网页会在服务恢复后自动刷新到新界面，并弹出「更新内容」。
-- 不想自动更新：删掉 compose 里的 `updater` 段，以后手动执行 `docker compose pull && docker compose up -d`。
-- 回滚：把 `.env` 的 `IMAGE` 改成旧版本号（如 `ghcr.io/1010323691/aninest:0.2.0`）后 `docker compose up -d`；固定版本号期间不会再自动更新。
-- 群晖 Container Manager、威联通 Container Station、Unraid 等用自带界面部署的，也可以不用更新器，直接用它们的「更新镜像」功能。
+- 一键更新靠 compose 里的更新器容器 `aninest-updater`（[Watchtower 社区维护版](https://github.com/nicholas-fedor/watchtower)，HTTP API 模式）：它不会自己定时更新，只在 AniNest 请求时拉取新镜像、按原配置重建 AniNest 容器并删除旧镜像；只管带 `aninest` 范围标签的容器，NAS 上的其他容器不受影响；不开放端口。
+- 配置与媒体都在挂载目录里，重建容器不影响数据；下载任务在重启后自动续传。服务恢复后页面自动刷新，并弹出「更新内容」。
+- 不想用更新器：删掉 compose 里的 `updater` 段与 `ANINEST_UPDATER_*` 两行，弹窗会改为提示手动执行 `docker compose pull && docker compose up -d`。群晖 Container Manager、威联通 Container Station、Unraid 等也可以直接用自带界面的「更新镜像」。
+- 检查的是 `IMAGE` 这个标签在 GHCR 上指向的镜像版本：默认 `latest` 跟随正式版。
+- 回滚：把 `.env` 的 `IMAGE` 改成旧版本号（如 `ghcr.io/1010323691/aninest:0.2.0`）后 `docker compose up -d`；固定版本号期间不会再提示更新。
 
 ### 从源码构建
 
@@ -55,7 +54,7 @@ cd deploy && cp .env.example .env
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-自己构建的镜像不会被更新器替换；升级时拉取新源码后再执行一次上面的命令。
+自己构建的镜像不检查更新、也不归更新器管；升级时拉取新源码，再执行一次上面的命令。
 
 ### 资源库目录怎么放
 

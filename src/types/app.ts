@@ -18,6 +18,8 @@ export interface UpdateInfo {
   /** 分语言的更新说明，打包脚本从 changelog.json 生成 */
   notesI18n: Partial<Record<"zh-CN" | "en-US", string[]>> | null;
   date: string | null;
+  /** 网页版：配置了更新器，可以一键更新；否则提示手动更新命令。桌面版不返回 */
+  canInstall?: boolean;
 }
 
 /** 更新包下载进度 */

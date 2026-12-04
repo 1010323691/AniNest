@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 发布服务端版 Docker 镜像：在本机把源码同步到构建机（默认 NAS），在构建机上编译 amd64 镜像，
 # 推送到 GHCR（版本号标签 + latest）。推送后删掉构建机上的本地标签，构建机上运行的 AniNest
-# 也和其他用户一样，由更新器从 GHCR 拉取新镜像完成更新，不会被这次构建直接替换。
+# 也和其他用户一样，在网页上看到新版本弹窗、点「立即更新」后由更新器从 GHCR 拉取，不会被这次构建直接替换。
 #
 # 用法：scripts/docker-release.sh            # 构建并推送 Cargo.toml 里的版本
 #       scripts/docker-release.sh --no-push  # 只构建，不推送（验证 Dockerfile 用）
+#       scripts/docker-release.sh --tag test # 只推送这一个标签（测试更新流程用，不动版本号标签和 latest）
 #
 # 首次使用前在构建机上登录 GHCR（token 只需 write:packages 权限）：
 #   ssh nas 'docker login ghcr.io -u <GitHub 用户名>'
@@ -20,7 +21,13 @@ BUILD_HOST=${BUILD_HOST:-nas}
 BUILD_DIR=${BUILD_DIR:-/volume1/docker/aninest/build}
 IMAGE_REPO=${IMAGE_REPO:-ghcr.io/1010323691/aninest}
 PUSH=1
-[[ ${1:-} == "--no-push" ]] && PUSH=0
+ONLY_TAG=
+case ${1:-} in
+  --no-push) PUSH=0 ;;
+  --tag) ONLY_TAG=${2:?--tag 需要标签名} ;;
+  "") ;;
+  *) echo "未知参数：$1" >&2; exit 1 ;;
+esac
 
 cd "$(dirname "$0")/.."
 # 版本号以 Cargo.toml 为准（与桌面版一致）
@@ -51,7 +58,12 @@ if ! ssh "$BUILD_HOST" "[ -d '$BUILD_DIR/third-party' ]" && [[ -d third-party/bo
   COPYFILE_DISABLE=1 tar --no-xattrs -czf - third-party | ssh "$BUILD_HOST" "tar -xzf - -C '$BUILD_DIR' && echo '$DEPS_SUM' > '$BUILD_DIR/third-party/.fetch-deps.sum'"
 fi
 
-TAGS="-t $IMAGE_REPO:$VERSION -t $IMAGE_REPO:latest"
+if [[ -n $ONLY_TAG ]]; then
+  REFS="$IMAGE_REPO:$ONLY_TAG"
+else
+  REFS="$IMAGE_REPO:$VERSION $IMAGE_REPO:latest"
+fi
+TAGS=$(for r in $REFS; do printf -- '-t %s ' "$r"; done)
 echo "==> 在 $BUILD_HOST 上构建 linux/amd64 镜像（首次约 10–20 分钟）"
 ssh "$BUILD_HOST" "cd '$BUILD_DIR' && DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
   --label org.opencontainers.image.source=https://github.com/1010323691/AniNest \
@@ -60,12 +72,12 @@ ssh "$BUILD_HOST" "cd '$BUILD_DIR' && DOCKER_BUILDKIT=1 docker build --platform 
   $TAGS ."
 
 if [[ $PUSH == 0 ]]; then
-  echo "==> 已构建 $IMAGE_REPO:$VERSION（未推送）"
+  echo "==> 已构建 $REFS（未推送）"
   exit 0
 fi
 
-echo "==> 推送到 $IMAGE_REPO"
-ssh "$BUILD_HOST" "docker push $IMAGE_REPO:$VERSION && docker push $IMAGE_REPO:latest"
+echo "==> 推送 $REFS"
+for r in $REFS; do ssh "$BUILD_HOST" "docker push $r"; done
 # 只去掉标签：运行中的容器不受影响，构建缓存保留；之后由更新器从 GHCR 拉取
-ssh "$BUILD_HOST" "docker image rm $IMAGE_REPO:$VERSION $IMAGE_REPO:latest >/dev/null" || true
-echo "==> 完成：$IMAGE_REPO:$VERSION 与 latest 已推送。装了更新器的服务器会在下次检查时自动更新。"
+ssh "$BUILD_HOST" "docker image rm $REFS >/dev/null" || true
+echo "==> 完成：已推送 $REFS（v$VERSION）。跟随该标签的服务器打开网页时会弹窗提示更新。"

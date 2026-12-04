@@ -1,10 +1,13 @@
 # 从源码构建镜像（叠加在 docker-compose.yml 上使用）：
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
-# 自己构建的镜像不会被更新器替换；以后升级请拉取新源码后再执行一次上面的命令。
+# 自己构建的镜像不检查更新、也不归更新器管：升级时拉取新源码后再执行一次上面的命令。
 services:
   aninest:
     image: aninest:local
     build:
       context: ${BUILD_CONTEXT:-..}
+    environment:
+      ANINEST_IMAGE: aninest:local
+      ANINEST_UPDATER_URL: ""
     labels:
       com.centurylinklabs.watchtower.enable: "false"
