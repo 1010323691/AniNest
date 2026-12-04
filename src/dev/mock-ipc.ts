@@ -66,13 +66,13 @@ async function annotate<T extends AnimeSummary>(list: T[]): Promise<T[]> {
 
 const rel = (id: number, title: string, groupName: string, episode: number, extra: Partial<Release> = {}): Release => ({
   id, title, groupName, episode, resolution: "1080p", subtitle: "zh-Hans+Hant", size: 600 << 20, publishedAt: "2026-11-30T16:00:00Z", status: "available",
-  isBatch: false, epTo: null, subFormat: "internal", codec: "hevc", source: "web", version: 1, locked: false, selectReason: null, trusted: true, site: "page.example.invalid", alternateEpisode: null, alternateEpTo: null, episodePending: false, ...extra,
+  isBatch: false, epTo: null, subFormat: "internal", codec: "hevc", source: "web", version: 1, locked: false, selectReason: null, trusted: true, site: "page.example.invalid", alternateEpisode: null, alternateEpTo: null, episodePending: false, downloadState: null, ...extra,
 });
 const mockReleases: Release[] = [
   rel(5, "[ANi] 示例番 [13][1080p]", "ANi", 13, { alternateEpisode: 1, episodePending: true }),
   rel(1, "[LoliHouse] 示例番 - 08 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕]", "LoliHouse", 8, { status: "selected", selectReason: "口碑字幕组 · 简繁内封 · 1080p" }),
   rel(2, "[ANi] 示例番 - 08 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]", "ANi", 8, { subtitle: "zh-Hant", subFormat: "embedded", codec: "avc", site: "search.example.invalid" }),
-  rel(3, "【喵萌奶茶屋】★10月新番★[示例番][07v2][1080p][简日双语]", "喵萌奶茶屋", 7, { status: "selected", locked: true, selectReason: "手动选择", subtitle: "zh-Hans", subFormat: "embedded", codec: "avc", version: 2 }),
+  rel(3, "【喵萌奶茶屋】★10月新番★[示例番][07v2][1080p][简日双语]", "喵萌奶茶屋", 7, { status: "selected", locked: true, selectReason: "手动选择", downloadState: "downloaded", subtitle: "zh-Hans", subFormat: "embedded", codec: "avc", version: 2 }),
   rel(4, "[LoliHouse] 示例番 [01-06][WebRip 1080p HEVC-10bit AAC][简繁内封字幕][Fin]", "LoliHouse", 1, { isBatch: true, epTo: 6, size: 3600 * 2 ** 20 }),
 ];
 const mockCorrections: CorrectionPreview[] = [

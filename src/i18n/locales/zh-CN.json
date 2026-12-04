@@ -261,7 +261,12 @@
     "noReleases": "还没有找到资源，稍后会自动重试。",
     "selected": "将下载",
     "showAll": "显示全部 {{count}} 条",
-    "showSelected": "只显示将下载的",
+    "downloadState": {
+      "downloaded": "已下载",
+      "downloading": "下载中",
+      "failed": "下载失败"
+    },
+    "showSelected": "只显示选中的版本",
     "settings": "订阅设置",
     "settingsHint": "字幕组、清晰度、关键词等，一般无需修改",
     "matching": "匹配规则",

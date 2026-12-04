@@ -105,6 +105,10 @@ pub struct ReleaseView {
     pub alternate_episode: Option<i64>,
     pub alternate_ep_to: Option<i64>,
     pub episode_pending: bool,
+    /// 这个版本的下载进展：`downloaded` 已下完、`downloading` 下载中（含排队、暂停）、`failed` 下载失败；
+    /// 还没有下载任务为空。只有资源列表查询会填
+    #[sqlx(default)]
+    pub download_state: Option<String>,
 }
 
 const RELEASE_COLUMNS: &str = "id, title, group_name, episode, resolution, subtitle, size, published_at, status, is_batch, ep_to, sub_format, codec, source, version, locked, select_reason, trusted, site, alternate_episode, alternate_ep_to, episode_pending";
@@ -795,7 +799,11 @@ impl SubscriptionService<'_> {
 
     pub async fn releases(&self, subscription_id: i64) -> AppResult<Vec<ReleaseView>> {
         Ok(sqlx::query_as::<_, ReleaseView>(sqlx::AssertSqlSafe(format!(
-            "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? ORDER BY episode_pending DESC, episode DESC, published_at DESC LIMIT 300"
+            "SELECT {RELEASE_COLUMNS},
+               (SELECT CASE WHEN t.completed_at IS NOT NULL THEN 'downloaded' WHEN t.state = 'error' THEN 'failed' ELSE 'downloading' END
+                FROM download_task t WHERE t.release_id = release.id AND t.superseded = 0
+                ORDER BY t.completed_at IS NULL, t.id DESC LIMIT 1) AS download_state
+             FROM release WHERE subscription_id = ? ORDER BY episode_pending DESC, episode DESC, published_at DESC LIMIT 300"
         )))
         .bind(subscription_id)
         .fetch_all(self.db)
@@ -2169,6 +2177,64 @@ mod tests {
         svc.update(id, patch).await.expect("update");
         svc.reevaluate(id, &quick_settings()).await.expect("reevaluate");
         assert_eq!(selected(&db, id).await, vec!["a", "h"], "简繁版本同时满足繁体偏好，保留；第 10 集改为繁体");
+    }
+
+    #[tokio::test]
+    async fn releases_report_download_state() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        insert(&db, id, "a", "[A] 学生会也有洞！ [01][1080p][简体]", "2026-11-01T00:00:00+00:00").await;
+        insert(&db, id, "b", "[B] 学生会也有洞！ [02][1080p][简体]", "2026-11-01T00:00:00+00:00").await;
+        insert(&db, id, "c", "[C] 学生会也有洞！ [03][1080p][简体]", "2026-11-01T00:00:00+00:00").await;
+        insert(&db, id, "d", "[D] 学生会也有洞！ [04][1080p][简体]", "2026-11-01T00:00:00+00:00").await;
+        let rid = |g: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query_as::<_, (i64,)>("SELECT id FROM release WHERE guid = ?")
+                    .bind(g)
+                    .fetch_one(&db)
+                    .await
+                    .expect("id")
+                    .0
+            }
+        };
+        let task = |release: i64, extra: &'static str| {
+            let db = db.clone();
+            async move {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "INSERT INTO download_task (release_id, subscription_id, title, torrent_url, tag, save_path{}) VALUES (?, ?, 't', 'x', 'tag-' || ?, '/d'{})",
+                    if extra.is_empty() { "" } else { ", state, completed_at, superseded" },
+                    extra
+                )))
+                .bind(release)
+                .bind(id)
+                .bind(release)
+                .execute(&db)
+                .await
+                .expect("task");
+            }
+        };
+        task(rid("a").await, ", 'seeding', CURRENT_TIMESTAMP, 0").await;
+        task(rid("b").await, ", 'downloading', NULL, 0").await;
+        task(rid("c").await, ", 'error', NULL, 0").await;
+        // 已换源的旧记录不算这个版本的下载
+        task(rid("d").await, ", 'error', NULL, 1").await;
+        let states: Vec<(Option<i64>, Option<String>)> = svc
+            .releases(id)
+            .await
+            .expect("releases")
+            .into_iter()
+            .map(|r| (r.episode, r.download_state))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (Some(4), None),
+                (Some(3), Some("failed".into())),
+                (Some(2), Some("downloading".into())),
+                (Some(1), Some("downloaded".into()))
+            ]
+        );
     }
 
     #[tokio::test]
