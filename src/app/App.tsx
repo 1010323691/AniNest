@@ -8,6 +8,7 @@ import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
 import { UpdateDialog } from "@/features/updater/update-dialog";
 import { isTauri, isWeb } from "@/services/runtime";
 import { useApplyPreferences } from "@/hooks/useApplyPreferences";
+import { useServerUpgradeReload } from "@/hooks/useServerUpgradeReload";
 import { useSettings } from "@/hooks/useSettings";
 import { useSubscriptionEvents } from "@/hooks/useSubscriptions";
 import { queryClient } from "@/services/queryClient";
@@ -17,6 +18,7 @@ function Preferences() {
   const { data } = useSettings();
   useApplyPreferences(data);
   useSubscriptionEvents();
+  useServerUpgradeReload();
   return null;
 }
 

@@ -11,17 +11,9 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
 
 ## Docker 部署（推荐）
 
-1. 获取源码，并在项目根目录准备下载内核源码（可省略，省略时构建过程会自动下载）：
+镜像发布在 GHCR：`ghcr.io/1010323691/aninest`（linux/amd64），不用自己编译。
 
-   ```bash
-   scripts/fetch-deps.sh
-   ```
-
-2. 进入 `deploy/`，复制配置模板并按需修改：
-
-   ```bash
-   cd deploy && cp .env.example .env
-   ```
+1. 新建一个目录，放入仓库里 `deploy/` 下的 `docker-compose.yml` 与 `.env.example`，把后者复制为 `.env` 并按需修改：
 
    | 变量 | 默认 | 说明 |
    |---|---|---|
@@ -31,16 +23,39 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
    | `PUID` / `PGID` | 1000 / 100 | 运行用户，生成的文件归属该用户 |
    | `CONFIG_DIR` | `./config` | 数据库、设置、日志 |
    | `MEDIA_DIR` | `./media` | 媒体根目录，其下自动建 `Downloads`（下载中）与 `Anime`（整理好的番剧） |
+   | `IMAGE` | `ghcr.io/1010323691/aninest:latest` | 镜像；写成带版本号的标签（如 `:0.2.0`）即固定在该版本 |
+   | `UPDATE_INTERVAL` | 21600 | 自动更新的检查间隔（秒） |
 
-3. 构建并启动（首次构建要编译下载内核，约 10–20 分钟）：
+2. 启动：
 
    ```bash
-   docker compose up -d --build
+   docker compose up -d
    ```
 
-4. 浏览器打开 `http://<主机地址>:8686`，先到「设置 → 资源站」粘贴资源站链接添加（程序不内置资源站，详见 README）。
+3. 浏览器打开 `http://<主机地址>:8686`，先到「设置 → 资源站」粘贴资源站链接添加（程序不内置资源站，详见 README）。
 
-升级：拉取新源码后再执行一次 `docker compose up -d --build`；数据在 `CONFIG_DIR` 与 `MEDIA_DIR`，不受重建影响。
+### 自动更新
+
+compose 里自带一个更新器容器 `aninest-updater`（[Watchtower 社区维护版](https://github.com/nicholas-fedor/watchtower)），每隔 `UPDATE_INTERVAL` 秒检查一次镜像仓库，有新版本就拉取镜像、按原配置重建 AniNest 容器，并删除旧镜像。不需要任何操作：
+
+- 只管理带 `aninest` 范围标签的 AniNest 容器，NAS 上的其他容器不受影响；更新器不开端口。
+- 配置与媒体都在挂载目录里，重建容器不影响数据；下载任务在重启后自动续传。
+- 打开着的网页会在服务恢复后自动刷新到新界面，并弹出「更新内容」。
+- 不想自动更新：删掉 compose 里的 `updater` 段，以后手动执行 `docker compose pull && docker compose up -d`。
+- 回滚：把 `.env` 的 `IMAGE` 改成旧版本号（如 `ghcr.io/1010323691/aninest:0.2.0`）后 `docker compose up -d`；固定版本号期间不会再自动更新。
+- 群晖 Container Manager、威联通 Container Station、Unraid 等用自带界面部署的，也可以不用更新器，直接用它们的「更新镜像」功能。
+
+### 从源码构建
+
+需要改代码或在非 amd64 机器（如 ARM 的 NAS）上运行时，可以自己构建（首次要编译下载内核，约 10–20 分钟）：
+
+```bash
+scripts/fetch-deps.sh          # 可省略，省略时构建过程会自动下载
+cd deploy && cp .env.example .env
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+自己构建的镜像不会被更新器替换；升级时拉取新源码后再执行一次上面的命令。
 
 ### 资源库目录怎么放
 

@@ -1,10 +1,9 @@
 # AniNest 服务端版：NAS（绿联、群晖、威联通等）或任意装了 Docker 的 Windows / macOS / Linux 电脑。
 # 用法：复制 .env.example 为 .env 并按需修改，然后 `docker compose up -d`，浏览器打开 http://<主机地址>:8686
+# 想从源码自己构建：docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 services:
   aninest:
-    image: ${IMAGE:-aninest:latest}
-    build:
-      context: ${BUILD_CONTEXT:-..}
+    image: ${IMAGE:-ghcr.io/1010323691/aninest:latest}
     container_name: aninest
     restart: unless-stopped
     # 以普通用户运行：生成的文件归属该用户，从 SMB / 文件管理器也能直接管理
@@ -21,3 +20,22 @@ services:
       - ${CONFIG_DIR:-./config}:/config
       # 下载目录（/data/Downloads）与媒体库（/data/Anime）必须在同一个挂载点下
       - ${MEDIA_DIR:-./media}:/data
+    labels:
+      # 只让下面的更新器管理这个容器，不影响 NAS 上的其他容器
+      com.centurylinklabs.watchtower.enable: "true"
+      com.centurylinklabs.watchtower.scope: aninest
+
+  # 自动更新：定时检查镜像仓库，有新版本就拉取并用原配置重建 AniNest 容器，配置与媒体在挂载卷里不受影响。
+  # 用的是 Watchtower 的社区维护版（原版已停更，且不兼容 Docker 29）。它需要访问 Docker，所以不开任何端口。
+  # 不想自动更新：删掉这一段，或在 .env 里设 UPDATE_INTERVAL 为很大的值。
+  updater:
+    image: ghcr.io/nicholas-fedor/watchtower:latest
+    container_name: aninest-updater
+    restart: unless-stopped
+    command: --scope aninest --label-enable --cleanup --interval ${UPDATE_INTERVAL:-21600}
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    labels:
+      com.centurylinklabs.watchtower.scope: aninest
