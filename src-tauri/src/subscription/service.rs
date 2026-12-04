@@ -1470,7 +1470,8 @@ impl SubscriptionService<'_> {
         };
         let rows: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? AND episode_pending = 0 AND id <> ?
-             AND ((status = 'available' AND trusted = 1 AND is_batch = 0 AND episode = ?) OR status = 'selected')"
+             AND ((status = 'available' AND trusted = 1 AND is_batch = 0 AND episode = ?
+                   AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.info_hash = release.info_hash)) OR status = 'selected')"
         )))
         .bind(sub.id)
         .bind(release_id)
@@ -1642,8 +1643,8 @@ impl SubscriptionService<'_> {
         .fetch_all(&mut *tx)
         .await?;
         let mut tasks = Vec::new();
-        // 改回曾被替换的版本：撤销它的待清理标记
-        sqlx::query("UPDATE download_task SET replaced_by = NULL WHERE release_id = ?")
+        // 改回曾被替换的版本：撤销它的待清理标记，并行换源中的旧任务转为正常任务
+        sqlx::query("UPDATE download_task SET replaced_by = NULL, racing = 0 WHERE release_id = ?")
             .bind(release_id)
             .execute(&mut *tx)
             .await?;
@@ -1657,6 +1658,12 @@ impl SubscriptionService<'_> {
                 .fetch_all(&mut *tx)
                 .await?;
             tasks.extend(ids.into_iter().map(|(i,)| i));
+            // 与被替换版本并行下载的旧任务：手动指定了版本，不再保留
+            let racers: Vec<(i64,)> = sqlx::query_as("SELECT id FROM download_task WHERE racing = 1 AND replaced_by = ? AND completed_at IS NULL")
+                .bind(rid)
+                .fetch_all(&mut *tx)
+                .await?;
+            tasks.extend(racers.into_iter().map(|(i,)| i));
             mark_replaced(&mut tx, *rid, release_id).await?;
         }
         sqlx::query("UPDATE release SET status = 'selected', locked = 1, select_reason = '手动选择' WHERE id = ?")

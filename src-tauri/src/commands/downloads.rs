@@ -71,8 +71,9 @@ pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
     let _guard = state.download_cleanup_lock.lock().await;
     let downloads = Downloads { db: &state.db };
     let task = downloads.get(id).await?;
-    // 已自动换源的版本：用户坚持要这个版本时，视同手动选择（锁定），并取消自动换上的版本
-    if task.superseded {
+    // 已自动换源的版本（或换源后仍在并行下载的原版本）：用户坚持要这个版本时，视同手动选择（锁定），
+    // 并取消自动换上的版本
+    if task.superseded || task.racing {
         if let Some(release) = task.release_id {
             for other in (SubscriptionService { db: &state.db }).choose_release(release, None).await? {
                 if other != id {

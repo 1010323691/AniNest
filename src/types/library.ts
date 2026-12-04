@@ -25,6 +25,8 @@ export interface DownloadTask {
   organizeNote: string | null;
   /** 无人做种已自动换源；重试即改回这个版本（视同手动选择） */
   superseded: boolean;
+  /** 下载太慢已自动换源，新版本下完前继续下载；先下完的版本留下 */
+  racing: boolean;
   createdAt: string;
   completedAt: string | null;
   animeTitle: string | null;

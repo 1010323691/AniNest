@@ -36,8 +36,10 @@ pub struct DownloadTask {
     pub organize_error: Option<String>,
     /// 整理提示，例如替换了同一集的旧文件
     pub organize_note: Option<String>,
-    /// 无人做种被自动换源：任务保留作记录，不能重试
+    /// 无人做种被自动换源：任务保留作记录，不能重试（旧版本的换源方式，现仅用于没有进度的合集）
     pub superseded: bool,
+    /// 下载太慢已自动换源，在新版本下完前继续下载：先下完的版本留下，另一个连同文件移除
+    pub racing: bool,
     pub created_at: String,
     pub completed_at: Option<String>,
     pub anime_title: Option<String>,
@@ -79,7 +81,7 @@ pub struct DownloadTask {
 }
 
 const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state, t.progress, t.size, t.downloaded, t.dl_speed, t.up_speed, t.eta, t.error,
-    t.organized, t.organize_error, t.organize_note, t.superseded, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover, substr(a.air_date, 1, 4) AS anime_year, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
+    t.organized, t.organize_error, t.organize_note, t.superseded, t.racing, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover, substr(a.air_date, 1, 4) AS anime_year, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
     a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending
     FROM download_task t LEFT JOIN anime a ON a.id = t.anime_id LEFT JOIN release r ON r.id = t.release_id
@@ -560,9 +562,10 @@ impl Downloads<'_> {
     }
 
     pub async fn unorganized_completed(&self) -> AppResult<Vec<i64>> {
-        let rows: Vec<(i64,)> = sqlx::query_as("SELECT id FROM download_task WHERE completed_at IS NOT NULL AND organized = 0 AND info_hash IS NOT NULL")
-            .fetch_all(self.db)
-            .await?;
+        let rows: Vec<(i64,)> =
+            sqlx::query_as("SELECT id FROM download_task WHERE completed_at IS NOT NULL AND organized = 0 AND info_hash IS NOT NULL AND racing = 0")
+                .fetch_all(self.db)
+                .await?;
         Ok(rows.into_iter().map(|(i,)| i).collect())
     }
 
@@ -582,7 +585,7 @@ impl Downloads<'_> {
             let slow = t.eta.is_none_or(|eta| eta > limit_secs);
             let query = if slow {
                 sqlx::query(
-                    "UPDATE download_task SET active_secs = active_secs + ? WHERE (tag = ? OR info_hash = ?) AND state = 'downloading' AND superseded = 0",
+                    "UPDATE download_task SET active_secs = active_secs + ? WHERE (tag = ? OR info_hash = ?) AND state = 'downloading' AND superseded = 0 AND racing = 0",
                 )
                 .bind(secs)
             } else {
@@ -593,10 +596,10 @@ impl Downloads<'_> {
         Ok(())
     }
 
-    /// 持续「下载太慢」超过 `grace_secs` 秒的任务；手动选择的版本不自动换源
+    /// 持续「下载太慢」超过 `grace_secs` 秒的任务；手动选择的版本、已换源并行下载中的旧版本不自动换源
     pub async fn stalled(&self, grace_secs: i64) -> AppResult<Vec<DownloadTask>> {
         Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{TASK_SELECT} WHERE t.state = 'downloading' AND t.superseded = 0 AND COALESCE(r.episode_pending, 0) = 0
+            "{TASK_SELECT} WHERE t.state = 'downloading' AND t.superseded = 0 AND t.racing = 0 AND COALESCE(r.episode_pending, 0) = 0
              AND t.active_secs >= ? AND NOT EXISTS (SELECT 1 FROM release r WHERE r.id = t.release_id AND r.locked = 1)"
         )))
         .bind(grace_secs)
@@ -614,12 +617,17 @@ impl Downloads<'_> {
     }
 
     /// 洗版后等待替换的旧任务：新版本（`release_id`）已整理入库时返回
-    /// 资源已不再选用（被洗版、手动换版或忽略）却还留着的未完成任务。
+    /// 资源已不再选用（被洗版、手动换版或忽略）却还留着的未完成任务，以及并行换源中输掉的旧任务
+    /// （新版本已下完并整理入库）。
     /// 正常情况下切换时已立即移除；内核不可用、应用中途退出等导致没移掉的，由下载循环据此重试，直到移除成功。
     pub async fn orphaned(&self) -> AppResult<Vec<i64>> {
         let rows: Vec<(i64,)> = sqlx::query_as(
             "SELECT t.id FROM download_task t JOIN release r ON r.id = t.release_id
-             WHERE r.status = 'ignored' AND t.completed_at IS NULL AND t.superseded = 0",
+             WHERE r.status = 'ignored' AND t.completed_at IS NULL AND t.superseded = 0 AND t.racing = 0
+             UNION
+             SELECT t.id FROM download_task t WHERE t.racing = 1 AND EXISTS (
+               SELECT 1 FROM download_task n WHERE n.release_id = t.replaced_by AND n.id <> t.id
+                 AND n.completed_at IS NOT NULL AND n.organized = 1 AND n.organize_error IS NULL)",
         )
         .fetch_all(self.db)
         .await?;
@@ -657,6 +665,167 @@ impl Downloads<'_> {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// 并行换源：选上替代版本 `next`，原任务不移除，标记为与 `next` 并行下载（先下完的留下）。
+    /// 原版本资源改为忽略，这一集仍只有一个选中的版本；此前与原版本并行的任务、等待原版本入库后清理的旧任务
+    /// 一并改为跟随 `next`。替代版本已被选走或忽略时不换，返回 `false`。
+    pub async fn race(&self, id: i64, next: i64, reason: &str) -> AppResult<bool> {
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let Some((Some(own),)) = sqlx::query_as::<_, (Option<i64>,)>("SELECT release_id FROM download_task WHERE id = ? AND completed_at IS NULL")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let picked = sqlx::query("UPDATE release SET status = 'selected', select_reason = ? WHERE id = ? AND status = 'available'")
+            .bind(reason)
+            .bind(next)
+            .execute(&mut *tx)
+            .await?;
+        if picked.rows_affected() != 1 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        sqlx::query("UPDATE release SET status = 'ignored' WHERE id = ?")
+            .bind(own)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE download_task SET replaced_by = ? WHERE replaced_by = ?")
+            .bind(next)
+            .bind(own)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE download_task SET racing = 1, replaced_by = ?, active_secs = 0 WHERE id = ?")
+            .bind(next)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// 与 `release` 并行下载、尚未完成的旧任务，已下载多的在前
+    pub async fn racers(&self, release: i64) -> AppResult<Vec<(i64, i64)>> {
+        Ok(sqlx::query_as(
+            "SELECT id, downloaded FROM download_task WHERE racing = 1 AND replaced_by = ? AND completed_at IS NULL ORDER BY downloaded DESC, id",
+        )
+        .bind(release)
+        .fetch_all(self.db)
+        .await?)
+    }
+
+    /// 并行换源中先下完的旧任务：新版本还没有下完时旧版本胜出，恢复选用，新版本改为忽略
+    /// （它未完成的任务由 [`Self::orphaned`] 清理）。新版本已有下完的任务时旧任务作废，不再整理，
+    /// 返回需要移除的任务。
+    pub async fn settle_races(&self) -> AppResult<Vec<i64>> {
+        let done: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT id, release_id, replaced_by FROM download_task
+             WHERE racing = 1 AND completed_at IS NOT NULL AND release_id IS NOT NULL AND replaced_by IS NOT NULL",
+        )
+        .fetch_all(self.db)
+        .await?;
+        let mut lost = Vec::new();
+        for (id, own, target) in done {
+            let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+            let (target_done, target_locked): (bool, bool) = sqlx::query_as(
+                "SELECT EXISTS (SELECT 1 FROM download_task WHERE release_id = ?1 AND completed_at IS NOT NULL),
+                        COALESCE((SELECT locked FROM release WHERE id = ?1), 0)",
+            )
+            .bind(target)
+            .fetch_one(&mut *tx)
+            .await?;
+            if target_done || target_locked {
+                sqlx::query("UPDATE download_task SET organized = 1, organize_note = '换上的版本已下完，此版本不再整理' WHERE id = ?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                lost.push(id);
+                continue;
+            }
+            sqlx::query("UPDATE release SET status = 'ignored' WHERE id = ?")
+                .bind(target)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE release SET status = 'selected', select_reason = '换源期间原版本先下完' WHERE id = ?")
+                .bind(own)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE download_task SET racing = 0, replaced_by = NULL WHERE id = ?")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            // 其他仍在并行的旧任务也输了：取消标记后由 orphaned 清理；等待入库后清理的旧任务改为跟随胜出的版本
+            sqlx::query("UPDATE download_task SET racing = 0, replaced_by = NULL WHERE racing = 1 AND replaced_by = ? AND completed_at IS NULL")
+                .bind(target)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE download_task SET replaced_by = ? WHERE replaced_by = ?")
+                .bind(own)
+                .bind(target)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            tracing::info!(id, release = own, from = target, "换源期间原版本先下完，保留原版本");
+        }
+        Ok(lost)
+    }
+
+    /// 并行中的旧任务所跟随的版本已不再选用（任务被删除、手动换版、偏好变化退回候选等）：
+    /// 这一集换成了别的自动选择的版本就改为跟随它；改成了手动选择的版本，旧任务不再保留；
+    /// 这一集没有选中的版本时旧任务转正，恢复选用。
+    pub async fn fix_races(&self) -> AppResult<usize> {
+        let stale: Vec<(i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT t.id, t.release_id, r.subscription_id, r.episode FROM download_task t
+             JOIN release r ON r.id = t.release_id
+             LEFT JOIN release n ON n.id = t.replaced_by
+             WHERE t.racing = 1 AND t.completed_at IS NULL AND r.episode IS NOT NULL AND COALESCE(n.status, '') <> 'selected'",
+        )
+        .fetch_all(self.db)
+        .await?;
+        let mut changed = 0;
+        for (id, own, sub, episode) in stale {
+            let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+            let current: Option<(i64, bool)> = sqlx::query_as(
+                "SELECT id, locked FROM release WHERE subscription_id = ? AND status = 'selected' AND episode_pending = 0
+                 AND episode IS NOT NULL AND episode <= ? AND COALESCE(ep_to, episode) >= ? ORDER BY locked DESC, id LIMIT 1",
+            )
+            .bind(sub)
+            .bind(episode)
+            .bind(episode)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match current {
+                Some((next, false)) => {
+                    sqlx::query("UPDATE download_task SET replaced_by = ? WHERE id = ?")
+                        .bind(next)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Some((_, true)) => {
+                    sqlx::query("UPDATE download_task SET racing = 0, replaced_by = NULL WHERE id = ?")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                None => {
+                    sqlx::query("UPDATE release SET status = 'selected' WHERE id = ?")
+                        .bind(own)
+                        .execute(&mut *tx)
+                        .await?;
+                    sqlx::query("UPDATE download_task SET racing = 0, replaced_by = NULL, active_secs = 0 WHERE id = ?")
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            tx.commit().await?;
+            changed += 1;
+        }
+        Ok(changed)
     }
 
     /// 内核中仍在的报错任务清错后继续下载（保留尝试次数与内核归属）
@@ -1100,20 +1269,106 @@ mod tests {
         assert_eq!(stalled.len(), 1);
         assert_eq!(stalled[0].subscription_id, Some(1));
 
-        // 换源：旧版本忽略、任务记为失败，替代版本在同一事务里选上
-        d.supersede(stalled[0].id, Some((3, "降级换源 · 1080p"))).await.expect("supersede");
+        // 换源：替代版本在同一事务里选上，原版本忽略但任务继续下载，不再计时
+        assert!(d.race(stalled[0].id, 3, "降级换源 · 1080p").await.expect("race"));
         let t = d.get(stalled[0].id).await.expect("get");
-        assert!(t.superseded && t.state == "error");
-        let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, status FROM release WHERE id IN (1, 3) ORDER BY id")
-            .fetch_all(&db)
-            .await
-            .expect("r");
-        assert_eq!(rows, [(1, "ignored".to_owned()), (3, "selected".to_owned())]);
+        assert!(t.racing && !t.superseded && t.state == "downloading");
+        assert_eq!(statuses(&db).await, [(1, "ignored".to_owned()), (3, "selected".to_owned())]);
         assert!(d.stalled(1800).await.expect("again").is_empty());
-        // 启动时清零；用户仍可重试
-        d.reset_active_time().await.expect("reset");
-        d.retry(t.id).await.expect("retry");
-        let t = d.get(t.id).await.expect("get");
-        assert!(!t.superseded && t.state == "queued");
+        assert!(d.orphaned().await.expect("orphaned").is_empty());
+        // 替代版本已被选走时不换
+        assert!(!d.race(stalled[0].id, 3, "x").await.expect("race again"));
+    }
+
+    async fn statuses(db: &SqlitePool) -> Vec<(i64, String)> {
+        sqlx::query_as("SELECT id, status FROM release WHERE id IN (1, 3) ORDER BY id")
+            .fetch_all(db)
+            .await
+            .expect("r")
+    }
+
+    /// 任务 1（资源 1）下载中换源到资源 3，资源 3 的任务已建立并派发；返回 (旧任务, 新任务)
+    async fn racing_setup() -> (tempfile::TempDir, SqlitePool, i64, i64) {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(&tmp.path().join("dl")).await.expect("enqueue");
+        sqlx::query("UPDATE download_task SET state = 'downloading', attempts = 1")
+            .execute(&db)
+            .await
+            .expect("u");
+        let (old,): (i64,) = sqlx::query_as("SELECT id FROM download_task WHERE release_id = 1")
+            .fetch_one(&db)
+            .await
+            .expect("old");
+        assert!(d.race(old, 3, "换源").await.expect("race"));
+        d.enqueue_selected(&tmp.path().join("dl")).await.expect("enqueue new");
+        let (new,): (i64,) = sqlx::query_as("SELECT id FROM download_task WHERE release_id = 3")
+            .fetch_one(&db)
+            .await
+            .expect("new");
+        sqlx::query("UPDATE download_task SET state = 'downloading', attempts = 1 WHERE id = ?")
+            .bind(new)
+            .execute(&db)
+            .await
+            .expect("u");
+        (tmp, db, old, new)
+    }
+
+    #[tokio::test]
+    async fn original_wins_when_it_finishes_first() {
+        let (_tmp, db, old, new) = racing_setup().await;
+        let d = Downloads { db: &db };
+        // 并行中的旧任务下完前不整理
+        sqlx::query("UPDATE download_task SET completed_at = CURRENT_TIMESTAMP, state = 'completed' WHERE id = ?")
+            .bind(old)
+            .execute(&db)
+            .await
+            .expect("u");
+        assert!(d.unorganized_completed().await.expect("unorganized").is_empty());
+        assert!(d.settle_races().await.expect("settle").is_empty());
+        let t = d.get(old).await.expect("get");
+        assert!(!t.racing);
+        assert_eq!(statuses(&db).await, [(1, "selected".to_owned()), (3, "ignored".to_owned())]);
+        assert_eq!(d.unorganized_completed().await.expect("unorganized"), [old]);
+        // 新版本的未完成任务由孤儿清理移除
+        assert_eq!(d.orphaned().await.expect("orphaned"), [new]);
+    }
+
+    #[tokio::test]
+    async fn replacement_wins_when_it_finishes_first() {
+        let (_tmp, db, old, new) = racing_setup().await;
+        let d = Downloads { db: &db };
+        sqlx::query("UPDATE download_task SET completed_at = CURRENT_TIMESTAMP, state = 'completed' WHERE id = ?")
+            .bind(new)
+            .execute(&db)
+            .await
+            .expect("u");
+        // 新版本入库后由下载循环按 replaced_by 移除旧任务
+        assert_eq!(d.replaced_by(3).await.expect("replaced"), [old]);
+        assert!(d.orphaned().await.expect("orphaned").is_empty());
+        d.set_organized(new, None).await.expect("organized");
+        assert_eq!(d.orphaned().await.expect("orphaned"), [old]);
+        // 旧任务随后也下完：作废，不整理，交给调用方移除
+        sqlx::query("UPDATE download_task SET completed_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(old)
+            .execute(&db)
+            .await
+            .expect("u");
+        assert_eq!(d.settle_races().await.expect("settle"), [old]);
+        assert_eq!(statuses(&db).await, [(1, "ignored".to_owned()), (3, "selected".to_owned())]);
+        assert_eq!(d.unorganized_completed().await.expect("unorganized"), Vec::<i64>::new());
+    }
+
+    #[tokio::test]
+    async fn original_is_restored_when_replacement_is_dropped() {
+        let (_tmp, db, old, new) = racing_setup().await;
+        let d = Downloads { db: &db };
+        assert_eq!(d.fix_races().await.expect("fix"), 0);
+        // 用户删除了新版本的任务：这一集没有选中的版本，旧任务转正
+        d.remove(new).await.expect("remove");
+        assert_eq!(d.fix_races().await.expect("fix"), 1);
+        assert!(!d.get(old).await.expect("get").racing);
+        assert_eq!(statuses(&db).await, [(1, "selected".to_owned()), (3, "ignored".to_owned())]);
+        assert!(d.orphaned().await.expect("orphaned").is_empty());
     }
 }

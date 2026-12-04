@@ -336,13 +336,18 @@
       "seeding": "做种中",
       "completed": "已完成",
       "error": "出错",
-      "superseded": "已换源"
+      "superseded": "已换源",
+      "racing": "换源中"
     },
     "organizeFailed": "未整理到媒体库：{{reason}}",
     "resumeSeeding": "继续做种",
     "revert": "改回此版本",
     "revertTitle": "改回这个版本？",
-    "revertDesc": "自动换上的版本会被取消，它已下载的部分会删除；这一集改为手动指定当前版本。"
+    "revertDesc": "自动换上的版本会被取消，它已下载的部分会删除；这一集改为手动指定当前版本。",
+    "racingHint": "已换上其他版本，这个版本继续下载，哪个先下完就留哪个",
+    "keep": "保留此版本",
+    "keepTitle": "保留这个版本？",
+    "keepDesc": "自动换上的版本会被取消，它已下载的部分会删除；这一集改为手动指定当前版本。"
   },
   "library": {
     "correction": {
