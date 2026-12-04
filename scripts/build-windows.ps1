@@ -63,6 +63,8 @@ $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
 if (-not $sevenZip -and (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) { $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe" }
 if (-not $NoMpv -and -not $sevenZip) { $missing += "7-Zip（附带 mpv 时需要；或加 -NoMpv）" }
 if ($missing) { throw "缺少：$($missing -join '、')。安装方法见 docs/windows.md「一次性准备」" }
+# 安装包要带自动更新签名，私钥不在仓库里，构建前须在本终端设置（打包到最后一步才报错太晚）
+if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw "未设置更新签名私钥 TAURI_SIGNING_PRIVATE_KEY（及密码 TAURI_SIGNING_PRIVATE_KEY_PASSWORD），设置方法见 docs/release.md「自动更新签名」" }
 $dumpbin = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe") | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
 Write-Host "$(rustc -V) · node $(node -v) · MSVC：$vsPath"
 
