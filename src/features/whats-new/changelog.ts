@@ -11,8 +11,9 @@ export interface ChangelogEntry {
 
 export const changelog: ChangelogEntry[] = [
   {
-    version: "0.1.0",
-    date: "2026-12-04",
+    // 下一个版本（v0.1.0 之后合入的功能）；发版若不用 0.2.0，改这里的版本号与日期
+    version: "0.2.0",
+    date: "2026-12-05",
     notes: {
       "zh-CN": [
         "播放时可自动跳过片头片尾（数据来自 AniSkip）",

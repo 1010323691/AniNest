@@ -9,16 +9,25 @@ import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
-import { changelog, compareVersions, entriesSince, type ChangelogEntry } from "./changelog";
+import { compareVersions, entriesSince, type ChangelogEntry } from "./changelog";
 
 /** 上次运行的版本号，用来判断是否刚升级 */
 const LAST_VERSION_KEY = "aninest.lastVersion";
 /** 旧版本就会写入的本地存储键：有它而没有上次版本号，说明是从记录版本号之前的版本升级上来的 */
 const LEGACY_KEYS = ["aninest.boot", "aninest.ui"];
-/** 必须在界面渲染前取：启动后设置一加载就会写入这些键，届时全新安装也分不出来 */
+/** 记录版本号之前的最后一个版本（首个发布版） */
+const LEGACY_VERSION = "0.1.0";
+/** 本版本起首次启动就写入，区分「旧版升级」与「全新安装后首启没来得及记下版本号」 */
+const SEEN_KEY = "aninest.whatsNewSeen";
+/** 必须在界面渲染前取：启动后设置一加载就会写入旧键，届时全新安装也分不出来 */
 const upgradedFromLegacy = (() => {
   try {
-    return localStorage.getItem(LAST_VERSION_KEY) === null && LEGACY_KEYS.some((k) => localStorage.getItem(k) !== null);
+    const legacy =
+      localStorage.getItem(LAST_VERSION_KEY) === null &&
+      localStorage.getItem(SEEN_KEY) === null &&
+      LEGACY_KEYS.some((k) => localStorage.getItem(k) !== null);
+    localStorage.setItem(SEEN_KEY, "1");
+    return legacy;
   } catch {
     return false;
   }
@@ -33,7 +42,7 @@ function pendingEntries(current: string): ChangelogEntry[] {
   } catch {
     return [];
   }
-  if (previous === null) return upgradedFromLegacy ? changelog.filter((e) => compareVersions(e.version, current) === 0) : [];
+  if (previous === null) return upgradedFromLegacy ? entriesSince(LEGACY_VERSION, current) : [];
   if (compareVersions(current, previous) <= 0) return [];
   return entriesSince(previous, current);
 }
@@ -90,7 +99,7 @@ export function WhatsNewDialog() {
                 {entries.length > 1 && <h3 className="mb-1.5 text-[12px] font-medium text-fg-subtle tabular-nums">v{entry.version}</h3>}
                 <ul className="space-y-2">
                   {(entry.notes[lang] ?? entry.notes["zh-CN"]).map((note, i) => (
-                    <li key={note} className="flex gap-2.5 text-[13px] leading-relaxed">
+                    <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed">
                       <span aria-hidden className={`mt-[7px] size-1.5 shrink-0 rounded-full ${DOTS[i % DOTS.length]}`} />
                       <span>{note}</span>
                     </li>
