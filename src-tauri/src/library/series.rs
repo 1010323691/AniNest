@@ -119,7 +119,7 @@ pub async fn root(db: &SqlitePool, anime_id: i64) -> AppResult<Option<Root>> {
 }
 
 /// 当前的解析规则版本：规则变化时加一，旧记录在后台重新解析（解析前沿用旧记录，目录不变）
-pub const RESOLVER_VERSION: i64 = 3;
+pub const RESOLVER_VERSION: i64 = 4;
 
 /// 解析并记下番剧所属系列（已按当前规则解析过的不再请求）。返回是否新记下或更新。
 pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppResult<bool> {
@@ -420,6 +420,36 @@ mod tests {
             .execute(db)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn independent_works_keep_their_own_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        named(&db, 1, "ドラゴンボール", "龙珠", "1986-02-26").await;
+        named(&db, 2, "ドラゴンボールZ", "龙珠Z", "1989-04-26").await;
+        named(&db, 3, "ドラゴンボール超", "龙珠超", "2015-07-05").await;
+        named(&db, 4, "ドラゴンボールDAIMA", "龙珠大魔", "2024-10-11").await;
+        named(&db, 5, "ドラゴンボール超 銀河パトロール", "龙珠超 银河巡警篇", "2026-01-01").await;
+        let rel = |pairs: &[(&str, i64)]| json!(pairs.iter().map(|(r, id)| json!({"id": id, "type": 2, "relation": r})).collect::<Vec<_>>());
+        cache(&db, "/v0/subjects/1/subjects", rel(&[("续集", 2)])).await;
+        cache(&db, "/v0/subjects/2/subjects", rel(&[("前传", 1), ("续集", 3), ("续集", 4)])).await;
+        cache(&db, "/v0/subjects/3/subjects", rel(&[("前传", 2), ("续集", 5)])).await;
+        cache(&db, "/v0/subjects/4/subjects", rel(&[("前传", 2)])).await;
+        cache(&db, "/v0/subjects/5/subjects", rel(&[("前传", 3)])).await;
+        for id in 1..=5 {
+            resolve(&db, &bangumi, id).await.unwrap();
+        }
+        let f = |title: &str, year, season| Folder {
+            title: title.into(),
+            year: Some(year),
+            season,
+        };
+        assert_eq!(folder(&db, 2).await.unwrap().unwrap(), f("龙珠Z", 1989, 1));
+        assert_eq!(folder(&db, 3).await.unwrap().unwrap(), f("龙珠超", 2015, 1));
+        assert_eq!(folder(&db, 4).await.unwrap().unwrap(), f("龙珠大魔", 2024, 1));
+        assert_eq!(folder(&db, 5).await.unwrap().unwrap(), f("龙珠超", 2015, 2), "同名加篇章名仍是续季");
     }
 
     #[tokio::test]

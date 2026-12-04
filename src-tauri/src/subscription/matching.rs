@@ -148,6 +148,29 @@ pub fn same_franchise(a: &[&str], b: &[&str]) -> bool {
         .any(|x| b.iter().any(|y| x.contains(y.as_str()) || y.contains(x.as_str()) || shared_prefix(x, y)))
 }
 
+/// 续作是另起名字的独立作品（「龙珠Z」之于「龙珠」、「ドラゴンボール超」之于「ドラゴンボールZ」）：
+/// 两部番名开头相同，续作在相同开头之后直接接上新字样（中间没有空格或符号），新字样不是季数（2、Ⅱ 等），
+/// 续作番名里也没有季数标记。同名加空格再接季数或篇章名（「进击的巨人 第二季」「龙珠超 银河巡警篇」）仍是续季。
+/// `child`、`parent` 按同一顺序给出原名与中文名，逐对比较，任一对成立即算独立作品。
+pub fn independent_title(child: &[&str], parent: &[&str]) -> bool {
+    child.iter().zip(parent).any(|(c, p)| {
+        let (c, p) = (c.trim(), p.trim());
+        let common: String = c.chars().zip(p.chars()).take_while(|(a, b)| a == b).map(|(a, _)| a).collect();
+        let rest = &c[common.len()..];
+        // 新字样必须紧贴共同开头：开头最后一个字与新字样第一个字都不能是空格、～、：、- 等分隔
+        let attached = common.chars().last().is_some_and(char::is_alphanumeric) && rest.chars().next().is_some_and(char::is_alphanumeric);
+        if common.chars().count() < 2 || !attached || has_season_marker(c) || markers(c).iter().any(|m| m == "sequel") {
+            return false;
+        }
+        let suffix = normalize(rest);
+        let numeral = suffix
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || ('Ⅰ'..='Ⅻ').contains(&ch) || ('ⅰ'..='ⅻ').contains(&ch))
+            || ["ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"].contains(&suffix.as_str());
+        !numeral
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +230,29 @@ mod tests {
         assert!(same_franchise(&["刀剑神域 序列之争"], &["刀剑神域 爱丽丝篇"]));
         assert!(!same_franchise(&["关于我转生变成史莱姆这档事"], &["关于我在无意间被隔壁的天使变成废柴这件事"]));
         assert!(!same_franchise(&["掉线神域"], &["刀剑神域"]));
+    }
+
+    #[test]
+    fn independent_titles_vs_sequel_seasons() {
+        let ind = |c: [&str; 2], p: [&str; 2]| independent_title(&c, &p);
+        assert!(ind(["ドラゴンボール超", "龙珠超"], ["ドラゴンボールZ", "龙珠Z"]));
+        assert!(!ind(["進撃の巨人 Season 3", "进击的巨人 第三季"], ["進撃の巨人 Season 2", "进击的巨人 第二季"]));
+        assert!(!ind(["鬼滅の刃 遊郭編", "鬼灭之刃 游郭篇"], ["鬼滅の刃 無限列車編", "鬼灭之刃 无限列车篇"]));
+        assert!(ind(["ドラゴンボールZ", "龙珠Z"], ["ドラゴンボール", "龙珠"]));
+        assert!(ind(["ドラゴンボールDAIMA", "龙珠大魔"], ["ドラゴンボール", "龙珠"]));
+        assert!(!ind(["ドラゴンボール超 銀河パトロール", "龙珠超 银河巡警篇"], ["ドラゴンボール超", "龙珠超"]));
+        assert!(!ind(["進撃の巨人 Season 2", "进击的巨人 第二季"], ["進撃の巨人", "进击的巨人"]));
+        assert!(!ind(
+            ["ソードアート・オンライン アリシゼーション", "刀剑神域 爱丽丝篇"],
+            ["ソードアート・オンラインII", "刀剑神域 第二季"]
+        ));
+        assert!(!ind(
+            ["ソードアート・オンラインII", "刀剑神域 第二季"],
+            ["ソードアート・オンライン", "刀剑神域"]
+        ));
+        assert!(!ind(["黒執事Ⅱ", "黑执事Ⅱ"], ["黒執事", "黑执事"]));
+        assert!(!ind(["Show 2", "某番2"], ["Show", "某番"]));
+        assert!(!ind(["かぐや様は告らせたい？", ""], ["かぐや様は告らせたい", ""]));
     }
 
     #[test]

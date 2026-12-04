@@ -917,7 +917,8 @@ impl Bangumi {
     /// 番剧所在系列，返回（系列第一季条目，季数，本条目是否算作一季）。季数为 0 表示衍生作品，放进系列的 `Specials`。
     ///
     /// - TV、WEB 正篇：沿唯一的「前传」追溯到第一季。前传是剧场版、OVA 等衍生作品时穿过它继续追溯
-    ///   （衍生作品不计入季数）；前传不唯一、番名主体对不上或开播日期不早于后一部时停止。
+    ///   （衍生作品不计入季数）；前传不唯一、番名主体对不上、开播日期不早于后一部，
+    ///   或本作是另起名字的独立作品（「龙珠超」之于「龙珠Z」，见 `independent_title`）时停止。
     /// - 剧场版、OVA、OAD、SP、总集篇等：沿关联条目（前传、续集、番外篇等）找同系列的正篇，归入其系列；
     ///   找到多个系列时取开播最早的；找不到时单独成目录（第 1 季）。
     pub async fn series_root(&self, id: i64) -> AppResult<(AnimeSummary, u32, bool)> {
@@ -956,7 +957,10 @@ impl Bangumi {
             let earlier = begin(&next).zip(cursor_date).is_some_and(|(a, b)| a < b);
             let names = [cursor_names[0].as_str(), cursor_names[1].as_str()];
             let related = crate::subscription::matching::same_franchise(&[next.name.as_str(), next.name_cn.as_str()], &names);
-            if !earlier || !related || !visited.insert(next.id) {
+            // 另起名字的独立作品（龙珠 → 龙珠Z → 龙珠超）不是同一部的续季：停在这里，各自单独成目录
+            let independent = is_series_season(&next)
+                && crate::subscription::matching::independent_title(&[root.name.as_str(), root.name_cn.as_str()], &[next.name.as_str(), next.name_cn.as_str()]);
+            if !earlier || !related || independent || !visited.insert(next.id) {
                 break;
             }
             cursor = next.id;
