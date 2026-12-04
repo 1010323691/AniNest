@@ -6,7 +6,7 @@
  *   node scripts/updater-manifest.mjs --platform windows-x86_64 --file <安装包> [--out <latest.json>]
  *   node scripts/updater-manifest.mjs --platform darwin-aarch64 --file <AniNest.app.tar.gz> [--out <latest.json>]
  *
- * - 版本号取 src-tauri/tauri.conf.json，签名取 <file>.sig（打包时生成），下载地址指向 v<版本> Release 里同名文件。
+ * - 版本号取 src-tauri/Cargo.toml，签名取 <file>.sig（打包时生成），下载地址指向 v<版本> Release 里同名文件。
  * - 更新说明取 src/features/whats-new/changelog.ts 里同版本的条目：notes 放中文，notes_i18n 放中英两份（界面按语言显示）。
  * - --out 已存在且版本相同则合并平台（两台电脑分别打包时，把先生成的 latest.json 拷过来再跑）；版本不同则覆盖。
  */
@@ -35,7 +35,9 @@ const sigPath = `${file}.sig`;
 if (!existsSync(sigPath)) fail(`找不到签名文件：${sigPath}（打包时没设置签名私钥？）`);
 const out = resolve(arg("out") ?? join(dirname(file), "latest.json"));
 
-const version = JSON.parse(readFileSync(join(root, "src-tauri", "tauri.conf.json"), "utf8")).version;
+// 版本号唯一来源：src-tauri/Cargo.toml（tauri.conf.json 不写 version，Tauri 取 Cargo.toml 的）
+const version = readFileSync(join(root, "src-tauri", "Cargo.toml"), "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+if (!version) fail("无法从 src-tauri/Cargo.toml 读取版本号");
 const { changelog } = await import(pathToFileURL(join(root, "src", "features", "whats-new", "changelog.ts")).href);
 const entry = changelog.find((e) => e.version === version);
 if (!entry) console.warn(`updater-manifest：changelog.ts 里没有 ${version} 的条目，更新弹窗将不显示更新说明`);

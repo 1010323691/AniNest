@@ -1,6 +1,6 @@
 /**
  * 应用内「更新内容」：随安装包打包，离线可读，与所装版本严格对应。
- * 发版时在最前面加一条（版本号与 tauri.conf.json 一致），latest.json 的 notes 可直接复制这里的中文。
+ * 发版时在最前面加一条（版本号与 src-tauri/Cargo.toml 一致），latest.json 的 notes 可直接复制这里的中文。
  * 每条一句话，面向用户写「能做什么了」，不写实现细节。
  */
 export interface ChangelogEntry {

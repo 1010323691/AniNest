@@ -87,9 +87,13 @@ Write-Host "更新签名私钥：$env:TAURI_SIGNING_PRIVATE_KEY"
 $dumpbin = Get-ChildItem (Join-Path $vsPath "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe") | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
 Write-Host "$(rustc -V) · node $(node -v) · MSVC：$vsPath"
 
-$conf = Get-Content "src-tauri\tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-$version = $conf.version
+# 版本号只在 src-tauri/Cargo.toml 写一处：tauri.conf.json 不写 version，Tauri 会取 Cargo.toml 的
+$cargoVersion = Select-String -Path "src-tauri\Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+if (-not $cargoVersion) { throw "无法从 src-tauri\Cargo.toml 读取版本号" }
+$version = $cargoVersion.Matches[0].Groups[1].Value
 Write-Host "打包版本：$version$(if ($NoMpv) { '（不附带 mpv）' })"
+# 刚改过版本号时 Cargo.lock 还是旧的，生成许可证清单（cargo metadata --locked）会失败，先同步（记得一起提交 Cargo.lock）
+Invoke-Checked "同步 Cargo.lock" { cargo metadata --format-version 1 --manifest-path src-tauri/Cargo.toml | Out-Null }
 
 # ---------------------------------------------------------------- 2. 前端依赖
 Write-Step "前端依赖"
