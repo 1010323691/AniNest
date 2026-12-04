@@ -338,6 +338,15 @@ impl Library<'_> {
             if season.is_none() && marked.is_none() {
                 folder.season = season_of(&old);
             }
+            // 扫描、导入的文件归属是按目录名猜的：系列目录 `Season 02` 下的文件在续作未入库时会被记到第一季名下。
+            // 原季号只能是特别篇（0）、旧的单季布局（1）或本来就等于目标季号，否则不动，免得改错季号
+            if source != "download" {
+                let stem = old.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let old_season = standard_episode(&stem).map_or(-1, |(s, _)| s);
+                if !(old_season == 0 || old_season == 1 || old_season == i64::from(folder.season)) {
+                    continue;
+                }
+            }
             let plan = tokio::task::spawn_blocking(move || plan_moves(&lib, &old, &folder, episode))
                 .await
                 .map_err(|e| AppError::Platform(e.to_string()))?;
@@ -1134,5 +1143,17 @@ mod tests {
         assert_eq!(names, ["租借女友 - S00E01.mp4", "租借女友 - S00E02.mkv"]);
         assert!(!lib.join("剧场版 租借女友 (2024)").exists() && !lib.join("租借女友 第五季 (2026)/Specials").exists());
         assert_eq!(l.migrate_layout(&lib).await.expect("again"), 0, "特别篇不会反复改号");
+
+        // 系列目录里续作的文件在续作未入库时被扫描记到第一季名下：季号对不上，不改成第一季
+        sqlx::query("INSERT INTO anime_series (anime_id, root_id, season) VALUES (1, 1, 1)")
+            .execute(&db)
+            .await
+            .expect("s1");
+        let s2 = lib.join("租借女友 (2020)/Season 02/租借女友 - S02E03.mkv");
+        std::fs::create_dir_all(s2.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&s2, b"v").expect("w");
+        l.register(Some(1), "租借女友", Some(3), &s2, 1, "scan", None).await.expect("reg");
+        assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 0);
+        assert!(s2.exists() && !lib.join("租借女友 (2020)/Season 01/租借女友 - S01E03.mkv").exists());
     }
 }
