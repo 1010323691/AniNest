@@ -43,3 +43,4 @@ THIRD_PARTY_LICENSES.txt
 
 # 更新签名私钥（应放在 ~/.tauri/，这里只是防误提交）
 *.key
+.replica/
