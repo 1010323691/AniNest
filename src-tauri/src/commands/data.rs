@@ -283,6 +283,9 @@ pub struct Probe {
     pub ok: bool,
     pub latency_ms: u64,
     pub error: Option<String>,
+    /// 连不上或超时（区别于连上了但返回内容不对、服务端出错）
+    #[serde(skip)]
+    unreachable: bool,
 }
 
 /// 网络检测：分别请求官方 Bangumi 与两个预设备用源（走当前代理），引导页据此推荐
@@ -296,6 +299,14 @@ pub async fn test_network(state: &Host) -> AppResult<Vec<Probe>> {
         let started = Instant::now();
         let result = tokio::time::timeout(Duration::from_secs(8), state.http.try_get_text(url)).await;
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let unreachable = matches!(
+            &result,
+            Err(_)
+                | Ok(Err(crate::providers::http::Failure {
+                    kind: crate::providers::http::FailKind::Unreachable,
+                    ..
+                }))
+        );
         let error = match result {
             Ok(Ok(body)) if body.trim_start().starts_with('[') => None,
             Ok(Ok(_)) => Some("unexpected response".to_owned()),
@@ -307,10 +318,16 @@ pub async fn test_network(state: &Host) -> AppResult<Vec<Probe>> {
             ok: error.is_none(),
             latency_ms,
             error,
+            unreachable,
         }
     };
     // 三个请求并发
     let (a, b, c) = tokio::join!(probe(TARGETS[0]), probe(TARGETS[1]), probe(TARGETS[2]));
+    // 检测结果同步给数据源：官方连不上时，选了备用源之后的请求与封面直接先走备用源；
+    // 连上了但内容不对只算这次检测不通过，不当作网络不通
+    if a.ok || a.unreachable {
+        state.bangumi.set_official_reachable(a.ok);
+    }
     Ok(vec![a, b, c])
 }
 

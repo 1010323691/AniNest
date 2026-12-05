@@ -115,6 +115,18 @@
   --animate-pop-in: pop-in 180ms var(--ease-out);
   --animate-slide-up: slide-up 220ms var(--ease-out);
   --animate-heart-pop: heart-pop 360ms var(--ease-out);
+  --animate-bob: bob 2.8s ease-in-out infinite;
+  --animate-twinkle: twinkle 2.4s ease-in-out infinite;
+}
+
+/* 吉祥物轻轻上下浮动、旁边的小星星闪烁（弹窗装饰用） */
+@keyframes bob {
+  0%, 100% { transform: translateY(0) rotate(-1.5deg); }
+  50% { transform: translateY(-6px) rotate(1.5deg); }
+}
+@keyframes twinkle {
+  0%, 100% { opacity: 0.35; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1.1); }
 }
 
 @keyframes heart-pop {

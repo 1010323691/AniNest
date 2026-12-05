@@ -82,6 +82,9 @@ pub(crate) async fn apply(state: &Host, guard: &mut Settings, next: Settings) ->
     if guard.network != next.network {
         state.http.reconfigure(&next.network)?;
     }
+    if guard.network.proxy_url != next.network.proxy_url {
+        state.bangumi.set_official_reachable(true);
+    }
     if guard.diagnostics.log_level != next.diagnostics.log_level {
         if let Err(e) = state.log.set_level(next.diagnostics.log_level) {
             tracing::warn!(error = %e, "切换日志级别失败");

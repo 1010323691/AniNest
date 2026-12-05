@@ -35,6 +35,8 @@ macro_rules! routes {
 }
 
 pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
+    // 界面开着就会不断调用命令：据此判断有没有人在用，没人用时后台不预加载番剧列表
+    host.ui_active_at.store(chrono::Utc::now().timestamp(), std::sync::atomic::Ordering::Relaxed);
     let args = if args.is_null() { Value::Object(Default::default()) } else { args };
     routes! { host, cmd, args;
         "get_app_info" => app::get_app_info;
@@ -53,6 +55,8 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_calendar" => discovery::get_calendar, refresh: Option<bool>, force: Option<bool>;
         "get_season" => discovery::get_season, year: u16, season: u8, refresh: Option<bool>, force: Option<bool>;
         "get_list_progress" => discovery::get_list_progress, key: String;
+        "get_source_status" => discovery::get_source_status;
+        "probe_source" => discovery::probe_source;
         "search_anime" => discovery::search_anime, keyword: String, offset: Option<i64>;
         "get_anime" => discovery::get_anime, id: i64;
         "list_subscriptions" => subscription::list_subscriptions;
@@ -91,5 +95,17 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "stop_player" => player::stop_player;
         "get_player_state" => player::get_player_state;
         "get_skip_times" => player::get_skip_times, id: i64, duration: f64;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn any_command_marks_the_ui_active() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let host = super::subscription::tests::host(tmp.path()).await;
+        assert!(crate::scheduler::ui_idle(&host), "从没有界面调用过：视为没人在用");
+        super::dispatch(&host, "get_source_status", serde_json::Value::Null).await.expect("dispatch");
+        assert!(!crate::scheduler::ui_idle(&host), "界面调用过命令后恢复预加载");
     }
 }

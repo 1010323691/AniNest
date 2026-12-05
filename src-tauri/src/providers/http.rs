@@ -1,6 +1,8 @@
 //! 共享 HTTP 客户端：统一 User-Agent、超时、代理、重试与本地缓存。
 
-use std::sync::RwLock;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
@@ -36,6 +38,17 @@ pub struct Http {
     public_client: RwLock<Client>,
     bangumi_mirror: RwLock<Option<MirrorHosts>>,
     db: SqlitePool,
+    /// 正在请求中的缓存键：同一个键同时只发一次
+    inflight: StdMutex<HashMap<String, Arc<Flight>>>,
+}
+
+/// 一个缓存键上的请求排队：同一时刻只有一个请求在发
+#[derive(Default)]
+struct Flight {
+    /// 已结束的请求次数：排队者据此知道等待期间有没有人请求过
+    finished: AtomicU64,
+    /// 最近一次请求的失败（成功时清空）；持有这把锁才能发请求
+    failed: tokio::sync::Mutex<Option<AppError>>,
 }
 
 impl Http {
@@ -45,6 +58,7 @@ impl Http {
             public_client: RwLock::new(build_client(network, true)?),
             bangumi_mirror: RwLock::new(network.mirror_hosts()),
             db,
+            inflight: StdMutex::new(HashMap::new()),
         })
     }
 
@@ -208,22 +222,69 @@ impl Http {
 
     /// 同 [`Self::cached`]，另返回内容的抓取时间（Unix 秒）。
     /// `prefer_cache` 为真时只要有缓存（不论新旧）就直接返回，没有缓存才请求。
+    /// 同一个键同时只发一次请求：后到的等先到的取完，直接用它的结果——成功就用刚写入的缓存，
+    /// 失败就沿用同样的失败（有旧缓存给旧缓存），不再自己重试一遍（例如后台预加载与打开页面撞上同一季）
     pub async fn cached_entry<F, Fut>(&self, key: &str, ttl: Duration, prefer_cache: bool, fetch: F) -> AppResult<(String, i64)>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = AppResult<String>>,
     {
-        let now = chrono::Utc::now().timestamp();
-        let row: Option<(String, i64)> = sqlx::query_as("SELECT body, fetched_at FROM http_cache WHERE key = ?")
+        let usable = |row: &Option<(String, i64)>| {
+            let now = chrono::Utc::now().timestamp();
+            row.as_ref().filter(|(_, at)| prefer_cache || now - at < ttl.as_secs() as i64).cloned()
+        };
+        if let Some(hit) = usable(&self.read_cache(key).await?) {
+            return Ok(hit);
+        }
+        let flight = self.join_flight(key);
+        let joined = flight.finished.load(Ordering::SeqCst);
+        let mut failed = flight.failed.lock().await;
+        let result = async {
+            let row = self.read_cache(key).await?;
+            if let Some(hit) = usable(&row) {
+                return Ok(hit);
+            }
+            // 等待期间别人刚请求失败：直接沿用
+            if flight.finished.load(Ordering::SeqCst) != joined {
+                if let Some(e) = failed.as_ref() {
+                    return row.ok_or_else(|| e.replicate());
+                }
+            }
+            let outcome = fetch().await;
+            *failed = outcome.as_ref().err().map(AppError::replicate);
+            flight.finished.fetch_add(1, Ordering::SeqCst);
+            self.store(key, row, outcome).await
+        }
+        .await;
+        drop(failed);
+        self.leave_flight(key, flight);
+        result
+    }
+
+    async fn read_cache(&self, key: &str) -> AppResult<Option<(String, i64)>> {
+        Ok(sqlx::query_as("SELECT body, fetched_at FROM http_cache WHERE key = ?")
             .bind(key)
             .fetch_optional(&self.db)
-            .await?;
-        if let Some((body, at)) = &row {
-            if prefer_cache || now - at < ttl.as_secs() as i64 {
-                return Ok((body.clone(), *at));
-            }
+            .await?)
+    }
+
+    fn join_flight(&self, key: &str) -> Arc<Flight> {
+        let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(key.to_owned()).or_default().clone()
+    }
+
+    /// 最后一个离开的清掉这个键的记录（表里一份、自己一份）
+    fn leave_flight(&self, key: &str, flight: Arc<Flight>) {
+        let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&flight) <= 2 {
+            map.remove(key);
         }
-        match fetch().await {
+    }
+
+    /// 请求成功写入缓存；失败时有旧缓存就退回旧缓存
+    async fn store(&self, key: &str, row: Option<(String, i64)>, outcome: AppResult<String>) -> AppResult<(String, i64)> {
+        let now = chrono::Utc::now().timestamp();
+        match outcome {
             Ok(body) => {
                 sqlx::query("INSERT INTO http_cache (key, body, fetched_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET body = excluded.body, fetched_at = excluded.fetched_at")
                     .bind(key)
@@ -407,6 +468,53 @@ mod tests {
         for h in ["8.8.8.8", "a.example.invalid", "[2606:4700::1]"] {
             assert!(!host_is_private_literal(h), "{h}");
         }
+    }
+
+    #[tokio::test]
+    async fn concurrent_fetches_of_one_key_share_a_single_request() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("t.db")).await.unwrap();
+        let http = Http::new(&Default::default(), db).unwrap();
+        let calls = AtomicU32::new(0);
+        let fetch = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok("body".to_owned())
+        };
+        let ttl = Duration::from_secs(60);
+        let (a, b, c) = tokio::join!(
+            http.cached_entry("k", ttl, false, fetch),
+            http.cached_entry("k", ttl, true, fetch),
+            http.cached_entry("other", ttl, false, fetch),
+        );
+        assert_eq!(a.unwrap().0, "body");
+        assert_eq!(b.unwrap().0, "body");
+        assert_eq!(c.unwrap().0, "body");
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "同一个键只请求一次，不同的键各自请求");
+        assert!(http.inflight.lock().unwrap().is_empty(), "取完后不留下锁");
+    }
+
+    #[tokio::test]
+    async fn waiters_share_a_failure_instead_of_retrying() {
+        use std::sync::atomic::AtomicU32;
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("t.db")).await.unwrap();
+        let http = Http::new(&Default::default(), db).unwrap();
+        let calls = AtomicU32::new(0);
+        let fetch = || async {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Err::<String, _>(AppError::Network("连不上".into()))
+        };
+        let ttl = Duration::from_secs(60);
+        let (a, b) = tokio::join!(http.cached_entry("k", ttl, false, fetch), http.cached_entry("k", ttl, false, fetch));
+        assert!(matches!(a, Err(AppError::Network(_))));
+        assert!(matches!(b, Err(AppError::Network(_))), "排队者沿用同样的失败");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "失败后排队者不再自己请求一遍");
+        // 之后新来的调用照常请求
+        assert!(http.cached_entry("k", ttl, false, fetch).await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

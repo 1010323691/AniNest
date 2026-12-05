@@ -6,9 +6,9 @@ import { Input } from "@/components/ui/input";
 import { FieldMessage } from "@/components/ui/field-message";
 import { cn } from "@/lib/utils";
 
-export function SettingsSection({ title, children }: { title: string; children: ReactNode }) {
+export function SettingsSection({ title, id, children }: { title: string; id?: string; children: ReactNode }) {
   return (
-    <section className="animate-slide-up">
+    <section id={id} className="animate-slide-up scroll-mt-6">
       <h2 className="mb-2 px-1 text-[13px] font-medium text-fg-muted">{title}</h2>
       <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface-2 shadow-card">{children}</div>
     </section>

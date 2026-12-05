@@ -47,6 +47,8 @@ export interface ListProgress {
   done: number;
   total: number;
   items: number;
+  /** 季度列表已取到的部分（按热度排好）：取到一页就先显示；放送日历没有 */
+  preview?: AnimeSummary[];
 }
 
 /** cached：有缓存就用；refresh：缓存超过更新周期才请求；force：手动更新，缓存超过 5 分钟就请求 */

@@ -66,6 +66,30 @@ impl AppError {
         }
     }
 
+    /// 复制一份同样的错误（数据库、文件等底层错误不能复制，转成同样文案的网络错误），
+    /// 供排队等同一请求的调用方沿用先到者的失败
+    pub fn replicate(&self) -> Self {
+        match self {
+            Self::Validation { field, message, key, params } => Self::Validation {
+                field: field.clone(),
+                message: message.clone(),
+                key: *key,
+                params: params.clone(),
+            },
+            Self::Platform(m) => Self::Platform(m.clone()),
+            Self::Network(m) => Self::Network(m.clone()),
+            Self::NotFound => Self::NotFound,
+            Self::Conflict(m) => Self::Conflict(m.clone()),
+            Self::Cancelled => Self::Cancelled,
+            Self::Localized { code, key, message } => Self::Localized {
+                code,
+                key,
+                message: message.clone(),
+            },
+            other => Self::Network(other.to_string()),
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::Database(_) | Self::Migrate(_) => "database",

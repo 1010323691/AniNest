@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Collapsible } from "radix-ui";
 import { ChevronDown, FileText, FolderCog, RotateCcw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { useSearchParams } from "react-router";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -423,12 +424,21 @@ const ADVANCED_FIELDS = /^(download\.|network\.|notification\.|diagnostics\.|sto
 /** 非必要配置统一收纳于此，默认折叠，每次进入设置页都收起 */
 function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNumber, commitPort, pickDir, error }: AdvancedProps) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  // 从「无法访问 Bangumi」弹窗过来（?focus=network）：展开并滚动到网络设置
+  const [params] = useSearchParams();
+  const focus = params.get("focus");
+  const [open, setOpen] = useState(focus === "network");
   const reset = useResetSettings();
   const failedField = error?.code === "validation" ? error.field : undefined;
   useEffect(() => {
     if (failedField && ADVANCED_FIELDS.test(failedField)) setOpen(true);
   }, [failedField]);
+  useEffect(() => {
+    if (focus !== "network") return;
+    setOpen(true);
+    const frame = requestAnimationFrame(() => document.getElementById("settings-network")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    return () => cancelAnimationFrame(frame);
+  }, [focus]);
 
   const openLocation = (loc: Location) => ipc.openLocation(loc).catch((e: AppError) => toast.error(t("common.errorTitle"), e.message));
 
@@ -559,7 +569,7 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           )}
         </SettingsSection>
 
-        <SettingsSection title={t("settings.advanced.network")}>
+        <SettingsSection id="settings-network" title={t("settings.advanced.network")}>
           <SettingRow stacked label={t("settings.advanced.proxy")} hint={t("settings.advanced.proxyHint")} error={fieldError("network.proxyUrl")} htmlFor="proxy">
             <CommitInput id="proxy" className="w-full font-mono" placeholder="http://127.0.0.1:7890" invalid={!!fieldError("network.proxyUrl")} value={s.network.proxyUrl} onCommit={(r) => void patch("network", { proxyUrl: r })} />
           </SettingRow>
