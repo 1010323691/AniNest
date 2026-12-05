@@ -85,7 +85,8 @@ pub fn parse_feed(xml: &str) -> AppResult<Vec<FeedItem>> {
                 }
             }
             Ok(Event::Text(t)) => append_text(&mut draft, &stack, &t.decode().map(|c| c.into_owned()).unwrap_or_default()),
-            Ok(Event::CData(t)) => append_text(&mut draft, &stack, &String::from_utf8_lossy(t.as_ref())),
+            // 有的站点（kisssub、acgnx）把转义过的 `&amp;` 原样放进 CDATA，按 HTML 实体解一遍
+            Ok(Event::CData(t)) => append_text(&mut draft, &stack, &unescape_entities(&String::from_utf8_lossy(t.as_ref()))),
             Ok(Event::GeneralRef(r)) => {
                 // 实体引用（&amp; 等）作为文本片段返回
                 let name = String::from_utf8_lossy(&r).into_owned();
@@ -152,6 +153,50 @@ fn truncate_url(mut s: String) -> String {
 fn local_name(raw: &[u8]) -> String {
     let s = String::from_utf8_lossy(raw);
     s.rsplit(':').next().unwrap_or_default().to_owned()
+}
+
+/// 只解码认识的实体（`&amp;`、`&lt;`、`&#39;`、`&#x27;` 等），单遍处理；裸 `&` 与未知写法原样保留
+fn unescape_entities(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('&') {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let decoded = rest[1..].find(';').filter(|&end| end <= 10).and_then(|end| {
+            let name = &rest[1..=end];
+            let c = match name {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => name
+                    .strip_prefix("#x")
+                    .or_else(|| name.strip_prefix("#X"))
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .or_else(|| name.strip_prefix('#').and_then(|d| d.parse().ok()))
+                    .and_then(char::from_u32)
+                    .filter(|c| !c.is_control()),
+            };
+            c.map(|c| (c, end + 2))
+        });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.into()
 }
 
 fn append_text(draft: &mut Option<Draft>, stack: &[String], text: &str) {
@@ -299,6 +344,15 @@ mod tests {
 
         let b = &items[1];
         assert_eq!(b.title, "Tom & Jerry - 01 [1080p]");
+        // CDATA 里转义过的实体解一遍，裸 & 原样保留
+        let xml = r#"<rss version="2.0"><channel><title>x</title>
+<item><title><![CDATA[[LP-Raws&amp;爱恋字幕社] 魔法纪录 [01-12][S1&amp;lt;x&#39;]]]></title><link>magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01</link></item>
+<item><title><![CDATA[【爱恋&漫猫】【魔法记录】【合集】 R&D &unknown; &]]></title><link>magnet:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF02</link></item>
+</channel></rss>"#;
+        let items = parse_feed(xml).unwrap();
+        assert_eq!(items[0].title, "[LP-Raws&爱恋字幕社] 魔法纪录 [01-12][S1&lt;x']");
+        assert_eq!(items[1].title, "【爱恋&漫猫】【魔法记录】【合集】 R&D &unknown; &");
+        assert_eq!(unescape_entities("a&#0;b&#x41;"), "a&#0;bA");
         assert!(b.torrent_url.starts_with("magnet:?"));
         assert_eq!(b.info_hash.as_deref(), Some("abcdef0123456789abcdef0123456789abcdef01"));
         assert!(b.published_at.is_some());
