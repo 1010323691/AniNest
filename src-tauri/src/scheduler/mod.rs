@@ -92,7 +92,12 @@ pub async fn refresh_one(app: &Host, id: i64) -> crate::core::AppResult<crate::s
     )
     .await
     {
-        Ok(r) => r?,
+        Ok(Ok(o)) => o,
+        // 出错时也已记下检查时间与错误：通知界面，否则刚追的番会一直显示「正在查找资源」
+        Ok(Err(e)) => {
+            app.emit(EVENT_SUBSCRIPTIONS_CHANGED);
+            return Err(e);
+        }
         Err(_) => {
             svc.mark_timeout(id).await;
             app.emit(EVENT_SUBSCRIPTIONS_CHANGED);

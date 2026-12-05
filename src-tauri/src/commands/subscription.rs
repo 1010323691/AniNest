@@ -26,9 +26,11 @@ pub fn annotate(state: &Host, view: &mut SubscriptionView, now: chrono::DateTime
     state.bangumi.data.annotate(std::slice::from_mut(&mut view.anime));
     view.aired_episodes = aired_count(&view.anime, now);
     // 缺集：播出已超过宽限期仍没选到版本的集，只看追番中、总集数已知的订阅
-    // （长寿番不知道总集数时按开播日推算的集数偏差大，全部列为缺集只会是噪音）
+    // （长寿番不知道总集数时按开播日推算的集数偏差大，全部列为缺集只会是噪音）；
+    // 刚追、还没检查过资源的番不算缺集：首次查找要几秒到几十秒，不能先报「没有符合要求的版本」
+    let checked = view.subscription.last_checked_at.is_some();
     view.missing_episodes = match aired_count(&view.anime, now - MISSING_GRACE) {
-        Some(aired) if view.subscription.status == "active" && view.anime.eps.is_some_and(|e| e > 0) => {
+        Some(aired) if checked && view.subscription.status == "active" && view.anime.eps.is_some_and(|e| e > 0) => {
             let have: BTreeSet<i64> = view.selected_episodes.iter().chain(&view.downloaded_episodes).copied().collect();
             missing_episodes(&view.subscription, aired, &have)
         }
@@ -342,6 +344,27 @@ mod tests {
             player: Default::default(),
         };
         Host::new(state, Box::new(Silent), None)
+    }
+
+    #[tokio::test]
+    async fn new_subscription_reports_no_missing_episodes_before_first_check() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let host = host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, name_cn, air_date, eps) VALUES (1, 'n', '番', '2020-01-01', 12);
+             INSERT INTO subscription (id, anime_id, keyword) VALUES (1, 1, '番');",
+        )
+        .execute(&host.db)
+        .await
+        .expect("seed");
+        let missing = |list: Vec<SubscriptionView>| list[0].missing_episodes.clone();
+        assert!(missing(list_subscriptions(&host).await.expect("list")).is_empty(), "还没查找过资源，不报缺集");
+
+        sqlx::query("UPDATE subscription SET last_checked_at = CURRENT_TIMESTAMP")
+            .execute(&host.db)
+            .await
+            .expect("check");
+        assert_eq!(missing(list_subscriptions(&host).await.expect("list")), (1..=12).collect::<Vec<_>>());
     }
 
     #[tokio::test]

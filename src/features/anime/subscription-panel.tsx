@@ -57,7 +57,7 @@ export function SubscriptionPanel({ subscription: sub }: { subscription: Subscri
       )}
       {/* 列表区最少保留三行的高度：加载骨架换成结果（哪怕只有一行）时，下方的订阅设置不移动 */}
       <div className="min-h-[185px]">
-        <ReleaseList subscriptionId={sub.id} releases={releases.data} loading={releases.isPending} error={releases.isError && !releases.data ? releases.error : null} onRetry={() => void releases.refetch()} />
+        <ReleaseList subscriptionId={sub.id} checked={sub.lastCheckedAt != null || sub.status !== "active"} releases={releases.data} loading={releases.isPending} error={releases.isError && !releases.data ? releases.error : null} onRetry={() => void releases.refetch()} />
       </div>
       <SubscriptionSettings sub={sub} />
     </section>
@@ -66,12 +66,15 @@ export function SubscriptionPanel({ subscription: sub }: { subscription: Subscri
 
 function ReleaseList({
   subscriptionId,
+  checked,
   releases,
   loading,
   error,
   onRetry,
 }: {
   subscriptionId: number;
+  /** 是否已查找过资源（暂停、归档的订阅不会查找，视同已查）：刚追的番首次查找还没结束时显示「正在查找」，而不是「没有找到」 */
+  checked: boolean;
   releases: Release[] | undefined;
   loading: boolean;
   error: AppError | null;
@@ -119,8 +122,8 @@ function ReleaseList({
   if (!releases?.length) {
     return (
       <div className="flex items-center gap-3 rounded-xl border border-dashed border-border-strong px-5 py-6 text-[13px] text-fg-muted">
-        <PackageSearch className="size-5 text-fg-subtle" />
-        {t("subscription.noReleases")}
+        <PackageSearch className={cn("size-5 text-fg-subtle", !checked && "animate-pulse")} />
+        {checked ? t("subscription.noReleases") : t("subscription.searching")}
       </div>
     );
   }
