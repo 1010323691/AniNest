@@ -56,6 +56,16 @@ export interface Settings {
     maxUploadKib: number;
     maxActiveDownloads: number;
     seedAfterComplete: boolean;
+    /** 分享率达到该值后停止做种，0 表示不限 */
+    seedRatioLimit: number;
+    /** 做种时长达到该值（分钟）后停止做种，0 表示不限 */
+    seedTimeLimitMinutes: number;
+    /** 停止做种后删除下载目录里的副本（仅已整理进媒体库的任务） */
+    deleteAfterSeeding: boolean;
+    /** BT 监听端口，0 表示随机；Docker 版由 BT_PORT 决定 */
+    listenPort: number;
+    /** 合集只下载缺的集，跳过 NCOP/NCED/CM/PV 等附带视频 */
+    skipUnneededFiles: boolean;
   };
   subscription: {
     preferredResolution: Resolution;

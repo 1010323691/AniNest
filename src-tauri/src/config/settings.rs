@@ -100,6 +100,36 @@ pub struct DownloadSettings {
     pub max_upload_kib: u32,
     pub max_active_downloads: u32,
     pub seed_after_complete: bool,
+    /// 分享率达到该值后停止做种，0 表示不限
+    pub seed_ratio_limit: f64,
+    /// 做种时长达到该值（分钟）后停止做种，0 表示不限
+    pub seed_time_limit_minutes: u32,
+    /// 停止做种后删除下载目录里的副本（已整理进媒体库的任务才删；硬链接时媒体库文件不受影响）
+    pub delete_after_seeding: bool,
+    /// BT 监听端口（TCP 与 uTP 共用），0 表示随机。设置了 `ANINEST_BT_PORT`（Docker 版）时以它为准
+    pub listen_port: u16,
+    /// 合集只下载媒体库里还没有的集，并跳过 NCOP / NCED / CM / PV 等附带视频
+    pub skip_unneeded_files: bool,
+}
+
+impl DownloadSettings {
+    pub const DEFAULT_LISTEN_PORT: u16 = 6881;
+    pub const MAX_SEED_RATIO: f64 = 100.0;
+
+    /// 实际使用的监听端口：Docker 版由 `ANINEST_BT_PORT` 指定（必须与容器端口映射一致），优先于设置
+    pub fn effective_listen_port(&self) -> u16 {
+        env_listen_port().unwrap_or(self.listen_port)
+    }
+
+    /// 设置了分享率或做种时长上限
+    pub fn has_seed_limit(&self) -> bool {
+        self.seed_ratio_limit > 0.0 || self.seed_time_limit_minutes > 0
+    }
+}
+
+/// `ANINEST_BT_PORT`：Docker 版的 BT 端口，容器内外端口相同
+pub fn env_listen_port() -> Option<u16> {
+    std::env::var("ANINEST_BT_PORT").ok().and_then(|p| p.trim().parse().ok())
 }
 
 impl Default for DownloadSettings {
@@ -109,6 +139,11 @@ impl Default for DownloadSettings {
             max_upload_kib: 0,
             max_active_downloads: 3,
             seed_after_complete: true,
+            seed_ratio_limit: 0.0,
+            seed_time_limit_minutes: 0,
+            delete_after_seeding: false,
+            listen_port: Self::DEFAULT_LISTEN_PORT,
+            skip_unneeded_files: true,
         }
     }
 }
@@ -409,6 +444,14 @@ impl Settings {
         if !(1..=20).contains(&self.download.max_active_downloads) {
             return Err(AppError::validation("download.maxActiveDownloads", "同时下载数需在 1 到 20 之间"));
         }
+        let ratio = self.download.seed_ratio_limit;
+        if !ratio.is_finite() || !(0.0..=DownloadSettings::MAX_SEED_RATIO).contains(&ratio) {
+            return Err(AppError::validation("download.seedRatioLimit", "分享率上限需在 0 到 100 之间"));
+        }
+        let port = self.download.listen_port;
+        if port != 0 && port < 1024 {
+            return Err(AppError::validation("download.listenPort", "监听端口需在 1024 到 65535 之间，0 表示随机"));
+        }
 
         for (i, site) in self.subscription.sites.iter().enumerate() {
             use crate::providers::sites::{KEYWORD, SiteKind};
@@ -481,6 +524,22 @@ fn comparable_path(p: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_seed_and_port_settings() {
+        let mut s = Settings::default();
+        assert_eq!(s.download.listen_port, 6881);
+        s.download.seed_ratio_limit = 101.0;
+        assert!(s.validate().is_err());
+        s.download.seed_ratio_limit = f64::NAN;
+        assert!(s.validate().is_err());
+        s.download.seed_ratio_limit = 1.5;
+        assert!(s.validate().is_ok());
+        s.download.listen_port = 80;
+        assert!(s.validate().is_err());
+        s.download.listen_port = 0;
+        assert!(s.validate().is_ok());
+    }
 
     #[test]
     fn defaults_are_valid() {

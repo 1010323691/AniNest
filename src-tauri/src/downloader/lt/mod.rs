@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use cxx::UniquePtr;
 
 use self::ffi::bridge as lt;
-use super::engine::{DownloadEngine, EngineStatus, TorrentFile, TorrentInfo, TorrentSource, TorrentState};
+use super::engine::{DownloadEngine, EngineStatus, NetStatus, PeerStats, TorrentFile, TorrentInfo, TorrentSource, TorrentState, TrackerStatus};
 use crate::config::Settings;
 use crate::core::{AppError, AppResult};
 
@@ -26,6 +26,8 @@ const RESUME_EXT: &str = "fastresume";
 const TAGS_FILE: &str = "tags.json";
 /// 定期保存有变化的断点数据
 const SAVE_INTERVAL: Duration = Duration::from_secs(60);
+/// 定期请求会话统计，更新「端口可从外网访问」状态
+const STATS_INTERVAL: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// 做种与总活跃数不限（-1）：慢速任务计入名额后，没人下载的做种任务也会占名额，
 /// 限制后多出的已完成任务会被内核排队、停止上传。队列只用来限制同时下载数
@@ -171,7 +173,12 @@ impl Inner {
 
 fn pump_loop(inner: &Inner, stop: &AtomicBool) {
     let mut last_save = Instant::now();
+    let mut last_stats: Option<Instant> = None;
     while !stop.load(Ordering::Acquire) {
+        if last_stats.is_none_or(|t| t.elapsed() >= STATS_INTERVAL) {
+            last_stats = Some(Instant::now());
+            let _ = inner.session.post_stats();
+        }
         match inner.session.pump(500) {
             Ok(events) => inner.handle_events(events),
             Err(e) => tracing::warn!(error = %e.what(), "读取下载内核事件失败"),
@@ -244,6 +251,8 @@ impl DownloadEngine for LibtorrentEngine {
                     progress: if f.size > 0 { f.done as f64 / f.size as f64 } else { 1.0 },
                     path: f.path,
                     size: f.size,
+                    index: f.index,
+                    wanted: f.priority > 0,
                 })
                 .collect())
         })
@@ -278,6 +287,32 @@ impl DownloadEngine for LibtorrentEngine {
             Ok(())
         })
         .await
+    }
+
+    async fn set_skipped_files(&self, hash: &str, skip: &[i32]) -> AppResult<()> {
+        let hash = hash.to_ascii_lowercase();
+        let skip = skip.to_vec();
+        self.call(move |inner| {
+            // 先把所有文件恢复为默认优先级，再把要跳过的设为 0：重复调用结果一致
+            let files = inner.session.files(&hash).map_err(ffi_err)?;
+            let indices: Vec<i32> = files.iter().map(|f| f.index).collect();
+            let priorities: Vec<u8> = indices.iter().map(|i| if skip.contains(i) { 0 } else { 4 }).collect();
+            inner.session.set_file_priorities(&hash, &indices, &priorities).map_err(ffi_err)
+        })
+        .await
+    }
+
+    async fn net_status(&self) -> Option<NetStatus> {
+        let s = self.call(|inner| inner.session.net_status().map_err(ffi_err)).await.ok()?;
+        let some = |s: String| (!s.is_empty()).then_some(s);
+        Some(NetStatus {
+            listen_port: s.listen_port,
+            listen_error: some(s.listen_error),
+            mapped_port: (s.mapped_port > 0).then_some(s.mapped_port),
+            mapping_error: some(s.mapping_error),
+            reachable: s.has_incoming,
+            port_locked: crate::config::env_listen_port().is_some(),
+        })
     }
 
     async fn apply_settings(&self, settings: &Settings) -> AppResult<()> {
@@ -339,8 +374,26 @@ fn to_info(inner: &Inner, t: lt::LtTorrent) -> TorrentInfo {
     if tag.is_empty() && !t.hash_v2.is_empty() && t.hash_v2 != t.hash {
         tag = inner.migrate_tag(&t.hash_v2, &t.hash);
     }
+    let peers = PeerStats {
+        seeds: t.num_seeds,
+        peers: t.num_peers,
+        swarm_seeds: (t.list_seeds > 0 || !t.tracker.is_empty()).then_some(t.list_seeds.max(0)),
+        swarm_peers: (t.list_peers > 0 || !t.tracker.is_empty()).then_some(t.list_peers.max(0)),
+        uploaded: t.all_time_upload,
+        seeding_secs: t.seeding_secs,
+        tracker: if !t.tracker.is_empty() {
+            TrackerStatus::Working { url: t.tracker.clone() }
+        } else if !t.tracker_error.is_empty() {
+            TrackerStatus::Error {
+                message: t.tracker_error.clone(),
+            }
+        } else {
+            TrackerStatus::None
+        },
+    };
     TorrentInfo {
         tag,
+        peers,
         finished: t.finished && t.has_metadata,
         hash: t.hash,
         name: t.name,
@@ -376,6 +429,7 @@ fn to_lt_settings(settings: &Settings) -> lt::LtSettings {
         proxy_username: String::new(),
         proxy_password: String::new(),
         proxy_peers: false,
+        listen_port: d.effective_listen_port(),
     };
     apply_proxy(&mut s, &settings.network.proxy_url);
     s
@@ -532,6 +586,36 @@ mod tests {
         assert_eq!(files[0].path, "Episode 01.mkv");
         assert!((files[0].progress - 1.0).abs() < f64::EPSILON);
         assert_eq!(fs::read(leech_dir.join("Episode 01.mkv")).expect("read"), data);
+        // 做种端的累计上传、端口状态与文件优先级
+        // 累计上传由内核每秒结算一次
+        let mut s = seeder.torrents().await.expect("seed list").remove(0);
+        for _ in 0..30 {
+            if s.peers.uploaded > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            s = seeder.torrents().await.expect("seed list").remove(0);
+        }
+        assert!(s.peers.uploaded > 0, "{:?}", s.peers);
+        assert!((s.peers.ratio(s.total_size) - s.peers.uploaded as f64 / data.len() as f64).abs() < 1e-9);
+        let net = seeder.net_status().await.expect("net");
+        assert_eq!(net.listen_port, port);
+        assert!(net.listen_error.is_none(), "{net:?}");
+        assert!(files[0].wanted);
+        // 优先级经磁盘线程确认后才生效，轮询等待
+        let wanted_becomes = async |want: bool| {
+            for _ in 0..50 {
+                if leecher.files(&hash).await.expect("files")[0].wanted == want {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            false
+        };
+        leecher.set_skipped_files(&hash, &[files[0].index]).await.expect("skip");
+        assert!(wanted_becomes(false).await, "应跳过该文件");
+        leecher.set_skipped_files(&hash, &[]).await.expect("unskip");
+        assert!(wanted_becomes(true).await, "应恢复下载该文件");
         seeder.shutdown().await;
         leecher.shutdown().await;
     }

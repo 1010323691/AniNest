@@ -85,7 +85,7 @@ let nextSubId = 1;
 const defaults: Settings = {
   general: { language: "zh-CN", theme: "system", launchAtLogin: false, minimizeToTray: true },
   storage: { downloadDir: "C:\\Users\\Demo\\Videos\\AniNest\\Downloads", libraryDir: "C:\\Users\\Demo\\Videos\\AniNest\\Anime", organizeMode: "hardlinkFirst" },
-  download: { maxDownloadKib: 0, maxUploadKib: 0, maxActiveDownloads: 3, seedAfterComplete: true },
+  download: { maxDownloadKib: 0, maxUploadKib: 0, maxActiveDownloads: 3, seedAfterComplete: true, seedRatioLimit: 0, seedTimeLimitMinutes: 0, deleteAfterSeeding: false, listenPort: 6881, skipUnneededFiles: true },
   subscription: { preferredResolution: "1080p", subtitleLanguage: "zh-Hans", refreshIntervalMinutes: 30, source: "all", sites: [
     { id: "page.example.invalid", name: "示例番剧页站", kind: "bangumiPage", url: "https://page.example.invalid", originalName: false },
     { id: "search.example.invalid", name: "示例搜索站", kind: "search", url: "https://search.example.invalid/rss.xml?keyword={keyword}", originalName: false },
@@ -213,7 +213,7 @@ export function installMockIpc() {
       case "refresh_subscription":
         return { newReleases: 0, selected: 0 };
       case "get_downloads":
-        return { engine: { state: "unavailable", reason: "当前构建未包含下载内核" }, tasks: [], downloadSpeed: 0, uploadSpeed: 0, freeSpace: 214_748_364_800 };
+        return { engine: { state: "unavailable", reason: "当前构建未包含下载内核" }, tasks: [], downloadSpeed: 0, uploadSpeed: 0, freeSpace: 214_748_364_800, network: null };
       case "audit_season_corrections":
         return mockCorrections;
       case "list_library":

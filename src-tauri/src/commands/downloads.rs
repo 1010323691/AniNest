@@ -3,7 +3,7 @@ use serde::Serialize;
 use crate::core::host::Host;
 use crate::core::state::AppState;
 use crate::core::{AppError, AppResult};
-use crate::downloader::engine::EngineStatus;
+use crate::downloader::engine::{EngineStatus, NetStatus};
 use crate::downloader::runner::EVENT_DOWNLOADS_CHANGED;
 use crate::downloader::service::{DownloadTask, Downloads};
 use crate::subscription::service::SubscriptionService;
@@ -17,10 +17,22 @@ pub struct DownloadOverview {
     pub upload_speed: i64,
     /// 下载目录所在磁盘的剩余空间（字节），无法获取时为空
     pub free_space: Option<u64>,
+    /// BT 监听端口与连通性；内核不可用时为空
+    pub network: Option<NetStatus>,
 }
 
 pub async fn get_downloads(state: &Host) -> AppResult<DownloadOverview> {
-    let tasks = Downloads { db: &state.db }.list().await?;
+    let mut tasks = Downloads { db: &state.db }.list().await?;
+    // 连接数、做种数、tracker 状态与分享率从内核实时读取
+    if let Ok(torrents) = state.engine.torrents().await {
+        for t in tasks.iter_mut().filter(|t| t.attempts > 0) {
+            let Some(hash) = t.info_hash.as_deref() else { continue };
+            if let Some(info) = torrents.iter().find(|x| x.hash.eq_ignore_ascii_case(hash)) {
+                t.ratio = Some(info.peers.ratio(info.total_size));
+                t.peers = Some(info.peers.clone());
+            }
+        }
+    }
     let dir = state.settings.read().await.storage.download_dir.clone();
     let free_space = tokio::task::spawn_blocking(move || {
         let mut p = dir.as_path();
@@ -35,6 +47,7 @@ pub async fn get_downloads(state: &Host) -> AppResult<DownloadOverview> {
     .flatten();
     Ok(DownloadOverview {
         engine: state.engine.status().await,
+        network: state.engine.net_status().await,
         download_speed: tasks.iter().map(|t| t.dl_speed).sum(),
         upload_speed: tasks.iter().map(|t| t.up_speed).sum(),
         tasks,

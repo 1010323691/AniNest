@@ -5,7 +5,9 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <map>
 #include <mutex>
+#include <string>
 
 #include "rust/cxx.h"
 
@@ -20,6 +22,7 @@ struct LtSettings;
 struct LtTorrent;
 struct LtFile;
 struct LtEvent;
+struct LtNetStatus;
 
 class Session {
 public:
@@ -32,6 +35,7 @@ public:
   rust::String add_resume_data(rust::Slice<const std::uint8_t> data) const;
   rust::Vec<LtTorrent> torrents() const;
   rust::Vec<LtFile> files(rust::Str hash) const;
+  void set_file_priorities(rust::Str hash, rust::Slice<const std::int32_t> indices, rust::Slice<const std::uint8_t> priorities) const;
   void pause(rust::Str hash) const;
   void resume(rust::Str hash) const;
   void set_extra(rust::Str hash, bool extra) const;
@@ -41,6 +45,8 @@ public:
   std::int32_t outstanding() const;
   void pause_session() const;
   std::uint16_t listen_port() const;
+  void post_stats() const;
+  LtNetStatus net_status() const;
   void connect_peer(rust::Str hash, rust::Str ip, std::uint16_t port) const;
 
 private:
@@ -52,6 +58,15 @@ private:
   mutable std::atomic<int> outstanding_{0};
   // pop_alerts 返回的指针在下次调用前有效，串行化处理
   mutable std::mutex alert_mutex_;
+  int incoming_metric_ = -1;
+  // 端口状态：监听失败原因、UPnP/NAT-PMP 映射到的外部端口、是否收到过外部主动连接
+  mutable std::atomic<bool> has_incoming_{false};
+  mutable std::atomic<int> mapped_port_{0};
+  mutable std::mutex net_mutex_;
+  mutable std::string listen_error_;
+  mutable std::string mapping_error_;
+  // 每个任务最近一次 tracker 汇报失败的原因（汇报成功后由 current_tracker 判断，不再显示）
+  mutable std::map<std::string, std::string> tracker_errors_;
 };
 
 rust::String lt_version();

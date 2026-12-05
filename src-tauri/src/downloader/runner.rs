@@ -121,6 +121,11 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
         }
     }
 
+    if settings.download.skip_unneeded_files {
+        plan_files(engine, &downloads).await?;
+    }
+    let seed_stopped = apply_seed_limits(engine, &downloads, settings, &torrents).await?;
+
     // 并行下载：任一来源下完即留下它，另一个来源连同文件立即移除
     let mut raced = downloads.fix_races().await?;
     for id in downloads.settle_races().await? {
@@ -175,13 +180,84 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     }
 
     let active = torrents.iter().any(|t| t.dl_speed > 0 || t.up_speed > 0 || t.progress < 1.0);
-    if sent > 0 || switched > 0 || raced > 0 || cleaned > 0 || !completed.is_empty() || active {
+    if sent > 0 || switched > 0 || raced > 0 || cleaned > 0 || seed_stopped > 0 || !completed.is_empty() || active {
         app.emit(EVENT_DOWNLOADS_CHANGED);
     }
     if organized > 0 {
         app.emit(EVENT_LIBRARY_CHANGED);
     }
     Ok(())
+}
+
+/// 多文件任务取得元数据后决定一次要下载哪些文件：跳过附带视频和媒体库已有的集（见 [`Downloads::plan_skipped_files`]）
+async fn plan_files(engine: &dyn DownloadEngine, downloads: &Downloads<'_>) -> crate::core::AppResult<()> {
+    for t in downloads.unplanned().await? {
+        let Some(hash) = t.info_hash.as_deref() else { continue };
+        // 磁力任务尚未取得元数据时文件列表为空，下轮再看
+        let files = match engine.files(hash).await {
+            Ok(files) if !files.is_empty() => files,
+            _ => continue,
+        };
+        let skip = downloads.plan_skipped_files(&t, &files).await?;
+        if !skip.is_empty() {
+            if let Err(e) = engine.set_skipped_files(hash, &skip).await {
+                tracing::debug!(id = t.id, error = %e, "设置文件优先级失败，下轮重试");
+                continue;
+            }
+            tracing::info!(id = t.id, skipped = skip.len(), total = files.len(), "跳过不需要的文件");
+        }
+        downloads.set_files_planned(t.id).await?;
+    }
+    Ok(())
+}
+
+/// 做种上限：分享率或做种时长达到设定值后停止做种，开启「删除下载副本」且已整理进媒体库的同时删除下载目录里的文件。
+/// 每个任务只处理一次，用户之后手动继续做种的不再干预
+async fn apply_seed_limits(
+    engine: &dyn DownloadEngine,
+    downloads: &Downloads<'_>,
+    settings: &Settings,
+    torrents: &[crate::downloader::engine::TorrentInfo],
+) -> crate::core::AppResult<usize> {
+    let d = &settings.download;
+    if !d.has_seed_limit() {
+        return Ok(0);
+    }
+    let mut stopped = 0;
+    for (id, hash, organized) in downloads.seeding_tasks().await? {
+        let Some(t) = torrents.iter().find(|t| t.hash.eq_ignore_ascii_case(&hash)) else {
+            continue;
+        };
+        if !seed_limit_reached(d, t) {
+            continue;
+        }
+        let remove = d.delete_after_seeding && organized;
+        let result = if remove {
+            engine.remove(&hash, true).await
+        } else {
+            engine.pause(&hash).await
+        };
+        match result {
+            Ok(()) => {
+                downloads.set_seed_stopped(id, remove).await?;
+                tracing::info!(
+                    id,
+                    ratio = t.peers.ratio(t.total_size),
+                    secs = t.peers.seeding_secs,
+                    remove,
+                    "已达到做种上限，停止做种"
+                );
+                stopped += 1;
+            }
+            Err(e) => tracing::warn!(id, error = %e, "达到做种上限后停止做种失败"),
+        }
+    }
+    Ok(stopped)
+}
+
+fn seed_limit_reached(d: &crate::config::DownloadSettings, t: &crate::downloader::engine::TorrentInfo) -> bool {
+    (d.seed_ratio_limit > 0.0 && t.peers.ratio(t.total_size) >= d.seed_ratio_limit)
+        || (d.seed_time_limit_minutes > 0 && t.peers.seeding_secs >= i64::from(d.seed_time_limit_minutes) * 60)
 }
 
 /// 清理下载目录里已空的任务目录（`aninest-<资源 ID>`，删除任务时内核只删文件不删目录）
@@ -382,4 +458,46 @@ async fn switch_stalled(
         state.download_notify.notify_one();
     }
     Ok(switched)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::downloader::engine::{PeerStats, TorrentInfo};
+
+    #[test]
+    fn seed_limits() {
+        let mut s = Settings::default();
+        let t = TorrentInfo {
+            hash: "a".into(),
+            name: "n".into(),
+            tag: String::new(),
+            state: TorrentState::Seeding,
+            progress: 1.0,
+            total_size: 1000,
+            downloaded: 1000,
+            dl_speed: 0,
+            up_speed: 0,
+            eta: None,
+            save_path: String::new(),
+            queued: false,
+            managed: true,
+            finished: true,
+            peers: PeerStats {
+                uploaded: 1500,
+                seeding_secs: 3600,
+                ..Default::default()
+            },
+        };
+        assert!(!seed_limit_reached(&s.download, &t), "默认不限");
+        s.download.seed_ratio_limit = 2.0;
+        assert!(!seed_limit_reached(&s.download, &t));
+        s.download.seed_ratio_limit = 1.5;
+        assert!(seed_limit_reached(&s.download, &t));
+        s.download.seed_ratio_limit = 0.0;
+        s.download.seed_time_limit_minutes = 61;
+        assert!(!seed_limit_reached(&s.download, &t));
+        s.download.seed_time_limit_minutes = 60;
+        assert!(seed_limit_reached(&s.download, &t));
+    }
 }
