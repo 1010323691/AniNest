@@ -23,8 +23,11 @@ pub struct Prefs {
     pub subtitle: SubtitleLanguage,
     /// 用户指定的字幕组（精确匹配，忽略大小写）
     pub group: Option<String>,
-    pub include: Vec<String>,
-    pub exclude: Vec<String>,
+    /// 包含词：默认需全部满足，[`Self::include_any`] 为真时满足任一即可
+    pub include: Vec<WordRule>,
+    pub include_any: bool,
+    /// 排除词：单部番的与全局的合在一起，命中任一即排除
+    pub exclude: Vec<WordRule>,
     /// 没有首选清晰度时依次接受的清晰度（`720p`、`2160p` 等），按顺序
     pub resolution_fallback: Vec<&'static str>,
     /// 没有首选字幕语言时依次接受的字幕：另一种中文（`zh-Hant` / `zh-Hans`）、未标注字幕（`unknown`），按顺序
@@ -73,12 +76,74 @@ pub struct Selection {
     pub reason: String,
 }
 
-/// 将「a, b c」形式的关键字拆分为列表。
-pub fn split_words(s: &str) -> Vec<String> {
-    s.split([',', '，', ' ', '\n'])
-        .map(str::trim)
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
+/// 一个过滤词：普通词按忽略大小写的子串匹配；写成 `/…/` 时按正则匹配（忽略大小写）。
+#[derive(Debug, Clone)]
+pub enum WordRule {
+    Plain(String),
+    Regex(regex::Regex),
+}
+
+impl WordRule {
+    /// `lower` 为已转小写的标题
+    pub fn matches(&self, lower: &str) -> bool {
+        match self {
+            Self::Plain(w) => lower.contains(w.as_str()),
+            Self::Regex(re) => re.is_match(lower),
+        }
+    }
+}
+
+const WORD_SEPARATORS: [char; 4] = [',', '，', ' ', '\n'];
+
+/// 把「a, b c /正则/」形式的过滤词拆开：逗号、空格、换行分隔；`/` 开头的词一直取到后面紧跟分隔符或结尾的 `/`，
+/// 正则里因此可以有空格和逗号。返回 (原文, 是否正则)
+fn tokens(s: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    loop {
+        rest = rest.trim_start_matches(WORD_SEPARATORS);
+        if rest.is_empty() {
+            return out;
+        }
+        if let Some(body) = rest.strip_prefix('/') {
+            let close = body
+                .char_indices()
+                .find(|(i, c)| *c == '/' && body[i + 1..].chars().next().is_none_or(|n| WORD_SEPARATORS.contains(&n)) && *i > 0);
+            if let Some((i, _)) = close {
+                out.push((&body[..i], true));
+                rest = &body[i + 1..];
+                continue;
+            }
+        }
+        let end = rest.find(WORD_SEPARATORS).unwrap_or(rest.len());
+        out.push((&rest[..end], false));
+        rest = &rest[end..];
+    }
+}
+
+fn build_regex(pattern: &str) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(pattern).case_insensitive(true).size_limit(1 << 20).build()
+}
+
+/// 解析过滤词，正则写错时返回出错的那一个词与原因（保存设置时校验用）
+pub fn parse_words(s: &str) -> Result<Vec<WordRule>, String> {
+    tokens(s)
+        .into_iter()
+        .map(|(w, re)| match re {
+            true => build_regex(w).map(WordRule::Regex).map_err(|e| format!("/{w}/：{e}")),
+            false => Ok(WordRule::Plain(w.to_lowercase())),
+        })
+        .collect()
+}
+
+/// 解析过滤词；写错的正则跳过（保存时已校验，这里只防旧数据）
+pub fn words(s: &str) -> Vec<WordRule> {
+    tokens(s)
+        .into_iter()
+        .filter_map(|(w, re)| match re {
+            true => build_regex(w).ok().map(WordRule::Regex),
+            false => Some(WordRule::Plain(w.to_lowercase())),
+        })
         .collect()
 }
 
@@ -151,7 +216,15 @@ fn subtitle_rank(c: &Candidate) -> i64 {
 /// 硬性条件（不含字幕语言与单集/合集规则，由调用方组合）：字幕组、关键字与清晰度档位。
 fn passes_filters(p: &Prefs, c: &Candidate) -> bool {
     let title = c.title.to_lowercase();
-    if p.exclude.iter().any(|w| title.contains(w)) || !p.include.iter().all(|w| title.contains(w)) {
+    if p.exclude.iter().any(|w| w.matches(&title)) {
+        return false;
+    }
+    let hit = |w: &WordRule| w.matches(&title);
+    let included = match p.include_any {
+        true => p.include.is_empty() || p.include.iter().any(hit),
+        false => p.include.iter().all(hit),
+    };
+    if !included {
         return false;
     }
     if resolution_tier(p, c).is_err() {
@@ -416,6 +489,7 @@ mod tests {
             subtitle: SubtitleLanguage::ZhHans,
             group: None,
             include: vec![],
+            include_any: false,
             exclude: vec![],
             resolution_fallback: vec![],
             subtitle_fallback: vec![],
@@ -743,7 +817,7 @@ mod tests {
     fn explicit_group_is_exact_and_words_filter() {
         let mut p = prefs();
         p.group = Some("喵萌奶茶屋".into());
-        p.exclude = split_words("合集, 外挂");
+        p.exclude = words("合集, 外挂");
         let list = vec![
             c(1, "喵萌奶茶屋", 1, "1080p", "zh-Hans", "2026-10-02"),
             c(2, "LoliHouse", 1, "1080p", "zh-Hans", "2026-10-01"),
@@ -752,8 +826,34 @@ mod tests {
         assert_eq!(ids(select(&p, &list, &[], now())), vec![1], "组名精确匹配");
 
         p.group = None;
-        p.include = split_words("lolihouse");
+        p.include = words("lolihouse");
         assert_eq!(ids(select(&p, &list, &[], now())), vec![2]);
+
+        // 任一：满足其中一个包含词即可
+        p.include = words("lolihouse 喵萌奶茶屋");
+        assert!(ids(select(&p, &list, &[], now())).is_empty(), "默认需全部满足");
+        p.include_any = true;
+        assert_eq!(
+            ids(select(&p, &list, &[], now())),
+            vec![2],
+            "第 1 集两个都满足，第 2 集的喵萌Production 都不满足"
+        );
+    }
+
+    #[test]
+    fn words_support_regex_with_separators() {
+        let w = words("合集, /\\[(?:1080|720)p, ?hevc\\]/ 外挂");
+        assert_eq!(w.len(), 3);
+        assert!(matches!(&w[1], WordRule::Regex(_)));
+        assert!(w[1].matches("[lolihouse] 番 [1080p, hevc]"));
+        assert!(w[1].matches("[720P,HEVC]".to_lowercase().as_str()));
+        assert!(!w[1].matches("[2160p hevc]"));
+        assert!(w[0].matches("第01-12集 合集"));
+        // 单独的 / 或不闭合的 / 按普通词处理
+        assert!(matches!(&words("/abc")[0], WordRule::Plain(x) if x == "/abc"));
+        assert!(matches!(&words("a/b/")[0], WordRule::Plain(x) if x == "a/b/"));
+        assert!(parse_words("/(unclosed/").is_err());
+        assert!(words("/(unclosed/").is_empty());
     }
 
     #[test]

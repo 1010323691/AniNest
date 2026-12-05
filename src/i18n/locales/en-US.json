@@ -100,7 +100,9 @@
       "subtitleHant": "Traditional Chinese",
       "subtitleAny": "Any",
       "source": "Source",
-      "sourceHint": "“All sources” searches every site and removes duplicates"
+      "sourceHint": "“All sources” searches every site and removes duplicates",
+      "excludeWords": "Global exclude words",
+      "excludeWordsHint": "Applies to every followed show, e.g. batch, external; wrap in /…/ for a regex"
     },
     "player": {
       "autoPlayNext": "Play next episode automatically",
@@ -210,7 +212,6 @@
     "unfollow": "Unfollow",
     "unfollowed": "Unfollowed {{name}}",
     "unfollowConfirmTitle": "Unfollow “{{name}}”?",
-    "unfollowConfirmDesc": "Stops following, removes its downloads, and permanently deletes the downloaded files and its folder in your library. This cannot be undone.",
     "unfollowConfirm": "Unfollow and delete files",
     "pause": "Pause",
     "resume": "Resume",
@@ -218,7 +219,13 @@
     "refreshed": "Check complete",
     "refreshedNew": "Found {{count}} new episodes",
     "refreshedNone": "No new episodes",
-    "refreshFailed": "Check failed"
+    "refreshFailed": "Check failed",
+    "unfollowKeepDesc": "Stops following and removes its download tasks. Downloaded files in your library are kept.",
+    "unfollowDeleteDesc": "Stops following and deletes its download tasks, downloaded files and its library folder. This cannot be undone.",
+    "unfollowDeleteFiles": "Also delete downloaded files",
+    "archive": "Archive",
+    "unarchive": "Unarchive",
+    "archived": "Archived"
   },
   "discovery": {
     "searchPlaceholder": "Search anime",
@@ -268,7 +275,10 @@
     "filter": {
       "all": "All",
       "airing": "Airing",
-      "completed": "Finished"
+      "completed": "Finished",
+      "missing": "Missing",
+      "error": "Errors",
+      "archived": "Archived"
     },
     "filterEmpty": "Nothing here",
     "foundEpisodes": "{{count}} episodes found",
@@ -295,7 +305,7 @@
     "auto": "Automatic",
     "include": "Must include",
     "exclude": "Exclude",
-    "wordsHint": "Separate words with commas or spaces",
+    "wordsHint": "Separate words with commas or spaces; wrap in /…/ for a regex",
     "source": "Source",
     "keyword": "Search keyword",
     "keywordHint": "Try the Japanese title or an alias if nothing is found",
@@ -329,7 +339,35 @@
     "useThisDesc": "Other versions of this episode that are still downloading will be cancelled and their partial data deleted; the old file in your library is moved to the trash once the new one is ready.",
     "offsetInvalid": "Enter a whole number from 0 to 2000, or leave empty for automatic",
     "loadFailed": "Couldn’t load releases",
-    "groupsFailed": "Couldn’t load groups"
+    "groupsFailed": "Couldn’t load groups",
+    "excludeHint": "Any match excludes; merged with the global exclude words in Settings. Wrap in /…/ for a regex",
+    "includeAny": "Match any include word",
+    "includeAnyHint": "When off, all words are required",
+    "startEpisode": "Start from episode",
+    "startEpisodeHint": "Earlier episodes are not downloaded; leave empty to start from 1",
+    "startInvalid": "Enter a whole number from 1 to 3000, or leave empty",
+    "skipped": "Skipped episodes",
+    "skippedHint": "These episodes are not downloaded, e.g. 3, 7-9",
+    "skippedPlaceholder": "e.g. 3, 7-9",
+    "missingDesc": "Missing: episode {{episodes}} aired over two days ago and no matching release has been found. Check the group, resolution and keyword settings, or try another site.",
+    "missingCount": "{{count}} missing",
+    "progress": "Got {{progress}}",
+    "unwatched": "{{count}} unwatched",
+    "search": "Search followed",
+    "sort": {
+      "label": "Sort",
+      "updated": "Last checked",
+      "added": "Date followed",
+      "name": "Name"
+    },
+    "import": "Import",
+    "export": "Export",
+    "exported": "Exported {{count}} subscriptions",
+    "exportFailed": "Export failed",
+    "imported": "Import finished",
+    "importedDesc": "{{added}} added, {{skipped}} already followed, {{failed}} failed",
+    "importFailed": "Import failed",
+    "importInvalid": "The file is not valid JSON"
   },
   "whatsNew": {
     "title": "AniNest just got better",

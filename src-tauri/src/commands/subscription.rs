@@ -5,15 +5,35 @@ use crate::downloader::runner::{EVENT_DOWNLOADS_CHANGED, EVENT_LIBRARY_CHANGED};
 use crate::library::service::Library;
 use crate::scheduler::{self, EVENT_SUBSCRIPTIONS_CHANGED};
 use crate::subscription::groups::GroupSummary;
-use crate::subscription::service::{RefreshOutcome, ReleaseView, SubscriptionPatch, SubscriptionService, SubscriptionView};
+use crate::subscription::service::{
+    MISSING_GRACE, RefreshOutcome, ReleaseView, SubscriptionPatch, SubscriptionService, SubscriptionView, aired_count, missing_episodes,
+};
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
 
 pub async fn list_subscriptions(state: &Host) -> AppResult<Vec<SubscriptionView>> {
     let mut list = SubscriptionService { db: &state.db }.list().await?;
-    // 补上放送信息：卡片的已播集数与「已完结」筛选按精确时刻判断
+    let now = chrono::Utc::now();
     for view in &mut list {
-        state.bangumi.data.annotate(std::slice::from_mut(&mut view.anime));
+        annotate(state, view, now);
     }
     Ok(list)
+}
+
+/// 补上放送信息（卡片的已播集数与「已完结」筛选按精确时刻判断）、已播集数与缺集
+pub fn annotate(state: &Host, view: &mut SubscriptionView, now: chrono::DateTime<chrono::Utc>) {
+    state.bangumi.data.annotate(std::slice::from_mut(&mut view.anime));
+    view.aired_episodes = aired_count(&view.anime, now);
+    // 缺集：播出已超过宽限期仍没选到版本的集，只看追番中、总集数已知的订阅
+    // （长寿番不知道总集数时按开播日推算的集数偏差大，全部列为缺集只会是噪音）
+    view.missing_episodes = match aired_count(&view.anime, now - MISSING_GRACE) {
+        Some(aired) if view.subscription.status == "active" && view.anime.eps.is_some_and(|e| e > 0) => {
+            let have: BTreeSet<i64> = view.selected_episodes.iter().chain(&view.downloaded_episodes).copied().collect();
+            missing_episodes(&view.subscription, aired, &have)
+        }
+        _ => Vec::new(),
+    };
 }
 
 /// 一键追番：建立订阅后在后台立即刷新一次资源。
@@ -29,34 +49,46 @@ pub async fn subscribe(state: &Host, anime_id: i64) -> AppResult<SubscriptionVie
     Ok(view)
 }
 
-/// 取消追番：移除这部番的下载任务并删除已下载的文件，媒体库里的番剧目录直接删除，最后删除订阅。
+/// 取消追番：移除这部番的下载任务，最后删除订阅。
+/// - `delete_files` 为假（默认）：保留媒体库里的文件。未下完的任务连同残留数据删除；已下完并成功入库的任务删除下载目录里的副本
+///   （媒体库里是硬链接或复制出的独立文件）；下完但没能入库的保留下载目录里的文件。
+/// - `delete_files` 为真：同时删除已下载的文件与媒体库里的番剧目录。
+///
 /// 任一下载任务删不掉（例如下载内核未运行）时整体中止，订阅保留，可以稍后重试。
-pub async fn unsubscribe(state: &Host, id: i64) -> AppResult<()> {
+pub async fn unsubscribe(state: &Host, id: i64, delete_files: Option<bool>) -> AppResult<()> {
+    let delete_files = delete_files.unwrap_or(false);
     // 先等正在进行的入库结束，避免等大文件复制时占用刷新锁
     let _downloads_guard = state.download_cleanup_lock.lock().await;
     // 持刷新锁：清理期间不会有刷新为这部番再选出新资源
     let _guard = state.refresh_lock.lock().await;
     let svc = SubscriptionService { db: &state.db };
     let anime_id = svc.get(id).await?.anime_id;
-    let tasks: Vec<(i64, bool)> =
-        sqlx::query_as("SELECT id, attempts > 0 AND info_hash IS NOT NULL FROM download_task WHERE subscription_id = ? OR anime_id = ?")
-            .bind(id)
-            .bind(anime_id)
-            .fetch_all(&state.db)
-            .await?;
-    // 先整体检查：已交给下载内核的任务要靠内核删除文件，内核没在运行时什么都不动，避免删到一半
-    if tasks.iter().any(|(_, in_engine)| *in_engine) && !matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. }) {
+    // (任务, 已交给内核, 已下完但没能入库：取消追番保留文件时这份数据是唯一一份)
+    let tasks: Vec<(i64, bool, bool)> = sqlx::query_as(
+        "SELECT id, attempts > 0 AND info_hash IS NOT NULL, completed_at IS NOT NULL AND NOT (organized = 1 AND organize_error IS NULL)
+         FROM download_task WHERE subscription_id = ? OR anime_id = ?",
+    )
+    .bind(id)
+    .bind(anime_id)
+    .fetch_all(&state.db)
+    .await?;
+    // 先整体检查：已交给下载内核的任务要靠内核删除，内核没在运行时什么都不动，避免删到一半
+    if tasks.iter().any(|(_, in_engine, _)| *in_engine) && !matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. }) {
         return Err(crate::core::AppError::Conflict(
-            "下载内核未运行，暂时无法删除这部番已下载的文件，请稍后再取消追番".into(),
+            "下载内核未运行，暂时无法移除这部番的下载任务，请稍后再取消追番".into(),
         ));
     }
-    for (task, _) in tasks {
-        remove_task(state, task, true).await?;
+    for (task, _, only_copy) in tasks {
+        remove_task(state, task, delete_files || !only_copy).await?;
     }
-    let library_dir = state.settings.read().await.storage.library_dir.clone();
-    let removed = Library { db: &state.db }.delete_anime(anime_id, &library_dir).await?;
+    let removed = if delete_files {
+        let library_dir = state.settings.read().await.storage.library_dir.clone();
+        Library { db: &state.db }.delete_anime(anime_id, &library_dir).await?
+    } else {
+        0
+    };
     svc.unsubscribe(id).await?;
-    tracing::info!(id, anime_id, removed, "已取消追番并清理文件");
+    tracing::info!(id, anime_id, delete_files, removed, "已取消追番");
     state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
     state.emit(EVENT_DOWNLOADS_CHANGED);
     state.emit(EVENT_LIBRARY_CHANGED);
@@ -124,6 +156,160 @@ pub async fn refresh_all_subscriptions(state: &Host) -> AppResult<()> {
     Ok(())
 }
 
+/// 订阅导出文件的格式标识与版本
+const EXPORT_FORMAT: &str = "aninest-subscriptions";
+const EXPORT_VERSION: u32 = 1;
+const MAX_IMPORT: usize = 2000;
+
+/// 导出文件里的一条订阅：只含用户设置，不含资源、下载记录等可重新获取的数据
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportedSubscription {
+    pub anime_id: i64,
+    /// 方便阅读，导入时不用
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub keyword: Option<String>,
+    #[serde(default)]
+    pub custom_feed_url: Option<String>,
+    #[serde(default)]
+    pub group_name: Option<String>,
+    #[serde(default)]
+    pub resolution: Option<String>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub include_words: String,
+    #[serde(default)]
+    pub exclude_words: String,
+    #[serde(default)]
+    pub include_any: bool,
+    #[serde(default)]
+    pub episode_offset: Option<i64>,
+    #[serde(default)]
+    pub start_episode: Option<i64>,
+    #[serde(default)]
+    pub skipped_episodes: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionExport {
+    pub format: String,
+    pub version: u32,
+    #[serde(default)]
+    pub exported_at: String,
+    pub subscriptions: Vec<ExportedSubscription>,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportReport {
+    pub added: usize,
+    /// 已经在追的番，保持现有设置不变
+    pub skipped: usize,
+    /// 导入失败的番与原因
+    pub failed: Vec<String>,
+}
+
+/// 导出全部订阅的设置（桌面版与 NAS 版之间迁移用）
+pub async fn export_subscriptions(state: &Host) -> AppResult<SubscriptionExport> {
+    let list = SubscriptionService { db: &state.db }.list().await?;
+    let subscriptions = list
+        .into_iter()
+        .map(|v| {
+            let s = v.subscription;
+            ExportedSubscription {
+                anime_id: s.anime_id,
+                name: v.anime.display_name().to_owned(),
+                status: Some(s.status),
+                archived: s.archived_at.is_some(),
+                keyword: Some(s.keyword),
+                custom_feed_url: s.custom_feed_url,
+                group_name: s.group_name,
+                resolution: s.resolution,
+                subtitle: s.subtitle,
+                include_words: s.include_words,
+                exclude_words: s.exclude_words,
+                include_any: s.include_any,
+                episode_offset: s.episode_offset,
+                start_episode: s.start_episode,
+                skipped_episodes: s.skipped_episodes,
+            }
+        })
+        .collect();
+    Ok(SubscriptionExport {
+        format: EXPORT_FORMAT.into(),
+        version: EXPORT_VERSION,
+        exported_at: chrono::Utc::now().to_rfc3339(),
+        subscriptions,
+    })
+}
+
+/// 导入订阅：已在追的番跳过，其余按 Bangumi 条目建立订阅并套用导出时的设置，完成后在后台检查一轮。
+pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppResult<ImportReport> {
+    let data: SubscriptionExport = serde_json::from_value(data).map_err(|_| crate::core::AppError::validation("file", "不是 AniNest 导出的订阅文件"))?;
+    if data.format != EXPORT_FORMAT {
+        return Err(crate::core::AppError::validation("file", "不是 AniNest 导出的订阅文件"));
+    }
+    if data.version > EXPORT_VERSION {
+        return Err(crate::core::AppError::validation("file", "订阅文件来自更新的版本，请先升级 AniNest"));
+    }
+    if data.subscriptions.len() > MAX_IMPORT {
+        return Err(crate::core::AppError::validation("file", format!("一次最多导入 {MAX_IMPORT} 部")));
+    }
+    let svc = SubscriptionService { db: &state.db };
+    let mut report = ImportReport::default();
+    for item in data.subscriptions {
+        let label = if item.name.is_empty() { item.anime_id.to_string() } else { item.name.clone() };
+        if svc.find_by_anime(item.anime_id).await?.is_some() {
+            report.skipped += 1;
+            continue;
+        }
+        let view = match svc.subscribe(&state.bangumi, item.anime_id).await {
+            Ok(v) => v,
+            Err(e) => {
+                report.failed.push(format!("{label}：{e}"));
+                continue;
+            }
+        };
+        let paused = item.archived || item.status.as_deref() == Some("paused");
+        let patch = SubscriptionPatch {
+            status: Some(if paused { "paused" } else { "active" }.into()),
+            keyword: item.keyword.filter(|k| !k.trim().is_empty()),
+            custom_feed_url: item.custom_feed_url,
+            group_name: item.group_name,
+            resolution: item.resolution,
+            subtitle: item.subtitle,
+            include_words: Some(item.include_words),
+            exclude_words: Some(item.exclude_words),
+            episode_offset: item.episode_offset,
+            start_episode: item.start_episode,
+            skipped_episodes: Some(item.skipped_episodes),
+            include_any: Some(item.include_any),
+            archived: Some(item.archived),
+        };
+        match svc.update_with_delta(view.subscription.id, patch).await {
+            Ok(_) => report.added += 1,
+            Err(e) => {
+                // 设置无效时不留下半套设置的订阅
+                svc.unsubscribe(view.subscription.id).await?;
+                report.failed.push(format!("{label}：{e}"));
+            }
+        }
+    }
+    if report.added > 0 {
+        state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
+        state.trigger_refresh();
+    }
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -182,7 +368,7 @@ mod tests {
         let cleanup = host.download_cleanup_lock.lock().await;
         let task = tokio::spawn({
             let host = host.clone();
-            async move { unsubscribe(&host, 1).await }
+            async move { unsubscribe(&host, 1, Some(true)).await }
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!task.is_finished(), "整理未结束时取消追番不应完成");
@@ -200,5 +386,74 @@ mod tests {
             .await
             .expect("count");
         assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_keeps_library_files_by_default() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let host = host(tmp.path()).await;
+        let file = tmp.path().join("lib").join("番").join("01.mkv");
+        std::fs::create_dir_all(file.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&file, b"x").expect("write");
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (1, 'n', '番'); INSERT INTO subscription (id, anime_id, keyword) VALUES (1, 1, '番');")
+            .execute(&host.db)
+            .await
+            .expect("seed");
+        sqlx::query("INSERT INTO media_file (anime_id, title, episode, path, size, source) VALUES (1, '番', 1, ?, 1, 'download')")
+            .bind(file.to_string_lossy().to_string())
+            .execute(&host.db)
+            .await
+            .expect("media");
+
+        unsubscribe(&host, 1, None).await.expect("unsubscribe");
+        let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription")
+            .fetch_one(&host.db)
+            .await
+            .expect("count");
+        let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_file").fetch_one(&host.db).await.expect("count");
+        assert_eq!((subs, files), (0, 1));
+        assert!(file.exists(), "默认保留媒体库文件");
+    }
+
+    #[tokio::test]
+    async fn export_then_import_skips_existing_and_rejects_foreign_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let host = host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, name_cn) VALUES (1, 'n', '番');
+             INSERT INTO subscription (id, anime_id, keyword, include_words, start_episode, skipped_episodes, include_any, status, archived_at)
+             VALUES (1, 1, '番 关键字', 'a b', 3, '5,7-8', 1, 'paused', '2026-12-01 00:00:00');",
+        )
+        .execute(&host.db)
+        .await
+        .expect("seed");
+        let exported = export_subscriptions(&host).await.expect("export");
+        let json = serde_json::to_value(&exported).expect("json");
+        assert_eq!(json["format"], EXPORT_FORMAT);
+        let item = &json["subscriptions"][0];
+        assert_eq!(
+            (
+                item["animeId"].as_i64(),
+                item["keyword"].as_str(),
+                item["startEpisode"].as_i64(),
+                item["skippedEpisodes"].as_str()
+            ),
+            (Some(1), Some("番 关键字"), Some(3), Some("5,7-8"))
+        );
+        assert_eq!((item["includeAny"].as_bool(), item["archived"].as_bool()), (Some(true), Some(true)));
+
+        let report = import_subscriptions(&host, json).await.expect("import");
+        assert_eq!((report.added, report.skipped, report.failed.len()), (0, 1, 0), "已在追的番跳过");
+        assert!(
+            import_subscriptions(&host, serde_json::json!({ "format": "other", "version": 1, "subscriptions": [] }))
+                .await
+                .is_err()
+        );
+        assert!(import_subscriptions(&host, serde_json::json!([1, 2])).await.is_err());
+        assert!(
+            import_subscriptions(&host, serde_json::json!({ "format": EXPORT_FORMAT, "version": 99, "subscriptions": [] }))
+                .await
+                .is_err()
+        );
     }
 }

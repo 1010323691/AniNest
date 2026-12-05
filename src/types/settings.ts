@@ -88,6 +88,8 @@ export interface Settings {
     switchMinProgress: number;
     /** 自动洗版：一周内且尚未观看的集出现明显更好的版本时自动替换（同组修正版不换） */
     autoUpgrade: boolean;
+    /** 全局排除词：对所有订阅生效（逗号或空格分隔，/…/ 为正则） */
+    excludeWords: string;
   };
   player: {
     autoPlayNext: boolean;

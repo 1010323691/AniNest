@@ -291,6 +291,15 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
             ]}
           />
         </SettingRow>
+        <SettingRow label={t("settings.preference.excludeWords")} hint={t("settings.preference.excludeWordsHint")} error={fieldError("subscription.excludeWords")} htmlFor="global-exclude">
+          <CommitInput
+            id="global-exclude"
+            className="w-56"
+            invalid={!!fieldError("subscription.excludeWords")}
+            value={s.subscription.excludeWords}
+            onCommit={(v) => void patch("subscription", { excludeWords: v.trim() })}
+          />
+        </SettingRow>
       </SettingsSection>
 
       <SettingsSection title={t("settings.sections.appearance")}>

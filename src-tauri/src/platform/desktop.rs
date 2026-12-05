@@ -69,6 +69,25 @@ async fn pick_directory(app: &AppHandle, title: String, initial: Option<PathBuf>
         .transpose()
 }
 
+/// 弹出「另存为」并写入文本（网页版由浏览器下载，不走这里）；取消时返回 None
+async fn save_text_file(app: &AppHandle, title: String, file_name: String, contents: String) -> AppResult<Option<PathBuf>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title(title)
+        .set_file_name(file_name)
+        .add_filter("JSON", &["json"])
+        .save_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let Some(picked) = rx.await.map_err(|_| AppError::Cancelled)? else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(|e| AppError::Platform(format!("无效的路径：{e}")))?;
+    tokio::fs::write(&path, contents).await?;
+    Ok(Some(path))
+}
+
 fn arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> AppResult<T> {
     Ok(serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null))?)
 }
@@ -92,6 +111,9 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
             Ok(Value::Null)
         }
         "pick_directory" => Ok(serde_json::to_value(pick_directory(&app, arg(&args, "title")?, arg(&args, "initial")?).await?)?),
+        "save_text_file" => Ok(serde_json::to_value(
+            save_text_file(&app, arg(&args, "title")?, arg(&args, "fileName")?, arg(&args, "contents")?).await?,
+        )?),
         "check_update" => Ok(serde_json::to_value(updater::check(&app, &host).await?)?),
         "install_update" => {
             updater::install(&app, &host).await?;

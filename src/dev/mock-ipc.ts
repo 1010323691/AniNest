@@ -89,7 +89,7 @@ const defaults: Settings = {
   subscription: { preferredResolution: "1080p", subtitleLanguage: "zh-Hans", refreshIntervalMinutes: 30, source: "all", sites: [
     { id: "page.example.invalid", name: "示例番剧页站", kind: "bangumiPage", url: "https://page.example.invalid", originalName: false },
     { id: "search.example.invalid", name: "示例搜索站", kind: "search", url: "https://search.example.invalid/rss.xml?keyword={keyword}", originalName: false },
-  ], waitMinutes: 60, allowUnknownSubtitle: false, resolutionFallback: [], subtitleFallback: [], switchWindowMinutes: 10, switchMinProgress: 20, autoUpgrade: true },
+  ], waitMinutes: 60, allowUnknownSubtitle: false, resolutionFallback: [], subtitleFallback: [], switchWindowMinutes: 10, switchMinProgress: 20, autoUpgrade: true, excludeWords: "" },
   player: { autoPlayNext: true, resumePlayback: true, hardwareDecoding: true, autoSkip: false },
   network: { proxyUrl: "", bangumiMirror: "off", bangumiApiUrl: "", bangumiImageUrl: "", bangumiWeb: false },
   diagnostics: { logLevel: "info" },
@@ -170,6 +170,7 @@ export function installMockIpc() {
             id: nextSubId++, animeId, status: "active", feedUrl: null, customFeedUrl: null, keyword: s.name_cn || s.name,
             groupName: null, resolution: null, subtitle: null, includeWords: "", excludeWords: "", createdAt: new Date().toISOString(),
             lastCheckedAt: null, lastError: null, lastNotice: null, episodeOffset: null, autoOffset: 0, offsetSource: "chain", anime: summary(s), releaseCount: 0, selectedEpisodes: [],
+            startEpisode: null, skippedEpisodes: "", includeAny: false, archivedAt: null, downloadedEpisodes: [], watchedCount: 0, airedEpisodes: null, missingEpisodes: [],
           };
           subs.set(sub.id, sub);
           return sub;
@@ -178,9 +179,15 @@ export function installMockIpc() {
       case "unsubscribe":
         subs.delete((args as { id: number }).id);
         return null;
+      case "export_subscriptions":
+        return { format: "aninest-subscriptions", version: 1, exportedAt: new Date().toISOString(), subscriptions: [...subs.values()].map((s) => ({ animeId: s.animeId, name: s.keyword })) };
+      case "import_subscriptions":
+        return { added: 0, skipped: (args as { data: { subscriptions?: unknown[] } }).data.subscriptions?.length ?? 0, failed: [] };
       case "update_subscription": {
-        const { id, patch } = args as { id: number; patch: Partial<Subscription> };
-        const next = { ...subs.get(id)!, ...patch };
+        const { id, patch } = args as { id: number; patch: Partial<Subscription> & { archived?: boolean } };
+        const { archived, ...rest } = patch;
+        const next = { ...subs.get(id)!, ...rest };
+        if (archived !== undefined) Object.assign(next, { archivedAt: archived ? new Date().toISOString() : null, status: archived ? "paused" : "active" });
         subs.set(id, next);
         return next;
       }

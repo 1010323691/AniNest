@@ -49,6 +49,14 @@ pub struct Subscription {
     pub offset_source: Option<String>,
     #[serde(skip)]
     pub offset_unresolved: bool,
+    /// 从第几集开始追：之前的集不自动下载；None 为全部
+    pub start_episode: Option<i64>,
+    /// 跳过的集（如「3,7-9」），不自动下载
+    pub skipped_episodes: String,
+    /// 包含词满足任一即可
+    pub include_any: bool,
+    /// 归档时刻（UTC，SQLite 时间格式）；归档的订阅同时暂停
+    pub archived_at: Option<String>,
 }
 
 impl Subscription {
@@ -64,6 +72,94 @@ impl Subscription {
     fn numbering(&self, eps: Option<i64>, names: &[&str]) -> Numbering {
         Numbering::for_subject(self.effective_offset(), eps, self.auto_offset == Some(0), names)
     }
+
+    /// 用户不追的集：起始集之前的与跳过的
+    pub fn is_skipped(&self, episode: i64) -> bool {
+        self.start_episode.is_some_and(|s| episode < s) || episode_set(&self.skipped_episodes).is_ok_and(|set| set.contains(&episode))
+    }
+
+    /// 不追的集，按范围给出（单集 from == to），用于自动选集时视同已有
+    fn skipped_ranges(&self) -> Vec<(i64, i64)> {
+        let mut out: Vec<(i64, i64)> = self.start_episode.filter(|s| *s > 1).map(|s| (1, s - 1)).into_iter().collect();
+        out.extend(episode_set(&self.skipped_episodes).unwrap_or_default().into_iter().map(|e| (e, e)));
+        out
+    }
+}
+
+/// 集号上限：与集数偏移上限一致，防止误填的大范围
+const MAX_EPISODE: i64 = 3000;
+
+/// 解析「3, 7-9」形式的集号列表
+pub fn episode_set(s: &str) -> Result<std::collections::BTreeSet<i64>, String> {
+    let mut out = std::collections::BTreeSet::new();
+    for part in s.split([',', '，', ' ', '、', '\n']).map(str::trim).filter(|p| !p.is_empty()) {
+        let num = |t: &str| {
+            t.trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (1..=MAX_EPISODE).contains(n))
+                .ok_or_else(|| format!("「{part}」不是有效的集号"))
+        };
+        match part.split_once(['-', '~', '～']) {
+            Some((a, b)) => {
+                let (a, b) = (num(a)?, num(b)?);
+                if a > b {
+                    return Err(format!("「{part}」起止颠倒"));
+                }
+                out.extend(a..=b);
+            }
+            None => {
+                out.insert(num(part)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 集号列表写回「3,7-9」形式（连续的合并为范围）
+pub fn format_episode_set(set: &std::collections::BTreeSet<i64>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut iter = set.iter().copied().peekable();
+    while let Some(start) = iter.next() {
+        let mut end = start;
+        while iter.peek() == Some(&(end + 1)) {
+            end = iter.next().unwrap_or(end);
+        }
+        parts.push(if start == end { start.to_string() } else { format!("{start}-{end}") });
+    }
+    parts.join(",")
+}
+
+/// 播出多久仍没有选到版本才算缺集：字幕组通常一天内发布
+pub const MISSING_GRACE: Duration = Duration::days(2);
+
+/// 到 `at` 为止已播出几集：已完结为总集数；有精确放送周期时按周期，否则按开播日每周一集推算。
+/// 不知道开播日时为 None；总集数已知时不超过总集数
+pub fn aired_count(anime: &AnimeSummary, at: chrono::DateTime<Utc>) -> Option<i64> {
+    let ended = anime.airing.as_ref().and_then(|a| a.end);
+    if is_completed(anime.air_date.as_deref(), anime.eps, ended, at) {
+        return anime.eps.filter(|e| *e > 0);
+    }
+    const WEEK: i64 = 7 * 86_400;
+    let n = match anime.airing.as_ref().filter(|a| a.weekly) {
+        Some(a) => {
+            let elapsed = at.timestamp() - a.start;
+            if elapsed < 0 { 0 } else { elapsed / WEEK + 1 }
+        }
+        None => {
+            let date = NaiveDate::parse_from_str(anime.air_date.as_deref()?, "%Y-%m-%d").ok()?;
+            let days = (at.date_naive() - date).num_days();
+            if days < 0 { 0 } else { days / 7 + 1 }
+        }
+    };
+    Some(anime.eps.filter(|e| *e > 0).map_or(n, |e| n.min(e)))
+}
+
+/// 缺集：起始集到 `aired` 之间、没有跳过、既没选到版本也不在媒体库里的集
+pub fn missing_episodes(sub: &Subscription, aired: i64, have: &std::collections::BTreeSet<i64>) -> Vec<i64> {
+    (sub.start_episode.unwrap_or(1).max(1)..=aired)
+        .filter(|e| !have.contains(e) && !sub.is_skipped(*e))
+        .collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +170,14 @@ pub struct SubscriptionView {
     pub anime: AnimeSummary,
     pub release_count: i64,
     pub selected_episodes: Vec<i64>,
+    /// 媒体库里已有的集
+    pub downloaded_episodes: Vec<i64>,
+    /// 已看完的集数
+    pub watched_count: i64,
+    /// 已播出的集数（推算，列表接口填）
+    pub aired_episodes: Option<i64>,
+    /// 播出超过 [`MISSING_GRACE`] 仍没有选到版本的集（列表接口填；暂停、归档的订阅为空）
+    pub missing_episodes: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, FromRow)]
@@ -267,6 +371,13 @@ pub struct SubscriptionPatch {
     pub exclude_words: Option<String>,
     /// 手动集数偏移；负数表示恢复自动
     pub episode_offset: Option<i64>,
+    /// 从第几集开始追；0 或负数表示全部
+    pub start_episode: Option<i64>,
+    /// 跳过的集，如「3, 7-9」；空串表示不跳过
+    pub skipped_episodes: Option<String>,
+    pub include_any: Option<bool>,
+    /// 归档（同时暂停）或取消归档（恢复追番）
+    pub archived: Option<bool>,
 }
 
 impl SubscriptionPatch {
@@ -278,6 +389,9 @@ impl SubscriptionPatch {
             || self.include_words.is_some()
             || self.exclude_words.is_some()
             || self.episode_offset.is_some()
+            || self.start_episode.is_some()
+            || self.skipped_episodes.is_some()
+            || self.include_any.is_some()
     }
 }
 
@@ -747,10 +861,40 @@ impl SubscriptionService<'_> {
             sub.subtitle = s;
         }
         if let Some(w) = patch.include_words {
+            rules::parse_words(&w).map_err(|e| AppError::validation("includeWords", format!("正则无效 {e}")))?;
             sub.include_words = w.trim().to_owned();
         }
         if let Some(w) = patch.exclude_words {
+            rules::parse_words(&w).map_err(|e| AppError::validation("excludeWords", format!("正则无效 {e}")))?;
             sub.exclude_words = w.trim().to_owned();
+        }
+        if let Some(any) = patch.include_any {
+            sub.include_any = any;
+        }
+        if let Some(n) = patch.start_episode {
+            if n > MAX_EPISODE {
+                return Err(AppError::validation("startEpisode", format!("起始集需在 1 到 {MAX_EPISODE} 之间")));
+            }
+            sub.start_episode = (n > 1).then_some(n);
+        }
+        if let Some(list) = patch.skipped_episodes {
+            let set = episode_set(&list).map_err(|e| AppError::validation("skippedEpisodes", e))?;
+            sub.skipped_episodes = format_episode_set(&set);
+        }
+        if sub.status == "active" {
+            // 恢复追番即取消归档
+            sub.archived_at = None;
+        }
+        match patch.archived {
+            Some(true) if sub.archived_at.is_none() => {
+                sub.status = "paused".into();
+                sub.archived_at = Some(Utc::now().format("%Y-%m-%d %H:%M:%S").to_string());
+            }
+            Some(false) if sub.archived_at.is_some() => {
+                sub.status = "active".into();
+                sub.archived_at = None;
+            }
+            _ => {}
         }
         if let Some(o) = patch.episode_offset {
             if o > 2000 {
@@ -759,7 +903,8 @@ impl SubscriptionService<'_> {
             sub.episode_offset = (o >= 0).then_some(o);
         }
         sqlx::query(
-            "UPDATE subscription SET status = ?, keyword = ?, feed_url = ?, custom_feed_url = ?, group_name = ?, resolution = ?, subtitle = ?, include_words = ?, exclude_words = ?, episode_offset = ? WHERE id = ?",
+            "UPDATE subscription SET status = ?, keyword = ?, feed_url = ?, custom_feed_url = ?, group_name = ?, resolution = ?, subtitle = ?, include_words = ?, exclude_words = ?, episode_offset = ?,
+             start_episode = ?, skipped_episodes = ?, include_any = ?, archived_at = ? WHERE id = ?",
         )
         .bind(&sub.status)
         .bind(&sub.keyword)
@@ -771,6 +916,10 @@ impl SubscriptionService<'_> {
         .bind(&sub.include_words)
         .bind(&sub.exclude_words)
         .bind(sub.episode_offset)
+        .bind(sub.start_episode)
+        .bind(&sub.skipped_episodes)
+        .bind(sub.include_any)
+        .bind(&sub.archived_at)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -840,11 +989,27 @@ impl SubscriptionService<'_> {
         .fetch_all(self.db)
         .await?;
         let selected: std::collections::BTreeSet<i64> = ranges.into_iter().flat_map(|(a, b)| a..=b.unwrap_or(a).min(a + 500)).collect();
+        let downloaded: Vec<(i64,)> =
+            sqlx::query_as("SELECT DISTINCT episode FROM media_file WHERE anime_id = ? AND missing = 0 AND episode IS NOT NULL ORDER BY episode")
+                .bind(subscription.anime_id)
+                .fetch_all(self.db)
+                .await?;
+        let (watched_count,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(DISTINCT m.episode) FROM media_file m JOIN playback_history p ON p.media_file_id = m.id
+             WHERE m.anime_id = ? AND m.missing = 0 AND m.episode IS NOT NULL AND p.finished = 1",
+        )
+        .bind(subscription.anime_id)
+        .fetch_one(self.db)
+        .await?;
         Ok(SubscriptionView {
             subscription,
             anime: anime.into(),
             release_count,
             selected_episodes: selected.into_iter().collect(),
+            downloaded_episodes: downloaded.into_iter().map(|(e,)| e).collect(),
+            watched_count,
+            aired_episodes: None,
+            missing_episodes: Vec::new(),
         })
     }
 
@@ -1527,8 +1692,9 @@ impl SubscriptionService<'_> {
             resolution,
             subtitle,
             group: sub.group_name.clone(),
-            include: rules::split_words(&sub.include_words),
-            exclude: rules::split_words(&sub.exclude_words),
+            include: rules::words(&sub.include_words),
+            include_any: sub.include_any,
+            exclude: rules::words(&format!("{}\n{}", sub.exclude_words, settings.subscription.exclude_words)),
             resolution_fallback,
             subtitle_fallback,
             wait: Duration::minutes(i64::from(settings.subscription.wait_minutes)),
@@ -1575,6 +1741,17 @@ impl SubscriptionService<'_> {
                 group: None,
                 locked: false,
             });
+        }
+        // 用户不追的集（起始集之前、跳过的）视同已锁定：不单独下载，也不选包含它们的合集
+        for (from, to) in sub.skipped_ranges() {
+            if let (Some(from), Some(to)) = (ep(Some(from)), ep(Some(to))) {
+                chosen.push(Chosen {
+                    from,
+                    to,
+                    group: None,
+                    locked: true,
+                });
+            }
         }
         let candidates: Vec<Candidate> = rows.iter().filter(|r| r.status == "available" && r.trusted).map(candidate).collect();
         let picks = rules::select(&prefs, &candidates, &chosen, Utc::now());
@@ -1880,9 +2057,10 @@ impl SubscriptionService<'_> {
 
     /// 进行中的订阅及决定检查节奏所需的信息
     pub async fn poll_infos(&self) -> AppResult<Vec<crate::scheduler::cadence::PollInfo>> {
-        type Row = (i64, Option<String>, Option<String>, Option<i64>, Option<i64>, Option<i64>);
+        type Row = (i64, Option<String>, Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, String);
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT s.id, s.last_checked_at, a.air_date, a.eps, a.ended_at, a.weekly_at FROM subscription s JOIN anime a ON a.id = s.anime_id
+            "SELECT s.id, s.last_checked_at, a.air_date, a.eps, a.ended_at, a.weekly_at, s.start_episode, s.skipped_episodes
+             FROM subscription s JOIN anime a ON a.id = s.anime_id
              WHERE s.status = 'active' ORDER BY s.id",
         )
         .fetch_all(self.db)
@@ -1899,7 +2077,15 @@ impl SubscriptionService<'_> {
         }
         Ok(rows
             .into_iter()
-            .map(|(id, checked, air_date, eps, end, weekly)| crate::scheduler::cadence::PollInfo {
+            .map(|(id, checked, air_date, eps, end, weekly, start, skipped)| {
+                // 不追的集也算「已选好」：完结后只剩它们没选时按已选齐的节奏检查
+                let mut chosen = selected.remove(&id).unwrap_or_default();
+                let cap = eps.unwrap_or(0).clamp(0, MAX_EPISODE);
+                chosen.extend(1..start.unwrap_or(1).min(cap + 1));
+                chosen.extend(episode_set(&skipped).unwrap_or_default().into_iter().filter(|e| *e <= cap));
+                (id, checked, air_date, eps, end, weekly, chosen.len())
+            })
+            .map(|(id, checked, air_date, eps, end, weekly, chosen)| crate::scheduler::cadence::PollInfo {
                 id,
                 // SQLite 的 CURRENT_TIMESTAMP 是 UTC
                 last_checked: checked
@@ -1908,7 +2094,7 @@ impl SubscriptionService<'_> {
                     .map(|t| t.and_utc()),
                 air_date: air_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
                 eps,
-                selected: selected.get(&id).map_or(0, |s| i64::try_from(s.len()).unwrap_or(i64::MAX)),
+                selected: i64::try_from(chosen).unwrap_or(i64::MAX),
                 end,
                 weekly,
             })
@@ -2286,6 +2472,183 @@ mod tests {
             .await
             .expect("selected");
         rows.into_iter().map(|(g,)| g).collect()
+    }
+
+    #[test]
+    fn episode_lists_parse_and_compress() {
+        let set = episode_set("3, 7-9，12、 2~2").expect("parse");
+        assert_eq!(set.iter().copied().collect::<Vec<_>>(), vec![2, 3, 7, 8, 9, 12]);
+        assert_eq!(format_episode_set(&set), "2-3,7-9,12");
+        assert!(episode_set("").expect("empty").is_empty());
+        assert!(episode_set("0").is_err());
+        assert!(episode_set("9-3").is_err());
+        assert!(episode_set("abc").is_err());
+        assert!(episode_set("1-99999").is_err());
+    }
+
+    #[test]
+    fn aired_count_and_missing_episodes() {
+        let mut a = anime(1); // 2026-10-03 开播，12 集
+        let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).expect("t").with_timezone(&Utc);
+        assert_eq!(aired_count(&a, at("2026-10-01T00:00:00Z")), Some(0));
+        assert_eq!(aired_count(&a, at("2026-10-03T12:00:00Z")), Some(1));
+        assert_eq!(aired_count(&a, at("2026-10-24T12:00:00Z")), Some(4));
+        assert_eq!(aired_count(&a, at("2027-06-01T00:00:00Z")), Some(12), "已完结为总集数");
+        // 有精确放送周期时按周期
+        a.airing = Some(crate::providers::bangumi_data::Airing {
+            start: at("2026-10-03T15:00:00Z").timestamp(),
+            weekly: true,
+            end: None,
+        });
+        assert_eq!(aired_count(&a, at("2026-10-03T12:00:00Z")), Some(0), "当天还没到播出时刻");
+        a.air_date = None;
+        a.airing = None;
+        assert_eq!(aired_count(&a, at("2026-10-24T12:00:00Z")), None);
+
+        let mut sub = Subscription {
+            id: 1,
+            anime_id: 1,
+            status: "active".into(),
+            feed_url: None,
+            custom_feed_url: None,
+            keyword: String::new(),
+            group_name: None,
+            resolution: None,
+            subtitle: None,
+            include_words: String::new(),
+            exclude_words: String::new(),
+            created_at: String::new(),
+            last_checked_at: None,
+            last_error: None,
+            last_notice: None,
+            episode_offset: None,
+            auto_offset: None,
+            legacy_auto_offset: 0,
+            offset_source: None,
+            offset_unresolved: false,
+            start_episode: None,
+            skipped_episodes: String::new(),
+            include_any: false,
+            archived_at: None,
+        };
+        let have: std::collections::BTreeSet<i64> = [1, 2, 4].into();
+        assert_eq!(missing_episodes(&sub, 6, &have), vec![3, 5, 6]);
+        sub.start_episode = Some(4);
+        sub.skipped_episodes = "6".into();
+        assert_eq!(missing_episodes(&sub, 6, &have), vec![5]);
+        assert!(missing_episodes(&sub, 0, &have).is_empty());
+    }
+
+    #[tokio::test]
+    async fn start_episode_and_skips_are_not_downloaded() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        let at = "2026-11-20T00:00:00+00:00";
+        for ep in 1..=5 {
+            insert(
+                &db,
+                id,
+                &format!("e{ep}"),
+                &format!("[LoliHouse] 学生会也有洞！ - {ep:02} [WebRip 1080p][简繁内封]"),
+                at,
+            )
+            .await;
+        }
+        let patch = SubscriptionPatch {
+            start_episode: Some(3),
+            skipped_episodes: Some("4".into()),
+            ..Default::default()
+        };
+        let view = svc.update(id, patch).await.expect("update");
+        assert_eq!((view.subscription.start_episode, view.subscription.skipped_episodes.as_str()), (Some(3), "4"));
+        svc.auto_select(&svc.get(id).await.expect("get"), &quick_settings()).await.expect("select");
+        assert_eq!(selected(&db, id).await, vec!["e3", "e5"]);
+
+        // 取消起始集与跳过后重新评估，补上之前的集
+        let patch = SubscriptionPatch {
+            start_episode: Some(0),
+            skipped_episodes: Some(String::new()),
+            ..Default::default()
+        };
+        svc.update(id, patch).await.expect("clear");
+        svc.reevaluate(id, &quick_settings()).await.expect("reevaluate");
+        assert_eq!(selected(&db, id).await, vec!["e1", "e2", "e3", "e4", "e5"]);
+
+        let bad = SubscriptionPatch {
+            skipped_episodes: Some("5-2".into()),
+            ..Default::default()
+        };
+        assert!(svc.update(id, bad).await.is_err());
+        let bad = SubscriptionPatch {
+            exclude_words: Some("/(oops/".into()),
+            ..Default::default()
+        };
+        assert!(svc.update(id, bad).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn global_exclude_words_and_regex_filter_releases() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        let at = "2026-11-20T00:00:00+00:00";
+        insert(&db, id, "a", "[LoliHouse] 学生会也有洞！ - 01 [WebRip 1080p HEVC-10bit][简繁内封]", at).await;
+        insert(&db, id, "b", "[LoliHouse] 学生会也有洞！ - 02 [WebRip 1080p HEVC-10bit][简繁内封]", at).await;
+        insert(&db, id, "c", "[北宇治字幕组] 学生会也有洞！ [02][WebRip][1080p][AVC][简日内嵌]", at).await;
+        let mut settings = quick_settings();
+        settings.subscription.exclude_words = "/hevc-10bit/".into();
+        svc.auto_select(&svc.get(id).await.expect("get"), &settings).await.expect("select");
+        assert_eq!(selected(&db, id).await, vec!["c"], "全局排除词对所有订阅生效");
+    }
+
+    #[tokio::test]
+    async fn archive_pauses_and_resume_clears_it() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        let v = svc
+            .update(
+                id,
+                SubscriptionPatch {
+                    archived: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("archive");
+        assert_eq!(v.subscription.status, "paused");
+        assert!(v.subscription.archived_at.is_some());
+        assert!(svc.poll_infos().await.expect("poll").is_empty(), "归档的订阅不检查");
+        let v = svc
+            .update(
+                id,
+                SubscriptionPatch {
+                    status: Some("active".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("resume");
+        assert!(v.subscription.archived_at.is_none(), "恢复追番即取消归档");
+        let v = svc
+            .update(
+                id,
+                SubscriptionPatch {
+                    archived: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("archive");
+        let v2 = svc
+            .update(
+                v.subscription.id,
+                SubscriptionPatch {
+                    archived: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("unarchive");
+        assert_eq!((v2.subscription.status.as_str(), v2.subscription.archived_at.is_none()), ("active", true));
     }
 
     /// 真实标题：同一集有简繁内封、简体内嵌、繁体内嵌、生肉、v2 等多个版本，只选一个

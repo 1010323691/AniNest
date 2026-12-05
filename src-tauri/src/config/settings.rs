@@ -230,6 +230,8 @@ pub struct SubscriptionSettings {
     pub switch_min_progress: u32,
     /// 自动洗版：一周内且尚未观看的集，出现明显更好的版本时自动替换（同组修正版不换）
     pub auto_upgrade: bool,
+    /// 全局排除词：对所有订阅生效，与单部番的排除词合并；写法同单部番（逗号或空格分隔，`/…/` 为正则）
+    pub exclude_words: String,
 }
 
 impl SubscriptionSettings {
@@ -267,6 +269,7 @@ impl Default for SubscriptionSettings {
             switch_window_minutes: 10,
             switch_min_progress: 20,
             auto_upgrade: true,
+            exclude_words: String::new(),
         }
     }
 }
@@ -428,6 +431,12 @@ impl Settings {
         if !(1..=SubscriptionSettings::MAX_SWITCH_MIN_PROGRESS).contains(&self.subscription.switch_min_progress) {
             return Err(AppError::validation("subscription.switchMinProgress", "最低进度增量需在 1 到 100 之间"));
         }
+
+        if self.subscription.exclude_words.chars().count() > 2000 {
+            return Err(AppError::validation("subscription.excludeWords", "全局排除词最多 2000 个字符"));
+        }
+        crate::subscription::rules::parse_words(&self.subscription.exclude_words)
+            .map_err(|e| AppError::validation("subscription.excludeWords", format!("正则无效 {e}")))?;
 
         let r = &self.subscription.refresh_interval_minutes;
         if !(SubscriptionSettings::MIN_REFRESH_MINUTES..=SubscriptionSettings::MAX_REFRESH_MINUTES).contains(r) {

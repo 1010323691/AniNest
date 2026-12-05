@@ -1,18 +1,19 @@
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronLeft, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
+import { AlertDialog } from "radix-ui";
+import { Archive, ArchiveRestore, ChevronLeft, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Cover, CoverBackdrop } from "@/components/anime/cover";
 import { FollowButton } from "@/components/anime/follow-button";
 import { ErrorState } from "@/components/feedback/error-state";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRefreshSubscription, useUnsubscribe, useUpdateSubscription } from "@/hooks/useSubscriptions";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import type { AppError } from "@/types/app";
-import { displayName, type AnimeDetail } from "@/types/anime";
+import { displayName, isCompleted, type AnimeDetail } from "@/types/anime";
 import { nextEpisode } from "@/lib/airing";
 import { cn } from "@/lib/utils";
 import { FileList, OtherFiles, PlaybackActions, useLibraryPlayback, useManaging } from "@/features/library/episodes";
@@ -163,27 +164,34 @@ function SubscriptionActions({ anime }: { anime: AnimeDetail }) {
   const refresh = useRefreshSubscription();
   const unsubscribe = useUnsubscribe();
   const paused = sub.status === "paused";
+  const archived = sub.archivedAt != null;
 
   return (
     <>
       <span className={cn("flex h-11 items-center gap-2 rounded-md px-4 text-[14px] font-medium", paused ? "bg-surface-3 text-fg-muted" : "bg-accent-soft text-accent")}>
         <span className={cn("size-2 rounded-full", paused ? "bg-fg-subtle" : "animate-pulse bg-accent")} />
-        {paused ? t("follow.paused") : t("follow.following")}
+        {archived ? t("follow.archived") : paused ? t("follow.paused") : t("follow.following")}
       </span>
       <Button size="lg" variant="outline" disabled={refresh.isPending} onClick={() => refresh.mutate(sub)}>
         <RefreshCw className={cn(refresh.isPending && "animate-spin")} />
         {t("follow.refresh")}
       </Button>
-      <Button size="lg" variant="ghost" disabled={update.isPending} onClick={() => update.mutate({ id: sub.id, patch: { status: paused ? "active" : "paused" } })}>
-        {paused ? <Play /> : <Pause />}
-        {paused ? t("follow.resume") : t("follow.pause")}
-      </Button>
-      <ConfirmDialog
-        danger
-        title={t("follow.unfollowConfirmTitle", { name: displayName(anime) })}
-        description={t("follow.unfollowConfirmDesc")}
-        confirmLabel={t("follow.unfollowConfirm")}
-        onConfirm={() => unsubscribe.mutate(sub)}
+      {!archived && (
+        <Button size="lg" variant="ghost" disabled={update.isPending} onClick={() => update.mutate({ id: sub.id, patch: { status: paused ? "active" : "paused" } })}>
+          {paused ? <Play /> : <Pause />}
+          {paused ? t("follow.resume") : t("follow.pause")}
+        </Button>
+      )}
+      {/* 归档只对已完结的番显示入口；已归档的随时可以取消 */}
+      {(archived || isCompleted(anime)) && (
+        <Button size="lg" variant="ghost" disabled={update.isPending} onClick={() => update.mutate({ id: sub.id, patch: { archived: !archived } })}>
+          {archived ? <ArchiveRestore /> : <Archive />}
+          {archived ? t("follow.unarchive") : t("follow.archive")}
+        </Button>
+      )}
+      <UnfollowDialog
+        name={displayName(anime)}
+        onConfirm={(deleteFiles) => unsubscribe.mutate({ sub, deleteFiles })}
         trigger={
           <Button size="lg" variant="ghost" className="text-fg-subtle hover:text-danger">
             <Trash2 />
@@ -192,5 +200,39 @@ function SubscriptionActions({ anime }: { anime: AnimeDetail }) {
         }
       />
     </>
+  );
+}
+
+/** 取消追番：默认保留已下载的文件，勾选后才一并删除 */
+function UnfollowDialog({ name, trigger, onConfirm }: { name: string; trigger: ReactNode; onConfirm: (deleteFiles: boolean) => void }) {
+  const { t } = useTranslation();
+  const [deleteFiles, setDeleteFiles] = useState(false);
+  return (
+    <AlertDialog.Root onOpenChange={(o) => o && setDeleteFiles(false)}>
+      <AlertDialog.Trigger asChild>{trigger}</AlertDialog.Trigger>
+      <AlertDialog.Portal>
+        <AlertDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/50" />
+        <AlertDialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(440px,90vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop">
+          <AlertDialog.Title className="text-base font-semibold">{t("follow.unfollowConfirmTitle", { name })}</AlertDialog.Title>
+          <AlertDialog.Description className="mt-2 text-[13px] text-fg-muted">
+            {deleteFiles ? t("follow.unfollowDeleteDesc") : t("follow.unfollowKeepDesc")}
+          </AlertDialog.Description>
+          <label className="mt-4 flex cursor-pointer items-center gap-2.5 text-[13px]">
+            <input type="checkbox" checked={deleteFiles} onChange={(e) => setDeleteFiles(e.target.checked)} className="size-4 accent-[var(--danger)]" />
+            {t("follow.unfollowDeleteFiles")}
+          </label>
+          <div className="mt-6 flex justify-end gap-2">
+            <AlertDialog.Cancel asChild>
+              <Button variant="ghost">{t("common.cancel")}</Button>
+            </AlertDialog.Cancel>
+            <AlertDialog.Action asChild>
+              <Button variant="danger" onClick={() => onConfirm(deleteFiles)}>
+                {deleteFiles ? t("follow.unfollowConfirm") : t("follow.unfollow")}
+              </Button>
+            </AlertDialog.Action>
+          </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }
