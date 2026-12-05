@@ -1,6 +1,6 @@
 # AniNest 界面美化方案与设计规范
 
-> 状态：已实现（2026-12-03）。设计稿见 `docs/design/mockup.html`；插画只保留应用内用的 480px 版本，在 `src/assets/illustrations/`。
+> 状态：已实现（2026-12-03）。设计稿见 `docs/dev/design/mockup.html`；插画只保留应用内用的 480px 版本，在 `src/assets/illustrations/`。
 
 ## 1. 结论
 
@@ -12,7 +12,7 @@
 
 ### 2.1 吉祥物「小巢」
 
-一只樱粉色的团子小雏鸟，头顶一片薄荷绿嫩叶，坐在胶片带编成的鸟巢里（Ani + **Nest**）。设定图见 `docs/design/assets/mascot-sheet-v2.png`。只用作插画，不做 UI 控件，不在列表或卡片里出现。
+一只樱粉色的团子小雏鸟，头顶一片薄荷绿嫩叶，坐在胶片带编成的鸟巢里（Ani + **Nest**）。设定图见 `docs/dev/design/assets/mascot-sheet-v2.png`。只用作插画，不做 UI 控件，不在列表或卡片里出现。
 
 出现位置（且只在这些位置）：
 

@@ -1,0 +1,89 @@
+# Features
+
+[简体中文](features.md) · **English**
+
+AniNest puts "discover → follow → download → organize → play" in a single app. This page walks through each module; some modules have their own dedicated docs.
+
+## Discovering shows
+
+- **Schedule**: a weekly airing calendar showing air times in your local time, marking shows updated today, with an option to show only followed shows.
+- **Discover**: this season's new shows, browsing past seasons, and search by title.
+- **Anime details**: synopsis, episode list, follow status, download and watch progress, and the automatically selected releases.
+- **Data sources**: show information comes from [Bangumi](https://bgm.tv/); air times, end dates and translated titles are supplemented by [bangumi-data](https://github.com/bangumi-data/bangumi-data). In mainland China you need a fallback data source or a proxy; see [Network and fallback data sources](network.en.md).
+- **Web anime (WEB)**: Bangumi's WEB entries (mostly Western animation and children's shows) are hidden by default. If you need to follow shows that premiere online, turn them on in "Settings → Advanced → Network"; once enabled they appear only in search results.
+
+## Following
+
+After you click "Follow", AniNest checks for new episodes on a schedule: more often in the hours after an episode airs, less often for shows that haven't started or have finished. You can also use "Check all" in the following list or "Check now" on the details page.
+
+- Searches all the source sites you added at once and merges the results without duplicates; Traditional Chinese titles and aliases are recognized as the same show.
+- Releases found by keyword are checked against the show title and episode range, so sequels, movies and same-name shows aren't downloaded by mistake; uncertain ones are only listed for you to decide.
+- When a sequel is released with absolute episode numbers (e.g. season 2 labeled "13"), they are converted to this season's episode numbers automatically; if that can't be worked out, the episode is marked "Episode number pending" for you to choose.
+- The following list shows downloaded / aired / total episodes and unwatched episodes, and supports search, sorting and filtering by "Airing / Finished / Missing / Error / Archived".
+- Per show you can set the fansub group, include / exclude words (regex supported), search keyword, custom RSS, episode offset, the episode to start from, and episodes to skip.
+- Episodes with no matching release two days after airing show as "Missing"; finished shows can be archived; the subscription list can be imported and exported.
+- Unfollowing also deletes the show's download tasks, downloaded files and library directory (you are asked to confirm first); to just stop updates, use "Pause" or "Archive".
+
+See [Following and release selection](subscription.en.md).
+
+## Release selection and source switching
+
+- **Two selection modes**: "Automatic" chooses by Simplified/Traditional subtitles, resolution and revised release (v2); when those are equal it sticks with the same fansub group, then picks the smallest file. "Pick a group" lists each fansub group's releases before you follow so you can choose, and only that release is downloaded afterward.
+- **Wait for better releases**: after a new episode appears, candidates are collected for a while before choosing (default 60 minutes, adjustable).
+- **Fallback order**: when the preferred release isn't available, other resolutions or subtitles are used in the order you set (e.g. without 1080P, use 720P then 4K; without Simplified Chinese, use Traditional Chinese or raw (no subtitles)); once the preferred release appears, it switches back automatically.
+- **Auto-upgrade**: when a clearly better release from another fansub group appears for an episode you haven't watched within a week, it is replaced automatically and the old file goes to the trash.
+- **Stall switching**: when a download stalls (by default, less than 20% progress in 10 minutes), another release of the same episode matching your preferences is added and downloaded in parallel; whichever finishes first is kept. Each episode switches only once. Bad torrents are cleaned up automatically and replaced with another release.
+
+See [Following and release selection](subscription.en.md#selection-rules).
+
+## Downloads
+
+A built-in libtorrent download engine means no separate download software is needed.
+
+- Speed limits, concurrent downloads, proxy, and BT listening port (faster with router port forwarding; the Downloads page shows whether the port is reachable from the internet and the UPnP mapping result).
+- Seeding: set a seed ratio and seeding time limit; seeding stops once reached, and the download copy already organized into the library can be deleted.
+- Download only the files you need: batches skip episodes already in the library, as well as extras such as NCOP, NCED, CM and PV.
+- Tasks with no speed for a long time give up their download slot automatically (shown as "Waiting for peers") and keep looking for peers in the background; they rejoin the queue once they have speed.
+- Tasks show seeders / connections, tracker status and share ratio; a single episode can be "Reset import" to match releases again.
+
+These options are in "Settings → Advanced → Downloads".
+
+## Library organization
+
+After downloading, episodes are organized automatically as `番名 (年份)/Season 01/番名 - S01E01` (show title (year)/Season 01/show title - S01E01): sequels go into `Season 02` and so on inside the same show directory, movies and OVAs go into `Specials`, hard links are preferred so no double space is used, and `tvshow.nfo` and `.plexmatch` are written so Jellyfin, Emby and Plex recognize them directly. The library supports filtering and sorting, marking as watched, manually matching shows, and importing existing folders.
+
+See [Library organization](library.en.md).
+
+## Playback
+
+- **Desktop**: plays in a standalone mpv window with hardware decoding, resume playback and auto-play next episode; remembers subtitle and audio track choices per show; `s` takes a screenshot, `>` / `<` switches episodes. The Windows installer bundles mpv; on macOS install it separately.
+- **Web**: plays directly in the browser, with external and MKV embedded subtitles (ASS styled subtitles rendered with libass) and autoplay; for codecs the browser doesn't support (often HEVC), you can copy a signed playback link and open it in VLC, mpv or Infuse.
+- **Skip intros and outros**: timestamps come from the community database [AniSkip](https://api.aniskip.com). When found, a skip button appears at the intro and outro, or turn on automatic skipping in "Settings → Playback"; some shows have no data, in which case nothing is shown.
+- "Settings → Playback" also lets you turn off auto-play next episode, resume playback and hardware decoding.
+
+## Notifications
+
+Choose which events to be notified about in "Settings → Notifications", and configure where they go in "Notification channels"; every channel has a "Test" button.
+
+| Event | When |
+| --- | --- |
+| New episode added | A new episode finished downloading and was organized into the library |
+| Download failed | Retries exhausted, the download engine reported an error, or a bad torrent with no replacement release available yet |
+| Low disk space | The disk holding the download directory is too full for new tasks to start (at most once every 6 hours) |
+| Missing episodes | Same as "N missing" in the following list; each episode is notified only once |
+| A new version is available | Each version is notified only once; the server edition notifies even if nobody opens the web page |
+
+| Channel | Description |
+| --- | --- |
+| System notifications | Windows Notification Center / macOS notifications (desktop edition) |
+| Telegram | Pushes to a private chat or group via a bot; a self-hosted Bot API URL can be entered |
+| Bark | iOS push notifications, self-hosted servers supported |
+
+Channel credentials are stored in the system credential store (in a file in the data directory for the server edition), not in the database, and the interface shows them masked.
+
+## Interface and system
+
+- Simplified Chinese / English; light / dark / follow system.
+- The desktop edition supports launching at login and running in the background from the tray.
+- The web edition has an access password (set on first open); after 5 failed logins, that IP is locked out for 15 minutes.
+- "Settings → Data & diagnostics" lets you export and import settings, the following list and watch progress (interchangeable between desktop and NAS editions), and export anonymized diagnostics; see [Data and backup](data.en.md).

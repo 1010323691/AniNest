@@ -1,0 +1,43 @@
+# Data and backup
+
+[简体中文](data.md) · **English**
+
+All settings (including source sites, the fallback data source and the proxy address), followed shows, download tasks, watch progress and network caches are stored in the **data directory** on this machine and are never uploaded anywhere. Video files are not stored here but in the download folder and library location set under "Settings → Storage".
+
+## Where the data directory is
+
+| Platform | Data directory |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\AniNest\` (i.e. `C:\Users\<username>\AppData\Local\AniNest\`) |
+| macOS | `~/Library/Application Support/AniNest/` |
+| NAS / Docker | `/config` inside the container, mapped to `CONFIG_DIR` in `.env` on the host (default `deploy/config/`) |
+
+Set the `ANINEST_DATA_DIR` environment variable to use another directory (portable mode). In the desktop edition, "Settings → Advanced → Diagnostics" opens the data folder and the log folder directly.
+
+| Subdirectory / file | Contents |
+| --- | --- |
+| `database/aninest.db` | SQLite database (plus the `-wal` and `-shm` files): all settings, followed shows, episodes, download tasks, watch progress, network cache |
+| `backups/` | Automatic snapshots taken before database migrations; the latest 5 are kept |
+| `cache/` | Cache of show information, covers and web-edition subtitles; safe to delete, it is fetched again automatically |
+| `logs/` | Runtime logs, split by day, kept for the last 7 days, capped at 200 MB in total |
+| `runtime/` | Torrent and resume state of the download engine (`torrents/`), player runtime files (`mpv/`) |
+| `config/` | Server edition only: proxy password, notification channel credentials, etc. (readable by the owner only); the desktop edition keeps these in the system credential store |
+
+**Passwords and credentials** are never written to the database: on Windows they are stored in Credential Manager, on macOS in Keychain (entries containing AniNest), and in the server edition in `config/` from the table above.
+
+## Backup and migration
+
+**Export / import** (recommended): "Settings → Data & diagnostics → Backup & migration" exports your settings, follow list (including any pinned fansub group) and watch progress, which you can import on another device; the desktop and NAS editions are interchangeable. Shows you already follow are skipped on import.
+
+**Copying the whole directory**: quit AniNest completely, then copy the entire data directory; on a new computer, put it back in the same location (or point `ANINEST_DATA_DIR` to it). If the media folder path differs on the new computer, change the library location in Settings, then click "Library → Rescan". Proxy passwords and notification channel credentials in the system credential store do not move with it and must be entered again.
+
+## Diagnostics and logs
+
+- When reporting a problem, click "Export diagnostics" in "Settings → Data & diagnostics": it contains the version, runtime status, redacted settings and recent logs. Attach it when filing an issue.
+- For more detailed logs, raise the log level in "Settings → Advanced → Diagnostics"; DEBUG / TRACE automatically revert to INFO after 24 hours.
+
+## Restoring defaults and removing everything
+
+- "Restore defaults" at the bottom of "Settings → Advanced" resets settings only; followed shows, downloads and media files are not affected.
+- Uninstalling the app does not delete the data directory. To remove everything, delete it manually; for Windows see [Uninstall](windows.en.md#uninstall).
+- If you forgot the web edition's access password, see [NAS / Docker Deployment](deploy.en.md#web-edition-vs-desktop-edition).
