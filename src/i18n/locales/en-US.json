@@ -1,7 +1,6 @@
 {
   "app": {
-    "name": "AniNest",
-    "nameLocal": "AniNest"
+    "name": "AniNest"
   },
   "nav": {
     "discovery": "Discover",
@@ -529,6 +528,7 @@
       "listenFailed": "Listen failed: {{reason}}",
       "mapped": "Router mapped external port {{port}} (UPnP / NAT-PMP)",
       "mappingFailed": "Router port mapping failed: {{reason}}",
+      "dockerMapping": "Ports can't be mapped automatically in Docker. Forward port {{port}} (BT_PORT) to this device on your router",
       "reachableHint": "Incoming connections from peers received",
       "unreachableHint": "No incoming connections yet: the port may not be forwarded, or no peer has connected. Downloads still work with fewer peers",
       "locked": "In the Docker edition the port comes from BT_PORT; the setting has no effect"

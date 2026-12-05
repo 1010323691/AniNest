@@ -254,6 +254,7 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
     let mode = app.auth.mode().await;
     match mode {
         Mode::Off => return next.run(req).await,
+        Mode::Setup if path == APP_INFO_PATH => return public_app_info(),
         Mode::Setup => return unauthorized("authSetupRequired", "请先设置访问密码"),
         Mode::Stored => {}
     }
@@ -270,7 +271,19 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
             }
         }
     }
+    if path == APP_INFO_PATH {
+        return public_app_info();
+    }
     unauthorized("authRequired", "请先登录")
+}
+
+/// 版本查询的调用路径
+const APP_INFO_PATH: &str = "/api/invoke/get_app_info";
+
+/// 未登录时的版本查询只给名称和版本号（与 `/api/health` 相同的信息，不含目录等）。
+/// 旧版网页（0.2.x）一键更新后靠轮询它发现版本变化再刷新；0.3.0 起接口要登录，旧页面拿到 401 会一直转圈。
+fn public_app_info() -> Response {
+    axum::Json(json!({ "name": "AniNest", "version": env!("CARGO_PKG_VERSION"), "mode": "server" })).into_response()
 }
 
 fn session_cookie(req_headers: &axum::http::HeaderMap, value: &str, max_age: i64) -> HeaderValue {

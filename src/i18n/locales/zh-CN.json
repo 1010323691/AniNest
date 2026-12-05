@@ -1,7 +1,6 @@
 {
   "app": {
-    "name": "AniNest",
-    "nameLocal": "番栖"
+    "name": "AniNest"
   },
   "nav": {
     "discovery": "发现",
@@ -529,6 +528,7 @@
       "listenFailed": "监听失败：{{reason}}",
       "mapped": "路由器已自动映射外部端口 {{port}}（UPnP / NAT-PMP）",
       "mappingFailed": "路由器自动映射失败：{{reason}}",
+      "dockerMapping": "Docker 下无法自动映射端口，请在路由器上把端口 {{port}}（BT_PORT）转发到这台设备",
       "reachableHint": "已收到外部节点的主动连接",
       "unreachableHint": "尚未收到外部节点的主动连接：端口可能未转发，或暂时没有节点连接。能下载，但可连接的节点会少一些",
       "locked": "Docker 版端口由 BT_PORT 决定，设置里的端口不生效"
