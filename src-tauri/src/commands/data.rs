@@ -334,7 +334,8 @@ fn recent_logs(dir: &std::path::Path, max_bytes: usize) -> String {
         .filter(|e| e.file_name().to_string_lossy().starts_with("aninest"))
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
-    files.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    // 修改时间相同（Windows 上连续写入的文件常见）时按文件名（含日期）排，较新的在前
+    files.sort_by(|a, b| b.cmp(a));
     let mut out = Vec::new();
     let mut budget = max_bytes;
     for (_, path) in files.into_iter().take(3) {

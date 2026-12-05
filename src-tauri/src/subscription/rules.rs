@@ -272,10 +272,7 @@ fn passes_filters(p: &Prefs, c: &Candidate) -> bool {
             return false;
         }
     }
-    if p.version.as_ref().is_some_and(|v| !v.matches(c)) {
-        return false;
-    }
-    true
+    p.version.as_ref().is_none_or(|v| v.matches(c))
 }
 
 /// 候选的得分：只计用户关心的目标（字幕语言、清晰度，异常小的文件扣分；修正版不加分）。

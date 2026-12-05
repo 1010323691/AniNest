@@ -210,7 +210,7 @@ $manifest = Join-Path (Split-Path $setup) "latest.json"
 Invoke-Checked "生成 latest.json" { node scripts/updater-manifest.mjs --platform windows-x86_64 --file $setup --out $manifest }
 
 Write-Host ""
-Write-Host "打包完成，用时 $([int]$clock.Elapsed.TotalMinutes) 分 $($clock.Elapsed.Seconds) 秒" -ForegroundColor Green
+Write-Host "打包完成，用时 $([math]::Floor($clock.Elapsed.TotalMinutes)) 分 $($clock.Elapsed.Seconds) 秒" -ForegroundColor Green
 Write-Host "  安装包：$setup（$sizeMiB MiB）"
 Write-Host "  SHA-256：$hash（已写入 $name.sha256）"
 Write-Host "  更新签名：$name.sig；更新清单：$manifest"

@@ -310,7 +310,8 @@ rust::Vec<LtEvent> Session::pump(std::int32_t wait_ms) const {
       auto const counters = ss->counters();
       if (incoming_metric_ >= 0 && incoming_metric_ < static_cast<int>(counters.size()) && counters[incoming_metric_] > 0)
         has_incoming_.store(true);
-    } else if (lt::alert_cast<lt::listen_succeeded_alert>(a)) {
+    } else if (auto* ls = lt::alert_cast<lt::listen_succeeded_alert>(a)) {
+      if (ls->socket_type == lt::socket_type_t::tcp) local_port_.store(ls->port);
       std::lock_guard<std::mutex> lock(net_mutex_);
       listen_error_.clear();
     } else if (auto* lf = lt::alert_cast<lt::listen_failed_alert>(a)) {
@@ -365,13 +366,17 @@ std::int32_t Session::outstanding() const { return outstanding_.load(); }
 
 void Session::pause_session() const { ses_->pause(); }
 
-std::uint16_t Session::listen_port() const { return ses_->listen_port(); }
+// ses_->listen_port() 在 UPnP / NAT-PMP 映射成功后返回路由器分配的外部端口；这里要本机实际监听的端口
+std::uint16_t Session::listen_port() const {
+  int const local = local_port_.load();
+  return local ? static_cast<std::uint16_t>(local) : ses_->listen_port();
+}
 
 void Session::post_stats() const { ses_->post_session_stats(); }
 
 LtNetStatus Session::net_status() const {
   LtNetStatus s;
-  s.listen_port = ses_->listen_port();
+  s.listen_port = listen_port();
   s.has_incoming = has_incoming_.load();
   s.mapped_port = static_cast<std::uint16_t>(mapped_port_.load());
   std::lock_guard<std::mutex> lock(net_mutex_);
