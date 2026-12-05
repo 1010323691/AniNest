@@ -1,4 +1,6 @@
-# 部署方式
+# NAS / Docker 部署
+
+**简体中文** · [English](deploy.en.md)
 
 AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
 
@@ -7,7 +9,7 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
 | 桌面版 | Windows、macOS 个人电脑 | 应用窗口（Tauri） | 内置 mpv 独立窗口 |
 | 服务端版 | NAS（绿联、群晖、威联通等）、家里常开的电脑、任意装了 Docker 的 Windows / macOS / Linux | 浏览器访问 `http://<主机地址>:8686` | 浏览器直接播放；浏览器不支持的编码可复制播放链接交给 VLC / mpv / Infuse |
 
-桌面版的构建与发布见 [release.md](release.md)，Windows 桌面版的完整说明（构建、安装、配置、排错）见 [windows.md](windows.md)。下面是服务端版。
+桌面版的安装见 [快速上手](getting-started.md) 与 [Windows 桌面版](windows.md)，构建与发布见 [本机构建与发版](../dev/release.md)。下面是服务端版。
 
 ## Docker 部署（推荐）
 
@@ -31,7 +33,10 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
    docker compose up -d
    ```
 
-3. 浏览器打开 `http://<主机地址>:8686`，先到「设置 → 资源站」粘贴资源站链接添加（程序不内置资源站，详见 README）。
+3. 浏览器打开 `http://<主机地址>:8686`，首次打开会要求设置访问密码，然后进入三步引导（存放位置 → 资源站 → 网络检测），见 [快速上手](getting-started.md#首次启动引导)。程序不内置资源站，见 [资源站](sources.md)。
+
+> [!WARNING]
+> 需要从外网访问时，优先通过 VPN 或反向代理，不要直接把端口暴露到公网。
 
 ### 更新
 
@@ -58,7 +63,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ### 资源库目录怎么放
 
 - 下载目录与媒体库必须在**同一个挂载点**下（默认都在 `MEDIA_DIR` 里）。整理入库用硬链接，不占双份空间，做种也不受影响；分开挂载会退化成复制。
-- 想让番剧出现在 NAS 的视频共享目录、让 Jellyfin / Emby / Plex 一起刮削，把 `MEDIA_DIR` 指向该共享目录下的一个子目录即可，媒体库目录 `Anime` 按「番名 (年份)/Season 01/番名 - S01E01」命名（续作在同一番剧目录的 `Season 02` 等子目录），各类媒体服务器都能识别。
+- 想让番剧出现在 NAS 的视频共享目录、让 Jellyfin / Emby / Plex 一起刮削，把 `MEDIA_DIR` 指向该共享目录下的一个子目录即可，媒体库目录 `Anime` 的命名规则见 [整理入库](library.md)，各类媒体服务器都能识别。
 - 已有的番剧文件夹可以在「媒体库 → 导入」里登记（原地登记，不移动文件）；容器里看到的是挂载后的路径，要导入的目录需要挂载进容器。
 
 ### 网页版与桌面版的差异

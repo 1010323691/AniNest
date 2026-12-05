@@ -10,7 +10,7 @@ Windows 一键打包：环境检查 → 前端依赖 → 下载内核源码 → 
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-windows.ps1 [-SkipChecks] [-NoMpv]
 
 产物：src-tauri\target\release\bundle\nsis\AniNest_<版本>_x64-setup.exe，以及同名 .sha256、.sig 与自动更新清单 latest.json。
-环境准备见 docs/windows.md「一次性准备」。本文件须保存为带 BOM 的 UTF-8。
+环境准备见 docs/dev/build-windows.md「一次性准备」。本文件须保存为带 BOM 的 UTF-8。
 #>
 param(
   [switch]$SkipChecks,
@@ -62,7 +62,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
 $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
 if (-not $sevenZip -and (Test-Path "$env:ProgramFiles\7-Zip\7z.exe")) { $sevenZip = "$env:ProgramFiles\7-Zip\7z.exe" }
 if (-not $NoMpv -and -not $sevenZip) { $missing += "7-Zip（附带 mpv 时需要；或加 -NoMpv）" }
-if ($missing) { throw "缺少：$($missing -join '、')。安装方法见 docs/windows.md「一次性准备」" }
+if ($missing) { throw "缺少：$($missing -join '、')。安装方法见 docs/dev/build-windows.md「一次性准备」" }
 # 安装包要带自动更新签名，私钥不在仓库里（打包到最后一步才报错太晚，开头就检查，前端依赖就绪后再验证密码）
 # 取值顺序：当前进程环境变量 → 用户级环境变量 → 私钥用 %USERPROFILE%\.tauri\aninest.key、密码在这里提示输入（不回显）。
 # 用户级环境变量在启动得早的终端里看不到（终端启动时才继承），所以再从注册表读一次。
@@ -74,7 +74,7 @@ foreach ($name in "TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWO
 }
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
   $defaultKey = Join-Path $env:USERPROFILE ".tauri\aninest.key"
-  if (-not (Test-Path $defaultKey)) { throw "未找到更新签名私钥：$defaultKey（或设置 TAURI_SIGNING_PRIVATE_KEY），见 docs/release.md「自动更新签名」" }
+  if (-not (Test-Path $defaultKey)) { throw "未找到更新签名私钥：$defaultKey（或设置 TAURI_SIGNING_PRIVATE_KEY），见 docs/dev/release.md「自动更新签名」" }
   $env:TAURI_SIGNING_PRIVATE_KEY = $defaultKey
 }
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
@@ -214,4 +214,4 @@ Write-Host "打包完成，用时 $([math]::Floor($clock.Elapsed.TotalMinutes)) 
 Write-Host "  安装包：$setup（$sizeMiB MiB）"
 Write-Host "  SHA-256：$hash（已写入 $name.sha256）"
 Write-Host "  更新签名：$name.sig；更新清单：$manifest"
-Write-Host "  发版：把以上四个文件传到 v$version 的 Release 并设为 Latest，见 docs/release.md「发版步骤」"
+Write-Host "  发版：把以上四个文件传到 v$version 的 Release 并设为 Latest，见 docs/dev/release.md「发版步骤」"

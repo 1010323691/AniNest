@@ -24,11 +24,11 @@ npx tauri build --bundles app,dmg --config src-tauri/tauri.release.conf.json
 
 ## Windows 安装包（建议在一台 Windows 电脑上构建）
 
-逐步说明（winget 安装命令、mpv 版本与校验值怎么取、安装后验证清单、常见报错）见 [Windows 部署](windows.md)，这里只列要点。
+逐步说明（winget 安装命令、mpv 版本与校验值怎么取、安装后验证清单、常见报错）见 [Windows 构建](build-windows.md)，这里只列要点。
 
 libtorrent 是 C++ 代码，需要 MSVC 编译；在 Mac 上交叉编译（cargo-xwin + clang-cl）理论可行，但链接 C++ 运行库与 Windows SDK 的坑多、且无法在本机验证安装包，不推荐。
 
-环境装好后（一次性准备见 [Windows 部署](windows.md#1-一次性准备)），在仓库目录的 PowerShell 中：
+环境装好后（一次性准备见 [Windows 构建](build-windows.md#1-一次性准备)），在仓库目录的 PowerShell 中：
 
 ```powershell
 npm run build:win
@@ -40,7 +40,7 @@ npm run build:win
 
 产物：`src-tauri/target/release/bundle/nsis/AniNest_<版本>_x64-setup.exe` 与同名 `.sha256`、`.sig`，以及自动更新清单 `latest.json`。升级随包 mpv 只改 `scripts/mpv-windows.json`。
 
-安装包要能在没装过任何运行库的电脑上直接运行：仓库根目录的 `.cargo/config.toml` 让 MSVC 构建静态链接 C/C++ 运行库，一键打包会检查 `AniNest.exe` 不依赖 `MSVCP140.dll` / `VCRUNTIME140.dll`，发现依赖即报错。发布前再按 [Windows 部署](windows.md#5-发布前实机检查) 实装检查一遍。
+安装包要能在没装过任何运行库的电脑上直接运行：仓库根目录的 `.cargo/config.toml` 让 MSVC 构建静态链接 C/C++ 运行库，一键打包会检查 `AniNest.exe` 不依赖 `MSVCP140.dll` / `VCRUNTIME140.dll`，发现依赖即报错。发布前再按 [Windows 构建](build-windows.md#5-发布前实机检查) 实装检查一遍。
 
 ## 自动更新签名
 
@@ -85,7 +85,7 @@ npm run build:win
 
    客户端发现新版本时就把说明存进本地缓存，升级后离线也能显示；从没取到过（如跳过更新提示、离线手动安装）时，等下次联网启动再弹。发布后再改正文，没看过的用户会看到新内容。
 
-5. Docker 镜像（服务端版）：在 Mac 上执行 `scripts/docker-release.sh`。脚本把源码同步到 NAS（`ssh nas`，目录 `/volume1/docker/aninest/build`），在 NAS 上构建 linux/amd64 镜像，推送 `ghcr.io/1010323691/aninest:<版本>` 与 `:latest`，再删掉 NAS 上的本地标签。运行中的 AniNest 不会被直接替换，而是和其他用户一样在网页上看到新版本弹窗，点「立即更新」后由更新器从 GHCR 拉取（见 [deploy.md](deploy.md#更新)）。网页版按 GHCR 上 `latest` 镜像的版本标签判断新版本（推送即提示），更新说明同样取 Release 正文，Release 还没发时弹窗不带说明，所以最好先发 Release 再推镜像。只想验证 Dockerfile 加 `--no-push`。
+5. Docker 镜像（服务端版）：在 Mac 上执行 `scripts/docker-release.sh`。脚本把源码同步到 NAS（`ssh nas`，目录 `/volume1/docker/aninest/build`），在 NAS 上构建 linux/amd64 镜像，推送 `ghcr.io/1010323691/aninest:<版本>` 与 `:latest`，再删掉 NAS 上的本地标签。运行中的 AniNest 不会被直接替换，而是和其他用户一样在网页上看到新版本弹窗，点「立即更新」后由更新器从 GHCR 拉取（见 [NAS / Docker 部署](../guide/deploy.md#更新)）。网页版按 GHCR 上 `latest` 镜像的版本标签判断新版本（推送即提示），更新说明同样取 Release 正文，Release 还没发时弹窗不带说明，所以最好先发 Release 再推镜像。只想验证 Dockerfile 加 `--no-push`。
 
    首次使用前在 NAS 上登录 GHCR（token 只勾 `write:packages`）：`ssh -t nas 'docker login ghcr.io -u 1010323691'`；首次推送后到 GitHub 个人主页「Packages → aninest → Package settings」把可见性改为 Public。
 

@@ -7,11 +7,11 @@
 - 开发机为 macOS，首发平台为 Windows 10/11 x64。
   - macOS 上可完成：前端、Rust 业务逻辑、SQLite、Bangumi/RSS、下载任务与媒体库逻辑、libtorrent 内核编译、单元/集成测试、`tauri dev` 界面联调。
   - 必须在 Windows 上验证：mpv 播放窗口与硬件解码、libtorrent 的 MSVC 构建、NSIS 安装包、长路径与文件占用。
-  - 方案：不运行 CI（用户决定，2026-12-03）。提交前本机自测；Windows 安装包在 Windows 电脑上本机构建并冒烟测试，见 docs/release.md。
+  - 方案：不运行 CI（用户决定，2026-12-03）。提交前本机自测；Windows 安装包在 Windows 电脑上本机构建并冒烟测试，见 docs/dev/release.md。
 - 不在 Mac 上并发跑多个重负载任务（Rust 全量编译、打包、测试串行执行）。
 - 配置极简：首次启动只需确认「下载/媒体库目录」，其余均有合理默认值；非必要项放入默认折叠的「高级」区域。
 
-## 当前进度（2026-12-03）
+## 当前进度（2026-12-05，0.3.2）
 
 | 阶段 | 状态 | 说明 |
 | --- | --- | --- |
@@ -19,7 +19,8 @@
 | P2 发现与订阅 | 完成 | Bangumi + 番剧页型资源站 RSS 已用真实网络验证 |
 | P3 下载与媒体库 | 完成（macOS 验证） | 内嵌 libtorrent 2.0.16（ADR 0003），本机互传与磁力→整理全链路测试通过；Linux 下测试也已通过；Windows 11 上 MSVC 构建、内核启动与全部 Rust 测试通过（2026-12-04），Windows 上的实际 BT 下载待测 |
 | P4 原生播放 | Windows 基本播放已验证 | 独立窗口 mpv + IPC（ADR 0004）；Windows 11 上命名管道、字幕、断点续播、自动下一集、切集已实测（2026-12-04）；硬件解码、HDR、4K、多显示器待测 |
-| P5 发布 | 进行中 | macOS dmg 可本机构建；Windows NSIS 安装包（含 mpv）已在 Windows 11 上构建、安装、卸载验证（docs/windows.md）；自动更新已接入：启动与每 6 小时检查、确认后下载校验签名并安装重启，一键打包自动生成 latest.json；macOS 已用本地测试服务器实测 0.1.9→0.2.0 全流程（见 docs/release.md） |
+| P5 发布 | 已发布，持续迭代 | Windows 安装包（含 mpv）、macOS dmg（Apple 芯片）、Docker 镜像（GHCR，linux/amd64）三端同步发版，当前 0.3.2；应用内自动更新（桌面版签名更新包、Docker 版更新器一键重建）已上线。构建见 docs/dev/build-windows.md，发版见 docs/dev/release.md |
+| 功能迭代 | 持续 | 0.2–0.3 新增：通知（系统通知 / Telegram / Bark）、跳过片头片尾（AniSkip，ADR 0007）、指定字幕组、订阅规则（起始集 / 跳过集 / 正则 / 归档 / 导入导出）、做种上限与等待资源、首次引导、备份导出与诊断、网页版会话鉴权。用户文档见 docs/guide/ |
 
 ## 阶段拆分
 
@@ -39,7 +40,7 @@
 - **可并行的支线**（需用户同意后再开，且不与主线争抢 Mac 资源）：
   1. P4 播放器 Windows 实机验证：命名管道已验证（2026-12-04）；硬件解码、HDR、全屏待测。
   2. P3 libtorrent 在 Windows 电脑上的 MSVC 构建：已完成（2026-12-04）。
-- **决策记录**：重大选择写入 `docs/adr/`。
+- **决策记录**：重大选择写入 `docs/dev/adr/`。
 
 ## P1 细化任务
 

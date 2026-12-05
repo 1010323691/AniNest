@@ -1,5 +1,5 @@
 //! 下载内核抽象。应用层（任务流转、去重、整理）只依赖此接口，
-//! 具体实现为内嵌的 libtorrent-rasterbar（见 docs/adr/0003-embedded-libtorrent.md）。
+//! 具体实现为内嵌的 libtorrent-rasterbar（见 docs/dev/adr/0003-embedded-libtorrent.md）。
 
 use std::path::Path;
 

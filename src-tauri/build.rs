@@ -1,5 +1,5 @@
 //! 构建脚本：除 Tauri 外，在 third-party/ 源码就绪时静态编译内嵌的 libtorrent 内核与 cxx 桥接。
-//! 源码由 scripts/fetch-deps.sh 获取（见 docs/adr/0003-embedded-libtorrent.md）；
+//! 源码由 scripts/fetch-deps.sh 获取（见 docs/dev/adr/0003-embedded-libtorrent.md）；
 //! 源码缺失时跳过，应用以「下载内核不可用」状态运行，其余功能不受影响。
 
 use std::path::{Path, PathBuf};

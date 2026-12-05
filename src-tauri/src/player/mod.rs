@@ -1,5 +1,5 @@
 //! 原生播放：以独立窗口运行随应用分发的 mpv，并通过 JSON IPC 控制与回读进度。
-//! 选择独立窗口而非嵌入 WebView 的原因见 docs/adr/0004-player.md。
+//! 选择独立窗口而非嵌入 WebView 的原因见 docs/dev/adr/0004-player.md。
 
 pub mod ipc;
 pub mod session;
