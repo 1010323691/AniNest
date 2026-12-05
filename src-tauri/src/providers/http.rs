@@ -85,7 +85,8 @@ impl Http {
 
     /// 带 Bearer 令牌与 Accept 头的 GET（查询镜像仓库用），重试策略同 [`Self::get_text`]
     pub async fn get_text_bearer(&self, url: &str, token: &str, accept: &str) -> AppResult<String> {
-        self.request_text(|c| c.get(url).bearer_auth(token).header(reqwest::header::ACCEPT, accept)).await
+        self.request_text(|c| c.get(url).bearer_auth(token).header(reqwest::header::ACCEPT, accept))
+            .await
     }
 
     /// 只试一次的 GET，失败时说明是哪一类失败，供调用方决定要不要换源

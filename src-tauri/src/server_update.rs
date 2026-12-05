@@ -138,7 +138,11 @@ async fn remote_version(host: &Host, repo: &str, tag: &str) -> AppResult<Option<
     let token: Token = serde_json::from_str(&host.http.get_text(&token_url).await?)?;
     let get = |path: String| {
         let token = token.token.clone();
-        async move { host.http.get_text_bearer(&format!("https://ghcr.io/v2/{repo}/{path}"), &token, MANIFEST_ACCEPT).await }
+        async move {
+            host.http
+                .get_text_bearer(&format!("https://ghcr.io/v2/{repo}/{path}"), &token, MANIFEST_ACCEPT)
+                .await
+        }
     };
     let mut manifest: Manifest = serde_json::from_str(&get(format!("manifests/{tag}")).await?)?;
     if manifest.config.is_none() {
@@ -168,7 +172,9 @@ pub async fn check(host: &Host) -> AppResult<Option<UpdateInfo>> {
     let Some((repo, tag)) = parse_image(&image) else {
         return Err(AppError::Conflict("自行构建的镜像不检查更新，升级请拉取新源码后重新构建".into()));
     };
-    let Some(version) = remote_version(host, &repo, &tag).await? else { return Ok(None) };
+    let Some(version) = remote_version(host, &repo, &tag).await? else {
+        return Ok(None);
+    };
     if !is_newer(&version, current) {
         return Ok(None);
     }
@@ -205,7 +211,12 @@ pub async fn install() -> AppResult<()> {
         let result = match request.send().await {
             Ok(resp) if resp.status().is_success() => {
                 // 能收到响应说明本容器没被重建：要么没有新镜像，要么更新失败
-                let failed = resp.json::<UpdateReport>().await.ok().and_then(|r| r.summary).is_some_and(|s| s.failed + s.skipped > 0);
+                let failed = resp
+                    .json::<UpdateReport>()
+                    .await
+                    .ok()
+                    .and_then(|r| r.summary)
+                    .is_some_and(|s| s.failed + s.skipped > 0);
                 Err(if failed {
                     AppError::Platform("拉取镜像或重建容器失败，请查看 aninest-updater 容器的日志".into())
                 } else {
@@ -244,7 +255,10 @@ mod tests {
 
     #[test]
     fn parses_images() {
-        assert_eq!(parse_image("ghcr.io/1010323691/aninest:latest"), Some(("1010323691/aninest".into(), "latest".into())));
+        assert_eq!(
+            parse_image("ghcr.io/1010323691/aninest:latest"),
+            Some(("1010323691/aninest".into(), "latest".into()))
+        );
         assert_eq!(parse_image("ghcr.io/1010323691/AniNest"), Some(("1010323691/aninest".into(), "latest".into())));
         assert_eq!(parse_image("ghcr.io/a/b:0.2.0"), Some(("a/b".into(), "0.2.0".into())));
         assert_eq!(parse_image("aninest:local"), None);
