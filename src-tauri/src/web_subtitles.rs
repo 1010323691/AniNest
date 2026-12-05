@@ -278,12 +278,31 @@ pub async fn attachments(cache: &Path, media_id: i64, video: &Path) -> AppResult
         let _lock = EXTRACT_LOCK.lock().await;
         if !done.exists() {
             tokio::fs::create_dir_all(&dir).await?;
-            // ffmpeg 抽完附件后会因为没有输出文件报错退出，不看退出码，以目录里的文件为准
-            let _ = run(Command::new(&tools.ffmpeg)
-                .current_dir(&dir)
-                .args(["-v", "error", "-n", "-dump_attachment:t", "", "-i"])
+            // 附件文件名来自视频文件本身（不可信）：先用 ffprobe 列出，只保留安全的字体文件名，再按流序号逐个导出到缓存目录，
+            // 不让 ffmpeg 直接按附件里的文件名写盘（可能含 `../`）
+            let probe = run(Command::new(&tools.ffprobe)
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "t",
+                    "-show_entries",
+                    "stream=index:stream_tags=filename,mimetype",
+                    "-of",
+                    "json",
+                ])
                 .arg(video))
             .await?;
+            let wanted = font_attachments(&String::from_utf8_lossy(&probe.stdout));
+            if !wanted.is_empty() {
+                let mut cmd = Command::new(&tools.ffmpeg);
+                cmd.args(["-v", "error", "-n"]);
+                for (index, name) in &wanted {
+                    cmd.arg(format!("-dump_attachment:{index}")).arg(dir.join(name));
+                }
+                // ffmpeg 抽完附件后会因为没有输出文件报错退出，不看退出码，以目录里的文件为准
+                let _ = run(cmd.arg("-i").arg(video)).await?;
+            }
             tokio::fs::write(&done, b"").await?;
         }
     }
@@ -306,6 +325,30 @@ pub fn attachment_path(cache: &Path, media_id: i64, video: &Path, name: &str) ->
     }
     let p = cache_dir(cache, media_id, video).join("fonts").join(name);
     p.is_file().then_some(p)
+}
+
+/// 每个视频最多导出的字体附件数
+const MAX_FONT_ATTACHMENTS: usize = 200;
+
+/// 从 ffprobe 输出里挑出字体附件：（流序号, 安全的文件名）。文件名只取最后一段、不含路径分隔符、不以点开头、按扩展名判断是字体，重名的只留第一个
+fn font_attachments(json: &str) -> Vec<(u32, String)> {
+    let Ok(probe) = serde_json::from_str::<Probe>(json) else { return Vec::new() };
+    let mut seen = std::collections::HashSet::new();
+    probe
+        .streams
+        .into_iter()
+        .filter_map(|s| {
+            let raw = s
+                .tags
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("filename"))
+                .map(|(_, v)| v.trim().to_owned())?;
+            let name = raw.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
+            let safe = !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', '\0', ':']) && is_font(&name);
+            (safe && seen.insert(name.to_lowercase())).then_some((s.index, name))
+        })
+        .take(MAX_FONT_ATTACHMENTS)
+        .collect()
 }
 
 fn is_font(name: &str) -> bool {
@@ -410,6 +453,19 @@ mod tests {
         assert_eq!(decode_text(&[0xD6, 0xD0, 0xCE, 0xC4]), "中文");
         let vtt = srt_to_vtt("1\r\n00:00:01,000 --> 00:00:02,500\r\n你好，世界\r\n");
         assert!(vtt.starts_with("WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.500\n你好，世界"), "{vtt}");
+    }
+
+    #[test]
+    fn picks_only_safe_font_attachments() {
+        let json = r#"{"streams":[
+            {"index":5,"tags":{"filename":"FZLanTing.ttf","mimetype":"font/ttf"}},
+            {"index":6,"tags":{"filename":"../../etc/evil.ttf"}},
+            {"index":7,"tags":{"filename":".hidden.otf"}},
+            {"index":8,"tags":{"filename":"cover.jpg"}},
+            {"index":9,"tags":{"filename":"fzlanting.TTF"}},
+            {"index":10}
+        ]}"#;
+        assert_eq!(font_attachments(json), vec![(5, "FZLanTing.ttf".to_owned()), (6, "evil.ttf".to_owned())]);
     }
 
     #[test]
