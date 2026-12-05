@@ -205,7 +205,7 @@ $name = Split-Path $setup -Leaf
 Set-Content -Path "$setup.sha256" -Value "$hash  $name" -Encoding ASCII
 $sizeMiB = [math]::Round((Get-Item $setup).Length / 1MB, 2)
 
-# 自动更新清单：签名、下载地址与更新说明（取自 changelog.json），随安装包一起上传到 Release
+# 自动更新清单：签名与下载地址，随安装包一起上传到 Release（更新说明写在 Release 正文）
 $manifest = Join-Path (Split-Path $setup) "latest.json"
 Invoke-Checked "生成 latest.json" { node scripts/updater-manifest.mjs --platform windows-x86_64 --file $setup --out $manifest }
 

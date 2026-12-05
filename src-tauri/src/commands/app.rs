@@ -4,6 +4,7 @@ use serde::Serialize;
 
 use crate::core::AppResult;
 use crate::core::host::Host;
+use crate::providers::github_release::{self, ReleaseNotes};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +30,11 @@ pub async fn get_app_info(state: &Host) -> AppResult<AppInfo> {
         log_dir: state.paths.logs.clone(),
         password_protected: !cfg!(feature = "desktop") && std::env::var("ANINEST_PASSWORD").is_ok_and(|p| !p.is_empty()),
     })
+}
+
+/// 升级后的「更新内容」：上次运行的版本（不含）到当前版本（含）的 Release 更新说明
+pub async fn get_release_notes(state: &Host, since: Option<String>) -> AppResult<Vec<ReleaseNotes>> {
+    github_release::since(&state.http, since.as_deref(), env!("CARGO_PKG_VERSION")).await
 }
 
 /// 只允许打开应用已知的目录，前端无法传入任意路径（桌面版「打开目录」用）。

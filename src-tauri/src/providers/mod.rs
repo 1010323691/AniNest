@@ -1,6 +1,7 @@
 pub mod aniskip;
 pub mod bangumi;
 pub mod bangumi_data;
+pub mod github_release;
 pub mod http;
 pub mod page_site;
 pub mod release_parser;

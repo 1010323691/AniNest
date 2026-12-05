@@ -15,11 +15,18 @@ export interface UpdateInfo {
   version: string;
   currentVersion: string;
   notes: string | null;
-  /** 分语言的更新说明，打包脚本从 changelog.json 生成 */
+  /** 分语言的更新说明，取自 GitHub Release 正文 */
   notesI18n: Partial<Record<"zh-CN" | "en-US", string[]>> | null;
   date: string | null;
   /** 网页版：配置了更新器，可以一键更新；否则提示手动更新命令。桌面版不返回 */
   canInstall?: boolean;
+}
+
+/** 某个版本的 Release 更新说明（升级后的「更新内容」弹窗用），英文没写时只有 zh-CN */
+export interface ReleaseNotes {
+  version: string;
+  date: string | null;
+  notes: Partial<Record<"zh-CN" | "en-US", string[]>>;
 }
 
 /** 更新包下载进度 */

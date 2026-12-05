@@ -2,7 +2,7 @@
 //!
 //! - 检查：查镜像仓库里当前容器所跟随的标签（`ANINEST_IMAGE`，默认 `ghcr.io/1010323691/aninest:latest`）现在指向的镜像，
 //!   读它的版本标签 `org.opencontainers.image.version`，比运行中的版本新就提示。固定了版本号的标签自然不会提示。
-//!   更新说明取桌面版同一份 `latest.json`（版本一致时）。
+//!   更新说明取 GitHub Release 正文（见 `providers::github_release`），同时写入缓存供升级后显示。
 //! - 更新：调用 compose 里的更新器容器（Watchtower 社区版，HTTP API 模式），由它拉取新镜像、
 //!   按原配置重建 AniNest 容器。AniNest 自己不接触 Docker，没有配置更新器时只提示手动更新的命令。
 //!
@@ -15,12 +15,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::host::Host;
 use crate::core::{AppError, AppResult};
+use crate::providers::github_release;
 
 pub const IMAGE_ENV: &str = "ANINEST_IMAGE";
 pub const UPDATER_URL_ENV: &str = "ANINEST_UPDATER_URL";
 pub const UPDATER_TOKEN_ENV: &str = "ANINEST_UPDATER_TOKEN";
 
-const NOTES_URL: &str = "https://github.com/1010323691/AniNest/releases/latest/download/latest.json";
 const VERSION_LABEL: &str = "org.opencontainers.image.version";
 const MANIFEST_ACCEPT: &str = "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, \
      application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json";
@@ -35,14 +35,6 @@ pub struct UpdateInfo {
     date: Option<String>,
     /// 配置了更新器，可以在网页上一键更新；否则界面提示手动更新的命令
     can_install: bool,
-}
-
-#[derive(Deserialize)]
-struct Notes {
-    version: String,
-    notes: Option<String>,
-    notes_i18n: Option<serde_json::Value>,
-    pub_date: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -146,7 +138,11 @@ async fn remote_version(host: &Host, repo: &str, tag: &str) -> AppResult<Option<
     let token: Token = serde_json::from_str(&host.http.get_text(&token_url).await?)?;
     let get = |path: String| {
         let token = token.token.clone();
-        async move { host.http.get_text_bearer(&format!("https://ghcr.io/v2/{repo}/{path}"), &token, MANIFEST_ACCEPT).await }
+        async move {
+            host.http
+                .get_text_bearer(&format!("https://ghcr.io/v2/{repo}/{path}"), &token, MANIFEST_ACCEPT)
+                .await
+        }
     };
     let mut manifest: Manifest = serde_json::from_str(&get(format!("manifests/{tag}")).await?)?;
     if manifest.config.is_none() {
@@ -176,20 +172,19 @@ pub async fn check(host: &Host) -> AppResult<Option<UpdateInfo>> {
     let Some((repo, tag)) = parse_image(&image) else {
         return Err(AppError::Conflict("自行构建的镜像不检查更新，升级请拉取新源码后重新构建".into()));
     };
-    let Some(version) = remote_version(host, &repo, &tag).await? else { return Ok(None) };
+    let Some(version) = remote_version(host, &repo, &tag).await? else {
+        return Ok(None);
+    };
     if !is_newer(&version, current) {
         return Ok(None);
     }
     // 更新说明只是锦上添花：取不到也照样提示新版本
-    let notes = match host.http.get_text(NOTES_URL).await.map(|t| serde_json::from_str::<Notes>(&t)) {
-        Ok(Ok(n)) if n.version.trim_start_matches('v') == version.trim_start_matches('v') => Some(n),
-        _ => None,
-    };
+    let release = github_release::for_version(&host.http, &version).await;
     Ok(Some(UpdateInfo {
         current_version: current.to_owned(),
-        notes: notes.as_ref().and_then(|n| n.notes.clone()).filter(|s| !s.trim().is_empty()),
-        notes_i18n: notes.as_ref().and_then(|n| n.notes_i18n.clone()).filter(|v| v.is_object()),
-        date: notes.and_then(|n| n.pub_date),
+        notes: None,
+        notes_i18n: release.as_ref().and_then(|r| r.notes_json()),
+        date: release.and_then(|r| r.date),
         version,
         can_install: updater().is_some(),
     }))
@@ -216,7 +211,12 @@ pub async fn install() -> AppResult<()> {
         let result = match request.send().await {
             Ok(resp) if resp.status().is_success() => {
                 // 能收到响应说明本容器没被重建：要么没有新镜像，要么更新失败
-                let failed = resp.json::<UpdateReport>().await.ok().and_then(|r| r.summary).is_some_and(|s| s.failed + s.skipped > 0);
+                let failed = resp
+                    .json::<UpdateReport>()
+                    .await
+                    .ok()
+                    .and_then(|r| r.summary)
+                    .is_some_and(|s| s.failed + s.skipped > 0);
                 Err(if failed {
                     AppError::Platform("拉取镜像或重建容器失败，请查看 aninest-updater 容器的日志".into())
                 } else {
@@ -255,7 +255,10 @@ mod tests {
 
     #[test]
     fn parses_images() {
-        assert_eq!(parse_image("ghcr.io/1010323691/aninest:latest"), Some(("1010323691/aninest".into(), "latest".into())));
+        assert_eq!(
+            parse_image("ghcr.io/1010323691/aninest:latest"),
+            Some(("1010323691/aninest".into(), "latest".into()))
+        );
         assert_eq!(parse_image("ghcr.io/1010323691/AniNest"), Some(("1010323691/aninest".into(), "latest".into())));
         assert_eq!(parse_image("ghcr.io/a/b:0.2.0"), Some(("a/b".into(), "0.2.0".into())));
         assert_eq!(parse_image("aninest:local"), None);

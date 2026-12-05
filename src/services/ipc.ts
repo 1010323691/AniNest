@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/services/runtime";
-import type { AppError, AppInfo, Location, UpdateInfo } from "@/types/app";
+import type { AppError, AppInfo, Location, ReleaseNotes, UpdateInfo } from "@/types/app";
 import type { DetectedSite, Settings, SettingsPatch } from "@/types/settings";
 import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
@@ -47,6 +47,8 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 /** 所有 IPC 调用集中于此，前端不直接访问系统能力。 */
 export const ipc = {
   getAppInfo: () => call<AppInfo>("get_app_info"),
+  /** 上次运行的版本（不含）到当前版本（含）的 Release 更新说明，新版本在前 */
+  getReleaseNotes: (since: string | null) => call<ReleaseNotes[]>("get_release_notes", { since }),
   quitApp: () => call<void>("quit_app"),
   openLocation: (location: Location) => call<void>("open_location", { location }),
   /** 打开项目 GitHub 主页：桌面版交给系统浏览器，网页版新开标签页 */

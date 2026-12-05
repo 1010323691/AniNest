@@ -37,6 +37,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
     let args = if args.is_null() { Value::Object(Default::default()) } else { args };
     routes! { host, cmd, args;
         "get_app_info" => app::get_app_info;
+        "get_release_notes" => app::get_release_notes, since: Option<String>;
         "list_dirs" => app::list_dirs, path: Option<std::path::PathBuf>;
         "get_settings" => settings::get_settings;
         "update_settings" => settings::update_settings, patch: Value;

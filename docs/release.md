@@ -58,8 +58,8 @@ npm run build:win
 
 客户端启动 15 秒后、之后每 6 小时检查一次更新（高级设置里也能手动「检查更新」），读的是 `https://github.com/1010323691/AniNest/releases/latest/download/latest.json`，即标为 Latest 的 Release 里的 `latest.json`。发现新版本会弹窗，用户点「立即更新」后下载、校验签名、安装并自动重启；Windows 安装前会先保存播放断点、关闭下载内核与数据库。
 
-1. 在 `src/features/whats-new/changelog.json` 最前面写好这一版的更新说明（中英文各一份），改 `src-tauri/Cargo.toml` 的 `version`，两者版本号一致。版本号只写 Cargo.toml 这一处：`tauri.conf.json` 不写版本，Tauri 自动取 Cargo.toml 的，界面显示、更新比较、安装包文件名都用它；`package.json` 可一并改，不影响打包。
-2. Windows：`npm run build:win`。结束时自动生成 `bundle/nsis/latest.json`（签名、下载地址、更新说明都已填好），产物共四个：`AniNest_<版本>_x64-setup.exe` 及其 `.sha256`、`.sig`，和 `latest.json`。
+1. 改 `src-tauri/Cargo.toml` 的 `version`。更新说明不写在代码里，见第 4 步。版本号只写 Cargo.toml 这一处：`tauri.conf.json` 不写版本，Tauri 自动取 Cargo.toml 的，界面显示、更新比较、安装包文件名都用它；`package.json` 可一并改，不影响打包。
+2. Windows：`npm run build:win`。结束时自动生成 `bundle/nsis/latest.json`（签名、下载地址都已填好），产物共四个：`AniNest_<版本>_x64-setup.exe` 及其 `.sha256`、`.sig`，和 `latest.json`。
 3. macOS（要同时发 Mac 版时）：把 Windows 生成的 `latest.json` 拷到 Mac 的 `src-tauri/target/release/bundle/macos/`，按上文构建后合并进去：
 
    ```bash
@@ -71,17 +71,29 @@ npm run build:win
    先在 Mac 上打包也行，顺序反过来：把 Mac 的 `latest.json` 拷到 Windows 的 `bundle/nsis/` 再跑一键打包，同版本会自动合并。
 4. 新建 Release（标签 `v<版本>`），上传安装包、`.sha256`、`.sig`（Mac 另传 `AniNest_<版本>_aarch64.app.tar.gz`、其 `.sig` 与 `.dmg`）和 `latest.json`，发布为 **Latest**。草稿或预发布不会被客户端看到。
 
-5. Docker 镜像（服务端版）：在 Mac 上执行 `scripts/docker-release.sh`。脚本把源码同步到 NAS（`ssh nas`，目录 `/volume1/docker/aninest/build`），在 NAS 上构建 linux/amd64 镜像，推送 `ghcr.io/1010323691/aninest:<版本>` 与 `:latest`，再删掉 NAS 上的本地标签。运行中的 AniNest 不会被直接替换，而是和其他用户一样在网页上看到新版本弹窗，点「立即更新」后由更新器从 GHCR 拉取（见 [deploy.md](deploy.md#更新)）。网页版按 GHCR 上 `latest` 镜像的版本标签判断新版本（推送即提示），更新说明取 `latest.json`，版本不一致时弹窗不带说明，所以最好先发 Release 再推镜像。只想验证 Dockerfile 加 `--no-push`。
+   **更新说明写在 Release 正文里**，客户端「发现新版本」与升级后的「更新内容」弹窗都读它（GitHub API `releases?per_page=30`），发版不用改代码。格式：二级标题 `## 更新内容` 下的列表条目，每条一句话，面向用户写「能做什么了」；同时写 `## What's New` 英文版（必写；界面按语言自动选择，漏写时英文界面回退显示中文）。其他段落（下载、安装提示等）不会进弹窗。
+
+   ```markdown
+   ## 更新内容
+
+   - 播放时可自动跳过片头片尾（数据来自 AniSkip）
+
+   ## What's New
+
+   - Skip openings and endings automatically during playback
+   ```
+
+   客户端发现新版本时就把说明存进本地缓存，升级后离线也能显示；从没取到过（如跳过更新提示、离线手动安装）时，等下次联网启动再弹。发布后再改正文，没看过的用户会看到新内容。
+
+5. Docker 镜像（服务端版）：在 Mac 上执行 `scripts/docker-release.sh`。脚本把源码同步到 NAS（`ssh nas`，目录 `/volume1/docker/aninest/build`），在 NAS 上构建 linux/amd64 镜像，推送 `ghcr.io/1010323691/aninest:<版本>` 与 `:latest`，再删掉 NAS 上的本地标签。运行中的 AniNest 不会被直接替换，而是和其他用户一样在网页上看到新版本弹窗，点「立即更新」后由更新器从 GHCR 拉取（见 [deploy.md](deploy.md#更新)）。网页版按 GHCR 上 `latest` 镜像的版本标签判断新版本（推送即提示），更新说明同样取 Release 正文，Release 还没发时弹窗不带说明，所以最好先发 Release 再推镜像。只想验证 Dockerfile 加 `--no-push`。
 
    首次使用前在 NAS 上登录 GHCR（token 只勾 `write:packages`）：`ssh -t nas 'docker login ghcr.io -u 1010323691'`；首次推送后到 GitHub 个人主页「Packages → aninest → Package settings」把可见性改为 Public。
 
-`latest.json` 的 `url` 指向 `releases/download/v<版本>/<文件名>`，上传的文件名不能改。`notes` 是中文纯文本，`notes_i18n` 是界面按语言显示的中英文条目，都由脚本从 `changelog.json` 生成；手写时格式如下：
+`latest.json` 的 `url` 指向 `releases/download/v<版本>/<文件名>`，上传的文件名不能改。清单里不放更新说明；手写时格式如下：
 
 ```json
 {
   "version": "0.2.0",
-  "notes": "- 本次更新说明",
-  "notes_i18n": { "zh-CN": ["本次更新说明"], "en-US": ["What's new"] },
   "pub_date": "2026-12-05T00:00:00Z",
   "platforms": {
     "windows-x86_64": { "signature": "<setup.exe.sig 的全文>", "url": "https://github.com/1010323691/AniNest/releases/download/v0.2.0/AniNest_0.2.0_x64-setup.exe" },
