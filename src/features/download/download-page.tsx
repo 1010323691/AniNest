@@ -133,7 +133,7 @@ function PortStatus({ overview }: { overview: DownloadOverview }) {
   const failed = !!n.listenError || n.listenPort === 0;
   const details = [
     failed ? t("download.port.listenFailed", { reason: n.listenError ?? "" }) : t("download.port.listening", { port: n.listenPort }),
-    n.mappedPort ? t("download.port.mapped", { port: n.mappedPort }) : n.mappingError ? t("download.port.mappingFailed", { reason: n.mappingError }) : null,
+    mappingLine(n, t),
     n.reachable ? t("download.port.reachableHint") : t("download.port.unreachableHint"),
     n.portLocked ? t("download.port.locked") : null,
   ].filter(Boolean);
@@ -145,6 +145,13 @@ function PortStatus({ overview }: { overview: DownloadOverview }) {
       </span>
     </Tooltip>
   );
+}
+
+/** 路由器映射说明：已映射就显示外部端口；外网已能连进来时映射失败无关紧要，不再显示；Docker 下容器拿不到路由器，改为提示手动转发。 */
+function mappingLine(n: NonNullable<DownloadOverview["network"]>, t: TFunction): string | null {
+  if (n.mappedPort) return t("download.port.mapped", { port: n.mappedPort });
+  if (n.reachable || !n.mappingError) return null;
+  return n.portLocked ? t("download.port.dockerMapping", { port: n.listenPort }) : t("download.port.mappingFailed", { reason: n.mappingError });
 }
 
 /** 连接与做种信息：下载中显示做种者 / 连接数，做种中显示分享率；tracker 失败时提示 */

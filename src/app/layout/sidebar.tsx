@@ -61,10 +61,7 @@ export function Sidebar() {
       <div data-tauri-drag-region className={cn("flex h-16 shrink-0 items-center gap-2.5 px-5", collapsed && "justify-center px-0")}>
         <LogoMark className="pointer-events-none size-8 shrink-0" />
         {!collapsed && (
-          <div className="pointer-events-none flex items-baseline gap-1.5">
-            <span className="text-[16px] font-semibold tracking-tight">{t("app.name")}</span>
-            <span className="text-xs text-fg-subtle">{t("app.nameLocal")}</span>
-          </div>
+          <span className="pointer-events-none text-[16px] font-semibold tracking-tight">{t("app.name")}</span>
         )}
       </div>
 
