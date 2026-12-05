@@ -16,8 +16,6 @@ pub struct AppInfo {
     pub mode: &'static str,
     pub data_dir: PathBuf,
     pub log_dir: PathBuf,
-    /// 服务端版设置了访问密码：复制给外部播放器的链接需要另填凭据
-    pub password_protected: bool,
     /// 首次运行：显示引导向导
     pub onboarding: bool,
 }
@@ -30,7 +28,6 @@ pub async fn get_app_info(state: &Host) -> AppResult<AppInfo> {
         mode: if cfg!(feature = "desktop") { "desktop" } else { "server" },
         data_dir: state.paths.root.clone(),
         log_dir: state.paths.logs.clone(),
-        password_protected: !cfg!(feature = "desktop") && std::env::var("ANINEST_PASSWORD").is_ok_and(|p| !p.is_empty()),
         onboarding: state.onboarding.load(std::sync::atomic::Ordering::Relaxed),
     })
 }

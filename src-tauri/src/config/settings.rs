@@ -383,7 +383,7 @@ pub struct DiagnosticsSettings {
     pub verbose_since: Option<i64>,
 }
 
-/// 通知：按事件开关，推送到启用的渠道（见 [`crate::notify`]）。渠道凭据（令牌、密钥、Webhook 地址）
+/// 通知：按事件开关，推送到启用的渠道（见 [`crate::notify`]）。渠道凭据（令牌、密钥）
 /// 与代理密码一样放在系统凭据存储，不写入数据库，界面只看到掩码。
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -393,9 +393,6 @@ pub struct NotificationSettings {
     pub system: SystemChannel,
     pub telegram: TelegramChannel,
     pub bark: BarkChannel,
-    pub ntfy: NtfyChannel,
-    pub server_chan: ServerChanChannel,
-    pub webhook: WebhookChannel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,43 +464,6 @@ impl Default for BarkChannel {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct NtfyChannel {
-    pub enabled: bool,
-    pub server_url: String,
-    pub topic: String,
-    /// 访问令牌（凭据），公开主题留空
-    pub token: String,
-}
-
-impl Default for NtfyChannel {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            server_url: "https://ntfy.sh".into(),
-            topic: String::new(),
-            token: String::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ServerChanChannel {
-    pub enabled: bool,
-    /// SendKey（凭据）：Turbo 版 `SCT…` 或 Server酱³ `sctp…`
-    pub send_key: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct WebhookChannel {
-    pub enabled: bool,
-    /// 接收 POST JSON 的地址（凭据：常带令牌）
-    pub url: String,
-}
-
 impl Settings {
     /// 规范化（去除首尾空白）并校验，返回可安全持久化的设置。
     pub fn normalized(mut self) -> AppResult<Self> {
@@ -512,18 +472,10 @@ impl Settings {
         net.bangumi_api_url = net.bangumi_api_url.trim().trim_end_matches('/').to_owned();
         net.bangumi_image_url = net.bangumi_image_url.trim().trim_end_matches('/').to_owned();
         let n = &mut self.notification;
-        for v in [
-            &mut n.telegram.bot_token,
-            &mut n.telegram.chat_id,
-            &mut n.bark.device_key,
-            &mut n.ntfy.topic,
-            &mut n.ntfy.token,
-            &mut n.server_chan.send_key,
-            &mut n.webhook.url,
-        ] {
+        for v in [&mut n.telegram.bot_token, &mut n.telegram.chat_id, &mut n.bark.device_key] {
             *v = v.trim().to_owned();
         }
-        for v in [&mut n.telegram.api_url, &mut n.bark.server_url, &mut n.ntfy.server_url] {
+        for v in [&mut n.telegram.api_url, &mut n.bark.server_url] {
             *v = v.trim().trim_end_matches('/').to_owned();
         }
         let sub = &mut self.subscription;
@@ -683,15 +635,10 @@ impl Settings {
         for (field, url) in [
             ("notification.telegram", n.telegram.api_url.as_str()),
             ("notification.bark", n.bark.server_url.as_str()),
-            ("notification.ntfy", n.ntfy.server_url.as_str()),
-            ("notification.webhook", n.webhook.url.as_str()),
         ] {
             if !url.is_empty() && url != super::secret::MASK && !is_http_url(url) {
                 return Err(AppError::validation(field, "地址格式无效，需以 http:// 或 https:// 开头"));
             }
-        }
-        if n.ntfy.topic.contains(['/', '?', '#', ' ']) {
-            return Err(AppError::validation("notification.ntfy", "主题名不能包含 / ? # 或空格"));
         }
         // 选了自定义但还没填接口地址时视同关闭，不报错，方便先选再填
         if !self.network.bangumi_api_url.is_empty() {
@@ -865,19 +812,16 @@ mod tests {
         assert!(s.notification.events.library_added && s.notification.system.enabled);
         assert!(!s.notification.telegram.enabled);
         let json = serde_json::to_value(&s).expect("serialize");
-        assert_eq!(json["notification"]["serverChan"]["sendKey"], "");
+        assert_eq!(json["notification"]["bark"]["deviceKey"], "");
         assert_eq!(json["notification"]["events"]["diskLow"], true);
         let mut bad = Settings::default();
-        bad.notification.webhook.url = "ftp://x".into();
-        assert!(matches!(bad.validate(), Err(AppError::Validation { ref field, .. }) if field == "notification.webhook"));
-        bad.notification.webhook.url = "  https://hook.example.com/x  ".into();
+        bad.notification.bark.server_url = "ftp://x".into();
+        assert!(matches!(bad.validate(), Err(AppError::Validation { ref field, .. }) if field == "notification.bark"));
         bad.notification.bark.server_url = "https://bark.example.com/".into();
+        bad.notification.telegram.bot_token = "  123:abc  ".into();
         let ok = bad.normalized().expect("valid");
-        assert_eq!(ok.notification.webhook.url, "https://hook.example.com/x");
+        assert_eq!(ok.notification.telegram.bot_token, "123:abc");
         assert_eq!(ok.notification.bark.server_url, "https://bark.example.com");
-        let mut bad = Settings::default();
-        bad.notification.ntfy.topic = "a/b".into();
-        assert!(bad.validate().is_err());
     }
 
     #[test]

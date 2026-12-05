@@ -207,7 +207,6 @@
     "security": {
       "title": "Access password",
       "password": "Access password",
-      "envManaged": "Set by the ANINEST_PASSWORD environment variable. Change it there and restart the container",
       "change": "Change password",
       "changeHint": "Other devices will need to sign in again, and copied external player links stop working",
       "current": "Current password",
@@ -239,13 +238,7 @@
         "telegram": "Telegram",
         "telegramHint": "Send via a bot to a chat or group",
         "bark": "Bark",
-        "barkHint": "iOS push; self-hosted servers supported",
-        "ntfy": "ntfy",
-        "ntfyHint": "Open-source push; self-hosted servers supported",
-        "serverChan": "ServerChan",
-        "serverChanHint": "Push to WeChat and more; Turbo and ServerChan³ keys",
-        "webhook": "Webhook",
-        "webhookHint": "POSTs JSON: app, event, title, body, text, timestamp"
+        "barkHint": "iOS push; self-hosted servers supported"
       },
       "fields": {
         "telegram": {
@@ -256,17 +249,6 @@
         "bark": {
           "serverUrl": "Server URL",
           "deviceKey": "Device key"
-        },
-        "ntfy": {
-          "serverUrl": "Server URL",
-          "topic": "Topic",
-          "token": "Access token (optional)"
-        },
-        "serverChan": {
-          "sendKey": "SendKey"
-        },
-        "webhook": {
-          "url": "URL"
         }
       }
     }
@@ -305,9 +287,7 @@
     "refreshedNew": "Found {{count}} new episodes",
     "refreshedNone": "No new episodes",
     "refreshFailed": "Check failed",
-    "unfollowKeepDesc": "Stops following and removes its download tasks. Downloaded files in your library are kept.",
     "unfollowDeleteDesc": "Stops following and deletes its download tasks, downloaded files and its library folder. This cannot be undone.",
-    "unfollowDeleteFiles": "Also delete downloaded files",
     "archive": "Archive",
     "unarchive": "Unarchive",
     "archived": "Archived"
@@ -716,14 +696,14 @@
     "updaterToken": "The updater rejected the request: UPDATER_TOKEN doesn't match",
     "updaterUnreachable": "Can't reach the updater. Make sure the aninest-updater container is running",
     "authAlreadySet": "An access password is already set. Please sign in",
-    "authManagedByEnv": "The access password is set by the ANINEST_PASSWORD environment variable. Change it there and restart",
     "authWrongPassword": "Incorrect password",
     "authTooShort": "The password needs at least {{min}} characters",
     "authLocked": "Too many failed attempts. Try again in 15 minutes",
     "authSetupRequired": "Please set an access password first",
     "authRequired": "Please sign in",
     "importInvalid": "This isn't an AniNest export file",
-    "importTooNew": "This export comes from a newer version. Please update AniNest first"
+    "importTooNew": "This export comes from a newer version. Please update AniNest first",
+    "authNotSet": "No access password has been set"
   },
   "auth": {
     "loadFailed": "Can't reach the AniNest server. Please try again later.",

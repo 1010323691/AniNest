@@ -146,22 +146,16 @@ export function SecuritySection() {
 
   return (
     <SettingsSection title={t("settings.security.title")}>
-      {status.mode === "env" ? (
-        <SettingRow label={t("settings.security.password")} hint={t("settings.security.envManaged")}>
-          <span />
-        </SettingRow>
-      ) : (
-        <SettingRow stacked label={t("settings.security.change")} hint={t("settings.security.changeHint")} error={error} htmlFor="pw-current">
-          <div className="flex w-full flex-wrap items-center gap-2">
-            <Input id="pw-current" type="password" autoComplete="current-password" className="min-w-0 flex-1" placeholder={t("settings.security.current")} value={current} invalid={!!error} onChange={(e) => { setCurrent(e.target.value); setError(undefined); }} />
-            <Input type="password" autoComplete="new-password" aria-label={t("settings.security.new")} className="min-w-0 flex-1" placeholder={t("settings.security.new")} value={next} invalid={!!error} onChange={(e) => { setNext(e.target.value); setError(undefined); }} />
-            <Button size="sm" loading={busy} disabled={busy || !current || !next} onClick={() => void change()}>
-              <KeyRound />
-              {t("settings.security.save")}
-            </Button>
-          </div>
-        </SettingRow>
-      )}
+      <SettingRow stacked label={t("settings.security.change")} hint={t("settings.security.changeHint")} error={error} htmlFor="pw-current">
+        <div className="flex w-full flex-wrap items-center gap-2">
+          <Input id="pw-current" type="password" autoComplete="current-password" className="min-w-0 flex-1" placeholder={t("settings.security.current")} value={current} invalid={!!error} onChange={(e) => { setCurrent(e.target.value); setError(undefined); }} />
+          <Input type="password" autoComplete="new-password" aria-label={t("settings.security.new")} className="min-w-0 flex-1" placeholder={t("settings.security.new")} value={next} invalid={!!error} onChange={(e) => { setNext(e.target.value); setError(undefined); }} />
+          <Button size="sm" loading={busy} disabled={busy || !current || !next} onClick={() => void change()}>
+            <KeyRound />
+            {t("settings.security.save")}
+          </Button>
+        </div>
+      </SettingRow>
       <SettingRow label={t("settings.security.logout")} hint={t("settings.security.logoutHint")}>
         <Button size="sm" variant="outline" onClick={() => void logout()}>
           <LogOut />

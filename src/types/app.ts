@@ -6,8 +6,6 @@ export interface AppInfo {
   mode: "desktop" | "server";
   dataDir: string;
   logDir: string;
-  /** 服务端版设置了访问密码：复制给外部播放器的链接需要另填凭据 */
-  passwordProtected: boolean;
   /** 首次运行：显示引导向导 */
   onboarding: boolean;
 }
@@ -15,7 +13,7 @@ export interface AppInfo {
 /** 网页版访问控制状态 */
 export interface AuthStatus {
   /** env：环境变量固定密码；stored：网页上设置的密码；setup：还没设置；off：已关闭访问控制 */
-  mode: "env" | "stored" | "setup" | "off";
+  mode: "stored" | "setup" | "off";
   authenticated: boolean;
   minLength: number;
 }

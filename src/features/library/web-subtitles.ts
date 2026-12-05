@@ -84,7 +84,7 @@ export function useAssRenderer(video: RefObject<HTMLVideoElement | null>, file: 
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
   useEffect(() => {
     const el = video.current;
-    if (!file || !el || track?.format !== "ass") {
+    if (!__WEB_SUBTITLES__ || !file || !el || track?.format !== "ass") {
       setState("idle");
       return;
     }
@@ -92,7 +92,7 @@ export function useAssRenderer(video: RefObject<HTMLVideoElement | null>, file: 
     let instance: { destroy: () => Promise<void> } | null = null;
     setState("loading");
     (async () => {
-      const [{ default: JASSUB }, fonts] = await Promise.all([import("jassub"), ipc.subtitleFonts(file.id).catch(() => null)]);
+      const [{ default: JASSUB }, fonts] = await Promise.all([(__WEB_SUBTITLES__ ? import("jassub") : Promise.reject(new Error("jassub not bundled"))), ipc.subtitleFonts(file.id).catch(() => null)]);
       // 先取一次字幕：内封字幕要在服务端抽取，失败时能提示，而不是静默没有字幕
       const res = await fetch(subtitleUrl(file.id, track.id));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

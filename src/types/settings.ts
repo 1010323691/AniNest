@@ -116,7 +116,7 @@ export interface Settings {
 }
 
 /** 推送渠道，与后端 `notify::Channel` 一致 */
-export type NotificationChannel = "system" | "telegram" | "bark" | "ntfy" | "serverChan" | "webhook";
+export type NotificationChannel = "system" | "telegram" | "bark";
 /** 凭据字段在界面上的掩码，原样提交表示不变 */
 export const SECRET_MASK = "********";
 
@@ -137,9 +137,6 @@ export interface NotificationSettings {
   system: { enabled: boolean };
   telegram: { enabled: boolean; botToken: string; chatId: string; apiUrl: string };
   bark: { enabled: boolean; serverUrl: string; deviceKey: string };
-  ntfy: { enabled: boolean; serverUrl: string; topic: string; token: string };
-  serverChan: { enabled: boolean; sendKey: string };
-  webhook: { enabled: boolean; url: string };
 }
 
 export type SettingsPatch = { [K in keyof Settings]?: Partial<Settings[K]> };

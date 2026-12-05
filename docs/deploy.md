@@ -19,7 +19,6 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
    |---|---|---|
    | `WEB_PORT` | 8686 | 网页端口 |
    | `BT_PORT` | 6881 | BT 监听端口（tcp + udp），容器内外使用同一个端口；路由器转发后下载更快，下载页会显示端口是否可从外网访问 |
-   | `PASSWORD` | 空 | 固定访问密码。留空时首次打开网页要求设置密码（存哈希，可在设置页修改）。登录失败 5 次锁定该 IP 15 分钟 |
    | `PUID` / `PGID` | 1000 / 100 | 运行用户，生成的文件归属该用户 |
    | `CONFIG_DIR` | `./config` | 数据库、设置、日志 |
    | `MEDIA_DIR` | `./media` | 媒体根目录，其下自动建 `Downloads`（下载中）与 `Anime`（整理好的番剧） |
@@ -68,7 +67,9 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 - 选择目录时浏览的是服务器（容器内）的目录。
 - 浏览器能播放 H.264 / AAC 的 MP4 与多数 MKV；HEVC 等浏览器不支持的编码，点「复制播放链接」用外部播放器打开（链接支持拖动进度）。
 - 字幕：外挂 `.ass/.srt/.vtt` 与 MKV 内封文字字幕都能在网页播放器顶栏选择；ASS 用 JASSUB（libass）渲染，MKV 附带的字体会一并加载。内封字幕与字体由镜像内的 ffmpeg 抽取，首次打开一集需要读一遍文件（大文件在 NAS 上可能要十几秒），之后走缓存（`/config/cache/subtitles`）。非 Docker 部署需自行安装 ffmpeg（或用 `ANINEST_FFMPEG` 指定路径），中文后备字体可用 `ANINEST_SUB_FONT=<字体家族名>=<字体文件路径>` 指定。
-- 网页登录后用会话 Cookie（30 天），可在设置页退出登录或修改密码。「复制播放链接」给出带签名的链接，外部播放器无需密码，7 天内有效，修改密码后全部失效。旧的 `http://用户名:密码@主机/…` 写法仍兼容。
+- 网页登录后用会话 Cookie（30 天），可在设置页退出登录或修改密码。「复制播放链接」给出带签名的链接，外部播放器无需密码，7 天内有效，修改密码后全部失效。
+- 访问密码只在网页上设置：首次打开网页时设置（存哈希），之后在设置页修改；登录失败 5 次锁定该 IP 15 分钟。旧版 `.env` 里的 `PASSWORD`（`ANINEST_PASSWORD`）已停用：升级后第一次启动时如还没有网页密码，会把它导入为网页密码，之后请从 `.env` 和 compose 里删掉。
+- 忘记密码：停止容器后执行 `sqlite3 config/database/aninest.db "DELETE FROM app_settings WHERE key = 'web.password'"`，再启动并重新设置。
 - 已由反向代理负责鉴权时，可设置 `ANINEST_AUTH=off` 关闭内置访问控制。
 - 选择目录只能浏览 `/data`（`ANINEST_MEDIA_DIR`）之内，可用 `ANINEST_BROWSE_ROOT` 指定其他根目录。
 - 设置 › 数据与诊断：导出 / 导入（设置、追番列表、观看进度，可在桌面版与 NAS 版之间迁移）与导出诊断信息（脱敏）。数据库迁移前自动快照到 `config/backups/`（保留 5 份）。
@@ -87,4 +88,4 @@ cd src-tauri && cargo build --release --no-default-features --features server --
 ANINEST_WEB_DIR=../dist ./target/release/aninest-server
 ```
 
-环境变量：`ANINEST_BIND`（默认 `0.0.0.0:8686`）、`ANINEST_PASSWORD`、`ANINEST_AUTH`（`off` 关闭访问控制）、`ANINEST_BROWSE_ROOT`（网页选择目录的根，默认媒体根目录或用户主目录）、`ANINEST_DATA_DIR`（数据目录）、`ANINEST_MEDIA_DIR`（媒体根目录）、`ANINEST_WEB_DIR`（网页文件目录）。
+环境变量：`ANINEST_BIND`（默认 `0.0.0.0:8686`）、`ANINEST_AUTH`（`off` 关闭访问控制）、`ANINEST_BROWSE_ROOT`（网页选择目录的根，默认媒体根目录或用户主目录）、`ANINEST_DATA_DIR`（数据目录）、`ANINEST_MEDIA_DIR`（媒体根目录）、`ANINEST_WEB_DIR`（网页文件目录）。

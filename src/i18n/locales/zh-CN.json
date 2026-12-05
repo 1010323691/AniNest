@@ -207,7 +207,6 @@
     "security": {
       "title": "访问密码",
       "password": "访问密码",
-      "envManaged": "由环境变量 ANINEST_PASSWORD 设置，修改请改环境变量后重启容器",
       "change": "修改密码",
       "changeHint": "修改后其他设备需要重新登录，已复制的外部播放链接也会失效",
       "current": "当前密码",
@@ -239,13 +238,7 @@
         "telegram": "Telegram",
         "telegramHint": "通过机器人推送到私聊或群组",
         "bark": "Bark",
-        "barkHint": "iOS 推送，支持自建服务器",
-        "ntfy": "ntfy",
-        "ntfyHint": "开源推送，支持自建服务器",
-        "serverChan": "Server酱",
-        "serverChanHint": "推送到微信等，支持 Turbo 版与 Server酱³",
-        "webhook": "Webhook",
-        "webhookHint": "向指定地址 POST JSON：app、event、title、body、text、timestamp"
+        "barkHint": "iOS 推送，支持自建服务器"
       },
       "fields": {
         "telegram": {
@@ -256,17 +249,6 @@
         "bark": {
           "serverUrl": "服务器地址",
           "deviceKey": "设备密钥"
-        },
-        "ntfy": {
-          "serverUrl": "服务器地址",
-          "topic": "主题",
-          "token": "访问令牌（可选）"
-        },
-        "serverChan": {
-          "sendKey": "SendKey"
-        },
-        "webhook": {
-          "url": "地址"
         }
       }
     }
@@ -305,9 +287,7 @@
     "refreshedNew": "找到 {{count}} 集新资源",
     "refreshedNone": "暂无新剧集",
     "refreshFailed": "检查失败",
-    "unfollowKeepDesc": "将停止追番并移除这部番的下载任务，媒体库里已下载的文件会保留。",
     "unfollowDeleteDesc": "将停止追番，并删除这部番的下载任务、已下载的文件和媒体库里的番剧目录。删除后无法恢复。",
-    "unfollowDeleteFiles": "同时删除已下载的文件",
     "archive": "归档",
     "unarchive": "取消归档",
     "archived": "已归档"
@@ -716,14 +696,14 @@
     "updaterToken": "更新器拒绝了请求：UPDATER_TOKEN 不一致",
     "updaterUnreachable": "连不上更新器，请确认 aninest-updater 容器在运行",
     "authAlreadySet": "访问密码已设置，请登录",
-    "authManagedByEnv": "访问密码由环境变量 ANINEST_PASSWORD 设置，请修改环境变量后重启",
     "authWrongPassword": "密码不正确",
     "authTooShort": "密码至少 {{min}} 位",
     "authLocked": "登录失败次数过多，请 15 分钟后再试",
     "authSetupRequired": "请先设置访问密码",
     "authRequired": "请先登录",
     "importInvalid": "不是 AniNest 导出的文件",
-    "importTooNew": "导出文件来自更新的版本，请先升级 AniNest"
+    "importTooNew": "导出文件来自更新的版本，请先升级 AniNest",
+    "authNotSet": "尚未设置访问密码"
   },
   "auth": {
     "loadFailed": "连不上 AniNest 服务，请稍后重试。",

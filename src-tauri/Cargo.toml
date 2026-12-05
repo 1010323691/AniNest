@@ -28,7 +28,7 @@ desktop = [
     "dep:keyring",
     "dep:tray-icon",
 ]
-server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:base64", "dep:futures-util", "dep:encoding_rs", "dep:sha2", "dep:hmac", "dep:getrandom"]
+server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:futures-util", "dep:encoding_rs", "dep:sha2", "dep:hmac", "dep:getrandom"]
 
 [[bin]]
 name = "aninest"
@@ -56,7 +56,6 @@ tauri-plugin-notification = { version = "2", optional = true }
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
-base64 = { version = "0.22", optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
 encoding_rs = { version = "0.8", optional = true }
 # 网页版：访问密码哈希（PBKDF2-HMAC-SHA256）、会话与媒体链接签名
