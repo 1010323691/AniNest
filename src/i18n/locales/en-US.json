@@ -552,7 +552,7 @@
     "fileMissing": "File missing",
     "delete": "Delete",
     "deleteTitle": "Delete this episode?",
-    "deleteDesc": "The file is moved to the Recycle Bin. Where there is none (web version, network drives), it goes to the library's .aninest-trash folder and is kept for 30 days, so you can still restore it. Watch history is kept. Deleting all of a show's files also unfollows it.",
+    "deleteDesc": "The file is moved to the Recycle Bin. Where there is none (web version, network drives), it goes to the library's .aninest-trash folder and is kept for 30 days, so you can still restore it. Watch history is kept. Deleting all of a show's files (with no episodes still downloading) also unfollows it and cleans up its copies in the download folder.",
     "deleted": "Deleted, can be restored from the trash",
     "searchPlaceholder": "Search anime",
     "noMatch": "Nothing matches “{{keyword}}”",

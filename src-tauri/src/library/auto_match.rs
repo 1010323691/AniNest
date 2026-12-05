@@ -52,7 +52,8 @@ pub async fn match_imported(db: &SqlitePool, bangumi: &Bangumi, web: bool, root:
     Ok((matched, left, ids))
 }
 
-/// 从搜索结果里挑出唯一明确的条目：先找番名（中文名或原名）完全一致的，再找互相包含的；
+/// 从搜索结果里挑出唯一明确的条目：先找番名（中文名或原名）完全一致的，再找条目名包含本地番名的
+/// （反过来不行：本地「某番 第二季」包含第一季的名字，会被错归到第一季）；
 /// 同名的有多部时用目录里的年份 `(2023)` 区分，仍不止一部就不猜
 fn pick<'a>(title: &str, year: Option<&str>, items: &'a [AnimeSummary]) -> Option<&'a AnimeSummary> {
     let key = normalize(title);
@@ -69,11 +70,7 @@ fn pick<'a>(title: &str, year: Option<&str>, items: &'a [AnimeSummary]) -> Optio
     let exact: Vec<_> = items.iter().filter(|a| names(a).contains(&key)).collect();
     let loose: Vec<_> = items
         .iter()
-        .filter(|a| {
-            names(a)
-                .iter()
-                .any(|n| n.chars().count() >= 2 && (n.contains(&key) || key.contains(n.as_str())))
-        })
+        .filter(|a| names(a).iter().any(|n| n.chars().count() >= 2 && n.contains(&key)))
         .collect();
     for group in [exact, loose] {
         let by_year: Vec<_> = match year {
@@ -151,6 +148,9 @@ mod tests {
         let loose = [anime(3, "进击的巨人 第二季", "", "2017-04-01"), anime(4, "进击的巨人 第三季", "", "2018-07-22")];
         assert_eq!(pick("进击的巨人", None, &loose).map(|a| a.id), None, "只有续作互相包含时不猜");
         assert_eq!(pick("x", None, &items).map(|a| a.id), None, "番名太短不匹配");
+        let first = [anime(7, "某番", "某番", "2020-01-01")];
+        assert_eq!(pick("某番 第二季", None, &first).map(|a| a.id), None, "续作目录不归到第一季");
+        assert_eq!(pick("某番 S2", None, &first).map(|a| a.id), None);
     }
 
     #[test]
