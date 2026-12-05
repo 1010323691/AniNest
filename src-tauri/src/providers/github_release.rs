@@ -146,7 +146,13 @@ async fn releases(http: &Http, need: &str, fresh: bool) -> AppResult<Vec<Release
             }
         }
     }
-    let (body, _) = http.cached_entry(RELEASES_URL, Duration::ZERO, false, || http.get_text(RELEASES_URL)).await?;
+    if fresh {
+        let (body, _) = http.cached_entry(RELEASES_URL, Duration::ZERO, false, || http.get_text(RELEASES_URL)).await?;
+        return parse(&body);
+    }
+    // 缓存里没有这一版：必须联网取到，不能回退到旧缓存，否则离线时会当成「这版没写更新内容」而不再弹
+    let body = http.get_text(RELEASES_URL).await?;
+    let (body, _) = http.cached_entry(RELEASES_URL, Duration::ZERO, false, || async move { Ok(body) }).await?;
     parse(&body)
 }
 
