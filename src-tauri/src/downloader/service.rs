@@ -1062,7 +1062,6 @@ impl Downloads<'_> {
         Ok(changed)
     }
 
-    /// 内核中仍在的报错任务清错后继续下载（保留尝试次数与内核归属）
     /// 已提交给内核、尚未完成、还没决定要下载哪些文件的多文件任务（取得元数据后再决定）
     pub async fn unplanned(&self) -> AppResult<Vec<DownloadTask>> {
         Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -1161,6 +1160,7 @@ impl Downloads<'_> {
         Ok(())
     }
 
+    /// 内核中仍在的报错任务清错后继续下载（保留尝试次数与内核归属）
     pub async fn resume_errored(&self, id: i64) -> AppResult<()> {
         sqlx::query("UPDATE download_task SET state = 'downloading', error = NULL WHERE id = ? AND state = 'error'")
             .bind(id)
