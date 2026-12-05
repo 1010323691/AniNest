@@ -143,7 +143,7 @@ async fn events(State(app): State<App>) -> Sse<impl futures_util::Stream<Item = 
     let stream = futures_util::stream::unfold(app.events.subscribe(), |mut rx| async move {
         loop {
             match rx.recv().await {
-                Ok(name) => return Some((Ok(Event::default().event(name).data("")), rx)),
+                Ok(name) => return Some((Ok(sse_event(name)), rx)),
                 // 积压时丢掉旧事件：界面收到任一事件都会整体刷新对应数据
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return None,
@@ -152,6 +152,11 @@ async fn events(State(app): State<App>) -> Sse<impl futures_util::Stream<Item = 
     })
     .take_until(async move { stop.cancelled().await });
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// 后台事件。data 不能为空：浏览器（EventSource）会丢弃没有 data 的事件，网页版就收不到任何后台变更
+fn sse_event(name: &'static str) -> Event {
+    Event::default().event(name).data(name)
 }
 
 fn media_id(args: &Value) -> AppResult<i64> {
@@ -531,6 +536,15 @@ mod tests {
         assert!(!is_public("/api/invoke/get_settings"));
         assert!(!is_public("/api/media/1"));
         assert!(!is_public("/api/events"));
+    }
+
+    #[tokio::test]
+    async fn sse_events_carry_data() {
+        let stream = futures_util::stream::iter([Ok::<_, Infallible>(sse_event("subscriptions-changed"))]);
+        let body = axum::body::to_bytes(Sse::new(stream).into_response().into_body(), 4096).await.expect("body");
+        let text = String::from_utf8(body.to_vec()).expect("utf8");
+        assert!(text.contains("event: subscriptions-changed\n"), "{text}");
+        assert!(text.contains("\ndata: "), "没有 data 行的事件会被浏览器丢弃：{text}");
     }
 
     #[test]
