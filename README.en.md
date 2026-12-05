@@ -18,7 +18,6 @@
 <p>
   <a href="#quick-start">Quick start</a> ·
   <a href="#highlights">Features</a> ·
-  <a href="#screenshots">Screenshots</a> ·
   <a href="docs/README.en.md">Docs</a> ·
   <a href="docs/guide/faq.en.md">FAQ</a> ·
   <a href="#disclaimer">Disclaimer</a>
@@ -89,23 +88,6 @@
 </table>
 
 <p align="right"><a href="docs/guide/features.en.md">All features →</a></p>
-
-## Screenshots
-
-The UI also comes in English; the screenshots below show the Simplified Chinese UI.
-
-<p align="center"><img src="docs/images/screenshot-discovery.webp" alt="Discover: this season, past seasons and search" width="100%"></p>
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/screenshot-anime.webp" alt="Show page with releases"><p align="center"><sub>Show page: follow status, episode progress and the releases picked for you</sub></p></td>
-    <td width="50%"><img src="docs/images/screenshot-schedule.webp" alt="Weekly airing schedule"><p align="center"><sub>Schedule: weekly airing calendar, optionally only the shows you follow</sub></p></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/images/screenshot-subscription.webp" alt="Following list"><p align="center"><sub>Following: every show you follow at a glance, check them all in one click</sub></p></td>
-    <td width="50%"><img src="docs/images/screenshot-library.webp" alt="Library"><p align="center"><sub>Library: organized shows and disk usage, recently played first</sub></p></td>
-  </tr>
-</table>
 
 ## Quick start
 

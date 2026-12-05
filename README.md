@@ -18,7 +18,6 @@
 <p>
   <a href="#快速开始">快速开始</a> ·
   <a href="#功能亮点">功能</a> ·
-  <a href="#截图">截图</a> ·
   <a href="docs/README.md">文档</a> ·
   <a href="docs/guide/faq.md">常见问题</a> ·
   <a href="#免责声明">免责声明</a>
@@ -89,21 +88,6 @@
 </table>
 
 <p align="right"><a href="docs/guide/features.md">完整功能说明 →</a></p>
-
-## 截图
-
-<p align="center"><img src="docs/images/screenshot-discovery.webp" alt="发现：当季新番、历史季度与搜索" width="100%"></p>
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/screenshot-anime.webp" alt="番剧详情与资源列表"><p align="center"><sub>番剧详情：订阅状态、剧集进度与自动挑选的资源</sub></p></td>
-    <td width="50%"><img src="docs/images/screenshot-schedule.webp" alt="每周放送时间表"><p align="center"><sub>时间表：每周放送日历，可只看追番</sub></p></td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/images/screenshot-subscription.webp" alt="追番列表"><p align="center"><sub>追番：所有订阅一目了然，一键全部检查</sub></p></td>
-    <td width="50%"><img src="docs/images/screenshot-library.webp" alt="媒体库"><p align="center"><sub>媒体库：整理好的番剧与占用空间，最近播放的排在前面</sub></p></td>
-  </tr>
-</table>
 
 ## 快速开始
 
