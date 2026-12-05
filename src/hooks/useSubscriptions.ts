@@ -33,6 +33,7 @@ export function useSubscriptionEvents() {
     refetchFresh(qc, ["anime"]);
     refetchFresh(qc, ["releases"]);
     refetchFresh(qc, ["release-groups"]);
+    refetchFresh(qc, ["draft-status"]);
     // 集数偏移变化时已入库文件会改名
     refetchFresh(qc, queryKeys.library);
     refetchFresh(qc, ["library-files"]);
@@ -82,6 +83,34 @@ export function useSubscribe() {
       toast.success(t("follow.followed", { name: displayName(sub.anime) }), t("follow.followedDesc"));
     },
     onError: (e) => toast.error(t("follow.failed"), e.message),
+  });
+}
+
+/** 指定字幕组模式：确认追番（草稿转正）。group 为 null 表示按自动选种追番 */
+export function useConfirmSubscribe() {
+  const { t } = useTranslation();
+  const invalidate = useInvalidateSubscriptionData();
+  return useMutation<Subscription, AppError, { draftId: number; group: string | null; version: string | null }>({
+    mutationFn: ({ draftId, group, version }) => ipc.confirmSubscribe(draftId, group, version),
+    onSuccess: (sub) => {
+      invalidate(sub.animeId, sub);
+      toast.success(t("follow.followed", { name: displayName(sub.anime) }), t("follow.followedDesc"));
+    },
+    onError: (e) => toast.error(t("follow.failed"), e.message),
+  });
+}
+
+/** 中途更换字幕组：已下载完成的集保留，其余按新字幕组重新选 */
+export function useSwitchGroup() {
+  const { t } = useTranslation();
+  const invalidate = useInvalidateSubscriptionData();
+  return useMutation<Subscription, AppError, { id: number; group: string | null; version: string | null }>({
+    mutationFn: ({ id, group, version }) => ipc.switchGroup(id, group, version),
+    onSuccess: (sub) => {
+      invalidate(sub.animeId, sub);
+      toast.success(t("pickGroup.switched"));
+    },
+    onError: (e) => toast.error(t("common.errorTitle"), e.message),
   });
 }
 

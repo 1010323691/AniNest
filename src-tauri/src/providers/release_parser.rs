@@ -96,7 +96,7 @@ pub struct ParsedRelease {
 }
 
 /// 解析规则版本：规则变化后递增，已入库的资源会按新规则重新解析
-pub const PARSER_VERSION: i64 = 5;
+pub const PARSER_VERSION: i64 = 6;
 
 static GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[\[【]([^\]】]+)[\]】]").expect("regex"));
 static RES_2160: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)2160p|\b4k\b|3840x2160").expect("regex"));

@@ -23,6 +23,8 @@ pub struct Prefs {
     pub subtitle: SubtitleLanguage,
     /// 用户指定的字幕组（精确匹配，忽略大小写）
     pub group: Option<String>,
+    /// 用户指定的版本（清晰度、字幕语言、字幕形式精确一致）
+    pub version: Option<VersionPin>,
     /// 包含词：默认需全部满足，[`Self::include_any`] 为真时满足任一即可
     pub include: Vec<WordRule>,
     pub include_any: bool,
@@ -37,6 +39,37 @@ pub struct Prefs {
     /// 已完结：允许选择覆盖全部缺集的合集
     pub completed: bool,
     pub total_eps: Option<u32>,
+}
+
+/// 指定的版本：各项为 `None` 表示资源未标注该项，也须一致
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VersionPin {
+    pub resolution: Option<String>,
+    pub subtitle: Option<String>,
+    pub sub_format: Option<String>,
+}
+
+impl VersionPin {
+    /// 存储形式：「1080p|zh-Hans+Hant|internal」，未标注的项留空
+    pub fn key(&self) -> String {
+        [&self.resolution, &self.subtitle, &self.sub_format]
+            .map(|v| v.as_deref().unwrap_or(""))
+            .join("|")
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut it = s.split('|').map(|v| (!v.trim().is_empty()).then(|| v.trim().to_owned()));
+        let pin = Self {
+            resolution: it.next()?,
+            subtitle: it.next()?,
+            sub_format: it.next()?,
+        };
+        it.next().is_none().then_some(pin)
+    }
+
+    fn matches(&self, c: &Candidate) -> bool {
+        self.resolution == c.resolution && self.subtitle == c.subtitle && self.sub_format == c.sub_format
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -175,6 +208,9 @@ fn subtitle_tier(p: &Prefs, c: &Candidate) -> Result<Option<usize>, ()> {
 /// 档位次序：0 为首选，i + 1 为第 i 个降级档位；不在开启档位内的排在所有档位之后，
 /// 没有配置该项降级顺序时不分档
 fn tiers(p: &Prefs, c: &Candidate) -> (usize, usize) {
+    if p.version.is_some() {
+        return (0, 0);
+    }
     let rank = |t: Result<Option<usize>, ()>, n: usize| match t {
         Ok(None) => 0,
         Ok(Some(i)) => i + 1,
@@ -193,7 +229,8 @@ pub fn degraded(p: &Prefs, c: &Candidate) -> bool {
 }
 
 fn subtitle_ok(p: &Prefs, c: &Candidate) -> bool {
-    subtitle_tier(p, c).is_ok()
+    // 指定了版本：字幕由版本精确限定（含未标注），不按偏好分档
+    p.version.is_some() || subtitle_tier(p, c).is_ok()
 }
 
 /// 候选的清晰度落在哪个降级档位，含义同 [`subtitle_tier`]。清晰度未知的资源不受限制（得分较低）。
@@ -234,6 +271,9 @@ fn passes_filters(p: &Prefs, c: &Candidate) -> bool {
         if !c.group.as_deref().is_some_and(|g| g.trim().eq_ignore_ascii_case(group)) {
             return false;
         }
+    }
+    if p.version.as_ref().is_some_and(|v| !v.matches(c)) {
+        return false;
     }
     true
 }
@@ -488,6 +528,7 @@ mod tests {
             resolution: Resolution::P1080,
             subtitle: SubtitleLanguage::ZhHans,
             group: None,
+            version: None,
             include: vec![],
             include_any: false,
             exclude: vec![],

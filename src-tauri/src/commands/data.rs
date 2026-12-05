@@ -49,6 +49,9 @@ pub struct SubscriptionRow {
     #[serde(default)]
     pub exclude_words: String,
     pub episode_offset: Option<i64>,
+    /// 指定的版本（与 group_name 一起生效）
+    #[serde(default)]
+    pub pinned_version: Option<String>,
 }
 
 /// 观看进度按（番剧，集数）记录：两台机器上的文件路径不同
@@ -100,14 +103,14 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
     let settings = export_settings(&*state.settings.read().await);
     let anime = sqlx::query_as::<_, AnimeRow>(
         "SELECT a.id, a.name, a.name_cn, a.cover, a.air_date, a.air_weekday, a.eps, a.score, a.platform, a.aliases
-         FROM anime a WHERE a.id IN (SELECT anime_id FROM subscription) OR a.id IN (SELECT anime_id FROM media_file WHERE anime_id IS NOT NULL)
+         FROM anime a WHERE a.id IN (SELECT anime_id FROM subscription WHERE draft = 0) OR a.id IN (SELECT anime_id FROM media_file WHERE anime_id IS NOT NULL)
          ORDER BY a.id",
     )
     .fetch_all(&state.db)
     .await?;
     let subscriptions = sqlx::query_as::<_, SubscriptionRow>(
-        "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset
-         FROM subscription ORDER BY id",
+        "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, pinned_version
+         FROM subscription WHERE draft = 0 ORDER BY id",
     )
     .fetch_all(&state.db)
     .await?;
@@ -199,8 +202,8 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         }
         let status = if s.status == "paused" { "paused" } else { "active" };
         let added = sqlx::query(
-            "INSERT INTO subscription (anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING",
+            "INSERT INTO subscription (anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, pinned_version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING",
         )
         .bind(s.anime_id)
         .bind(status)
@@ -212,6 +215,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         .bind(&s.include_words)
         .bind(&s.exclude_words)
         .bind(s.episode_offset)
+        .bind(s.group_name.as_ref().and(s.pinned_version.as_ref()))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -254,10 +258,11 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
 
 /// 首次运行：没有保存过设置、没有订阅，也没完成过引导
 pub async fn detect_first_run(db: &sqlx::SqlitePool) -> AppResult<bool> {
-    let (n,): (i64,) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM app_settings WHERE key IN ('settings', ?)) + (SELECT COUNT(*) FROM subscription)")
-        .bind(ONBOARDING_KEY)
-        .fetch_one(db)
-        .await?;
+    let (n,): (i64,) =
+        sqlx::query_as("SELECT (SELECT COUNT(*) FROM app_settings WHERE key IN ('settings', ?)) + (SELECT COUNT(*) FROM subscription WHERE draft = 0)")
+            .bind(ONBOARDING_KEY)
+            .fetch_one(db)
+            .await?;
     Ok(n == 0)
 }
 
@@ -355,8 +360,8 @@ pub async fn get_diagnostics(state: &Host) -> AppResult<String> {
     let engine = serde_json::to_string(&state.engine.status().await)?;
     let count = |sql: &'static str| async move { sqlx::query_scalar::<_, i64>(sql).fetch_one(&state.db).await.unwrap_or(-1) };
     let counts = json!({
-        "subscriptions": count("SELECT COUNT(*) FROM subscription").await,
-        "subscriptionsWithError": count("SELECT COUNT(*) FROM subscription WHERE last_error IS NOT NULL").await,
+        "subscriptions": count("SELECT COUNT(*) FROM subscription WHERE draft = 0").await,
+        "subscriptionsWithError": count("SELECT COUNT(*) FROM subscription WHERE draft = 0 AND last_error IS NOT NULL").await,
         "downloads": count("SELECT COUNT(*) FROM download_task").await,
         "downloadsWithError": count("SELECT COUNT(*) FROM download_task WHERE state = 'error'").await,
         "mediaFiles": count("SELECT COUNT(*) FROM media_file").await,
@@ -445,7 +450,7 @@ mod tests {
         .unwrap();
         assert!(!detect_first_run(&db).await.unwrap());
         let subs = sqlx::query_as::<_, SubscriptionRow>(
-            "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset FROM subscription",
+            "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, pinned_version FROM subscription",
         )
         .fetch_all(&db)
         .await

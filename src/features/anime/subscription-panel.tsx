@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertDialog, Collapsible } from "radix-ui";
 import { AlertCircle, ChevronDown, Info, PackageSearch, SearchX } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { TFunction } from "i18next";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Segmented } from "@/components/ui/segmented";
@@ -13,6 +12,8 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { CommitInput, SettingRow, SettingsSection } from "@/features/settings/components";
 import { useSettings } from "@/hooks/useSettings";
 import { useUpdateSubscription } from "@/hooks/useSubscriptions";
+import { formatEpisodes, pinLabel, subtitleLabel } from "@/components/anime/group-version-list";
+import { SwitchGroupDialog } from "@/components/anime/pick-group-dialog";
 import { formatBytes, formatRelative } from "@/lib/format";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
@@ -262,29 +263,14 @@ function EpisodeConfirmation({ release, pending, onChoose }: { release: Release;
   );
 }
 
-/** 集号列表写成「3、5、7–9」 */
-export function formatEpisodes(list: number[]): string {
-  const parts: string[] = [];
-  for (let i = 0; i < list.length; i++) {
-    let j = i;
-    while (j + 1 < list.length && list[j + 1] === list[j]! + 1) j++;
-    parts.push(j > i ? `${list[i]}–${list[j]}` : String(list[i]));
-    i = j;
-  }
-  return parts.join("、");
-}
-
-function subtitleLabel(t: TFunction, subtitle: string | null, format: Release["subFormat"]): string | null {
-  const lang =
-    subtitle === "zh-Hans" ? t("subscription.sub.hans") : subtitle === "zh-Hant" ? t("subscription.sub.hant") : subtitle === "zh-Hans+Hant" ? t("subscription.sub.both") : subtitle === "zh" ? t("subscription.sub.zh") : null;
-  if (!lang) return t("subscription.sub.unknown");
-  return format ? `${lang}${t(`subscription.sub.${format}`)}` : lang;
-}
-
 /** 单部番剧的订阅细节，属于非必要配置，默认折叠。 */
 function SubscriptionSettings({ sub }: { sub: Subscription }) {
   const { t } = useTranslation();
   const update = useUpdateSubscription();
+  const settings = useSettings();
+  const pinnedMode = settings.data?.subscription.selectionMode === "pinnedGroup";
+  const [switching, setSwitching] = useState(false);
+  const pinned = pinLabel(t, sub);
   const [offsetError, setOffsetError] = useState<string>();
   const [startError, setStartError] = useState<string>();
   const err = (field: string) => (update.error?.code === "validation" && update.error.field === field ? update.error.message : undefined);
@@ -327,36 +313,50 @@ function SubscriptionSettings({ sub }: { sub: Subscription }) {
       </Collapsible.Trigger>
       <Collapsible.Content className="rounded-b-xl border border-t-0 border-border bg-surface/50 px-4 pt-5 pb-5">
         <SettingsSection title={t("subscription.matching")}>
-          <SettingRow label={t("settings.preference.resolution")}>
-            <Segmented
-              aria-label={t("settings.preference.resolution")}
-              value={sub.resolution ?? "default"}
-              onChange={(v) => save({ resolution: v === "default" ? "" : v })}
-              options={[
-                { value: "default", label: t("subscription.followGlobal") },
-                { value: "2160p", label: "4K" },
-                { value: "1080p", label: "1080P" },
-                { value: "720p", label: "720P" },
-                { value: "any", label: t("settings.preference.resolutionAny") },
-              ]}
-            />
-          </SettingRow>
-          <SettingRow label={t("settings.preference.subtitle")}>
-            <Segmented
-              aria-label={t("settings.preference.subtitle")}
-              value={sub.subtitle ?? "default"}
-              onChange={(v) => save({ subtitle: v === "default" ? "" : v })}
-              options={[
-                { value: "default", label: t("subscription.followGlobal") },
-                { value: "zh-Hans", label: t("settings.preference.subtitleHans") },
-                { value: "zh-Hant", label: t("settings.preference.subtitleHant") },
-                { value: "any", label: t("settings.preference.subtitleAny") },
-              ]}
-            />
-          </SettingRow>
-          <SettingRow label={t("subscription.group")} hint={t("subscription.groupHint")}>
-            <GroupSelect sub={sub} onChange={(groupName) => save({ groupName })} />
-          </SettingRow>
+          {/* 指定了版本时清晰度与字幕由版本限定，这两项不起作用 */}
+          {sub.pinnedVersion == null && (
+            <>
+            <SettingRow label={t("settings.preference.resolution")}>
+              <Segmented
+                aria-label={t("settings.preference.resolution")}
+                value={sub.resolution ?? "default"}
+                onChange={(v) => save({ resolution: v === "default" ? "" : v })}
+                options={[
+                  { value: "default", label: t("subscription.followGlobal") },
+                  { value: "2160p", label: "4K" },
+                  { value: "1080p", label: "1080P" },
+                  { value: "720p", label: "720P" },
+                  { value: "any", label: t("settings.preference.resolutionAny") },
+                ]}
+              />
+            </SettingRow>
+            <SettingRow label={t("settings.preference.subtitle")}>
+              <Segmented
+                aria-label={t("settings.preference.subtitle")}
+                value={sub.subtitle ?? "default"}
+                onChange={(v) => save({ subtitle: v === "default" ? "" : v })}
+                options={[
+                  { value: "default", label: t("subscription.followGlobal") },
+                  { value: "zh-Hans", label: t("settings.preference.subtitleHans") },
+                  { value: "zh-Hant", label: t("settings.preference.subtitleHant") },
+                  { value: "any", label: t("settings.preference.subtitleAny") },
+                ]}
+              />
+            </SettingRow>
+            </>
+          )}
+          {pinnedMode ? (
+            <SettingRow label={t("subscription.group")} hint={pinned ? t("pickGroup.current", { label: pinned }) : t("pickGroup.currentAuto")}>
+              <Button size="sm" variant="secondary" onClick={() => setSwitching(true)}>
+                {t("pickGroup.change")}
+              </Button>
+              <SwitchGroupDialog sub={sub} open={switching} onOpenChange={setSwitching} />
+            </SettingRow>
+          ) : (
+            <SettingRow label={t("subscription.group")} hint={sub.pinnedVersion != null && pinned ? t("pickGroup.current", { label: pinned }) : t("subscription.groupHint")}>
+              <GroupSelect sub={sub} onChange={(groupName) => save({ groupName })} />
+            </SettingRow>
+          )}
           <SettingRow
             label={t("subscription.offset")}
             hint={sub.episodeOffset != null ? t("subscription.offsetHint") : sub.autoOffset == null ? t("subscription.offsetUnknown") : t(sub.offsetSource === "chain" ? "subscription.offsetChain" : "subscription.offsetAuto", { n: sub.autoOffset })}

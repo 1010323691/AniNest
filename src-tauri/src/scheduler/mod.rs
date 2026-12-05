@@ -115,6 +115,12 @@ pub async fn refresh_one(app: &Host, id: i64) -> crate::core::AppResult<crate::s
 
 async fn run_once(app: &Host, all: bool) {
     let state = app;
+    // 放置过久的追番草稿（选组弹窗被直接关掉、应用中途退出）
+    match (SubscriptionService { db: &state.db }).cleanup_drafts().await {
+        Ok(n) if n > 0 => tracing::info!(count = n, "已清理过期的追番草稿"),
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "清理追番草稿失败"),
+    }
     let infos = match (SubscriptionService { db: &state.db }).poll_infos().await {
         Ok(infos) => infos,
         Err(e) => {

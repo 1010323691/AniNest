@@ -103,7 +103,11 @@
       "source": "Source",
       "sourceHint": "“All sources” searches every site and removes duplicates",
       "excludeWords": "Global exclude words",
-      "excludeWordsHint": "Applies to every followed show, e.g. batch, external; wrap in /…/ for a regex"
+      "excludeWordsHint": "Applies to every followed show, e.g. batch, external; wrap in /…/ for a regex",
+      "selectionMode": "Release selection",
+      "selectionAuto": "Automatic",
+      "selectionPinned": "Pick a group",
+      "selectionModeHint": "With Pick a group, choose a group and version when following; only that group is downloaded"
     },
     "player": {
       "autoPlayNext": "Play next episode automatically",
@@ -749,5 +753,28 @@
       "useMirror": "Use \"{{name}}\"",
       "retest": "Check again"
     }
+  },
+  "pickGroup": {
+    "title": "Choose a group: {{name}}",
+    "desc": "The show is followed once you pick a group and version; only that version is downloaded",
+    "switchTitle": "Change group",
+    "switchDesc": "Finished episodes are kept; the rest switch to the new group (unfinished downloads are removed)",
+    "searching": "Searching the sources for this show…",
+    "empty": "No groups found yet",
+    "episodes": "Ep {{list}}",
+    "noEpisodes": "Episode numbers pending",
+    "batch": "incl. batch",
+    "releases": "{{n}} releases",
+    "unknownResolution": "Resolution untagged",
+    "confirm": "Follow",
+    "confirmSwitch": "Switch",
+    "useAuto": "Follow with automatic selection",
+    "switchAuto": "Back to automatic",
+    "cancel": "Cancel",
+    "retry": "Search again",
+    "switched": "Group changed",
+    "current": "Current: {{label}}",
+    "currentAuto": "Current: automatic",
+    "change": "Change group"
   }
 }

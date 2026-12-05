@@ -260,6 +260,17 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
       <SitesSection settings={s} patch={patch} />
 
       <SettingsSection title={t("settings.sections.preference")}>
+        <SettingRow label={t("settings.preference.selectionMode")} hint={t("settings.preference.selectionModeHint")}>
+          <Segmented
+            aria-label={t("settings.preference.selectionMode")}
+            value={s.subscription.selectionMode}
+            onChange={(v) => void patch("subscription", { selectionMode: v })}
+            options={[
+              { value: "auto", label: t("settings.preference.selectionAuto") },
+              { value: "pinnedGroup", label: t("settings.preference.selectionPinned") },
+            ]}
+          />
+        </SettingRow>
         <SettingRow label={t("settings.preference.source")} hint={t("settings.preference.sourceHint")}>
           <Select
             aria-label={t("settings.preference.source")}

@@ -173,6 +173,16 @@ pub enum SubtitleLanguage {
     Any,
 }
 
+/// 选种方式：自动挑最优种（下载不动跨组换种），或追番时由用户指定字幕组与版本（只用该组）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SelectionMode {
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "pinnedGroup")]
+    PinnedGroup,
+}
+
 /// 字幕降级档位：另一种中文，或未标注字幕（生肉、日语等）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SubtitleFallback {
@@ -233,6 +243,8 @@ pub struct SubscriptionSettings {
     pub auto_upgrade: bool,
     /// 全局排除词：对所有订阅生效，与单部番的排除词合并；写法同单部番（逗号或空格分隔，`/…/` 为正则）
     pub exclude_words: String,
+    /// 选种方式：指定字幕组时点追番先弹窗选字幕组与版本
+    pub selection_mode: SelectionMode,
 }
 
 impl SubscriptionSettings {
@@ -271,6 +283,7 @@ impl Default for SubscriptionSettings {
             switch_min_progress: 20,
             auto_upgrade: true,
             exclude_words: String::new(),
+            selection_mode: SelectionMode::Auto,
         }
     }
 }
@@ -723,6 +736,9 @@ mod tests {
         assert_eq!(s.general.theme, Theme::Light);
         assert!(s.general.minimize_to_tray);
         assert_eq!(s.subscription.refresh_interval_minutes, 30);
+        assert_eq!(s.subscription.selection_mode, SelectionMode::Auto);
+        let s: Settings = serde_json::from_str(r#"{"subscription":{"selectionMode":"pinnedGroup"}}"#).expect("parse");
+        assert_eq!(s.subscription.selection_mode, SelectionMode::PinnedGroup);
     }
 
     #[test]
@@ -830,5 +846,6 @@ mod tests {
         assert_eq!(json["general"]["minimizeToTray"], true);
         assert_eq!(json["subscription"]["preferredResolution"], "1080p");
         assert_eq!(json["general"]["language"], "zh-CN");
+        assert_eq!(json["subscription"]["selectionMode"], "auto");
     }
 }
