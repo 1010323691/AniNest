@@ -493,7 +493,8 @@
       "error": "Error",
       "superseded": "Replaced",
       "racing": "Racing",
-      "parallel": "Parallel"
+      "parallel": "Parallel",
+      "parked": "Waiting for peers"
     },
     "organizeFailed": "Not added to library: {{reason}}",
     "resumeSeeding": "Resume seeding",
@@ -507,6 +508,7 @@
     "sourceCount": "{{count}} sources",
     "sourceN": "Source {{n}}",
     "parallelHint": "Download stalled; another release is downloading alongside, whichever finishes first is kept",
+    "parkedHint": "No speed for a while, so its download slot went to the next task. It keeps looking for peers in the background and rejoins the queue on its own once data flows and a slot is free",
     "keepSource": "Keep only this source",
     "keepSourceTitle": "Keep only this source?",
     "keepSourceDesc": "The other source will be cancelled and its partial download deleted; this episode will be pinned to this release.",
@@ -518,7 +520,8 @@
       "queued": "Waiting",
       "paused": "Paused",
       "error": "Error",
-      "done": "Done"
+      "done": "Done",
+      "parked": "Waiting for peers"
     },
     "port": {
       "reachable": "Port {{port}} reachable",
