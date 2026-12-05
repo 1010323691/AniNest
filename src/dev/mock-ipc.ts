@@ -1,4 +1,3 @@
-import type { CorrectionPreview } from "@/types/library";
 /**
  * 开发专用：在普通浏览器中预览界面时模拟后端命令。
  * 只在 `vite dev` 且不在 Tauri WebView 中时加载，不会进入生产包。
@@ -75,10 +74,6 @@ const mockReleases: Release[] = [
   rel(3, "【喵萌奶茶屋】★10月新番★[示例番][07v2][1080p][简日双语]", "喵萌奶茶屋", 7, { status: "selected", locked: true, selectReason: "手动选择", downloadState: "downloaded", subtitle: "zh-Hans", subFormat: "embedded", codec: "avc", version: 2 }),
   rel(4, "[LoliHouse] 示例番 [01-06][WebRip 1080p HEVC-10bit AAC][简繁内封字幕][Fin]", "LoliHouse", 1, { isBatch: true, epTo: 6, size: 3600 * 2 ** 20 }),
 ];
-const mockCorrections: CorrectionPreview[] = [
-  { mediaId: 1, oldTitle: "葬送的芙莉莲", oldEpisode: 38, oldPath: "/Anime/葬送的芙莉莲 (2023)/Season 01/葬送的芙莉莲 - S01E38.mkv",
-    target: { animeId: 515759, title: "葬送的芙莉莲 第二季", episode: 10, path: "/Anime/葬送的芙莉莲 (2023)/Season 02/葬送的芙莉莲 - S02E10.mkv" }, status: "matched" },
-];
 const subs = new Map<number, Subscription>();
 /** 追番前的草稿：两秒半后「搜索完成」 */
 const drafts = new Map<number, { animeId: number; readyAt: number }>();
@@ -99,8 +94,8 @@ const defaults: Settings = {
   storage: { downloadDir: "C:\\Users\\Demo\\Videos\\AniNest\\Downloads", libraryDir: "C:\\Users\\Demo\\Videos\\AniNest\\Anime", organizeMode: "hardlinkFirst" },
   download: { maxDownloadKib: 0, maxUploadKib: 0, maxActiveDownloads: 3, seedAfterComplete: true, seedRatioLimit: 0, seedTimeLimitMinutes: 0, deleteAfterSeeding: false, listenPort: 6881, skipUnneededFiles: true },
   subscription: { preferredResolution: "1080p", subtitleLanguage: "zh-Hans", refreshIntervalMinutes: 30, source: "all", sites: [
-    { id: "page.example.invalid", name: "示例番剧页站", kind: "bangumiPage", url: "https://page.example.invalid", originalName: false },
-    { id: "search.example.invalid", name: "示例搜索站", kind: "search", url: "https://search.example.invalid/rss.xml?keyword={keyword}", originalName: false },
+    { id: "page.example.invalid", name: "示例番剧页站", kind: "bangumiPage", url: "https://page.example.invalid", originalName: false, enabled: true },
+    { id: "search.example.invalid", name: "示例搜索站", kind: "search", url: "https://search.example.invalid/rss.xml?keyword={keyword}", originalName: false, enabled: true },
   ], waitMinutes: 60, allowUnknownSubtitle: false, resolutionFallback: [], subtitleFallback: [], switchWindowMinutes: 10, switchMinProgress: 20, autoUpgrade: true, excludeWords: "", selectionMode: "auto" },
   player: { autoPlayNext: true, resumePlayback: true, hardwareDecoding: true, autoSkip: false },
   network: { proxyUrl: "", bangumiMirror: "off", bangumiApiUrl: "", bangumiImageUrl: "", bangumiWeb: false },
@@ -152,7 +147,7 @@ export function installMockIpc() {
         const input = String((args as { input: string }).input);
         const host = input.replace(/^\w+:\/\//, "").split(/[/?#]/)[0] ?? "";
         if (!host.includes(".")) throw { code: "validation", field: "site", message: "请输入资源站的链接，例如 https://站点域名/" };
-        return { site: { id: host, name: host.replace(/^www\./, ""), kind: "search", url: `https://${host}/rss.xml?keyword={keyword}`, originalName: false }, items: 12, keyword: "芙莉莲" };
+        return { site: { id: host, name: host.replace(/^www\./, ""), kind: "search", url: `https://${host}/rss.xml?keyword={keyword}`, originalName: false, enabled: true }, items: 12, keyword: "芙莉莲" };
       }
       case "reset_settings":
         settings = structuredClone(defaults);
@@ -268,8 +263,6 @@ export function installMockIpc() {
         return { newReleases: 0, selected: 0 };
       case "get_downloads":
         return { engine: { state: "unavailable", reason: "当前构建未包含下载内核" }, tasks: [], downloadSpeed: 0, uploadSpeed: 0, freeSpace: 214_748_364_800, network: null };
-      case "audit_season_corrections":
-        return mockCorrections;
       case "list_library":
       case "list_library_files":
         return [];
@@ -295,7 +288,7 @@ export function installMockIpc() {
         return null;
       case "scan_library":
       case "import_folder":
-        return { added: 0, missing: 0 };
+        return { added: 0, missing: 0, matched: 0, unmatched: 0, followed: 0 };
       case "save_playback":
         return null;
       case "list_dirs":

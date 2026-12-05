@@ -14,14 +14,14 @@ AniNest puts "discover → follow → download → organize → play" in a singl
 
 ## Following
 
-After you click "Follow", AniNest checks for new episodes on a schedule: more often in the hours after an episode airs, less often for shows that haven't started or have finished. You can also use "Check all" in the following list or "Check now" on the details page.
+After you click "Follow", AniNest checks for new episodes on a schedule: more often in the hours after an episode airs, less often for shows that haven't started or have finished. You can also use "Check all" in My Anime or "Check now" in the follow menu on the details page.
 
 - Searches all the source sites you added at once and merges the results without duplicates; Traditional Chinese titles and aliases are recognized as the same show.
 - Releases found by keyword are checked against the show title and episode range, so sequels, movies and same-name shows aren't downloaded by mistake; uncertain ones are only listed for you to decide.
 - When a sequel is released with absolute episode numbers (e.g. season 2 labeled "13"), they are converted to this season's episode numbers automatically; if that can't be worked out, the episode is marked "Episode number pending" for you to choose.
-- The following list shows downloaded / aired / total episodes and unwatched episodes, and supports search, sorting and filtering by "Airing / Finished / Missing / Error / Archived".
+- Followed shows and local anime share the "My Anime" page: cards show downloaded / aired / total and unwatched episodes, with search, sorting and filters for "Airing / Unfinished / Finished / Unmatched / Missing / Error / Archived".
 - Per show you can set the fansub group, include / exclude words (regex supported), search keyword, custom RSS, episode offset, the episode to start from, and episodes to skip.
-- Episodes with no matching release two days after airing show as "Missing"; finished shows can be archived; the subscription list can be imported and exported.
+- Episodes with no matching release two days after airing show as "Missing"; finished shows can be archived; the subscription list can be imported and exported in Settings.
 - Unfollowing also deletes the show's download tasks, downloaded files and library directory (you are asked to confirm first); to just stop updates, use "Pause" or "Archive".
 
 See [Following and release selection](subscription.en.md).
@@ -58,19 +58,19 @@ See [Library organization](library.en.md).
 
 - **Desktop**: plays in a standalone mpv window with hardware decoding, resume playback and auto-play next episode; remembers subtitle and audio track choices per show; `s` takes a screenshot, `>` / `<` switches episodes. The Windows installer bundles mpv; on macOS install it separately.
 - **Web**: plays directly in the browser, with external and MKV embedded subtitles (ASS styled subtitles rendered with libass) and autoplay; for codecs the browser doesn't support (often HEVC), you can copy a signed playback link and open it in VLC, mpv or Infuse.
-- **Skip intros and outros**: timestamps come from the community database [AniSkip](https://api.aniskip.com). When found, a skip button appears at the intro and outro, or turn on automatic skipping in "Settings → Playback"; some shows have no data, in which case nothing is shown.
-- "Settings → Playback" also lets you turn off auto-play next episode, resume playback and hardware decoding.
+- **Skip intros and outros**: timestamps come from the community database [AniSkip](https://api.aniskip.com). When found, a skip button appears at the intro and outro, or turn on automatic skipping in "Settings → Advanced → Playback"; some shows have no data, in which case nothing is shown.
+- "Settings → Advanced → Playback" also lets you turn off auto-play next episode, resume playback and hardware decoding (desktop only).
 
 ## Notifications
 
-Choose which events to be notified about in "Settings → Notifications", and configure where they go in "Notification channels"; every channel has a "Test" button.
+Configure where notifications go in "Settings → Advanced → Notifications"; every channel has a "Test" button. Which events to be notified about (all on by default) is right below, under "Notification events".
 
 | Event | When |
 | --- | --- |
 | New episode added | A new episode finished downloading and was organized into the library |
 | Download failed | Retries exhausted, the download engine reported an error, or a bad torrent with no replacement release available yet |
 | Low disk space | The disk holding the download directory is too full for new tasks to start (at most once every 6 hours) |
-| Missing episodes | Same as "N missing" in the following list; each episode is notified only once |
+| Missing episodes | Same as "N missing" on My Anime cards; each episode is notified only once |
 | A new version is available | Each version is notified only once; the server edition notifies even if nobody opens the web page |
 
 | Channel | Description |
@@ -86,4 +86,4 @@ Channel credentials are stored in the system credential store (in a file in the 
 - Simplified Chinese / English; light / dark / follow system.
 - The desktop edition supports launching at login and running in the background from the tray.
 - The web edition has an access password (set on first open); after 5 failed logins, that IP is locked out for 15 minutes.
-- "Settings → Data & diagnostics" lets you export and import settings, the following list and watch progress (interchangeable between desktop and NAS editions), and export anonymized diagnostics; see [Data and backup](data.en.md).
+- "Settings → Advanced → Data & diagnostics" lets you export and import settings, the following list and watch progress (interchangeable between desktop and NAS editions), and export anonymized diagnostics; see [Data and backup](data.en.md).

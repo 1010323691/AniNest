@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
 import { Dialog } from "radix-ui";
@@ -14,8 +14,11 @@ import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import { displayName, type AnimeSummary, type Page } from "@/types/anime";
 
-/** 未识别的本地番剧手动匹配到 Bangumi 条目：搜索、选中后改归属（不移动文件），跳到番剧详情页 */
-export function MatchDialog({ title }: { title: string }) {
+/**
+ * 未识别的本地番剧手动匹配到 Bangumi 条目：搜索、选中后改归属（不移动文件）。
+ * 默认匹配后跳到番剧详情页；`stay` 时留在原页面（「我的番剧」网格里就地匹配，卡片随即并到对应番剧上）
+ */
+export function MatchDialog({ title, trigger, stay }: { title: string; trigger?: ReactNode; stay?: boolean }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -33,9 +36,10 @@ export function MatchDialog({ title }: { title: string }) {
     onSuccess: (n, a) => {
       void qc.invalidateQueries({ queryKey: queryKeys.library });
       void qc.invalidateQueries({ queryKey: ["library-files"] });
+      void qc.invalidateQueries({ queryKey: queryKeys.subscriptions });
       toast.success(t("library.matchDone", { count: n, title: displayName(a) }));
       setOpen(false);
-      navigate(`/anime/${a.id}`, { replace: true });
+      if (!stay) navigate(`/anime/${a.id}`, { replace: true });
     },
     onError: (e) => toast.error(t("common.errorTitle"), e.message),
   });
@@ -43,10 +47,12 @@ export function MatchDialog({ title }: { title: string }) {
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
       <Dialog.Trigger asChild>
-        <Button size="lg" variant="ghost">
-          <Link2 />
-          {t("library.match")}
-        </Button>
+        {trigger ?? (
+          <Button size="lg" variant="secondary">
+            <Link2 />
+            {t("library.match")}
+          </Button>
+        )}
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/50" />

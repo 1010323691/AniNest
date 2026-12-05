@@ -42,6 +42,13 @@ pub struct Site {
     /// 资源多以日文原名发布的站：额外按原名搜一次
     #[serde(default)]
     pub original_name: bool,
+    /// 停用的站点保留在列表里，但不参与搜索（旧配置没有这个字段，按启用处理）
+    #[serde(default = "enabled_default")]
+    pub enabled: bool,
+}
+
+fn enabled_default() -> bool {
+    true
 }
 
 impl Site {
@@ -185,6 +192,7 @@ fn new_site(u: &url::Url, kind: SiteKind, url: String, original_name: bool) -> S
         kind,
         url,
         original_name,
+        enabled: true,
     }
 }
 

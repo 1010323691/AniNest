@@ -248,13 +248,13 @@ pub struct SubscriptionSettings {
 }
 
 impl SubscriptionSettings {
-    /// 本次要搜索的资源站：选中的单个站点，或全部资源站（番剧页型在前，其余按添加顺序）
+    /// 本次要搜索的资源站：选中的单个站点，或全部启用的资源站（番剧页型在前，其余按添加顺序）
     pub fn selected_sites(&self) -> Vec<&crate::providers::sites::Site> {
         use crate::providers::sites::SiteKind;
-        if let Some(one) = self.sites.iter().find(|s| s.id == self.source) {
+        if let Some(one) = self.sites.iter().find(|s| s.id == self.source && s.enabled) {
             return vec![one];
         }
-        let mut list: Vec<_> = self.sites.iter().collect();
+        let mut list: Vec<_> = self.sites.iter().filter(|s| s.enabled).collect();
         list.sort_by_key(|s| s.kind != SiteKind::BangumiPage);
         list
     }
@@ -499,8 +499,8 @@ impl Settings {
             }
             site.url = site.url.trim().to_owned();
         }
-        // 选中的资源站被删掉后回到全部资源站
-        if !sub.sites.iter().any(|s| s.id == sub.source) {
+        // 选中的资源站被删掉或停用后回到全部资源站
+        if !sub.sites.iter().any(|s| s.id == sub.source && s.enabled) {
             sub.source = crate::providers::sites::ALL.to_owned();
         }
         self.validate()?;
@@ -723,6 +723,27 @@ mod tests {
         assert!(s.validate().is_err());
         s.download.listen_port = 0;
         assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn disabled_sites_are_skipped() {
+        let site = |id: &str, enabled: bool| -> crate::providers::sites::Site {
+            serde_json::from_value(serde_json::json!({"id": id, "name": id, "url": format!("https://{id}/rss?k={{keyword}}"), "enabled": enabled}))
+                .expect("site")
+        };
+        // 旧配置没有 enabled 字段，按启用读取
+        let old: crate::providers::sites::Site = serde_json::from_str(r#"{"id":"a","name":"a","url":"https://a/{keyword}"}"#).expect("parse");
+        assert!(old.enabled);
+        let mut sub = SubscriptionSettings {
+            sites: vec![site("a", true), site("b", false)],
+            ..Default::default()
+        };
+        let ids = |sub: &SubscriptionSettings| sub.selected_sites().iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&sub), ["a"]);
+        sub.source = "b".into();
+        assert_eq!(ids(&sub), ["a"], "单选的站停用后回到全部启用的站");
+        sub.sites[0].enabled = false;
+        assert!(ids(&sub).is_empty());
     }
 
     #[test]

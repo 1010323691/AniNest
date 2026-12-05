@@ -1,13 +1,14 @@
-import type { ReactNode } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertDialog } from "radix-ui";
-import { Archive, ArchiveRestore, ChevronLeft, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, ChevronLeft, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Cover, CoverBackdrop } from "@/components/anime/cover";
 import { FollowButton } from "@/components/anime/follow-button";
 import { ErrorState } from "@/components/feedback/error-state";
 import { Button } from "@/components/ui/button";
+import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRefreshSubscription, useUnsubscribe, useUpdateSubscription } from "@/hooks/useSubscriptions";
 import { ipc } from "@/services/ipc";
@@ -16,7 +17,7 @@ import type { AppError } from "@/types/app";
 import { displayName, isCompleted, type AnimeDetail } from "@/types/anime";
 import { nextEpisode } from "@/lib/airing";
 import { cn } from "@/lib/utils";
-import { FileList, OtherFiles, PlaybackActions, useLibraryPlayback, useManaging } from "@/features/library/episodes";
+import { FileList, ManageToggle, OtherFiles, PlayButton, PlayerNotice, useLibraryPlayback, useManaging } from "@/features/library/episodes";
 import { EpisodeGrid } from "./episode-grid";
 import { SubscriptionPanel } from "./subscription-panel";
 import { Summary } from "./summary";
@@ -55,12 +56,14 @@ function LocalFallback({ animeId }: { animeId: number }) {
   const pb = useLibraryPlayback(animeId, "");
   const [managing, toggleManaging] = useManaging(pb);
   if (!pb.list.length) return null;
+  const toggle = <ManageToggle pb={pb} managing={managing} onManage={toggleManaging} />;
   return (
     <div className="mt-8 flex flex-col gap-6">
-      <div className="flex flex-wrap items-center gap-2">
-        <PlaybackActions pb={pb} managing={managing} onManage={toggleManaging} />
+      <div>
+        <PlayButton pb={pb} />
+        <PlayerNotice pb={pb} />
       </div>
-      {managing ? <FileList files={pb.list} /> : <OtherFiles title={t("anime.episodes")} files={pb.list} pb={pb} />}
+      {managing ? <FileList files={pb.list} action={toggle} /> : <OtherFiles title={t("anime.episodes")} files={pb.list} pb={pb} action={toggle} />}
     </div>
   );
 }
@@ -88,6 +91,7 @@ function Detail({ anime }: { anime: AnimeDetail }) {
   // 媒体库里已有的集：剧集格子可直接点击播放
   const pb = useLibraryPlayback(anime.id, title);
   const [managing, toggleManaging] = useManaging(pb);
+  const toggle = <ManageToggle pb={pb} managing={managing} onManage={toggleManaging} />;
   const meta = [
     anime.airDate && t("anime.airDate", { date: anime.airDate }),
     anime.eps && t("anime.eps", { count: anime.eps }),
@@ -138,77 +142,90 @@ function Detail({ anime }: { anime: AnimeDetail }) {
             </div>
           )}
 
+          {/* 操作区最多两个按钮：一个主按钮（有文件时播放，否则追番），加一个追番状态按钮；其余操作收进它的菜单 */}
           <div className="mt-6 flex flex-wrap items-center gap-2">
-            <PlaybackActions pb={pb} managing={managing} onManage={toggleManaging} />
-            {sub ? <SubscriptionActions anime={anime} /> : <FollowButton anime={anime} followed={false} size="lg" />}
+            <PlayButton pb={pb} />
+            {sub ? <SubscriptionMenu anime={anime} /> : <FollowButton anime={anime} followed={false} size="lg" variant={pb.list.length ? "outline" : "primary"} className={pb.list.length ? "bg-surface/70 backdrop-blur-sm" : undefined} />}
           </div>
+          <PlayerNotice pb={pb} />
 
           {anime.summary && <Summary text={anime.summary} />}
         </div>
       </section>
 
       {managing ? (
-        <FileList files={pb.list} />
+        <FileList files={pb.list} action={toggle} />
       ) : (
-        <EpisodeGrid episodes={anime.episodes} found={sub?.selectedEpisodes ?? []} next={next?.n} pb={pb} />
+        <EpisodeGrid episodes={anime.episodes} found={sub?.selectedEpisodes ?? []} next={next?.n} pb={pb} action={toggle} />
       )}
       {sub && <SubscriptionPanel subscription={sub} />}
     </div>
   );
 }
 
-function SubscriptionActions({ anime }: { anime: AnimeDetail }) {
+/**
+ * 追番状态按钮：标签就是当前状态（追番中 / 已暂停 / 已归档），点开是追番相关的全部操作。
+ * 取消追番会删除文件，放在菜单最下面、用危险色，并且仍要二次确认
+ */
+function SubscriptionMenu({ anime }: { anime: AnimeDetail }) {
   const { t } = useTranslation();
   const sub = anime.subscription!;
   const update = useUpdateSubscription();
   const refresh = useRefreshSubscription();
   const unsubscribe = useUnsubscribe();
+  const [confirming, setConfirming] = useState(false);
   const paused = sub.status === "paused";
   const archived = sub.archivedAt != null;
+  const label = archived ? t("follow.archived") : paused ? t("follow.paused") : t("follow.following");
 
   return (
     <>
-      <span className={cn("flex h-11 items-center gap-2 rounded-md px-4 text-[14px] font-medium", paused ? "bg-surface-3 text-fg-muted" : "bg-accent-soft text-accent")}>
-        <span className={cn("size-2 rounded-full", paused ? "bg-fg-subtle" : "animate-pulse bg-accent")} />
-        {archived ? t("follow.archived") : paused ? t("follow.paused") : t("follow.following")}
-      </span>
-      <Button size="lg" variant="outline" disabled={refresh.isPending} onClick={() => refresh.mutate(sub)}>
-        <RefreshCw className={cn(refresh.isPending && "animate-spin")} />
-        {t("follow.refresh")}
-      </Button>
-      {!archived && (
-        <Button size="lg" variant="ghost" disabled={update.isPending} onClick={() => update.mutate({ id: sub.id, patch: { status: paused ? "active" : "paused" } })}>
-          {paused ? <Play /> : <Pause />}
-          {paused ? t("follow.resume") : t("follow.pause")}
-        </Button>
-      )}
-      {/* 归档只对已完结的番显示入口；已归档的随时可以取消 */}
-      {(archived || isCompleted(anime)) && (
-        <Button size="lg" variant="ghost" disabled={update.isPending} onClick={() => update.mutate({ id: sub.id, patch: { archived: !archived } })}>
-          {archived ? <ArchiveRestore /> : <Archive />}
-          {archived ? t("follow.unarchive") : t("follow.archive")}
-        </Button>
-      )}
-      <UnfollowDialog
-        name={displayName(anime)}
-        onConfirm={() => unsubscribe.mutate(sub)}
+      <Menu
         trigger={
-          <Button size="lg" variant="ghost" className="text-fg-subtle hover:text-danger">
-            <Trash2 />
-            {t("follow.unfollow")}
+          <Button size="lg" variant="outline" className="bg-surface/70 backdrop-blur-sm" aria-label={label}>
+            {archived ? (
+              <Archive className="text-fg-muted" />
+            ) : (
+              <span aria-hidden className={cn("size-2 rounded-full", paused ? "bg-fg-subtle" : "animate-pulse bg-accent")} />
+            )}
+            {label}
+            {refresh.isPending ? <RefreshCw className="animate-spin text-fg-muted" /> : <ChevronDown className="text-fg-muted" />}
           </Button>
         }
-      />
+      >
+        <MenuItem disabled={refresh.isPending} onSelect={() => refresh.mutate(sub)}>
+          <RefreshCw />
+          {t("follow.refresh")}
+        </MenuItem>
+        {!archived && (
+          <MenuItem disabled={update.isPending} onSelect={() => update.mutate({ id: sub.id, patch: { status: paused ? "active" : "paused" } })}>
+            {paused ? <Play /> : <Pause />}
+            {paused ? t("follow.resume") : t("follow.pause")}
+          </MenuItem>
+        )}
+        {/* 归档只对已完结的番显示入口；已归档的随时可以取消 */}
+        {(archived || isCompleted(anime)) && (
+          <MenuItem disabled={update.isPending} onSelect={() => update.mutate({ id: sub.id, patch: { archived: !archived } })}>
+            {archived ? <ArchiveRestore /> : <Archive />}
+            {archived ? t("follow.unarchive") : t("follow.archive")}
+          </MenuItem>
+        )}
+        <MenuSeparator />
+        <MenuItem danger onSelect={() => setConfirming(true)}>
+          <Trash2 />
+          {t("follow.unfollow")}…
+        </MenuItem>
+      </Menu>
+      <UnfollowDialog name={displayName(anime)} open={confirming} onOpenChange={setConfirming} onConfirm={() => unsubscribe.mutate(sub)} />
     </>
   );
 }
 
 /** 取消追番：同时删除下载任务、已下载的文件和媒体库里的番剧目录 */
-function UnfollowDialog({ name, trigger, onConfirm }: { name: string; trigger: ReactNode; onConfirm: () => void }) {
+function UnfollowDialog({ name, open, onOpenChange, onConfirm }: { name: string; open: boolean; onOpenChange: (v: boolean) => void; onConfirm: () => void }) {
   const { t } = useTranslation();
   return (
-    <AlertDialog.Root>
-      <AlertDialog.Trigger asChild>{trigger}</AlertDialog.Trigger>
+    <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/50" />
         <AlertDialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(440px,90vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop">

@@ -56,7 +56,7 @@ npm run build:win
 
 ### 发版步骤
 
-客户端启动 15 秒后、之后每 6 小时检查一次更新（高级设置里也能手动「检查更新」），读的是 `https://github.com/1010323691/AniNest/releases/latest/download/latest.json`，即标为 Latest 的 Release 里的 `latest.json`。发现新版本会弹窗，用户点「立即更新」后下载、校验签名、安装并自动重启；Windows 安装前会先保存播放断点、关闭下载内核与数据库。
+客户端启动 15 秒后、之后每 6 小时检查一次更新（左侧导航栏底部的「检查更新」也能手动检查），读的是 `https://github.com/1010323691/AniNest/releases/latest/download/latest.json`，即标为 Latest 的 Release 里的 `latest.json`。发现新版本会弹窗，用户点「立即更新」后下载、校验签名、安装并自动重启；Windows 安装前会先保存播放断点、关闭下载内核与数据库。
 
 1. 改 `src-tauri/Cargo.toml` 的 `version`。更新说明不写在代码里，见第 4 步。版本号只写 Cargo.toml 这一处：`tauri.conf.json` 不写版本，Tauri 自动取 Cargo.toml 的，界面显示、更新比较、安装包文件名都用它；`package.json` 可一并改，不影响打包。
 2. Windows：`npm run build:win`。结束时自动生成 `bundle/nsis/latest.json`（签名、下载地址都已填好），产物共四个：`AniNest_<版本>_x64-setup.exe` 及其 `.sha256`、`.sig`，和 `latest.json`。

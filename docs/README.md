@@ -8,7 +8,7 @@
 | --- | --- |
 | [快速上手](guide/getting-started.md) | 三端安装、首次启动引导、必做配置、更新 |
 | [功能详解](guide/features.md) | 发现、追番、选版本、下载、整理、播放、通知全部功能一览 |
-| [追番与选种](guide/subscription.md) | 选种方式与规则、洗版换源、单部番的订阅设置、追番列表 |
+| [追番与选种](guide/subscription.md) | 选种方式与规则、洗版换源、单部番的订阅设置、追番状态与操作 |
 | [整理入库](guide/library.md) | 命名规则、续作与 Specials、硬链接、媒体服务器配合、媒体库操作 |
 | [资源站](guide/sources.md) | 添加资源站、可自动识别的站点、番名核对规则 |
 | [网络与备用数据源](guide/network.md) | 代理、Bangumi 备用数据源、程序会访问的地址 |

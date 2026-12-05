@@ -18,13 +18,15 @@ export function Select<T extends string>({ value, options, onChange, className, 
       <SelectPrimitive.Trigger
         aria-label={rest["aria-label"]}
         className={cn(
-          "inline-flex h-8 min-w-36 items-center justify-between gap-2 rounded-md border border-border-strong bg-surface-2 px-3 text-[13px] text-fg transition-colors hover:bg-surface-3",
+          // 悬停与输入框一致：边框加深；展开时边框变成强调色
+          "group inline-flex h-8 min-w-36 cursor-pointer items-center justify-between gap-2 rounded-md border border-border-strong bg-surface-2 px-3 text-[13px] text-fg transition-colors",
+          "hover:border-fg-subtle hover:bg-surface-3/50 focus-visible:border-accent focus-visible:outline-none data-[state=open]:border-accent",
           className,
         )}
       >
         <SelectPrimitive.Value placeholder={placeholder} />
         <SelectPrimitive.Icon>
-          <ChevronDown className="size-4 text-fg-subtle" />
+          <ChevronDown className="size-4 text-fg-subtle transition-[color,transform] duration-200 group-hover:text-fg-muted group-data-[state=open]:rotate-180 group-data-[state=open]:text-accent" />
         </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>

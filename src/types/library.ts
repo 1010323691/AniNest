@@ -94,6 +94,10 @@ export interface LibraryEntry {
   unwatched: number;
   /** 上次观看之后新入库、还没播放过的集；从没看过的番为 0 */
   newEpisodes: number;
+  /** 最近播放的那一集的集号；没播过或该文件没有集号时为空 */
+  lastEpisode: number | null;
+  /** 最近播放的那一集是否已看完 */
+  lastFinished: boolean | null;
 }
 
 export interface MediaFile {
@@ -145,20 +149,11 @@ export interface DirListing {
 export interface ScanReport {
   added: number;
   missing: number;
+  /** 导入时自动匹配到 Bangumi 条目的番剧数（只有导入会做） */
+  matched: number;
+  /** 导入后仍未识别、需要手动匹配的番剧数 */
+  unmatched: number;
+  /** 因为有了文件而自动追番的番剧数（追番会补齐缺的集） */
+  followed: number;
 }
 
-export interface CorrectionTarget {
-  animeId: number;
-  title: string;
-  episode: number;
-  path: string;
-}
-
-export interface CorrectionPreview {
-  mediaId: number;
-  oldTitle: string;
-  oldEpisode: number;
-  oldPath: string;
-  target: CorrectionTarget | null;
-  status: "matched" | "unverified" | "insufficient";
-}

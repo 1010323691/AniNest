@@ -8,7 +8,7 @@ import { useSubscribe } from "@/hooks/useSubscriptions";
 import type { AnimeSummary } from "@/types/anime";
 
 /** 一键追番；设置为「指定字幕组」时先弹窗选字幕组与版本。已追时显示「已追番」（不在此处取消，避免误触）。 */
-export function FollowButton({ anime, followed, size = "md", className }: { anime: AnimeSummary; followed: boolean; size?: ButtonProps["size"]; className?: string }) {
+export function FollowButton({ anime, followed, size = "md", variant = "primary", className }: { anime: AnimeSummary; followed: boolean; size?: ButtonProps["size"]; variant?: "primary" | "secondary" | "outline"; className?: string }) {
   const { t } = useTranslation();
   const subscribe = useSubscribe();
   const settings = useSettings();
@@ -26,7 +26,7 @@ export function FollowButton({ anime, followed, size = "md", className }: { anim
     <>
       <Button
         size={size}
-        variant="primary"
+        variant={variant}
         className={className}
         loading={subscribe.isPending}
         onClick={(e) => {

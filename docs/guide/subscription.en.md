@@ -2,13 +2,13 @@
 
 [简体中文](subscription.md) · **English**
 
-This page explains how AniNest finds and chooses releases after you follow a show, and which rules you can adjust per show. Global preferences are in "Settings → Preferences", advanced options such as source switching, upgrades and fallbacks are in "Settings → Advanced", and per-show rules are in "Subscription settings" on the show's details page.
+This page explains how AniNest finds and chooses releases after you follow a show, and which rules you can adjust per show. Global preferences are in "Settings → Preferences", advanced options such as source switching, upgrades, fallbacks and global exclude words are in "Settings → Advanced → Selection & switching", and per-show rules are in "Subscription settings" on the show's details page.
 
 ## Checking for new episodes
 
 - Checks run on the "Feed refresh interval" (default 30 minutes, adjustable from 10 to 1440 minutes); more often in the hours after an episode airs, less often for shows that haven't started or have finished.
-- "Check all" in the following list and "Check now" on the details page run a manual check at any time.
-- The release source defaults to "All sources": all sites are searched at once and duplicate releases are removed; you can also use just one of them. See [Source sites](sources.en.md) for how to add sites.
+- "Check all" in My Anime and "Check now" in the details page's follow menu run a manual check at any time.
+- The release source defaults to "All sources": all sites are searched at once and duplicate releases are removed; you can also use just one of them (expand "Settings → Sources" and choose under "Source" below the list), and sites you don't want for now can be switched off. See [Source sites](sources.en.md) for how to add sites.
 
 ## Selection modes
 
@@ -34,8 +34,8 @@ With automatic selection:
 
 | Feature | Behavior | Setting |
 | --- | --- | --- |
-| Auto-upgrade | When a clearly better release from another fansub group appears for an episode you haven't watched within a week, it is replaced automatically (revised releases from the same group don't trigger it), and the old file goes to the trash | Advanced → Auto-upgrade releases (on by default) |
-| Stall switching | If a downloading task gains less than the set progress within one period (default 10 minutes, 20 percentage points), another release of the same episode matching your preferences is added and downloaded in parallel; whichever finishes first is kept. Each episode switches only once, and nothing switches if no release matches your preferences | Advanced → Stall check period, Minimum progress per period |
+| Auto-upgrade | When a clearly better release from another fansub group appears for an episode you haven't watched within a week, it is replaced automatically (revised releases from the same group don't trigger it), and the old file goes to the trash | Advanced → Selection & switching → Auto-upgrade releases (on by default) |
+| Stall switching | If a downloading task gains less than the set progress within one period (default 10 minutes, 20 percentage points), another release of the same episode matching your preferences is added and downloaded in parallel; whichever finishes first is kept. Each episode switches only once, and nothing switches if no release matches your preferences | Advanced → Selection & switching → Stall check period, Minimum progress per period |
 | Bad torrents | Releases whose torrent metadata can't be fetched or that fail to download are cleaned up automatically and replaced with another release | Automatic |
 | Waiting for peers | Tasks with almost no download in 5 minutes temporarily give up their download slot so later tasks can start; they rejoin the queue once they have speed. Independent of source switching | Automatic |
 
@@ -46,7 +46,7 @@ On the Downloads page, two sources downloading in parallel are merged into one e
 | Item | Description |
 | --- | --- |
 | Release group | Automatic or a specific fansub group |
-| Must include / Exclude | Separate multiple words with commas or spaces; write `/…/` for a regex. Include words can be set to "Match any include word"; exclude words are merged with "Settings → Preferences → Global exclude words" |
+| Must include / Exclude | Separate multiple words with commas or spaces; write `/…/` for a regex. Include words can be set to "Match any include word"; exclude words are merged with "Settings → Advanced → Selection & switching → Global exclude words" |
 | Search keyword | If no releases are found, change it to the Japanese title or an alias |
 | Custom RSS | Once set, releases are fetched only from this URL |
 | Episode offset | Used when a sequel is released with overall episode numbers; leave empty to work it out automatically |
@@ -59,10 +59,13 @@ On the Downloads page, two sources downloading in parallel are merged into one e
 - When the episode number can't be worked out, it is marked "Episode number pending"; click "Confirm episode" to choose and lock it.
 - "Reset import" for a single episode on the Downloads page: stops that episode's tasks, clears its source-switching and fallback history, and matches releases again.
 
-## Following list
+## Followed shows in My Anime
 
-- Shows downloaded / aired / total episodes, unwatched episodes and missing episodes. **Missing** means episodes that aired more than two days ago and still have no matching release; check the fansub group, resolution and keywords, or try another source site. If notifications are on, you'll be alerted.
-- Supports search, sorting by last checked / date followed / name, and filtering by airing / finished / missing / error / archived.
+The following list is now part of "My Anime"; see [Library organization](library.en.md#my-anime).
+
+- Followed-show cards show downloaded / aired / total episodes, unwatched episodes and missing episodes. **Missing** means episodes that aired more than two days ago and still have no matching release; check the fansub group, resolution and keywords, or try another source site. If notifications are on, you'll be alerted.
+- The follow button on the details page shows the current status (Following / Paused / Archived); open it for Check now, Pause, Archive and Unfollow.
 - **Pause**: stops checking for new episodes; downloaded episodes are kept. **Archive**: archiving a finished show pauses it and puts it under its own filter; "Resume" unarchives it.
+- **Following follows your files**: when local files are matched to a show (import, manual matching, or placing them in the library folder) it is followed automatically and missing episodes are downloaded; deleting all of a show's files in Manage files also unfollows it.
 - **Unfollow**: deletes the show's download tasks, downloaded files and library directory; this can't be undone once confirmed.
-- **Import / export**: the subscription list can be exported as JSON and imported on another device; shows already being followed are skipped. For a full backup, see [Data and backup](data.en.md#backup-and-migration).
+- **Import / export**: "Settings → Advanced → Data & diagnostics → Follow list" exports the subscription list as JSON, which can be and imported on another device; shows already being followed are skipped. For a full backup, see [Data and backup](data.en.md#backup-and-migration).

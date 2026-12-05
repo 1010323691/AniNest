@@ -1,15 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronsRight, Link2, Maximize, SkipBack, SkipForward, X } from "lucide-react";
+import { ArrowUpToLine, ChevronsRight, Link2, PictureInPicture2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { Button } from "@/components/ui/button";
-import { Select } from "@/components/ui/select";
+import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
+import { queryKeys } from "@/services/queryClient";
 import { mediaUrl } from "@/services/runtime";
 import { useSettings } from "@/hooks/useSettings";
 import type { MediaFile, SkipTimes } from "@/types/library";
 import { SUB_OFF, rememberSubtitle, subtitleUrl, useAssRenderer, useSubtitleTracks } from "./web-subtitles";
+import { PlayerControls, useControlsVisible } from "./web-player-controls";
+import { PlayerHeader } from "./web-player-header";
+import { EpisodePanel, MediaInfo, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
 
 const SAVE_EVERY = 5;
 type SkipKind = "op" | "ed";
@@ -21,6 +25,49 @@ function regionAt(skip: SkipTimes | null, t: number): SkipKind | null {
     if (r && t >= r[0] && t < r[1] - 1) return kind;
   }
   return null;
+}
+
+/**
+ * 播放页三种布局共用一个网格，只改区域划分；播放区（st）始终是同一个元素，切换布局、进出小窗都不会重新加载视频。
+ * 尺寸取自 B 站番剧播放页的实测样式（main-container / plp-layout）：
+ * - 内容区宽度随视口高度变化，让 16:9 的播放器正好放进一屏：
+ *   标准 calc(177.778vh − 470px + 30px + 侧栏)，宽屏 calc(177.778vh − 650px + 30px + 侧栏)；
+ *   视口宽 ≥ 1680px 时分别减 505px / 735px。最小 698px + 侧栏，最大 100vw − 80px，水平居中，左右内边距 10px
+ * - 侧栏 350px（≥ 1680px 时 411px），与左栏间隔 30px
+ * - 标准：「播放区 . 侧栏」，番剧信息在播放区下方；宽屏：播放区通栏，下方「番剧信息 . 侧栏」，侧栏顶部留 14px
+ * - 网页全屏：黑底铺满窗口，选集收进播放区里的抽屉；Esc 退出
+ * 窗口窄于 1024px 时改为单列。
+ */
+type Breakpoint = { wide: boolean; large: boolean };
+function gridFor(layout: PlayerLayout, { wide, large }: Breakpoint): CSSProperties {
+  if (layout === "immersive") return { gridTemplateColumns: "minmax(0,1fr)", gridTemplateRows: "minmax(0,1fr)", gridTemplateAreas: '"st"' };
+  if (!wide) return { gridTemplateColumns: "minmax(0,1fr)", gridTemplateAreas: '"st" "sd" "in"', padding: "16px 16px 40px" };
+  const side = large ? 411 : 350;
+  const minus = layout === "theater" ? (large ? 735 : 650) : large ? 505 : 470;
+  return {
+    boxSizing: "content-box",
+    width: `calc(177.778vh - ${minus}px + 30px + ${side}px)`,
+    minWidth: `${698 + side}px`,
+    maxWidth: "calc(100vw - 80px)",
+    margin: "30px auto 0",
+    padding: `${large ? 10 : 0}px 10px 40px`,
+    gridTemplateColumns: `minmax(0,1fr) 30px ${side}px`,
+    gridTemplateRows: "auto 1fr",
+    gridTemplateAreas: layout === "theater" ? '"st st st" "in . sd"' : '"st . sd" "in . sd"',
+    alignItems: "start",
+  };
+}
+
+function useMedia(query: string): boolean {
+  const [match, setMatch] = useState(() => typeof window === "undefined" || window.matchMedia(query).matches);
+  useEffect(() => {
+    const m = window.matchMedia(query);
+    const on = () => setMatch(m.matches);
+    on();
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, [query]);
+  return match;
 }
 
 /** 网页版正在播放的剧集（桌面版用独立的 mpv 窗口） */
@@ -46,7 +93,7 @@ function copyByCommand(text: string): boolean {
 }
 
 /** 网页版播放器：浏览器直接播放媒体库文件，定期回报进度。编码浏览器不支持时可复制链接交给外部播放器 */
-export function WebPlayer() {
+export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const file = useWebPlayer((s) => s.file);
@@ -70,6 +117,25 @@ export function WebPlayer() {
   const [region, setRegion] = useState<SkipKind | null>(null);
   const [notice, setNotice] = useState<SkipKind | null>(null);
   const autoSkipped = useRef(new Set<SkipKind>());
+  // 「宽屏」记住偏好；「网页全屏」与 B 站一样只在本次有效，Esc 或再点一次退出，回到原来的布局
+  const [base, setBase] = usePlayerLayout();
+  const [webFull, setWebFull] = useState(false);
+  const wide = useMedia("(min-width: 1024px)");
+  const large = useMedia("(min-width: 1680px)");
+  const layout: PlayerLayout = webFull ? "immersive" : wide ? base : "page";
+  // 小窗：播放区滚出视口后浮到右下角继续播放；关掉后回到播放区再滚出去才会重新出现
+  const scroller = useRef<HTMLDivElement>(null);
+  const slot = useRef<HTMLDivElement>(null);
+  const [outOfView, setOutOfView] = useState(false);
+  const [miniOff, setMiniOff] = useState(false);
+  const mini = !webFull && outOfView && !miniOff;
+  const files = useQuery({
+    queryKey: queryKeys.libraryFiles(file?.animeId ?? null, file?.title ?? ""),
+    queryFn: () => ipc.listLibraryFiles(file?.animeId ?? null, file?.title ?? ""),
+    enabled: !!file,
+  }).data;
+  const detail = useQuery({ queryKey: queryKeys.anime(file?.animeId ?? 0), queryFn: () => ipc.getAnime(file?.animeId ?? 0), enabled: !!file?.animeId, staleTime: 60 * 60 * 1000 }).data;
+  const slots = useMemo(() => episodeSlots(files ?? (file ? [file] : []), detail), [files, file, detail]);
 
   useEffect(() => {
     setFailed(false);
@@ -80,6 +146,35 @@ export function WebPlayer() {
     autoSkipped.current.clear();
     lastSaved.current = 0;
   }, [file]);
+
+  useEffect(() => {
+    const el = slot.current;
+    if (!el || webFull) {
+      setOutOfView(false);
+      return;
+    }
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        // 被顶栏挡住的部分不算可见；露出不到四分之一就当作滚出去了
+        const out = !entry || entry.intersectionRatio < 0.25;
+        setOutOfView(out);
+        if (!out) setMiniOff(false);
+      },
+      { root: scroller.current, rootMargin: "-64px 0px 0px 0px", threshold: [0, 0.25, 0.5] },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [webFull, file]);
+
+  useEffect(() => {
+    if (!webFull) return;
+    const onKey = (e: KeyboardEvent) => {
+      // 浏览器全屏时 Esc 先由浏览器退出全屏
+      if (e.key === "Escape" && !document.fullscreenElement) setWebFull(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [webFull]);
 
   // 原生控件的全屏只全屏 <video>，叠在上面的跳过按钮会看不到：隐藏原生全屏，改用全屏整个播放区域的按钮
   const canFullscreen = typeof document !== "undefined" && document.fullscreenEnabled;
@@ -99,6 +194,43 @@ export function WebPlayer() {
     const timer = setTimeout(() => setNotice(null), 2500);
     return () => clearTimeout(timer);
   }, [notice]);
+
+  // 浏览器全屏（全屏的是整个播放区，控制栏和跳过按钮都在里面）
+  const [isFull, setIsFull] = useState(false);
+  useEffect(() => {
+    const on = () => setIsFull(!!document.fullscreenElement && document.fullscreenElement === stage.current);
+    document.addEventListener("fullscreenchange", on);
+    return () => document.removeEventListener("fullscreenchange", on);
+  }, []);
+  const controlsVisible = useControlsVisible(stage, video, file?.id);
+
+  // 与 B 站一致的快捷键：空格 播放/暂停，←/→ 快退/快进 5 秒，↑/↓ 音量，F 全屏
+  useEffect(() => {
+    if (!file) return;
+    const onKey = (e: KeyboardEvent) => {
+      const v = video.current;
+      // 在输入框、下拉框里打字时不拦截
+      const typing = e.target instanceof Element && !!e.target.closest("input, textarea, select, [contenteditable], [role=listbox], [role=menu]");
+      if (!v || e.altKey || e.ctrlKey || e.metaKey || typing) return;
+      if (e.key === " " || e.key === "k") {
+        e.preventDefault();
+        if (v.paused || v.ended) void v.play().catch(() => {});
+        else v.pause();
+      } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        v.currentTime = Math.max(0, Math.min(Number.isFinite(v.duration) ? v.duration : Infinity, v.currentTime + (e.key === "ArrowRight" ? 5 : -5)));
+      } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        v.muted = false;
+        v.volume = Math.max(0, Math.min(1, Math.round((v.volume + (e.key === "ArrowUp" ? 0.1 : -0.1)) * 10) / 10));
+      } else if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        fullscreen();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
 
   if (!file) return null;
 
@@ -120,6 +252,15 @@ export function WebPlayer() {
     void save(false)
       .catch(() => {})
       .then(() => go(forward));
+  };
+  /** 从选集面板换集：先保存当前进度 */
+  const playFile = (target: MediaFile) => {
+    void save(false)
+      .catch(() => {})
+      .then(() => {
+        useWebPlayer.setState({ file: target });
+        void qc.invalidateQueries({ queryKey: ["library-files"] });
+      });
   };
   const ended = () => {
     void save(true)
@@ -159,118 +300,182 @@ export function WebPlayer() {
     }
   };
 
+  const immersive = layout === "immersive";
+  const subtitleOptions = subs.tracks.length
+    ? [{ value: SUB_OFF, label: t("player.subtitlesOff") }, ...subs.tracks.map((s) => ({ value: s.id, label: s.embedded ? t("player.subtitleEmbedded", { label: s.label }) : s.label }))]
+    : [];
+  const current = slots.find((s) => s.file?.id === file.id);
+
   return (
-    <div role="dialog" aria-label={file.title} className="fixed inset-0 z-50 flex flex-col bg-black">
-      <div className="flex h-12 shrink-0 items-center gap-3 px-4 text-white">
-        <p className="min-w-0 flex-1 truncate text-sm">
-          {file.title}
-          {file.episode != null && <span className="ml-2 text-white/60">{t("anime.episodeN", { n: file.episode })}</span>}
-        </p>
-        {subs.tracks.length > 0 && (
-          <Select
-            aria-label={t("player.subtitles")}
-            value={subs.selected}
-            onChange={chooseSubtitle}
-            className="h-8 max-w-56 min-w-28 border-white/20 bg-white/5 text-white hover:bg-white/10"
-            options={[
-              { value: SUB_OFF, label: t("player.subtitlesOff") },
-              ...subs.tracks.map((s) => ({ value: s.id, label: s.embedded ? t("player.subtitleEmbedded", { label: s.label }) : s.label })),
-            ]}
+    <div
+      role="dialog"
+      aria-label={file.title}
+      data-layout={layout}
+      ref={scroller}
+      className={cn("fixed inset-0 z-50", immersive ? "dark flex flex-col overflow-hidden bg-black" : "overflow-y-auto bg-surface")}
+    >
+        {/* 顶栏照 B 站：字标、主导航、搜索。网页全屏时与 B 站一样不显示，播放器铺满窗口 */}
+        {!immersive && (
+          <PlayerHeader
+            onNavigate={(to) => {
+              close();
+              onNavigate(to);
+            }}
           />
         )}
-        {file.episode != null && (
-          <>
-            <button aria-label={t("player.prevEpisode")} title={t("player.prevEpisode")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={() => switchTo(false)}>
-              <SkipBack className="size-5" />
-            </button>
-            <button aria-label={t("player.nextEpisode")} title={t("player.nextEpisode")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={() => switchTo(true)}>
-              <SkipForward className="size-5" />
-            </button>
-          </>
-        )}
-        <Button variant="ghost" size="sm" className="w-36 justify-center text-white hover:bg-white/10" onClick={copy}>
-          {copied ? <Check /> : <Link2 />}
-          {copied ? t("player.linkCopied") : t("player.copyLink")}
-        </Button>
-        {canFullscreen && (
-          <button aria-label={t("player.fullscreen")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={fullscreen}>
-            <Maximize className="size-5" />
-          </button>
-        )}
-        <button aria-label={t("common.dismiss")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={close}>
-          <X className="size-5" />
-        </button>
-      </div>
-      <div ref={stage} className="relative min-h-0 flex-1 bg-black">
-        <video
-          ref={video}
-          key={file.id}
-          src={mediaUrl(file.id)}
-          controls
-          // 全屏用顶栏的按钮（全屏整个播放区域，跳过按钮才看得到）；浏览器不支持时保留原生全屏
-          controlsList={canFullscreen ? "nofullscreen" : undefined}
-          autoPlay
-          className="size-full"
-          onLoadedMetadata={(e) => {
-            // 看完后重看中途关闭也会留下进度：与桌面版一致，有进度就从那里继续
-            const start = file.position ?? 0;
-            if (resume && start > 5) e.currentTarget.currentTime = start;
-            const id = file.id;
-            const duration = e.currentTarget.duration;
-            if (Number.isFinite(duration)) {
-              ipc
-                .getSkipTimes(id, duration)
-                .then((s) => useWebPlayer.getState().file?.id === id && setSkip(s))
-                .catch(() => {});
-            }
-          }}
-          onTimeUpdate={(e) => {
-            const now = e.currentTarget.currentTime;
-            if (Math.abs(now - lastSaved.current) >= SAVE_EVERY) void save(false);
-            const at = regionAt(skip, now);
-            if (at && autoSkip && !autoSkipped.current.has(at)) {
-              autoSkipped.current.add(at);
-              setNotice(at);
-              skipTo(at);
-            } else if (at !== region) {
-              setRegion(at);
-            }
-          }}
-          onPause={() => void save(false)}
-          onEnded={ended}
-          onError={() => setFailed(true)}
+
+      <div className={cn("grid", immersive && "min-h-0 w-full flex-1")} style={gridFor(layout, { wide, large })}>
+
+        {/* 播放区占位：决定网格里的尺寸；真正的播放区在里面，小窗时脱离占位浮到右下角（同一个元素，不打断播放） */}
+        <div
+          ref={slot}
+          style={{ gridArea: "st" }}
+          className={cn(
+            "relative min-h-0 bg-black",
+            !immersive && "aspect-video",
+          )}
         >
-          {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={subtitleUrl(file.id, subTrack.id)} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
-        </video>
-        {assState !== "idle" && !failed && (
-          <div role="status" className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-[13px] text-white">
-            {t(assState === "loading" ? "player.subtitleLoading" : "player.subtitleFailed")}
-          </div>
-        )}
-        {region && !failed && (
-          <Button variant="secondary" className="absolute right-6 bottom-20 bg-black/70 text-white hover:bg-black/85" onClick={() => skipTo(region)}>
-            <ChevronsRight />
-            {t(region === "op" ? "player.skipOp" : "player.skipEd")}
-          </Button>
-        )}
-        {notice && (
-          <div role="status" className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-[13px] text-white">
-            {t(notice === "op" ? "player.skippedOp" : "player.skippedEd")}
-          </div>
-        )}
-        {copied && link && (
-          <div role="status" className="absolute inset-x-0 top-4 mx-auto w-[min(32rem,90vw)] rounded-md bg-black/70 px-3 py-1.5 text-center text-[13px] text-white">
-            {t("player.linkExpires")}
-          </div>
-        )}
-        {failed && (
-          <div role="alert" className="absolute inset-x-0 top-1/2 mx-auto w-[min(28rem,90vw)] -translate-y-1/2 rounded-xl bg-surface-2 p-5 text-center text-[13px]">
-            <p>{t("player.webUnsupported")}</p>
-            <Button className="mt-3" variant="primary" size="sm" onClick={copy}>
-              <Link2 />
-              {copied ? t("player.linkCopied") : t("player.copyLink")}
+        {mini && <p className="absolute inset-0 flex items-center justify-center text-[13px] text-white/50">{t("player.miniPlaying")}</p>}
+        <div
+          ref={stage}
+          className={cn(mini ? cn("fixed right-[99px] bottom-12 z-30 overflow-hidden rounded bg-black shadow-pop", large ? "h-[225px] w-[400px]" : "h-[180px] w-[320px]") : "absolute inset-0")}
+        >
+          <video
+            ref={video}
+            key={file.id}
+            src={mediaUrl(file.id)}
+            autoPlay
+            playsInline
+            className="size-full"
+            // 自绘控制栏（见 web-player-controls）：单击 播放/暂停，双击 全屏
+            onClick={(e) => {
+              const v = e.currentTarget;
+              if (v.paused || v.ended) void v.play().catch(() => {});
+              else v.pause();
+            }}
+            onDoubleClick={fullscreen}
+            onLoadedMetadata={(e) => {
+              // 看完后重看中途关闭也会留下进度：与桌面版一致，有进度就从那里继续
+              const start = file.position ?? 0;
+              if (resume && start > 5) e.currentTarget.currentTime = start;
+              const id = file.id;
+              const duration = e.currentTarget.duration;
+              if (Number.isFinite(duration)) {
+                ipc
+                  .getSkipTimes(id, duration)
+                  .then((s) => useWebPlayer.getState().file?.id === id && setSkip(s))
+                  .catch(() => {});
+              }
+            }}
+            onTimeUpdate={(e) => {
+              const now = e.currentTarget.currentTime;
+              if (Math.abs(now - lastSaved.current) >= SAVE_EVERY) void save(false);
+              const at = regionAt(skip, now);
+              if (at && autoSkip && !autoSkipped.current.has(at)) {
+                autoSkipped.current.add(at);
+                setNotice(at);
+                skipTo(at);
+              } else if (at !== region) {
+                setRegion(at);
+              }
+            }}
+            onPause={() => void save(false)}
+            onEnded={ended}
+            onError={() => setFailed(true)}
+          >
+            {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={subtitleUrl(file.id, subTrack.id)} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
+          </video>
+          {assState !== "idle" && !failed && (
+            <div role="status" className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-[13px] text-white">
+              {t(assState === "loading" ? "player.subtitleLoading" : "player.subtitleFailed")}
+            </div>
+          )}
+          {region && !failed && (
+            <Button variant="secondary" size={mini ? "sm" : undefined} className={cn("absolute bg-black/70 text-white hover:bg-black/85", mini ? "right-2 bottom-12" : controlsVisible ? cn("right-6", immersive || isFull ? "bottom-[112px]" : "bottom-[74px]") : "right-6 bottom-6", "z-10 transition-[bottom] duration-200")} onClick={() => skipTo(region)}>
+              <ChevronsRight />
+              {t(region === "op" ? "player.skipOp" : "player.skipEd")}
             </Button>
-          </div>
+          )}
+          {notice && (
+            <div role="status" className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-[13px] text-white">
+              {t(notice === "op" ? "player.skippedOp" : "player.skippedEd")}
+            </div>
+          )}
+          {copied && link && (
+            <div role="status" className="absolute inset-x-0 top-4 mx-auto w-[min(32rem,90vw)] rounded-md bg-black/70 px-3 py-1.5 text-center text-[13px] text-white">
+              {t("player.linkExpires")}
+            </div>
+          )}
+          {failed && (
+            <div role="alert" className="absolute inset-x-0 top-1/2 mx-auto w-[min(28rem,90vw)] -translate-y-1/2 rounded-xl bg-surface-2 p-5 text-center text-[13px] text-fg">
+              <p>{t("player.webUnsupported")}</p>
+              <Button className="mt-3" variant="primary" size="sm" onClick={copy}>
+                <Link2 />
+                {copied ? t("player.linkCopied") : t("player.copyLink")}
+              </Button>
+            </div>
+          )}
+          <PlayerControls
+            video={video}
+            mediaKey={file.id}
+            visible={controlsVisible && !failed}
+            title={[file.episode != null ? t("anime.episodeN", { n: file.episode }) : null, current?.name || file.title].filter(Boolean).join(" ")}
+            compact={mini}
+            onPrev={file.episode != null ? () => switchTo(false) : undefined}
+            onNext={file.episode != null ? () => switchTo(true) : undefined}
+            subtitles={subtitleOptions}
+            subtitle={subs.selected}
+            onSubtitle={chooseSubtitle}
+            theater={wide ? layout === "theater" : null}
+            onTheater={() => setBase(layout === "theater" ? "page" : "theater")}
+            webFull={webFull}
+            onWebFull={() => setWebFull(!webFull)}
+            fullscreen={isFull}
+            onFullscreen={canFullscreen ? fullscreen : null}
+            episodes={slots}
+            currentId={file.id}
+            onPlayEpisode={playFile}
+          />
+          {mini && (
+            <button aria-label={t("player.closeMini")} title={t("player.closeMini")} className="absolute top-1.5 right-1.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80" onClick={() => setMiniOff(true)}>
+              <X className="size-4" />
+            </button>
+          )}
+        </div>
+        </div>
+
+        {!immersive && (
+          <>
+            <div style={{ gridArea: "in" }} className="min-w-0">
+              <MediaInfo file={file} detail={detail} slots={slots} />
+            </div>
+
+            <aside style={{ gridArea: "sd" }} className={cn("flex min-w-0 flex-col gap-[14px] self-start", !wide ? "mt-4" : layout === "theater" && "pt-[14px]")}>
+              {/* B 站选集面板固定最高 436px，超出在面板内滚动 */}
+              <EpisodePanel slots={slots} currentId={file.id} onPlay={playFile} className="flex max-h-[436px] flex-col" listClassName="min-h-0 flex-1" />
+            </aside>
+
+            {/* 右下角悬浮导航（与 B 站一致：40px 宽，图标 24px + 12px 文字）：小窗开关、回到顶部 */}
+            {outOfView && (
+              <nav className="fixed right-[21px] bottom-[50px] z-30 flex w-10 flex-col gap-3 rounded-md bg-surface py-2 shadow-card">
+                {[
+                  { key: "mini", icon: <PictureInPicture2 />, label: t("player.miniPlayer"), on: !miniOff, onClick: () => setMiniOff(!miniOff) },
+                  { key: "top", icon: <ArrowUpToLine />, label: t("player.backToTop"), on: false, onClick: () => scroller.current?.scrollTo({ top: 0, behavior: "smooth" }) },
+                ].map((b) => (
+                  <button
+                    key={b.key}
+                    aria-label={b.label}
+                    aria-pressed={b.key === "mini" ? b.on : undefined}
+                    className={cn("flex flex-col items-center gap-0.5 text-xs transition-colors hover:text-accent [&_svg]:size-6", b.on ? "text-accent" : "text-fg")}
+                    onClick={b.onClick}
+                  >
+                    {b.icon}
+                    {b.label}
+                  </button>
+                ))}
+              </nav>
+            )}
+          </>
         )}
       </div>
     </div>

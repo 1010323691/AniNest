@@ -1,7 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Collapsible } from "radix-ui";
-import { ChevronDown, FileText, FolderCog, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { ChevronDown, FileText, FolderCog, RotateCcw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
@@ -15,17 +14,15 @@ import { useResetSettings, useSettings, useUpdateSettings } from "@/hooks/useSet
 import { chooseDirectory } from "@/components/directory-picker";
 import { ipc } from "@/services/ipc";
 import { isTauri, isWeb } from "@/services/runtime";
-import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError, Location } from "@/types/app";
-import { ALL_SITES, type Resolution, type Settings, type SubtitleFallback } from "@/types/settings";
+import { ALL_SITES, type Resolution, type Settings, type Site, type SubtitleFallback } from "@/types/settings";
 import { Chip } from "@/components/ui/chip";
 import { Input } from "@/components/ui/input";
 import { CommitInput, DirectoryField, SettingRow, SettingsSection } from "./components";
-import { NotificationSection } from "./notification-section";
+import { NotificationChannelsSection, NotificationEventsSection } from "./notification-section";
 import { DataSection, SecuritySection } from "./data-section";
 import { cn } from "@/lib/utils";
-import { useUpdateStore } from "@/features/updater/update-store";
 
 export function SettingsPage() {
   const { t } = useTranslation();
@@ -44,14 +41,101 @@ export function SettingsPage() {
   );
 }
 
-/** 资源站：粘贴链接自动识别格式后添加，程序不内置任何站点地址 */
-export function SitesSection({ settings: s, patch }: { settings: Settings; patch: ReturnType<typeof useUpdateSettings>["patch"] }) {
+type Patch = ReturnType<typeof useUpdateSettings>["patch"];
+
+/** 资源站超过这个数时展开区出现筛选框 */
+const FILTER_FROM = 8;
+
+/**
+ * 资源站：粘贴链接自动识别格式后添加，程序不内置任何站点地址。
+ * 设置页里默认折叠成一行摘要（站点多了不占地方）；还没有站点时直接展开。首次引导里传 `collapsible={false}`
+ */
+export function SitesSection({ settings: s, patch, collapsible = true }: { settings: Settings; patch: Patch; collapsible?: boolean }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const sites = s.subscription.sites;
+  const enabled = sites.filter((x) => x.enabled);
+  const only = enabled.find((x) => x.id === s.subscription.source);
+  const expanded = !collapsible || open || sites.length === 0;
+  const keyword = filter.trim().toLowerCase();
+  const shown = keyword ? sites.filter((x) => `${x.name} ${x.url}`.toLowerCase().includes(keyword)) : sites;
+  const update = (id: string, values: Partial<Site>) => void patch("subscription", { sites: sites.map((x) => (x.id === id ? { ...x, ...values } : x)) });
+
+  const summary = only
+    ? t("settings.sites.summaryOnly", { name: only.name, count: sites.length })
+    : t("settings.sites.summary", { enabled: enabled.length, count: sites.length });
+  const names = enabled.length ? (only ? [only] : enabled).map((x) => x.name).join("、") : t("settings.sites.noneEnabled");
+
+  return (
+    <SettingsSection title={t("settings.sections.sites")}>
+      {collapsible && sites.length > 0 && (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="group flex min-h-14 w-full cursor-pointer items-center gap-4 px-5 py-3 text-left transition-colors hover:bg-surface-3"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px]">{summary}</div>
+            <div className={cn("mt-0.5 truncate text-xs", enabled.length ? "text-fg-subtle" : "text-warning")}>{names}</div>
+          </div>
+          <ChevronDown className={cn("size-4 shrink-0 text-fg-subtle transition-transform duration-200", open && "rotate-180")} />
+        </button>
+      )}
+      {expanded && (
+        <>
+          <AddSiteRow sites={sites} patch={patch} />
+          {sites.length > FILTER_FROM && (
+            <div className="px-5 py-2.5">
+              <Input className="w-full" aria-label={t("settings.sites.filter")} placeholder={t("settings.sites.filter")} value={filter} onChange={(e) => setFilter(e.target.value)} />
+            </div>
+          )}
+          {sites.length === 0 ? (
+            <div className="flex min-h-14 items-center px-5 py-3 text-[13px] text-fg-muted">{t("settings.sites.empty")}</div>
+          ) : (
+            <div className={cn("divide-y divide-border", collapsible && "max-h-[26rem] overflow-y-auto")}>
+              {shown.length === 0 && <div className="flex min-h-14 items-center px-5 py-3 text-[13px] text-fg-muted">{t("settings.sites.noMatch")}</div>}
+              {shown.map((site) => (
+                <div key={site.id} className={cn("flex min-h-14 items-center gap-4 px-5 py-3", !site.enabled && "text-fg-subtle")}>
+                  <div className="min-w-0 flex-1">
+                    <label htmlFor={`site-${site.id}`} className="block truncate text-[14px]">
+                      {site.name}
+                    </label>
+                    <div className="mt-0.5 truncate text-xs text-fg-subtle" title={site.url}>
+                      {site.kind === "bangumiPage" ? t("settings.sites.kindPage") : t("settings.sites.kindSearch")} · {site.url}
+                    </div>
+                  </div>
+                  <Button size="sm" variant="ghost" aria-label={t("settings.sites.remove")} title={t("settings.sites.remove")} onClick={() => void patch("subscription", { sites: sites.filter((x) => x.id !== site.id) })}>
+                    <Trash2 />
+                  </Button>
+                  <Switch id={`site-${site.id}`} title={t("settings.sites.enable")} checked={site.enabled} onCheckedChange={(v) => update(site.id, { enabled: v })} />
+                </div>
+              ))}
+            </div>
+          )}
+          {enabled.length > 1 && (
+            <SettingRow label={t("settings.preference.source")} hint={t("settings.preference.sourceHint")}>
+              <Select
+                aria-label={t("settings.preference.source")}
+                value={only ? only.id : ALL_SITES}
+                onChange={(v) => void patch("subscription", { source: v })}
+                options={[{ value: ALL_SITES, label: t("sources.all") }, ...enabled.map((site) => ({ value: site.id, label: site.name }))]}
+              />
+            </SettingRow>
+          )}
+        </>
+      )}
+    </SettingsSection>
+  );
+}
+
+function AddSiteRow({ sites, patch }: { sites: Site[]; patch: Patch }) {
   const { t } = useTranslation();
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [result, setResult] = useState<string>();
-  const sites = s.subscription.sites;
 
   const add = async () => {
     const link = input.trim();
@@ -61,7 +145,7 @@ export function SitesSection({ settings: s, patch }: { settings: Settings; patch
     setResult(undefined);
     try {
       const found = await ipc.detectSite(link);
-      // 同一站点重复添加时以新识别的格式为准
+      // 同一站点重复添加时以新识别的格式为准（并重新启用）
       const saved = await patch("subscription", { sites: [...sites.filter((x) => x.id !== found.site.id), found.site] });
       if (saved) {
         setInput("");
@@ -75,52 +159,31 @@ export function SitesSection({ settings: s, patch }: { settings: Settings; patch
   };
 
   return (
-    <SettingsSection title={t("settings.sections.sites")}>
-      {sites.length === 0 ? (
-        <div className="flex min-h-14 items-center px-5 py-3 text-[13px] text-fg-muted">{t("settings.sites.empty")}</div>
-      ) : (
-        sites.map((site) => (
-          <SettingRow key={site.id} label={site.name} hint={`${site.kind === "bangumiPage" ? t("settings.sites.kindPage") : t("settings.sites.kindSearch")} · ${site.url}`}>
-            <Button
-              size="sm"
-              variant="ghost"
-              aria-label={t("settings.sites.remove")}
-              title={t("settings.sites.remove")}
-              onClick={() => void patch("subscription", { sites: sites.filter((x) => x.id !== site.id) })}
-            >
-              <Trash2 />
-            </Button>
-          </SettingRow>
-        ))
-      )}
-      <SettingRow stacked label={t("settings.sites.add")} hint={result ?? t("settings.sites.addHint")} error={error} htmlFor="add-site">
-        <div className="flex w-full items-center gap-2">
-          <Input
-            id="add-site"
-            className="min-w-0 flex-1 font-mono"
-            placeholder="https://"
-            value={input}
-            invalid={!!error}
-            disabled={busy}
-            onChange={(e) => {
-              setInput(e.target.value);
-              setError(undefined);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void add();
-            }}
-          />
-          {/* 固定宽度：「识别中…」与「识别并添加」切换时不挤动输入框 */}
-          <Button size="sm" className="w-28" disabled={busy || !input.trim()} onClick={() => void add()}>
-            {busy ? t("settings.sites.detecting") : t("settings.sites.detect")}
-          </Button>
-        </div>
-      </SettingRow>
-    </SettingsSection>
+    <SettingRow stacked label={t("settings.sites.add")} hint={result ?? t("settings.sites.addHint")} error={error} htmlFor="add-site">
+      <div className="flex w-full items-center gap-2">
+        <Input
+          id="add-site"
+          className="min-w-0 flex-1 font-mono"
+          placeholder="https://"
+          value={input}
+          invalid={!!error}
+          disabled={busy}
+          onChange={(e) => {
+            setInput(e.target.value);
+            setError(undefined);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void add();
+          }}
+        />
+        {/* 固定宽度：「识别中…」与「识别并添加」切换时不挤动输入框 */}
+        <Button size="sm" className="w-28" disabled={busy || !input.trim()} onClick={() => void add()}>
+          {busy ? t("settings.sites.detecting") : t("settings.sites.detect")}
+        </Button>
+      </div>
+    </SettingRow>
   );
 }
-
-type Patch = ReturnType<typeof useUpdateSettings>["patch"];
 
 /** 按点选顺序排列的降级档位：点一下加到末尾，再点一下移除 */
 function FallbackOrder<T extends string>({ label, options, value, onChange }: { label: string; options: { value: T; label: string }[]; value: T[]; onChange: (next: T[]) => void }) {
@@ -271,14 +334,6 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
             ]}
           />
         </SettingRow>
-        <SettingRow label={t("settings.preference.source")} hint={t("settings.preference.sourceHint")}>
-          <Select
-            aria-label={t("settings.preference.source")}
-            value={s.subscription.source}
-            onChange={(v) => void patch("subscription", { source: v })}
-            options={[{ value: ALL_SITES, label: t("sources.all") }, ...s.subscription.sites.map((site) => ({ value: site.id, label: site.name }))]}
-          />
-        </SettingRow>
         <SettingRow label={t("settings.preference.resolution")}>
           <Segmented
             aria-label={t("settings.preference.resolution")}
@@ -304,18 +359,9 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
             ]}
           />
         </SettingRow>
-        <SettingRow label={t("settings.preference.excludeWords")} hint={t("settings.preference.excludeWordsHint")} error={fieldError("subscription.excludeWords")} htmlFor="global-exclude">
-          <CommitInput
-            id="global-exclude"
-            className="w-56"
-            invalid={!!fieldError("subscription.excludeWords")}
-            value={s.subscription.excludeWords}
-            onCommit={(v) => void patch("subscription", { excludeWords: v.trim() })}
-          />
-        </SettingRow>
       </SettingsSection>
 
-      <SettingsSection title={t("settings.sections.appearance")}>
+      <SettingsSection title={t("settings.sections.general")}>
         <SettingRow label={t("settings.appearance.theme")}>
           <Segmented
             aria-label={t("settings.appearance.theme")}
@@ -339,25 +385,22 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
             ]}
           />
         </SettingRow>
+        {/* 开机启动与托盘只对桌面版有意义；服务端版随 Docker 容器启动 */}
+        {isTauri && (
+          <>
+            <SettingRow label={t("settings.startup.launchAtLogin")} hint={t("settings.startup.launchAtLoginHint")} htmlFor="launch-at-login">
+              <Switch id="launch-at-login" checked={s.general.launchAtLogin} onCheckedChange={(v) => void patch("general", { launchAtLogin: v })} />
+            </SettingRow>
+            <SettingRow label={t("settings.startup.minimizeToTray")} hint={t("settings.startup.minimizeToTrayHint")} htmlFor="minimize-to-tray">
+              <Switch id="minimize-to-tray" checked={s.general.minimizeToTray} onCheckedChange={(v) => void patch("general", { minimizeToTray: v })} />
+            </SettingRow>
+          </>
+        )}
       </SettingsSection>
-
-      {/* 开机启动与托盘只对桌面版有意义；服务端版随 Docker 容器启动 */}
-      {isTauri && <SettingsSection title={t("settings.sections.startup")}>
-        <SettingRow label={t("settings.startup.launchAtLogin")} hint={t("settings.startup.launchAtLoginHint")} htmlFor="launch-at-login">
-          <Switch id="launch-at-login" checked={s.general.launchAtLogin} onCheckedChange={(v) => void patch("general", { launchAtLogin: v })} />
-        </SettingRow>
-        <SettingRow label={t("settings.startup.minimizeToTray")} hint={t("settings.startup.minimizeToTrayHint")} htmlFor="minimize-to-tray">
-          <Switch id="minimize-to-tray" checked={s.general.minimizeToTray} onCheckedChange={(v) => void patch("general", { minimizeToTray: v })} />
-        </SettingRow>
-      </SettingsSection>}
-
-      <NotificationSection s={s} patch={patch} fieldError={fieldError} />
 
       {isWeb && <SecuritySection />}
 
-      <DataSection />
-
-      <AdvancedSettings s={s} patch={patch} fieldError={fieldError} dirError={dirError} commitInt={commitInt} commitNumber={commitNumber} commitPort={commitPort} pickDir={pickDir} />
+      <AdvancedSettings s={s} patch={patch} fieldError={fieldError} dirError={dirError} commitInt={commitInt} commitNumber={commitNumber} commitPort={commitPort} pickDir={pickDir} error={error} />
     </div>
   );
 }
@@ -371,31 +414,21 @@ interface AdvancedProps {
   commitNumber: (field: string, raw: string, min: number, max: number, save: (n: number) => void) => void;
   commitPort: (raw: string) => void;
   pickDir: (key: "downloadDir" | "libraryDir", title: string) => Promise<void>;
+  error: AppError | null | undefined;
 }
 
-/** 手动检查更新：有新版本时弹出更新窗口，已是最新则提示一下。 */
-function CheckUpdateButton() {
-  const { t } = useTranslation();
-  const check = useUpdateStore((s) => s.check);
-  const checking = useUpdateStore((s) => s.phase === "checking");
-  const onClick = () =>
-    check(true)
-      .then((info) => !info && toast.success(t("updater.upToDate")))
-      .catch((e: AppError) => toast.error(t("updater.checkFailed"), e.message));
-  return (
-    <Button size="sm" variant="ghost" loading={checking} disabled={checking} onClick={() => void onClick()}>
-      <RefreshCw />
-      {t("updater.check")}
-    </Button>
-  );
-}
+/** 高级设置里的字段：后端校验报错落在这些字段上时自动展开，免得错误藏在折叠里 */
+const ADVANCED_FIELDS = /^(download\.|network\.|notification\.|diagnostics\.|storage\.(downloadDir|organizeMode)|subscription\.(excludeWords|refreshIntervalMinutes|waitMinutes|switch|autoUpgrade|resolutionFallback|subtitleFallback))/;
 
-/** 非必要配置统一收纳于此，默认折叠。 */
-function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNumber, commitPort, pickDir }: AdvancedProps) {
+/** 非必要配置统一收纳于此，默认折叠，每次进入设置页都收起 */
+function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNumber, commitPort, pickDir, error }: AdvancedProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const reset = useResetSettings();
-  const appInfo = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity });
+  const failedField = error?.code === "validation" ? error.field : undefined;
+  useEffect(() => {
+    if (failedField && ADVANCED_FIELDS.test(failedField)) setOpen(true);
+  }, [failedField]);
 
   const openLocation = (loc: Location) => ipc.openLocation(loc).catch((e: AppError) => toast.error(t("common.errorTitle"), e.message));
 
@@ -410,9 +443,48 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
       </Collapsible.Trigger>
 
       <Collapsible.Content className="flex flex-col gap-8 rounded-b-xl border border-t-0 border-border bg-surface/50 px-4 pt-6 pb-5">
+        <SettingsSection title={t("settings.advanced.selection")}>
+          <SettingRow label={t("settings.preference.excludeWords")} hint={t("settings.preference.excludeWordsHint")} error={fieldError("subscription.excludeWords")} htmlFor="global-exclude">
+            <CommitInput
+              id="global-exclude"
+              className="w-56"
+              invalid={!!fieldError("subscription.excludeWords")}
+              value={s.subscription.excludeWords}
+              onCommit={(v) => void patch("subscription", { excludeWords: v.trim() })}
+            />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.wait")} hint={t("settings.advanced.waitHint")} error={fieldError("subscription.waitMinutes")} htmlFor="wait">
+            <CommitInput id="wait" type="number" min={0} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.waitMinutes")} value={s.subscription.waitMinutes} onCommit={(r) => commitInt("subscription.waitMinutes", r, 0, 1440, (n) => void patch("subscription", { waitMinutes: n }))} />
+          </SettingRow>
+          <FallbackRows s={s} patch={patch} />
+          <SettingRow label={t("settings.advanced.autoUpgrade")} hint={t("settings.advanced.autoUpgradeHint")} htmlFor="auto-upgrade">
+            <Switch id="auto-upgrade" checked={s.subscription.autoUpgrade} onCheckedChange={(v) => void patch("subscription", { autoUpgrade: v })} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.switchWindow")} hint={t("settings.advanced.switchWindowHint")} error={fieldError("subscription.switchWindowMinutes")} htmlFor="switch-window">
+            <CommitInput id="switch-window" type="number" min={1} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.switchWindowMinutes")} value={s.subscription.switchWindowMinutes} onCommit={(r) => commitInt("subscription.switchWindowMinutes", r, 1, 1440, (n) => void patch("subscription", { switchWindowMinutes: n }))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.switchProgress")} hint={t("settings.advanced.switchProgressHint")} error={fieldError("subscription.switchMinProgress")} htmlFor="switch-progress">
+            <CommitInput id="switch-progress" type="number" min={1} max={100} className="w-28 text-right" invalid={!!fieldError("subscription.switchMinProgress")} value={s.subscription.switchMinProgress} onCommit={(r) => commitInt("subscription.switchMinProgress", r, 1, 100, (n) => void patch("subscription", { switchMinProgress: n }))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.refresh")} hint={t("settings.advanced.refreshHint")} error={fieldError("subscription.refreshIntervalMinutes")} htmlFor="refresh">
+            <CommitInput id="refresh" type="number" min={10} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.refreshIntervalMinutes")} value={s.subscription.refreshIntervalMinutes} onCommit={(r) => commitInt("subscription.refreshIntervalMinutes", r, 10, 1440, (n) => void patch("subscription", { refreshIntervalMinutes: n }))} />
+          </SettingRow>
+        </SettingsSection>
+
         <SettingsSection title={t("settings.advanced.download")}>
           <SettingRow stacked label={t("settings.storage.downloadDir")} hint={t("settings.storage.downloadDirHint")} error={dirError("downloadDir")} htmlFor="download-dir">
             <DirectoryField id="download-dir" value={s.storage.downloadDir} onPick={() => void pickDir("downloadDir", t("settings.storage.pickTitleDownload"))} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.organizeMode")} hint={t("settings.advanced.organizeHint")}>
+            <Select
+              aria-label={t("settings.advanced.organizeMode")}
+              value={s.storage.organizeMode}
+              onChange={(v) => void patch("storage", { organizeMode: v })}
+              options={[
+                { value: "hardlinkFirst", label: t("settings.advanced.organizeHardlink") },
+                { value: "copy", label: t("settings.advanced.organizeCopy") },
+              ]}
+            />
           </SettingRow>
           <SettingRow label={t("settings.advanced.maxDownload")} hint={t("settings.advanced.speedHint")} error={fieldError("download.maxDownloadKib")} htmlFor="max-dl">
             <CommitInput id="max-dl" type="number" min={0} className="w-28 text-right" invalid={!!fieldError("download.maxDownloadKib")} value={s.download.maxDownloadKib} onCommit={(r) => commitInt("download.maxDownloadKib", r, 0, 10_000_000, (n) => void patch("download", { maxDownloadKib: n }))} />
@@ -452,36 +524,12 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           <SettingRow label={t("settings.advanced.skipUnneeded")} hint={t("settings.advanced.skipUnneededHint")} htmlFor="skip-unneeded">
             <Switch id="skip-unneeded" checked={s.download.skipUnneededFiles} onCheckedChange={(v) => void patch("download", { skipUnneededFiles: v })} />
           </SettingRow>
-          <SettingRow label={t("settings.advanced.listenPort")} hint={t("settings.advanced.listenPortHint")} error={fieldError("download.listenPort")} htmlFor="listen-port">
-            <CommitInput id="listen-port" type="number" min={0} max={65535} className="w-28 text-right" invalid={!!fieldError("download.listenPort")} value={s.download.listenPort} onCommit={(r) => commitPort(r)} />
-          </SettingRow>
-          <SettingRow label={t("settings.advanced.organizeMode")} hint={t("settings.advanced.organizeHint")}>
-            <Select
-              aria-label={t("settings.advanced.organizeMode")}
-              value={s.storage.organizeMode}
-              onChange={(v) => void patch("storage", { organizeMode: v })}
-              options={[
-                { value: "hardlinkFirst", label: t("settings.advanced.organizeHardlink") },
-                { value: "copy", label: t("settings.advanced.organizeCopy") },
-              ]}
-            />
-          </SettingRow>
-          <SettingRow label={t("settings.advanced.refresh")} hint={t("settings.advanced.refreshHint")} error={fieldError("subscription.refreshIntervalMinutes")} htmlFor="refresh">
-            <CommitInput id="refresh" type="number" min={10} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.refreshIntervalMinutes")} value={s.subscription.refreshIntervalMinutes} onCommit={(r) => commitInt("subscription.refreshIntervalMinutes", r, 10, 1440, (n) => void patch("subscription", { refreshIntervalMinutes: n }))} />
-          </SettingRow>
-          <SettingRow label={t("settings.advanced.wait")} hint={t("settings.advanced.waitHint")} error={fieldError("subscription.waitMinutes")} htmlFor="wait">
-            <CommitInput id="wait" type="number" min={0} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.waitMinutes")} value={s.subscription.waitMinutes} onCommit={(r) => commitInt("subscription.waitMinutes", r, 0, 1440, (n) => void patch("subscription", { waitMinutes: n }))} />
-          </SettingRow>
-          <SettingRow label={t("settings.advanced.switchWindow")} hint={t("settings.advanced.switchWindowHint")} error={fieldError("subscription.switchWindowMinutes")} htmlFor="switch-window">
-            <CommitInput id="switch-window" type="number" min={1} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.switchWindowMinutes")} value={s.subscription.switchWindowMinutes} onCommit={(r) => commitInt("subscription.switchWindowMinutes", r, 1, 1440, (n) => void patch("subscription", { switchWindowMinutes: n }))} />
-          </SettingRow>
-          <SettingRow label={t("settings.advanced.switchProgress")} hint={t("settings.advanced.switchProgressHint")} error={fieldError("subscription.switchMinProgress")} htmlFor="switch-progress">
-            <CommitInput id="switch-progress" type="number" min={1} max={100} className="w-28 text-right" invalid={!!fieldError("subscription.switchMinProgress")} value={s.subscription.switchMinProgress} onCommit={(r) => commitInt("subscription.switchMinProgress", r, 1, 100, (n) => void patch("subscription", { switchMinProgress: n }))} />
-          </SettingRow>
-          <SettingRow label={t("settings.advanced.autoUpgrade")} hint={t("settings.advanced.autoUpgradeHint")} htmlFor="auto-upgrade">
-            <Switch id="auto-upgrade" checked={s.subscription.autoUpgrade} onCheckedChange={(v) => void patch("subscription", { autoUpgrade: v })} />
-          </SettingRow>
-          <FallbackRows s={s} patch={patch} />
+          {/* 监听端口只对桌面版有效；Docker 版由 BT_PORT 环境变量决定 */}
+          {isTauri && (
+            <SettingRow label={t("settings.advanced.listenPort")} hint={t("settings.advanced.listenPortHint")} error={fieldError("download.listenPort")} htmlFor="listen-port">
+              <CommitInput id="listen-port" type="number" min={0} max={65535} className="w-28 text-right" invalid={!!fieldError("download.listenPort")} value={s.download.listenPort} onCommit={(r) => commitPort(r)} />
+            </SettingRow>
+          )}
         </SettingsSection>
 
         <SettingsSection title={t("settings.sections.player")}>
@@ -494,9 +542,12 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           <SettingRow label={t("settings.player.autoSkip")} hint={t("settings.player.autoSkipHint")} htmlFor="auto-skip">
             <Switch id="auto-skip" checked={s.player.autoSkip} onCheckedChange={(v) => void patch("player", { autoSkip: v })} />
           </SettingRow>
-          <SettingRow label={t("settings.player.hardwareDecoding")} hint={t("settings.player.hardwareDecodingHint")} htmlFor="hwdec">
-            <Switch id="hwdec" checked={s.player.hardwareDecoding} onCheckedChange={(v) => void patch("player", { hardwareDecoding: v })} />
-          </SettingRow>
+          {/* 硬件解码只作用于桌面版的 mpv；网页版由浏览器自己决定 */}
+          {isTauri && (
+            <SettingRow label={t("settings.player.hardwareDecoding")} hint={t("settings.player.hardwareDecodingHint")} htmlFor="hwdec">
+              <Switch id="hwdec" checked={s.player.hardwareDecoding} onCheckedChange={(v) => void patch("player", { hardwareDecoding: v })} />
+            </SettingRow>
+          )}
           {/* 截图（播放器里按 s）存到系统「图片」目录下的 AniNest；网页版用浏览器播放，没有这一项 */}
           {isTauri && (
             <SettingRow label={t("settings.player.screenshots")} hint={t("settings.player.screenshotsHint")}>
@@ -540,7 +591,11 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           </SettingRow>
         </SettingsSection>
 
-        <SettingsSection title={t("settings.advanced.diagnostics")}>
+        <NotificationChannelsSection s={s} patch={patch} fieldError={fieldError} />
+
+        <NotificationEventsSection s={s} patch={patch} />
+
+        <DataSection>
           <SettingRow label={t("settings.advanced.logLevel")} hint={t("settings.advanced.logLevelHint")}>
             <Select
               aria-label={t("settings.advanced.logLevel")}
@@ -559,15 +614,9 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
               {t("settings.advanced.openData")}
             </Button>
           </div>}
-        </SettingsSection>
+        </DataSection>
 
-        <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-2">
-            <span className={cn("text-xs text-fg-subtle", !appInfo.data && "invisible")}>
-              AniNest · {t("settings.advanced.version", { version: appInfo.data?.version ?? "" })}
-            </span>
-            <CheckUpdateButton />
-          </div>
+        <div className="flex justify-end px-1">
           <ConfirmDialog
             danger
             title={t("settings.advanced.resetConfirmTitle")}

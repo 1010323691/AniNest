@@ -68,54 +68,71 @@ export function useManaging(pb: LibraryPlayback) {
   return [managing && !empty, () => setManaging((v) => !v)] as const;
 }
 
-/** 头部操作：播放 / 继续下一集、管理文件、播放器不可用提示 */
-export function PlaybackActions({ pb, managing, onManage }: { pb: LibraryPlayback; managing: boolean; onManage: () => void }) {
+/** 详情页唯一的主按钮：播放 / 继续下一集。没有本地文件时不显示 */
+export function PlayButton({ pb }: { pb: LibraryPlayback }) {
   const { t } = useTranslation();
   const next = pb.next;
   if (!pb.list.length) return null;
   return (
-    <>
-      <Button size="lg" variant="primary" disabled={!next || !pb.canPlay} onClick={() => next && pb.play(next)}>
-        <Play className="fill-current" />
-        {next?.episode == null
-          ? t("player.play")
-          : (next.position ?? 0) > 5
-            ? t("player.resumeEp", { n: next.episode })
-            : t("player.playEp", { n: next.episode })}
-      </Button>
-      <Button size="lg" variant={managing ? "secondary" : "ghost"} onClick={onManage}>
-        <FolderCog />
-        {managing ? t("library.doneManaging") : t("library.manageFiles")}
-      </Button>
-      {pb.unavailable && <PlayerMissing />}
-    </>
+    <Button size="lg" variant="primary" disabled={!next || !pb.canPlay} onClick={() => next && pb.play(next)}>
+      <Play className="fill-current" />
+      {next?.episode == null
+        ? t("player.play")
+        : (next.position ?? 0) > 5
+          ? t("player.resumeEp", { n: next.episode })
+          : t("player.playEp", { n: next.episode })}
+    </Button>
   );
 }
 
-/** 找不到 mpv（macOS 没有随应用分发）：说明、打开 mpv 官网安装页、装好后重新检测 */
-function PlayerMissing() {
+/** 剧集区标题右侧的「管理文件 / 完成」：切换下方的剧集格子与文件列表，放在它控制的区域旁边 */
+export function ManageToggle({ pb, managing, onManage }: { pb: LibraryPlayback; managing: boolean; onManage: () => void }) {
+  const { t } = useTranslation();
+  if (!pb.list.length) return null;
+  return (
+    <Button size="sm" variant={managing ? "secondary" : "ghost"} onClick={onManage}>
+      {managing ? <Check /> : <FolderCog />}
+      {managing ? t("library.doneManaging") : t("library.manageFiles")}
+    </Button>
+  );
+}
+
+/** 区块标题；右侧可放与这块内容相关的操作 */
+export function SectionHead({ title, action }: { title: string; action?: ReactNode }) {
+  return (
+    <div className="mb-3 flex min-h-8 items-center justify-between gap-4">
+      <h2 className="text-[15px] font-semibold">{title}</h2>
+      {action && <div className="flex items-center gap-1">{action}</div>}
+    </div>
+  );
+}
+
+/**
+ * 找不到 mpv（macOS 没有随应用分发）：这是一种状态而不是操作，用操作区下方的一条提示说明，
+ * 附「获取 mpv」与「重新检测」；能正常播放时不显示
+ */
+export function PlayerNotice({ pb }: { pb: LibraryPlayback }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
+  if (!pb.list.length || !pb.unavailable) return null;
   const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
   return (
-    <>
-      <Tooltip side="bottom" content={<span className="block max-w-80">{t(isMac ? "player.unavailableMac" : "player.unavailable")}</span>}>
-        <span role="status" tabIndex={0} className="flex h-11 cursor-help items-center gap-1.5 rounded-md bg-warning/10 px-3 text-[13px] text-warning">
-          <AlertTriangle className="size-4" />
-          {t("player.unavailableShort")}
-        </span>
-      </Tooltip>
-      {isTauri && isMac && (
-        <Button size="lg" variant="outline" onClick={() => void ipc.openMpvDownload().catch((e: AppError) => toast.error(t("common.errorTitle"), e.message))}>
-          <Download />
-          {t("player.getMpv")}
+    <div role="status" className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-warning/10 px-4 py-2.5 text-[13px] text-warning">
+      <AlertTriangle className="size-4 shrink-0" />
+      <span className="min-w-0 flex-1">{t(isMac ? "player.unavailableMac" : "player.unavailable")}</span>
+      <span className="flex shrink-0 items-center gap-1">
+        {isTauri && isMac && (
+          <Button size="sm" variant="ghost" className="text-warning hover:bg-warning/15 hover:text-warning" onClick={() => void ipc.openMpvDownload().catch((e: AppError) => toast.error(t("common.errorTitle"), e.message))}>
+            <Download />
+            {t("player.getMpv")}
+          </Button>
+        )}
+        <Button size="sm" variant="ghost" className="text-warning hover:bg-warning/15 hover:text-warning" onClick={() => void qc.invalidateQueries({ queryKey: ["player"] })}>
+          <RefreshCw />
+          {t("player.recheck")}
         </Button>
-      )}
-      <Button size="lg" variant="ghost" onClick={() => void qc.invalidateQueries({ queryKey: ["player"] })}>
-        <RefreshCw />
-        {t("player.recheck")}
-      </Button>
-    </>
+      </span>
+    </div>
   );
 }
 
@@ -162,7 +179,8 @@ export function EpisodeTile({
   const { t } = useTranslation();
   const pct = file?.duration && file.position && !file.finished ? file.position / file.duration : 0;
   const base = cn(
-    "relative flex h-11 items-center justify-center overflow-hidden rounded-md text-[13px] tabular-nums ring-1 transition-colors",
+    // 不加颜色过渡：快速划过一排格子时，悬停样式要跟得上指针（与网页播放页的选集方块一致）
+    "relative flex h-11 items-center justify-center overflow-hidden rounded-md text-[13px] tabular-nums ring-1",
     wide && "justify-start gap-2 px-3",
   );
   const content = <span className={cn(wide && "truncate")}>{label}</span>;
@@ -170,7 +188,7 @@ export function EpisodeTile({
   if (!file) {
     return (
       <Tooltip side="top" content={tooltip}>
-        <div className={cn(base, found ? "bg-surface-2 font-medium text-accent ring-accent/25" : "bg-surface-2 text-fg-muted ring-border", !aired && "opacity-40")}>{content}</div>
+        <div className={cn(base, "ring-inset", found ? "text-accent/80 ring-accent/30" : "text-fg-subtle ring-border", !aired && "opacity-40")}>{content}</div>
       </Tooltip>
     );
   }
@@ -185,12 +203,14 @@ export function EpisodeTile({
           className={cn(
             base,
             "disabled:pointer-events-none",
+            // 已下载的集是白色卡片，看过的文字变淡；悬停只描主题色边、铺一层浅粉，不整块翻成实心色
             playing
               ? "bg-accent font-semibold text-accent-fg ring-accent"
-              : file.finished
-                ? "bg-accent-soft/50 text-accent/70 ring-accent/20 enabled:hover:bg-accent-soft enabled:hover:text-accent"
-                : "bg-accent-soft font-semibold text-accent ring-accent/30 enabled:hover:bg-accent enabled:hover:text-accent-fg",
-            isNext && !playing && "ring-2 ring-accent",
+              : cn(
+                  "bg-surface-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] ring-border enabled:hover:bg-accent-soft enabled:hover:text-accent enabled:hover:ring-accent",
+                  file.finished ? "text-fg-subtle" : "font-medium text-fg",
+                ),
+            isNext && !playing && "text-accent ring-2 ring-accent",
             file.missing && "opacity-40",
           )}
         >
@@ -209,12 +229,12 @@ export function EpisodeTile({
 }
 
 /** 网格里放不下的文件（没有集号、或集号不在剧集列表里）：宽格子显示文件名 */
-export function OtherFiles({ title, files, pb }: { title: string; files: MediaFile[]; pb: LibraryPlayback }) {
+export function OtherFiles({ title, files, pb, action }: { title: string; files: MediaFile[]; pb: LibraryPlayback; action?: ReactNode }) {
   const { t } = useTranslation();
   if (!files.length) return null;
   return (
     <section>
-      <h2 className="mb-3 text-[15px] font-semibold">{title}</h2>
+      <SectionHead title={title} action={action} />
       <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-2">
         {files.map((f) => (
           <EpisodeTile
@@ -249,22 +269,27 @@ function useSetWatched() {
 }
 
 /** 管理文件：查看文件名、大小，标记已看 / 未看，删除单集 */
-export function FileList({ files }: { files: MediaFile[] }) {
+export function FileList({ files, action }: { files: MediaFile[]; action?: ReactNode }) {
   const { t } = useTranslation();
   const mark = useSetWatched();
   const present = files.filter((f) => !f.missing);
   const allWatched = present.length > 0 && present.every((f) => f.finished);
   return (
     <section>
-      <div className="mb-3 flex items-center justify-between gap-4">
-        <h2 className="text-[15px] font-semibold">{t("library.manageFiles")}</h2>
-        {present.length > 0 && (
-          <Button variant="ghost" size="sm" disabled={mark.isPending} onClick={() => mark.mutate({ ids: present.map((f) => f.id), watched: !allWatched })}>
-            {allWatched ? <RotateCcw /> : <CheckCheck />}
-            {allWatched ? t("library.markAllUnwatched") : t("library.markAllWatched")}
-          </Button>
-        )}
-      </div>
+      <SectionHead
+        title={t("library.manageFiles")}
+        action={
+          <>
+            {present.length > 0 && (
+              <Button variant="ghost" size="sm" disabled={mark.isPending} onClick={() => mark.mutate({ ids: present.map((f) => f.id), watched: !allWatched })}>
+                {allWatched ? <RotateCcw /> : <CheckCheck />}
+                {allWatched ? t("library.markAllUnwatched") : t("library.markAllWatched")}
+              </Button>
+            )}
+            {action}
+          </>
+        }
+      />
       <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface-2 shadow-card">
         {files.map((f) => (
           <FileRow key={f.id} file={f} />

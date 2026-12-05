@@ -80,7 +80,7 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
                 </SettingRow>
               </SettingsSection>
             )}
-            {current === "sites" && <SitesSection settings={s} patch={patch} />}
+            {current === "sites" && <SitesSection settings={s} patch={patch} collapsible={false} />}
             {current === "network" && <NetworkStep settings={s} patch={patch} />}
           </div>
 

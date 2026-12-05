@@ -1,14 +1,15 @@
 import { useTranslation } from "react-i18next";
 import type { Episode } from "@/types/anime";
 import type { MediaFile } from "@/types/library";
-import { EpisodeTile, OtherFiles, fileDetail, type LibraryPlayback } from "@/features/library/episodes";
+import type { ReactNode } from "react";
+import { EpisodeTile, OtherFiles, SectionHead, fileDetail, type LibraryPlayback } from "@/features/library/episodes";
 
 /**
  * 剧集网格：媒体库里已有的集高亮并可点击播放，已找到资源的集用强调色描边，未播出的集变淡。
  * `next`：已知精确时刻时下一集的集数，它及之后的集都还没播。
  * 对不上剧集列表的本地文件（无集号、集号超出列表）放在下面的「其他文件」。
  */
-export function EpisodeGrid({ episodes, found, next, pb }: { episodes: Episode[]; found: number[]; next?: number; pb: LibraryPlayback }) {
+export function EpisodeGrid({ episodes, found, next, pb, action }: { episodes: Episode[]; found: number[]; next?: number; pb: LibraryPlayback; action?: ReactNode }) {
   const { t } = useTranslation();
   const foundSet = new Set(found);
   // Bangumi 的放送日期是日本日期：按日本时间（UTC+9）的今天比较，不受本地时区影响
@@ -35,7 +36,7 @@ export function EpisodeGrid({ episodes, found, next, pb }: { episodes: Episode[]
     <div className="flex flex-col gap-8">
       {episodes.length > 0 && (
         <section>
-          <h2 className="mb-3 text-[15px] font-semibold">{t("anime.episodes")}</h2>
+          <SectionHead title={t("anime.episodes")} action={action} />
           <div className="grid grid-cols-[repeat(auto-fill,minmax(56px,1fr))] gap-2">
             {tiles.map(({ e, n, key, file }) => {
               const aired = (!e.airdate || e.airdate <= todayStr) && (next == null || e.ep == null || e.ep < next);
@@ -64,7 +65,8 @@ export function EpisodeGrid({ episodes, found, next, pb }: { episodes: Episode[]
           </div>
         </section>
       )}
-      <OtherFiles title={episodes.length ? t("library.otherFiles") : t("anime.episodes")} files={others} pb={pb} />
+      {/* 没有剧集列表时「其他文件」就是第一块，操作放在它的标题旁 */}
+      <OtherFiles title={episodes.length ? t("library.otherFiles") : t("anime.episodes")} files={others} pb={pb} action={episodes.length ? undefined : action} />
     </div>
   );
 }

@@ -2,7 +2,6 @@ import { createHashRouter, Navigate } from "react-router";
 import { AppShell } from "./layout/app-shell";
 import { DiscoveryPage } from "@/features/discovery/discovery-page";
 import { SchedulePage } from "@/features/schedule/schedule-page";
-import { SubscriptionPage } from "@/features/subscription/subscription-page";
 import { DownloadPage } from "@/features/download/download-page";
 import { LibraryPage } from "@/features/library/library-page";
 import { SettingsPage } from "@/features/settings/settings-page";
@@ -16,7 +15,8 @@ export const router = createHashRouter([
       { index: true, element: <Navigate to="/discovery" replace /> },
       { path: "discovery", element: <DiscoveryPage /> },
       { path: "schedule", element: <SchedulePage /> },
-      { path: "subscription", element: <SubscriptionPage /> },
+      // 追番页已并入「我的番剧」，旧地址跳过去
+      { path: "subscription", element: <Navigate to="/library" replace /> },
       { path: "download", element: <DownloadPage /> },
       { path: "library", element: <LibraryPage /> },
       { path: "settings", element: <SettingsPage /> },

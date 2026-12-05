@@ -1,17 +1,17 @@
 import { NavLink } from "react-router";
 import { useTranslation } from "react-i18next";
-import { CalendarDays, Compass, Download, Heart, Library, PanelLeftClose, PanelLeftOpen, Settings, type LucideIcon } from "lucide-react";
+import { CalendarDays, Compass, Download, Library, PanelLeftClose, PanelLeftOpen, Settings, type LucideIcon } from "lucide-react";
 import { LogoMark } from "@/components/logo";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useUiStore } from "@/stores/ui";
 import { cn } from "@/lib/utils";
+import { UpdateEntry } from "@/features/updater/update-entry";
 
-type NavKey = "discovery" | "schedule" | "subscription" | "download" | "library" | "settings";
+type NavKey = "discovery" | "schedule" | "download" | "library" | "settings";
 
 const primary: { to: string; key: NavKey; icon: LucideIcon }[] = [
   { to: "/discovery", key: "discovery", icon: Compass },
   { to: "/schedule", key: "schedule", icon: CalendarDays },
-  { to: "/subscription", key: "subscription", icon: Heart },
   { to: "/download", key: "download", icon: Download },
   { to: "/library", key: "library", icon: Library },
 ];
@@ -23,9 +23,10 @@ function NavItem({ to, label, icon: Icon, collapsed }: { to: string; label: stri
       aria-label={collapsed ? label : undefined}
       className={({ isActive }) =>
         cn(
-          "group relative flex h-10 items-center gap-3 rounded-lg px-3 text-[14px] transition-colors duration-150",
+          // 悬停用顶栏同款的浅粉底 + 粉字，一眼看出指向哪项；按下轻微收缩。当前页保持灰底不变
+          "group relative flex h-10 items-center gap-3 rounded-lg px-3 text-[14px] transition-[color,background-color,transform] duration-100 active:scale-[0.98]",
           collapsed && "justify-center px-0",
-          isActive ? "bg-surface-3 font-medium text-fg" : "text-fg-muted hover:bg-surface-3/60 hover:text-fg",
+          isActive ? "bg-surface-3 font-medium text-fg" : "text-fg-muted hover:bg-accent-soft hover:text-accent",
         )
       }
     >
@@ -72,12 +73,13 @@ export function Sidebar() {
       </nav>
 
       <div className="flex flex-col gap-1 border-t border-border px-3 py-3">
+        <UpdateEntry collapsed={collapsed} />
         <NavItem to="/settings" label={t("nav.settings")} icon={Settings} collapsed={collapsed} />
         <button
           onClick={toggleSidebar}
           aria-label={collapsed ? t("nav.expand") : t("nav.collapse")}
           className={cn(
-            "flex h-10 items-center gap-3 rounded-lg px-3 text-[14px] text-fg-subtle transition-colors hover:bg-surface-3/60 hover:text-fg",
+            "group flex h-10 cursor-pointer items-center gap-3 rounded-lg px-3 text-[14px] text-fg-subtle transition-[color,background-color,transform] duration-100 hover:bg-accent-soft hover:text-accent active:scale-[0.98]",
             collapsed && "justify-center px-0",
           )}
         >

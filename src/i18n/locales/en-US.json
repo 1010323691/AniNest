@@ -5,9 +5,8 @@
   "nav": {
     "discovery": "Discover",
     "schedule": "Schedule",
-    "subscription": "Following",
     "download": "Downloads",
-    "library": "Library",
+    "library": "My Anime",
     "settings": "Settings",
     "collapse": "Collapse sidebar",
     "expand": "Expand sidebar"
@@ -36,13 +35,6 @@
       "title": "Schedule",
       "subtitle": "Weekly airing calendar"
     },
-    "subscription": {
-      "title": "Following",
-      "subtitle": "Anime you are following",
-      "emptyTitle": "Not following anything yet",
-      "emptyDesc": "Find a show in Discover and click Follow. New episodes will download automatically.",
-      "emptyAction": "Go to Discover"
-    },
     "download": {
       "title": "Downloads",
       "subtitle": "Tasks and progress",
@@ -50,10 +42,11 @@
       "emptyDesc": "New episodes of shows you follow will appear here."
     },
     "library": {
-      "title": "Library",
-      "subtitle": "Downloaded anime",
-      "emptyTitle": "Your library is empty",
-      "emptyDesc": "Finished episodes are organized into the library folder automatically."
+      "title": "My Anime",
+      "subtitle": "Shows you follow and local anime",
+      "emptyTitle": "No anime yet",
+      "emptyDesc": "Follow shows in Discover and new episodes download here automatically; existing anime folders can be imported directly.",
+      "emptyAction": "Go to Discover"
     }
   },
   "settings": {
@@ -64,13 +57,11 @@
     "loadFailed": "Could not load settings",
     "sections": {
       "storage": "Storage",
-      "appearance": "Appearance",
-      "startup": "Startup & background",
+      "general": "General",
       "sites": "Sources",
       "preference": "Preferences",
       "player": "Playback",
-      "notification": "Notifications",
-      "notificationChannels": "Notification channels"
+      "notification": "Notifications"
     },
     "storage": {
       "downloadDir": "Download folder",
@@ -122,7 +113,8 @@
     },
     "advanced": {
       "title": "Advanced",
-      "hint": "Usually no need to change",
+      "hint": "Selection, downloads, playback, network, notifications, data & diagnostics",
+      "selection": "Selection & switching",
       "download": "Downloads",
       "maxDownload": "Download limit",
       "maxUpload": "Upload limit",
@@ -138,7 +130,7 @@
       "skipUnneeded": "Download only needed files",
       "skipUnneededHint": "Batches skip episodes already in the library and extras like NCOP, NCED, CM and PV",
       "listenPort": "BT listening port",
-      "listenPortHint": "Shared by TCP and UDP; forward it on your router for faster downloads. 0 for random. The Docker edition uses BT_PORT",
+      "listenPortHint": "Shared by TCP and UDP; forward it on your router for faster downloads. 0 for random",
       "organizeMode": "File organizing",
       "organizeHardlink": "Hard link first (recommended)",
       "organizeCopy": "Always copy",
@@ -146,6 +138,7 @@
       "refresh": "Feed refresh interval",
       "refreshHint": "Minutes, 10 – 1440",
       "network": "Network",
+      "notifyEvents": "Notification events",
       "proxy": "Proxy",
       "proxyHint": "Leave empty for direct, e.g. http://127.0.0.1:7890",
       "mirror": "Fallback data source",
@@ -192,7 +185,13 @@
       "added": "Added {{name}}: {{count}} results for \"{{keyword}}\"",
       "remove": "Remove",
       "kindSearch": "Keyword search",
-      "kindPage": "Series page"
+      "kindPage": "Series page",
+      "summary": "{{enabled}} of {{count}} enabled",
+      "summaryOnly": "Only \"{{name}}\" · {{count}} in total",
+      "noneEnabled": "All sources are disabled; nothing will be searched",
+      "enable": "Enabled",
+      "filter": "Filter sources",
+      "noMatch": "No matching sources"
     },
     "data": {
       "title": "Data & diagnostics",
@@ -203,6 +202,8 @@
       "imported": "Import complete",
       "importReport": "Added {{added}} shows, skipped {{skipped}}, restored progress for {{playback}} episodes",
       "saved": "Saved",
+      "subscriptions": "Follow list",
+      "subscriptionsHint": "Export or import just the list of followed shows (JSON) to share or follow the same shows elsewhere; use the backup above for a full migration",
       "diagnostics": "Diagnostics",
       "diagnosticsHint": "Version, status, redacted settings and recent logs. Attach it when filing an issue",
       "diagnosticsExport": "Export diagnostics"
@@ -231,7 +232,7 @@
         "diskLow": "Low disk space",
         "diskLowHint": "New downloads can't start because the disk is full (at most every 6 hours)",
         "episodeMissing": "Missing episodes",
-        "episodeMissingHint": "Same as the \"missing\" badge on subscriptions: episodes aired over two days ago with no matching release; each episode is reported once",
+        "episodeMissingHint": "Same as \"N missing\" on My Anime cards: episodes aired over two days ago with no matching release; each episode is reported once",
         "updateAvailable": "Update available",
         "updateAvailableHint": "Once per version"
       },
@@ -337,18 +338,8 @@
     "episodeChoice": "Episode {{episode}}",
     "offsetUnknown": "Auto (offset unknown)",
     "offsetChain": "Auto ({{n}} from prequels)",
-    "count": "{{count}} shows",
     "refreshAll": "Check all",
     "refreshStarted": "Checking for updates",
-    "filter": {
-      "all": "All",
-      "airing": "Airing",
-      "completed": "Finished",
-      "missing": "Missing",
-      "error": "Errors",
-      "archived": "Archived"
-    },
-    "filterEmpty": "Nothing here",
     "foundEpisodes": "{{count}} episodes found",
     "finished": "Finished",
     "searching": "Looking for releases",
@@ -421,13 +412,6 @@
     "missingCount": "{{count}} missing",
     "progress": "Got {{progress}}",
     "unwatched": "{{count}} unwatched",
-    "search": "Search followed",
-    "sort": {
-      "label": "Sort",
-      "updated": "Last checked",
-      "added": "Date followed",
-      "name": "Name"
-    },
     "import": "Import",
     "export": "Export",
     "exported": "Exported {{count}} subscriptions",
@@ -464,7 +448,9 @@
     "manualHint": "Run the command below in the folder with docker-compose.yml, or update the image in your NAS's Docker manager:",
     "webTimeout": "The update did not finish. Check the logs of the aninest-updater container.",
     "gotIt": "Got it",
-    "skip": "Skip this version"
+    "skip": "Skip this version",
+    "available": "Update available",
+    "updating": "Updating"
   },
   "tray": {
     "title": "Keep running in the background?",
@@ -551,36 +537,24 @@
     }
   },
   "library": {
-    "correction": {
-      "title": "Check seasons",
-      "description": "Lists downloads filed under an earlier season with episode numbers beyond that season, and where they likely belong. Files are not moved; handle them manually.",
-      "checking": "Checking seasons…",
-      "empty": "No suspicious files found",
-      "episode": "{{title}} · Episode {{episode}}",
-      "matched": "Bangumi sequel numbering and the release title agree. Suggested location shown above.",
-      "unverified": "The episode fits the Bangumi sequel numbering, but the release title doesn’t confirm it. Review manually.",
-      "insufficient": "No unique sequel found. Review manually.",
-      "recheck": "Check again",
-      "close": "Close"
-    },
     "count": "{{count}} shows",
     "openFolder": "Open folder",
-    "rescan": "Rescan",
     "import": "Import local anime",
     "importTitle": "Choose a folder to import",
     "scanDone": "{{added}} episodes added",
     "missing": "{{count}} files are missing",
+    "autoMatched": "{{count}} shows identified automatically",
+    "autoFollowed": "Followed {{count}} shows automatically; missing episodes will be downloaded",
+    "needsMatch": "{{count}} shows not identified — filtered for you; hover a card to match it",
     "scanFailed": "Scan failed",
     "episodes": "{{count}} episodes",
     "viewAnime": "Anime details",
     "fileMissing": "File missing",
     "delete": "Delete",
     "deleteTitle": "Delete this episode?",
-    "deleteDesc": "The file is moved to the Recycle Bin. Where there is none (web version, network drives), it goes to the library's .aninest-trash folder and is kept for 30 days, so you can still restore it. Watch history is kept.",
+    "deleteDesc": "The file is moved to the Recycle Bin. Where there is none (web version, network drives), it goes to the library's .aninest-trash folder and is kept for 30 days, so you can still restore it. Watch history is kept. Deleting all of a show's files (with no episodes still downloading) also unfollows it and cleans up its copies in the download folder.",
     "deleted": "Deleted, can be restored from the trash",
-    "all": "All titles",
-    "searchPlaceholder": "Search library",
-    "matched": "{{count}} found",
+    "searchPlaceholder": "Search anime",
     "noMatch": "Nothing matches “{{keyword}}”",
     "watchedCount": "Watched {{watched}}/{{total}}",
     "manageFiles": "Manage files",
@@ -590,13 +564,6 @@
     "markUnwatched": "Mark as unwatched (clears progress)",
     "markAllWatched": "Mark all watched",
     "markAllUnwatched": "Mark all unwatched",
-    "newEpisodes": "New episodes",
-    "continueWatching": "Continue watching",
-    "filter": "Filter",
-    "filterAll": "All",
-    "filterUnfinished": "Unfinished",
-    "filterFinished": "Finished",
-    "filterUnmatched": "Unmatched",
     "sort": "Sort",
     "sortPlayed": "Recently played",
     "sortAdded": "Recently added",
@@ -604,12 +571,27 @@
     "sortSize": "Size",
     "noFiltered": "No anime match this filter",
     "newBadge": "{{count}} new",
+    "watchingEp": "Watching Ep {{n}}",
+    "finishedEp": "Finished Ep {{n}}",
+    "allWatched": "All watched",
+    "inProgress": "In progress",
     "match": "Match anime",
+    "matchHint": "This show isn't matched to a Bangumi entry yet. Once matched it's followed automatically, missing episodes are downloaded, and its summary, score and episode list are shown.",
     "matchTitle": "Match to a Bangumi entry",
-    "matchDesc": "These files will be filed under the chosen anime and play from its page. Files are not moved or renamed.",
+    "matchDesc": "The files will belong to this show and it will be followed automatically, with missing episodes downloaded; files are not moved or renamed.",
     "matchPlaceholder": "Search anime",
     "matchEmpty": "Nothing found, try another name",
-    "matchDone": "Matched {{count}} files to \"{{title}}\""
+    "matchDone": "Matched {{count}} files to \"{{title}}\" and followed it",
+    "filters": {
+      "all": "All",
+      "airing": "Airing",
+      "unfinished": "Unfinished",
+      "finished": "Finished",
+      "unmatched": "Unmatched",
+      "missing": "Missing",
+      "error": "Errors",
+      "archived": "Archived"
+    }
   },
   "player": {
     "play": "Play",
@@ -619,7 +601,6 @@
     "nowPlaying": "Now playing",
     "failed": "Could not play",
     "unavailable": "mpv player not found. The Windows installer includes it; on macOS, download mpv.app from mpv.io, move it to Applications, then try again.",
-    "unavailableShort": "Player unavailable",
     "copyLink": "Copy link",
     "linkCopied": "Copied",
     "webUnsupported": "Your browser can’t play this file’s format (common with HEVC or MKV). Copy the link and open it in VLC, mpv or Infuse.",
@@ -640,7 +621,37 @@
     "subtitleFailed": "Couldn't load subtitles",
     "unavailableMac": "mpv was not found. The macOS app doesn't bundle mpv: click \"Get mpv\" to download mpv.app and drag it into Applications, or run brew install --cask mpv, then click \"Check again\".",
     "getMpv": "Get mpv",
-    "recheck": "Check again"
+    "recheck": "Check again",
+    "episodes": "Episodes",
+    "watchedOf": "Watched {{n}}/{{total}}",
+    "gridMode": "Grid view",
+    "listMode": "List view",
+    "orderAsc": "Ascending",
+    "orderDesc": "Descending",
+    "badgeNew": "New",
+    "notDownloaded": "Not downloaded",
+    "expand": "Expand",
+    "collapse": "Collapse",
+    "score": "Score {{score}}",
+    "downloadedOf": "{{n}}/{{total}} downloaded",
+    "downloadedN": "{{n}} downloaded",
+    "theater": "Theater mode",
+    "exitTheater": "Exit theater mode",
+    "webFullscreen": "Fill window",
+    "exitWebFullscreen": "Exit fill window",
+    "miniPlayer": "Mini",
+    "closeMini": "Close mini player",
+    "miniPlaying": "Playing in mini player",
+    "backToTop": "Top",
+    "seek": "Seek",
+    "pause": "Pause",
+    "subtitlesOn": "Subtitles",
+    "speed": "Speed",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "volume": "Volume",
+    "exitFullscreen": "Exit fullscreen",
+    "prevRanges": "Earlier ranges"
   },
   "sources": {
     "all": "All sources"
@@ -691,6 +702,7 @@
     "resolutionInvalid": "Invalid resolution",
     "subtitleInvalid": "Invalid subtitle language",
     "noSites": "No sources yet: paste a source site link in Settings to add one",
+    "noEnabledSites": "All sources are disabled: enable at least one in Settings",
     "confirmEpisode": "Please confirm this release's episode number first",
     "episodeUnknown": "Couldn't detect the episode of this release, so it can't be used as a replacement",
     "resetOnlySingle": "Only single-episode subscription downloads can be reset",

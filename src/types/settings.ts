@@ -30,6 +30,8 @@ export interface Site {
   /** 搜索型：带 {keyword} 的 RSS 地址；番剧页型：站点根地址 */
   url: string;
   originalName: boolean;
+  /** 停用的站点保留在列表里，但不参与搜索 */
+  enabled: boolean;
 }
 export interface DetectedSite {
   site: Site;
