@@ -47,14 +47,14 @@
     <td width="50%" valign="top">
       <img src="docs/images/feature-follow.webp" alt="" width="64" align="left">
       <b>One-click follow</b><br>
-      <sub>Searches several sources at once and merges duplicates; checks titles and episode numbers so sequels and same-name shows are never grabbed by mistake</sub>
+      <sub>Searches all your sources, merges duplicates, and checks titles so sequels are never mixed up</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/images/feature-pick.webp" alt="" width="64" align="left">
       <b>Smart release picking</b><br>
-      <sub>Picks by subtitles and resolution or by a pinned fansub group; fallback order, automatic upgrades, switching when a download stalls</sub>
+      <sub>By subtitles and resolution or a pinned fansub group; fallbacks, auto-upgrades, stall switching</sub>
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/feature-engine.webp" alt="" width="64" align="left">
@@ -66,24 +66,24 @@
     <td width="50%" valign="top">
       <img src="docs/images/feature-library.webp" alt="" width="64" align="left">
       <b>Library organizing</b><br>
-      <sub>Sequels in later seasons, spin-offs in Specials, hard links so nothing takes double space; Jellyfin / Emby / Plex ready</sub>
+      <sub>Seasons and Specials sorted for you, hard links save space; Jellyfin / Emby / Plex ready</sub>
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/feature-play.webp" alt="" width="64" align="left">
       <b>Native playback</b><br>
-      <sub>mpv window on desktop, right in the browser on the web edition; resume, auto-play next, skip openings and endings</sub>
+      <sub>mpv on desktop, in the browser on the web edition; resume, auto-next, skip intros and outros</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/images/feature-notify.webp" alt="" width="64" align="left">
       <b>Notifications</b><br>
-      <sub>New episodes, missing episodes, failed downloads and more, pushed to system notifications, Telegram or Bark</sub>
+      <sub>New, missing and failed episodes pushed to system notifications, Telegram or Bark</sub>
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/feature-sync.webp" alt="" width="64" align="left">
       <b>One UI everywhere</b><br>
-      <sub>English / Simplified Chinese, light / dark; in-app updates, settings and follows can move to another device</sub>
+      <sub>English / Chinese, light / dark; in-app updates; settings and follows move between devices</sub>
     </td>
   </tr>
 </table>
