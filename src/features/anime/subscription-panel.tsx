@@ -1,13 +1,14 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertDialog, Collapsible } from "radix-ui";
-import { AlertCircle, ChevronDown, Info, PackageSearch } from "lucide-react";
+import { AlertCircle, ChevronDown, Info, PackageSearch, SearchX } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
 import { CommitInput, SettingRow, SettingsSection } from "@/features/settings/components";
 import { useSettings } from "@/hooks/useSettings";
@@ -48,6 +49,12 @@ export function SubscriptionPanel({ subscription: sub }: { subscription: Subscri
         )}
       </div>
 
+      {sub.missingEpisodes.length > 0 && (
+        <div role="status" className="-mt-2 flex items-start gap-2 rounded-lg bg-surface-3 px-3 py-2 text-xs text-warning">
+          <SearchX className="mt-px size-3.5 shrink-0" />
+          <span>{t("subscription.missingDesc", { episodes: formatEpisodes(sub.missingEpisodes) })}</span>
+        </div>
+      )}
       {/* 列表区最少保留三行的高度：加载骨架换成结果（哪怕只有一行）时，下方的订阅设置不移动 */}
       <div className="min-h-[185px]">
         <ReleaseList subscriptionId={sub.id} releases={releases.data} loading={releases.isPending} error={releases.isError && !releases.data ? releases.error : null} onRetry={() => void releases.refetch()} />
@@ -252,6 +259,18 @@ function EpisodeConfirmation({ release, pending, onChoose }: { release: Release;
   );
 }
 
+/** 集号列表写成「3、5、7–9」 */
+export function formatEpisodes(list: number[]): string {
+  const parts: string[] = [];
+  for (let i = 0; i < list.length; i++) {
+    let j = i;
+    while (j + 1 < list.length && list[j + 1] === list[j]! + 1) j++;
+    parts.push(j > i ? `${list[i]}–${list[j]}` : String(list[i]));
+    i = j;
+  }
+  return parts.join("、");
+}
+
 function subtitleLabel(t: TFunction, subtitle: string | null, format: Release["subFormat"]): string | null {
   const lang =
     subtitle === "zh-Hans" ? t("subscription.sub.hans") : subtitle === "zh-Hant" ? t("subscription.sub.hant") : subtitle === "zh-Hans+Hant" ? t("subscription.sub.both") : subtitle === "zh" ? t("subscription.sub.zh") : null;
@@ -264,6 +283,7 @@ function SubscriptionSettings({ sub }: { sub: Subscription }) {
   const { t } = useTranslation();
   const update = useUpdateSubscription();
   const [offsetError, setOffsetError] = useState<string>();
+  const [startError, setStartError] = useState<string>();
   const err = (field: string) => (update.error?.code === "validation" && update.error.field === field ? update.error.message : undefined);
   /** 集数偏移会让已入库的文件改名：只接受 0–2000 的整数，非法输入原位提示、不提交；留空为自动 */
   const commitOffset = (raw: string) => {
@@ -282,6 +302,16 @@ function SubscriptionSettings({ sub }: { sub: Subscription }) {
     save({ episodeOffset: n });
   };
   const save = (patch: SubscriptionPatch) => update.mutate({ id: sub.id, patch });
+  /** 起始集：留空或 1 为从头追 */
+  const commitStart = (raw: string) => {
+    const v = raw.trim();
+    if (v !== "" && (!/^\d+$/.test(v) || Number(v) > 3000)) {
+      setStartError(t("subscription.startInvalid"));
+      return;
+    }
+    setStartError(undefined);
+    save({ startEpisode: v === "" ? 0 : Number(v) });
+  };
 
   return (
     <Collapsible.Root>
@@ -342,11 +372,36 @@ function SubscriptionSettings({ sub }: { sub: Subscription }) {
               onCommit={commitOffset}
             />
           </SettingRow>
-          <SettingRow label={t("subscription.include")} hint={t("subscription.wordsHint")} htmlFor="sub-include">
-            <CommitInput id="sub-include" className="w-56" value={sub.includeWords} onCommit={(v) => save({ includeWords: v })} />
+          <SettingRow label={t("subscription.startEpisode")} hint={t("subscription.startEpisodeHint")} error={startError ?? err("startEpisode")} htmlFor="sub-start">
+            <CommitInput
+              id="sub-start"
+              type="number"
+              min={1}
+              className="w-28 text-right"
+              placeholder="1"
+              invalid={!!(startError ?? err("startEpisode"))}
+              value={sub.startEpisode ?? ""}
+              onCommit={commitStart}
+            />
           </SettingRow>
-          <SettingRow label={t("subscription.exclude")} hint={t("subscription.wordsHint")} htmlFor="sub-exclude">
-            <CommitInput id="sub-exclude" className="w-56" value={sub.excludeWords} onCommit={(v) => save({ excludeWords: v })} />
+          <SettingRow label={t("subscription.skipped")} hint={t("subscription.skippedHint")} error={err("skippedEpisodes")} htmlFor="sub-skipped">
+            <CommitInput
+              id="sub-skipped"
+              className="w-56"
+              placeholder={t("subscription.skippedPlaceholder")}
+              invalid={!!err("skippedEpisodes")}
+              value={sub.skippedEpisodes}
+              onCommit={(v) => save({ skippedEpisodes: v })}
+            />
+          </SettingRow>
+          <SettingRow label={t("subscription.include")} hint={t("subscription.wordsHint")} error={err("includeWords")} htmlFor="sub-include">
+            <CommitInput id="sub-include" className="w-56" invalid={!!err("includeWords")} value={sub.includeWords} onCommit={(v) => save({ includeWords: v })} />
+          </SettingRow>
+          <SettingRow label={t("subscription.includeAny")} hint={t("subscription.includeAnyHint")}>
+            <Switch aria-label={t("subscription.includeAny")} checked={sub.includeAny} onCheckedChange={(v) => save({ includeAny: v })} />
+          </SettingRow>
+          <SettingRow label={t("subscription.exclude")} hint={t("subscription.excludeHint")} error={err("excludeWords")} htmlFor="sub-exclude">
+            <CommitInput id="sub-exclude" className="w-56" invalid={!!err("excludeWords")} value={sub.excludeWords} onCommit={(v) => save({ excludeWords: v })} />
           </SettingRow>
         </SettingsSection>
         <div className="h-6" />

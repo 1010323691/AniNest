@@ -50,7 +50,9 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_anime" => discovery::get_anime, id: i64;
         "list_subscriptions" => subscription::list_subscriptions;
         "subscribe" => subscription::subscribe, anime_id: i64;
-        "unsubscribe" => subscription::unsubscribe, id: i64;
+        "unsubscribe" => subscription::unsubscribe, id: i64, delete_files: Option<bool>;
+        "export_subscriptions" => subscription::export_subscriptions;
+        "import_subscriptions" => subscription::import_subscriptions, data: Value;
         "update_subscription" => subscription::update_subscription, id: i64, patch: crate::subscription::service::SubscriptionPatch;
         "choose_release" => subscription::choose_release, release_id: i64, episode: Option<i64>;
         "list_release_groups" => subscription::list_release_groups, subscription_id: i64;

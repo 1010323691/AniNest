@@ -89,9 +89,25 @@ export interface Subscription {
   /** 根据 Bangumi 章节自动推算的偏移 */
   autoOffset: number | null;
   offsetSource: "direct" | "chain" | null;
+  /** 从第几集开始追；null 为全部 */
+  startEpisode: number | null;
+  /** 跳过的集，如「3,7-9」 */
+  skippedEpisodes: string;
+  /** 包含词满足任一即可 */
+  includeAny: boolean;
+  /** 归档时刻；归档的订阅同时暂停 */
+  archivedAt: string | null;
   anime: AnimeSummary;
   releaseCount: number;
   selectedEpisodes: number[];
+  /** 媒体库里已有的集 */
+  downloadedEpisodes: number[];
+  /** 已看完的集数 */
+  watchedCount: number;
+  /** 已播出的集数（推算） */
+  airedEpisodes: number | null;
+  /** 播出两天以上仍没有找到符合要求版本的集 */
+  missingEpisodes: number[];
 }
 
 export interface AnimeDetail extends AnimeSummary {
@@ -155,6 +171,17 @@ export interface SubscriptionPatch {
   excludeWords?: string;
   /** 负数表示恢复自动 */
   episodeOffset?: number;
+  /** 0 表示全部 */
+  startEpisode?: number;
+  skippedEpisodes?: string;
+  includeAny?: boolean;
+  archived?: boolean;
+}
+
+export interface ImportReport {
+  added: number;
+  skipped: number;
+  failed: string[];
 }
 
 export interface RefreshOutcome {

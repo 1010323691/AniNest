@@ -45,7 +45,10 @@ pub struct AnimeDetailView {
 pub async fn get_anime(state: &Host, id: i64) -> AppResult<AnimeDetailView> {
     let detail = state.bangumi.detail(id).await?;
     let svc = SubscriptionService { db: &state.db };
-    let subscription = svc.find_by_anime(id).await?;
+    let mut subscription = svc.find_by_anime(id).await?;
+    if let Some(view) = subscription.as_mut() {
+        crate::commands::subscription::annotate(state, view, chrono::Utc::now());
+    }
     // 已追的番顺带记下别名，供刷新时确认资源（早于别名功能追的番靠这里补上）
     if subscription.is_some() {
         if let Err(e) = svc.save_aliases(id, &detail.aliases).await {

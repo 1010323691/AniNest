@@ -3,7 +3,7 @@ import { isTauri } from "@/services/runtime";
 import type { AppError, AppInfo, Location, ReleaseNotes, UpdateInfo } from "@/types/app";
 import type { DetectedSite, Settings, SettingsPatch } from "@/types/settings";
 import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes } from "@/types/library";
-import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
+import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
 
@@ -80,7 +80,19 @@ export const ipc = {
 
   listSubscriptions: () => call<Subscription[]>("list_subscriptions"),
   subscribe: (animeId: number) => call<Subscription>("subscribe", { animeId }),
-  unsubscribe: (id: number) => call<void>("unsubscribe", { id }),
+  /** deleteFiles 为假时保留媒体库里的文件 */
+  unsubscribe: (id: number, deleteFiles: boolean) => call<void>("unsubscribe", { id, deleteFiles }),
+  exportSubscriptions: () => call<unknown>("export_subscriptions"),
+  /** 保存文本文件：桌面版弹出「另存为」（取消时返回 false），网页版交给浏览器下载 */
+  saveTextFile: async (title: string, fileName: string, contents: string): Promise<boolean> => {
+    if (isTauri) return (await call<string | null>("save_text_file", { title, fileName, contents })) != null;
+    const url = URL.createObjectURL(new Blob([contents], { type: "application/json" }));
+    const a = Object.assign(document.createElement("a"), { href: url, download: fileName });
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return true;
+  },
+  importSubscriptions: (data: unknown) => call<ImportReport>("import_subscriptions", { data }),
   updateSubscription: (id: number, patch: SubscriptionPatch) => call<Subscription>("update_subscription", { id, patch }),
   listReleases: (subscriptionId: number) => call<Release[]>("list_releases", { subscriptionId }),
   listReleaseGroups: (subscriptionId: number) => call<GroupSummary[]>("list_release_groups", { subscriptionId }),
