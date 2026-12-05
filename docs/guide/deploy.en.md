@@ -40,7 +40,7 @@ The image is published on GHCR: `ghcr.io/1010323691/aninest` (linux/amd64), so t
 
 ### Updating
 
-Same as the desktop edition: AniNest checks for a new version when the web page opens and every 6 hours after that (you can also click "Check for updates" at the bottom of "Settings → Advanced"). When a new version is found, a dialog shows what's new; nothing is updated until you click "Update now".
+Same as the desktop edition: AniNest checks for a new version when the web page opens and every 6 hours after that (you can also click "Check for updates" at the bottom of the left sidebar). When a new version is found, a dialog shows what's new; nothing is updated until you click "Update now".
 
 - One-click updates rely on the updater container `aninest-updater` in the compose file ([community-maintained Watchtower](https://github.com/nicholas-fedor/watchtower), HTTP API mode): it never updates on its own schedule; only when AniNest asks does it pull the new image, recreate the AniNest container with the original configuration and delete the old image. It only manages containers with the `aninest` scope label, so other containers on the NAS are unaffected, and it exposes no ports.
 - Configuration and media live in the mounted directories, so recreating the container does not affect data; download tasks resume automatically after the restart. Once the service is back, the page reloads by itself and shows the "What's new" dialog.
@@ -64,7 +64,7 @@ Self-built images do not check for updates and are not managed by the updater; t
 
 - The download folder and the library must be under the **same mount point** (both are in `MEDIA_DIR` by default). Organizing uses hard links, so files don't take up double the space and seeding is unaffected; separate mounts fall back to copying.
 - To have shows appear in the NAS's video share and be scraped by Jellyfin / Emby / Plex as well, point `MEDIA_DIR` to a subdirectory of that share. For the naming rules of the library folder `Anime`, see [Library Organization](library.en.md); all common media servers recognize them.
-- Existing show folders can be registered under "Library → Import local anime" (registered in place, files are not moved); the container sees mounted paths, so any directory you want to import must be mounted into the container.
+- Existing show folders can be registered under "My Anime → Import local anime" (registered in place, files are not moved); the container sees mounted paths, so any directory you want to import must be mounted into the container.
 
 ### Web edition vs. desktop edition
 
@@ -77,7 +77,7 @@ Self-built images do not check for updates and are not managed by the updater; t
 - Forgot the password: stop the container, run `sqlite3 config/database/aninest.db "DELETE FROM app_settings WHERE key = 'web.password'"`, then start it again and set a new one.
 - If a reverse proxy already handles authentication, set `ANINEST_AUTH=off` to disable the built-in access control.
 - Directory selection can only browse within `/data` (`ANINEST_MEDIA_DIR`); use `ANINEST_BROWSE_ROOT` to set another root.
-- Settings › Data & diagnostics: export / import (settings, follow list and watch progress, portable between the desktop and NAS editions) and "Export diagnostics" (redacted). The database is snapshotted to `config/backups/` before each migration (5 kept).
+- Settings › Advanced › Data & diagnostics: export / import (settings, follow list and watch progress, portable between the desktop and NAS editions) and "Export diagnostics" (redacted). The database is snapshotted to `config/backups/` before each migration (5 kept).
 - Health check: `GET /api/health` (database and download engine); the image's HEALTHCHECK uses it.
 - Deleted media files and old files replaced by upgrades are moved to `.aninest-trash/<time>/` under the library and purged automatically after 30 days; until then you can restore them manually.
 - When accessed through a reverse proxy, the original `Host` request header must be preserved (Nginx: `proxy_set_header Host $http_host;`): the server rejects write requests whose `Origin` and `Host` don't match, to stop other web pages from operating AniNest through your browser.

@@ -1433,9 +1433,17 @@ impl SubscriptionService<'_> {
             if selected.is_empty() {
                 return Err(AppError::validation_t(
                     "subscription.sites",
-                    "noSites",
+                    if settings.subscription.sites.is_empty() {
+                        "noSites"
+                    } else {
+                        "noEnabledSites"
+                    },
                     &[],
-                    "还没有添加资源站：请到设置里粘贴资源站链接添加",
+                    if settings.subscription.sites.is_empty() {
+                        "还没有添加资源站：请到设置里粘贴资源站链接添加"
+                    } else {
+                        "资源站都已停用：请到设置里启用至少一个资源站"
+                    },
                 ));
             }
             self.fetch_sources(sites, &selected, sub, &name, &names, &hints).await?
@@ -2334,6 +2342,7 @@ mod tests {
             kind: SiteKind::Search,
             url: "https://a.example.invalid/topics/rss/rss.xml?keyword={keyword}".into(),
             original_name: false,
+            enabled: true,
         };
         let other = Site {
             url: "https://b.example.invalid/rss/search/{keyword}".into(),

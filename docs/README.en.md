@@ -8,7 +8,7 @@
 | --- | --- |
 | [Getting started](guide/getting-started.en.md) | Installing on each platform, the first-run guide, required setup, updates |
 | [Features](guide/features.en.md) | Everything AniNest does: discover, follow, release picking, downloads, library, playback, notifications |
-| [Following and release selection](guide/subscription.en.md) | Picking modes and rules, upgrades and source switching, per-show settings, the following list |
+| [Following and release selection](guide/subscription.en.md) | Picking modes and rules, upgrades and source switching, per-show settings, follow status and actions |
 | [Library organization](guide/library.en.md) | Naming rules, sequels and Specials, hard links, media servers, library actions |
 | [Source sites](guide/sources.en.md) | Adding sources, sites recognized automatically, title checks |
 | [Network and fallback data sources](guide/network.en.md) | Proxy, Bangumi fallback data sources, which addresses the app contacts |

@@ -12,7 +12,7 @@ import { queryKeys } from "@/services/queryClient";
 import type { AppError } from "@/types/app";
 import type { LibraryEntry } from "@/types/library";
 import { MatchDialog } from "./match-dialog";
-import { EpisodeTile, FileList, OtherFiles, PlaybackActions, fileDetail, useLibraryPlayback, useManaging } from "./episodes";
+import { EpisodeTile, FileList, ManageToggle, OtherFiles, PlayButton, PlayerNotice, SectionHead, fileDetail, useLibraryPlayback, useManaging } from "./episodes";
 
 /**
  * 没有对应 Bangumi 条目的本地番剧（导入或扫描进来、未识别出番剧）。
@@ -32,6 +32,7 @@ function LocalAnime({ title }: { title: string }) {
   const library = useQuery<LibraryEntry[], AppError>({ queryKey: queryKeys.library, queryFn: ipc.listLibrary });
   const cover = library.data?.find((e) => e.animeId == null && e.title === title)?.cover ?? null;
   const [managing, toggleManaging] = useManaging(pb);
+  const toggle = <ManageToggle pb={pb} managing={managing} onManage={toggleManaging} />;
 
   const files = pb.list;
   const numbered = files.filter((f) => f.episode != null);
@@ -69,10 +70,13 @@ function LocalAnime({ title }: { title: string }) {
                   <span key={m}>{m}</span>
                 ))}
               </div>
+              {/* 与番剧详情页一致：一个主按钮（播放），加一个次要按钮（匹配番剧） */}
               <div className="mt-6 flex flex-wrap items-center gap-2">
-                <PlaybackActions pb={pb} managing={managing} onManage={toggleManaging} />
+                <PlayButton pb={pb} />
                 <MatchDialog title={title} />
               </div>
+              <p className="mt-3 text-[13px] text-fg-subtle">{t("library.matchHint")}</p>
+              <PlayerNotice pb={pb} />
             </div>
           </section>
 
@@ -85,12 +89,12 @@ function LocalAnime({ title }: { title: string }) {
           ) : pb.files.isError ? (
             <ErrorState message={pb.files.error.message} onRetry={() => void pb.files.refetch()} />
           ) : managing ? (
-            <FileList files={files} />
+            <FileList files={files} action={toggle} />
           ) : (
             <>
               {numbered.length > 0 && (
                 <section>
-                  <h2 className="mb-3 text-[15px] font-semibold">{t("anime.episodes")}</h2>
+                  <SectionHead title={t("anime.episodes")} action={toggle} />
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(56px,1fr))] gap-2">
                     {numbered.map((f) => (
                       <EpisodeTile
@@ -111,7 +115,7 @@ function LocalAnime({ title }: { title: string }) {
                   </div>
                 </section>
               )}
-              <OtherFiles title={numbered.length ? t("library.otherFiles") : t("anime.episodes")} files={others} pb={pb} />
+              <OtherFiles title={numbered.length ? t("library.otherFiles") : t("anime.episodes")} files={others} pb={pb} action={numbered.length ? undefined : toggle} />
             </>
           )}
         </div>

@@ -40,7 +40,7 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
 
 ### 更新
 
-和桌面版一样：网页打开后、之后每 6 小时检查一次新版本（「设置 → 高级设置」底部也能手动「检查更新」），发现新版本会弹窗展示更新内容，点「立即更新」才更新。
+和桌面版一样：网页打开后、之后每 6 小时检查一次新版本（左侧导航栏底部的「检查更新」也能手动检查），发现新版本会弹窗展示更新内容，点「立即更新」才更新。
 
 - 一键更新靠 compose 里的更新器容器 `aninest-updater`（[Watchtower 社区维护版](https://github.com/nicholas-fedor/watchtower)，HTTP API 模式）：它不会自己定时更新，只在 AniNest 请求时拉取新镜像、按原配置重建 AniNest 容器并删除旧镜像；只管带 `aninest` 范围标签的容器，NAS 上的其他容器不受影响；不开放端口。
 - 配置与媒体都在挂载目录里，重建容器不影响数据；下载任务在重启后自动续传。服务恢复后页面自动刷新，并弹出「更新内容」。
@@ -64,7 +64,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 - 下载目录与媒体库必须在**同一个挂载点**下（默认都在 `MEDIA_DIR` 里）。整理入库用硬链接，不占双份空间，做种也不受影响；分开挂载会退化成复制。
 - 想让番剧出现在 NAS 的视频共享目录、让 Jellyfin / Emby / Plex 一起刮削，把 `MEDIA_DIR` 指向该共享目录下的一个子目录即可，媒体库目录 `Anime` 的命名规则见 [整理入库](library.md)，各类媒体服务器都能识别。
-- 已有的番剧文件夹可以在「媒体库 → 导入」里登记（原地登记，不移动文件）；容器里看到的是挂载后的路径，要导入的目录需要挂载进容器。
+- 已有的番剧文件夹可以在「我的番剧 → 导入本地番剧」里登记（原地登记，不移动文件）；容器里看到的是挂载后的路径，要导入的目录需要挂载进容器。
 
 ### 网页版与桌面版的差异
 
@@ -77,7 +77,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 - 忘记密码：停止容器后执行 `sqlite3 config/database/aninest.db "DELETE FROM app_settings WHERE key = 'web.password'"`，再启动并重新设置。
 - 已由反向代理负责鉴权时，可设置 `ANINEST_AUTH=off` 关闭内置访问控制。
 - 选择目录只能浏览 `/data`（`ANINEST_MEDIA_DIR`）之内，可用 `ANINEST_BROWSE_ROOT` 指定其他根目录。
-- 设置 › 数据与诊断：导出 / 导入（设置、追番列表、观看进度，可在桌面版与 NAS 版之间迁移）与导出诊断信息（脱敏）。数据库迁移前自动快照到 `config/backups/`（保留 5 份）。
+- 设置 › 高级设置 › 数据与诊断：导出 / 导入（设置、追番列表、观看进度，可在桌面版与 NAS 版之间迁移）与导出诊断信息（脱敏）。数据库迁移前自动快照到 `config/backups/`（保留 5 份）。
 - 健康检查：`GET /api/health`（数据库与下载内核），镜像的 HEALTHCHECK 使用它。
 - 删除媒体文件、洗版换下的旧文件移到媒体库下的 `.aninest-trash/<时间>/`，30 天后自动清除，期间可以手动恢复。
 - 经反向代理访问时需保留原始 `Host` 请求头（Nginx：`proxy_set_header Host $http_host;`）：服务端拒绝 `Origin` 与 `Host` 不一致的写请求，防止其他网页借浏览器操作 AniNest。

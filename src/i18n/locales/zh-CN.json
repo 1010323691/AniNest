@@ -5,9 +5,8 @@
   "nav": {
     "discovery": "发现",
     "schedule": "时间表",
-    "subscription": "追番",
     "download": "下载",
-    "library": "媒体库",
+    "library": "我的番剧",
     "settings": "设置",
     "collapse": "收起侧边栏",
     "expand": "展开侧边栏"
@@ -36,13 +35,6 @@
       "title": "时间表",
       "subtitle": "每周放送日历"
     },
-    "subscription": {
-      "title": "追番",
-      "subtitle": "你正在追的番剧",
-      "emptyTitle": "还没有追番",
-      "emptyDesc": "在「发现」里找到喜欢的番剧，点击「追番」后会自动下载新剧集。",
-      "emptyAction": "去发现"
-    },
     "download": {
       "title": "下载",
       "subtitle": "下载任务与进度",
@@ -50,10 +42,11 @@
       "emptyDesc": "追番后，新剧集会自动出现在这里。"
     },
     "library": {
-      "title": "媒体库",
-      "subtitle": "已下载的番剧",
-      "emptyTitle": "媒体库是空的",
-      "emptyDesc": "下载完成的剧集会自动整理到媒体库目录。"
+      "title": "我的番剧",
+      "subtitle": "追的番与本地番剧",
+      "emptyTitle": "还没有番剧",
+      "emptyDesc": "在「发现」里追番，新剧集会自动下载到这里；已有的番剧文件夹可以直接导入。",
+      "emptyAction": "去发现"
     }
   },
   "settings": {
@@ -64,13 +57,11 @@
     "loadFailed": "无法读取设置",
     "sections": {
       "storage": "存储位置",
-      "appearance": "外观",
-      "startup": "启动与后台",
+      "general": "通用",
       "sites": "资源站",
       "preference": "追番偏好",
       "player": "播放",
-      "notification": "通知",
-      "notificationChannels": "推送渠道"
+      "notification": "通知"
     },
     "storage": {
       "downloadDir": "下载目录",
@@ -122,7 +113,8 @@
     },
     "advanced": {
       "title": "高级设置",
-      "hint": "一般无需修改",
+      "hint": "选种、下载、播放、网络、通知、数据与诊断",
+      "selection": "选种与换源",
       "download": "下载",
       "maxDownload": "下载限速",
       "maxUpload": "上传限速",
@@ -138,7 +130,7 @@
       "skipUnneeded": "只下载需要的文件",
       "skipUnneededHint": "合集跳过媒体库已有的集，以及 NCOP、NCED、CM、PV 等附带视频",
       "listenPort": "BT 监听端口",
-      "listenPortHint": "TCP 与 UDP 共用，路由器转发后下载更快；0 表示随机。Docker 版由 BT_PORT 决定",
+      "listenPortHint": "TCP 与 UDP 共用，路由器转发后下载更快；0 表示随机",
       "organizeMode": "文件整理方式",
       "organizeHardlink": "硬链接优先（推荐）",
       "organizeCopy": "始终复制",
@@ -146,6 +138,7 @@
       "refresh": "订阅刷新间隔",
       "refreshHint": "分钟，10 – 1440",
       "network": "网络",
+      "notifyEvents": "通知事件",
       "proxy": "代理",
       "proxyHint": "留空则直连，例如 http://127.0.0.1:7890",
       "mirror": "备用数据源",
@@ -192,7 +185,13 @@
       "added": "已添加「{{name}}」，试搜「{{keyword}}」找到 {{count}} 条",
       "remove": "移除",
       "kindSearch": "关键字搜索",
-      "kindPage": "番剧页订阅"
+      "kindPage": "番剧页订阅",
+      "summary": "已启用 {{enabled}} 个 · 共 {{count}} 个",
+      "summaryOnly": "仅使用「{{name}}」· 共 {{count}} 个",
+      "noneEnabled": "资源站都已停用，追番不会搜索任何站点",
+      "enable": "启用",
+      "filter": "筛选资源站",
+      "noMatch": "没有匹配的资源站"
     },
     "data": {
       "title": "数据与诊断",
@@ -203,6 +202,8 @@
       "imported": "导入完成",
       "importReport": "新增追番 {{added}} 部，跳过 {{skipped}} 部，恢复观看进度 {{playback}} 集",
       "saved": "已保存",
+      "subscriptions": "追番列表",
+      "subscriptionsHint": "只导出或导入追番列表（JSON），用于分享或在别的设备上追同一批番；完整迁移请用上面的备份",
       "diagnostics": "诊断信息",
       "diagnosticsHint": "包含版本、运行状态、脱敏后的设置与最近日志，提 issue 时附上",
       "diagnosticsExport": "导出诊断信息"
@@ -231,7 +232,7 @@
         "diskLow": "磁盘空间不足",
         "diskLowHint": "下载目录所在磁盘不够，新任务无法开始（最多每 6 小时一次）",
         "episodeMissing": "缺集提醒",
-        "episodeMissingHint": "与追番列表的「缺 N 集」一致：播出两天以上仍没有符合要求版本的集，每集只提醒一次",
+        "episodeMissingHint": "与「我的番剧」卡片上的「缺 N 集」一致：播出两天以上仍没有符合要求版本的集，每集只提醒一次",
         "updateAvailable": "发现新版本",
         "updateAvailableHint": "每个版本只提醒一次"
       },
@@ -337,18 +338,8 @@
     "episodeChoice": "第 {{episode}} 集",
     "offsetUnknown": "自动（偏移未知）",
     "offsetChain": "自动（前传链推算 {{n}}）",
-    "count": "共 {{count}} 部",
     "refreshAll": "全部检查",
     "refreshStarted": "已开始检查更新",
-    "filter": {
-      "all": "全部",
-      "airing": "更新中",
-      "completed": "已完结",
-      "missing": "缺集",
-      "error": "出错",
-      "archived": "已归档"
-    },
-    "filterEmpty": "没有符合条件的番剧",
     "foundEpisodes": "已找到 {{count}} 集",
     "finished": "已完结",
     "searching": "正在查找资源",
@@ -421,13 +412,6 @@
     "missingCount": "缺 {{count}} 集",
     "progress": "已下 {{progress}}",
     "unwatched": "未看 {{count}} 集",
-    "search": "搜索追番",
-    "sort": {
-      "label": "排序",
-      "updated": "最近检查",
-      "added": "追番时间",
-      "name": "名称"
-    },
     "import": "导入",
     "export": "导出",
     "exported": "已导出 {{count}} 部订阅",
@@ -464,7 +448,9 @@
     "manualHint": "在 docker-compose.yml 所在目录执行下面的命令完成更新，或在 NAS 的 Docker 管理界面更新镜像：",
     "webTimeout": "更新没有完成，请查看 aninest-updater 容器的日志",
     "gotIt": "知道了",
-    "skip": "跳过此版本"
+    "skip": "跳过此版本",
+    "available": "有新版本",
+    "updating": "正在更新"
   },
   "tray": {
     "title": "关闭窗口后继续在后台运行？",
@@ -551,36 +537,24 @@
     }
   },
   "library": {
-    "correction": {
-      "title": "检查季度归属",
-      "description": "列出下载后整理进上一季目录、集号超出上一季集数的文件和建议归属。不会移动文件，请按需手动处理。",
-      "checking": "正在检查季度归属…",
-      "empty": "未发现可疑文件",
-      "episode": "{{title}} · 第 {{episode}} 集",
-      "matched": "Bangumi 续作编号与资源标题都吻合，建议移到上述位置。",
-      "unverified": "集号与 Bangumi 续作编号吻合，但资源标题无法印证，请手动核对。",
-      "insufficient": "找不到唯一的续作条目，请手动核对。",
-      "recheck": "重新检查",
-      "close": "关闭"
-    },
     "count": "共 {{count}} 部",
     "openFolder": "打开文件夹",
-    "rescan": "重新扫描",
     "import": "导入本地番剧",
     "importTitle": "选择要导入的番剧文件夹",
     "scanDone": "新增 {{added}} 个剧集",
     "missing": "有 {{count}} 个文件已不存在",
+    "autoMatched": "自动识别 {{count}} 部番剧",
+    "autoFollowed": "自动追番 {{count}} 部，会补齐缺的集",
+    "needsMatch": "{{count}} 部未能识别，已筛出，悬停卡片即可匹配",
     "scanFailed": "扫描失败",
     "episodes": "{{count}} 集",
     "viewAnime": "番剧详情",
     "fileMissing": "文件不存在",
     "delete": "删除",
     "deleteTitle": "删除这一集？",
-    "deleteDesc": "文件会移入系统回收站；没有回收站时（网页版、网络盘）移到媒体库的 .aninest-trash 目录，保留 30 天，期间可以恢复。观看记录会保留。",
+    "deleteDesc": "文件会移入系统回收站；没有回收站时（网页版、网络盘）移到媒体库的 .aninest-trash 目录，保留 30 天，期间可以恢复。观看记录会保留。删光这部番的文件会同时取消追番。",
     "deleted": "已删除，可从回收站恢复",
-    "all": "全部番剧",
-    "searchPlaceholder": "搜索媒体库",
-    "matched": "找到 {{count}} 部",
+    "searchPlaceholder": "搜索番剧",
     "noMatch": "没有找到与「{{keyword}}」相关的番剧",
     "watchedCount": "已看 {{watched}}/{{total}}",
     "manageFiles": "管理文件",
@@ -590,13 +564,6 @@
     "markUnwatched": "标记为未看（清除进度）",
     "markAllWatched": "全部标为已看",
     "markAllUnwatched": "全部标为未看",
-    "newEpisodes": "有新集",
-    "continueWatching": "继续观看",
-    "filter": "筛选",
-    "filterAll": "全部",
-    "filterUnfinished": "未看完",
-    "filterFinished": "已看完",
-    "filterUnmatched": "未识别",
     "sort": "排序",
     "sortPlayed": "最近播放",
     "sortAdded": "最近添加",
@@ -604,12 +571,27 @@
     "sortSize": "占用空间",
     "noFiltered": "没有符合条件的番剧",
     "newBadge": "{{count}} 集新",
+    "watchingEp": "看到第 {{n}} 集",
+    "finishedEp": "看完第 {{n}} 集",
+    "allWatched": "已看完",
+    "inProgress": "看过部分",
     "match": "匹配番剧",
+    "matchHint": "这部番还没有匹配到 Bangumi 条目。匹配后会自动追番、补齐缺的集，并显示简介、评分和剧集信息。",
     "matchTitle": "匹配到 Bangumi 条目",
-    "matchDesc": "选中后这些文件归到该番剧下，在番剧详情页播放；只改归属，不移动、不改名文件。",
+    "matchDesc": "选中后这些文件归到该番剧下并自动追番，缺的集会补齐；只改归属，不移动、不改名文件。",
     "matchPlaceholder": "搜索番剧名",
     "matchEmpty": "没有找到，换个名字试试",
-    "matchDone": "已把 {{count}} 个文件匹配到「{{title}}」"
+    "matchDone": "已把 {{count}} 个文件匹配到「{{title}}」，并已追番",
+    "filters": {
+      "all": "全部",
+      "airing": "更新中",
+      "unfinished": "未看完",
+      "finished": "已看完",
+      "unmatched": "未识别",
+      "missing": "缺集",
+      "error": "出错",
+      "archived": "已归档"
+    }
   },
   "player": {
     "play": "播放",
@@ -619,7 +601,6 @@
     "nowPlaying": "正在播放",
     "failed": "无法播放",
     "unavailable": "未找到播放器 mpv。Windows 安装包已自带；macOS 请到 mpv.io 下载 mpv.app 拖进「应用程序」文件夹后重试。",
-    "unavailableShort": "播放器不可用",
     "copyLink": "复制播放链接",
     "linkCopied": "已复制",
     "webUnsupported": "浏览器无法播放这个文件的编码（常见于 HEVC）。可复制播放链接，用 VLC、mpv 或 Infuse 打开。",
@@ -640,7 +621,37 @@
     "subtitleFailed": "字幕加载失败",
     "unavailableMac": "未找到播放器 mpv。macOS 版没有自带 mpv：点「获取 mpv」到官网下载 mpv.app 拖进「应用程序」，或在终端运行 brew install --cask mpv，装好后点「重新检测」。",
     "getMpv": "获取 mpv",
-    "recheck": "重新检测"
+    "recheck": "重新检测",
+    "episodes": "选集",
+    "watchedOf": "已看 {{n}}/{{total}}",
+    "gridMode": "网格视图",
+    "listMode": "列表视图",
+    "orderAsc": "正序",
+    "orderDesc": "倒序",
+    "badgeNew": "新",
+    "notDownloaded": "未下载",
+    "expand": "展开",
+    "collapse": "收起",
+    "score": "评分 {{score}}",
+    "downloadedOf": "已下载 {{n}}/{{total}} 集",
+    "downloadedN": "已下载 {{n}} 集",
+    "theater": "宽屏",
+    "exitTheater": "退出宽屏",
+    "webFullscreen": "网页全屏",
+    "exitWebFullscreen": "退出网页全屏",
+    "miniPlayer": "小窗",
+    "closeMini": "关闭小窗",
+    "miniPlaying": "小窗播放中",
+    "backToTop": "顶部",
+    "seek": "播放进度",
+    "pause": "暂停",
+    "subtitlesOn": "字幕",
+    "speed": "倍速",
+    "mute": "静音",
+    "unmute": "取消静音",
+    "volume": "音量",
+    "exitFullscreen": "退出全屏",
+    "prevRanges": "往前翻"
   },
   "sources": {
     "all": "全部资源站"
@@ -691,6 +702,7 @@
     "resolutionInvalid": "清晰度无效",
     "subtitleInvalid": "字幕语言无效",
     "noSites": "还没有添加资源站：请到设置里粘贴资源站链接添加",
+    "noEnabledSites": "资源站都已停用：请到设置里启用至少一个资源站",
     "confirmEpisode": "请先确认该资源的本季集号",
     "episodeUnknown": "无法识别该资源的集数，不能用于替换",
     "resetOnlySingle": "只有订阅下载的单集任务可以重置",

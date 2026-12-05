@@ -54,11 +54,11 @@ winget install --id shinchiro.mpv
 [Environment]::SetEnvironmentVariable('ANINEST_MPV_BIN', 'C:\Program Files\MPV Player\mpv.exe', 'User')
 ```
 
-The app gives mpv its own configuration directory (`%LOCALAPPDATA%\AniNest\runtime\mpv`) and never reads or changes your own mpv configuration. Hardware decoding is on by default; if some graphics cards show artifacts or a black screen, turn it off in "Settings → Playback", where you can also turn off resume playback, auto-play next episode and automatic intro/outro skipping.
+The app gives mpv its own configuration directory (`%LOCALAPPDATA%\AniNest\runtime\mpv`) and never reads or changes your own mpv configuration. Hardware decoding is on by default; if some graphics cards show artifacts or a black screen, turn it off in "Settings → Advanced → Playback", where you can also turn off resume playback, auto-play next episode and automatic intro/outro skipping.
 
 ## Tray, launch at login and multiple instances
 
-- Clicking the window's close button minimizes to the tray by default, and checking and downloading continue in the background; to really quit, right-click the tray icon and choose "Quit". You can turn off "Keep running in tray when closed" in "Settings → Startup & background".
+- Clicking the window's close button minimizes to the tray by default, and checking and downloading continue in the background; to really quit, right-click the tray icon and choose "Quit". You can turn off "Keep running in tray when closed" in "Settings → General".
 - With "Launch at login" on, AniNest starts straight into the tray at login without opening the main window.
 - Only one AniNest can run at a time; opening it again brings the running window to the front.
 
@@ -68,7 +68,7 @@ All data is in `%LOCALAPPDATA%\AniNest\`; for what each subdirectory means and h
 
 ## Upgrading
 
-The app checks for a new version at launch and every 6 hours after that. When one is found, a dialog shows what's new; click "Update now" and it downloads, verifies the signature, installs and restarts automatically, keeping your settings, followed shows and progress. You can also click "Check for updates" at the bottom of "Settings → Advanced", or simply run the new version's installer over the old one (quit fully from the tray first).
+The app checks for a new version at launch and every 6 hours after that. When one is found, a dialog shows what's new; click "Update now" and it downloads, verifies the signature, installs and restarts automatically, keeping your settings, followed shows and progress. You can also click "Check for updates" at the bottom of the left sidebar, or simply run the new version's installer over the old one (quit fully from the tray first).
 
 ## Uninstall
 

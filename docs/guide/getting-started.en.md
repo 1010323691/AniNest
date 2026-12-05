@@ -48,12 +48,12 @@ All settings are saved automatically in the local data directory; see [Data and 
 
 ## Start following
 
-Find a show in "Discover" or "Schedule" and click "Follow". Checking, downloading and adding to the library then happen automatically, and downloaded episodes play directly from "Library".
+Find a show in "Discover" or "Schedule" and click "Follow". Checking, downloading and adding to the library then happen automatically, and downloaded episodes play directly from "My Anime".
 
 - To pick a fansub group before following: set "Settings → Preferences → Release selection" to "Pick a group"; see [Following and release selection](subscription.en.md).
-- To be notified when new episodes are added: turn it on in "Settings → Notifications"; see [Features](features.en.md#notifications).
-- For existing anime folders: register them in place with "Library → Import local anime"; see [Library organization](library.en.md#import-existing-shows).
+- To get notifications on your phone: turn on Telegram or Bark in "Settings → Advanced → Notifications" (the desktop edition uses system notifications by default); see [Features](features.en.md#notifications).
+- For existing anime folders: register them in place with "My Anime → Import local anime"; see [Library organization](library.en.md#import-existing-shows).
 
 ## Updates
 
-All three editions update the same way: AniNest checks for a new version at startup and every 6 hours after that. When one is found, a dialog shows what's new; click "Update now" and your data is unaffected. If you don't want to upgrade, choose "Skip this version". You can also click "Check for updates" at the bottom of "Settings → Advanced". One-click updating in the Docker edition relies on the updater container in the compose file; see [NAS / Docker deployment](deploy.en.md#updating).
+All three editions update the same way: AniNest checks for a new version at startup and every 6 hours after that. When one is found, a dialog shows what's new; click "Update now" and your data is unaffected. If you don't want to upgrade, choose "Skip this version". You can also click "Check for updates" at the bottom of the left sidebar (it turns into a pink "Update available" when a new version is found). One-click updating in the Docker edition relies on the updater container in the compose file; see [NAS / Docker deployment](deploy.en.md#updating).

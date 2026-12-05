@@ -423,7 +423,7 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -438,7 +438,7 @@ mod tests {
         fn emit(&self, _: &'static str) {}
     }
 
-    async fn host(dir: &std::path::Path) -> Host {
+    pub(in crate::commands) async fn host(dir: &std::path::Path) -> Host {
         let paths = crate::core::paths::AppPaths::from_root(dir);
         let db = crate::database::connect(&dir.join("test.db")).await.expect("db");
         let mut settings = crate::config::Settings::default();

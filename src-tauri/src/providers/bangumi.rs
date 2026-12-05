@@ -1020,40 +1020,6 @@ impl Bangumi {
         Ok(None)
     }
 
-    /// 审核旧库时只检查紧邻的唯一续作，同时要求原条目正篇数量已经核实。
-    pub async fn audit_sequel(&self, id: i64) -> AppResult<Option<(i64, AnimeSummary, i64, i64)>> {
-        let subject = self.subject(id).await?;
-        let episodes = self.episode_pages(id, 1).await?;
-        let Some((total, _, end)) = full_tv(&subject, &episodes) else {
-            return Ok(None);
-        };
-        let relations = self.relations(id).await?;
-        let successors = neighbors(&relations, "续集");
-        let [next] = successors.as_slice() else { return Ok(None) };
-        if *next == id {
-            return Ok(None);
-        }
-        let base_offset = match direct_offset(&episodes) {
-            Some(0) => self.chain_offset(id).await?,
-            other => other,
-        };
-        let Some(base_offset) = base_offset else { return Ok(None) };
-        let target = self.subject(*next).await?;
-        let chapters = self.episode_pages(*next, 1).await?;
-        let Some((target_total, start, _)) = full_tv(&target, &chapters) else {
-            return Ok(None);
-        };
-        if start <= end || end >= Utc::now().date_naive() || neighbors(&self.relations(*next).await?, "前传").as_slice() != [id] {
-            return Ok(None);
-        }
-        let offset = match direct_offset(&chapters) {
-            Some(n) if n > 0 && n == base_offset + total => n,
-            Some(0) if self.chain_offset(*next).await? == Some(base_offset + total) => base_offset + total,
-            _ => return Ok(None),
-        };
-        Ok(Some((total, target.summary(), offset, target_total)))
-    }
-
     /// 番剧所在系列，返回（系列第一季条目，[`SeriesPlace`]，本条目是否算作一季）。季数为 0 表示衍生作品，放进系列的 `Specials`。
     ///
     /// - TV、WEB 正篇：沿唯一的「前传」追溯到第一季。前传是剧场版、OVA 等衍生作品时穿过它继续追溯

@@ -56,7 +56,23 @@ function TestButton({ channel }: { channel: NotificationChannel }) {
   );
 }
 
-export function NotificationSection({ s, patch, fieldError }: { s: Settings; patch: Patch; fieldError: (field: string) => string | undefined }) {
+/** 通知事件开关（默认全开，放在高级设置里） */
+export function NotificationEventsSection({ s, patch }: { s: Settings; patch: Patch }) {
+  const { t } = useTranslation();
+  const n = s.notification;
+  return (
+    <SettingsSection title={t("settings.advanced.notifyEvents")}>
+      {EVENTS.map((key) => (
+        <SettingRow key={key} label={t(`settings.notification.events.${key}`)} hint={t(`settings.notification.events.${key}Hint`)} htmlFor={`notify-${key}`}>
+          <Switch id={`notify-${key}`} checked={n.events[key]} onCheckedChange={(v) => void patch("notification", { events: { ...n.events, [key]: v } })} />
+        </SettingRow>
+      ))}
+    </SettingsSection>
+  );
+}
+
+/** 推送渠道：通知发到哪里 */
+export function NotificationChannelsSection({ s, patch, fieldError }: { s: Settings; patch: Patch; fieldError: (field: string) => string | undefined }) {
   const { t } = useTranslation();
   const n = s.notification;
   const set = <C extends NotificationChannel>(channel: C, values: Partial<NotificationSettings[C]>) =>
@@ -64,55 +80,45 @@ export function NotificationSection({ s, patch, fieldError }: { s: Settings; pat
   const channels = Object.keys(FIELDS) as Exclude<NotificationChannel, "system">[];
 
   return (
-    <>
-      <SettingsSection title={t("settings.sections.notification")}>
-        {EVENTS.map((key) => (
-          <SettingRow key={key} label={t(`settings.notification.events.${key}`)} hint={t(`settings.notification.events.${key}Hint`)} htmlFor={`notify-${key}`}>
-            <Switch id={`notify-${key}`} checked={n.events[key]} onCheckedChange={(v) => void patch("notification", { events: { ...n.events, [key]: v } })} />
-          </SettingRow>
-        ))}
-      </SettingsSection>
-
-      <SettingsSection title={t("settings.sections.notificationChannels")}>
-        {/* 系统通知只有桌面版有；服务端版没有通知中心 */}
-        {isTauri && (
-          <SettingRow label={t("settings.notification.channels.system")} hint={t("settings.notification.channels.systemHint")} htmlFor="notify-system">
-            <TestButton channel="system" />
-            <Switch id="notify-system" checked={n.system.enabled} onCheckedChange={(v) => set("system", { enabled: v })} />
-          </SettingRow>
-        )}
-        {channels.map((channel) => {
-          const cfg = n[channel] as unknown as Record<string, string | boolean>;
-          const error = fieldError(`notification.${channel}`);
-          return (
-            <div key={channel}>
-              <SettingRow label={t(`settings.notification.channels.${channel}`)} hint={t(`settings.notification.channels.${channel}Hint`)} error={cfg.enabled ? undefined : error} htmlFor={`notify-${channel}`}>
-                {cfg.enabled && <TestButton channel={channel} />}
-                <Switch id={`notify-${channel}`} checked={!!cfg.enabled} onCheckedChange={(v) => set(channel, { enabled: v } as Partial<NotificationSettings[typeof channel]>)} />
-              </SettingRow>
-              {cfg.enabled && (
-                <div className="flex flex-col gap-3 border-t border-border bg-surface/40 px-5 py-3">
-                  {(FIELDS[channel] as Field<typeof channel>[]).map((f) => (
-                    <label key={f.key} className="flex flex-col gap-1.5">
-                      <span className="text-[13px] text-fg-muted">{t(`settings.notification.fields.${channel}.${f.key}` as "settings.notification.fields.bark.serverUrl")}</span>
-                      <CommitInput
-                        id={`notify-${channel}-${f.key}`}
-                        type={f.secret ? "password" : "text"}
-                        className="w-full font-mono"
-                        placeholder={f.placeholder}
-                        invalid={!!error}
-                        value={String(cfg[f.key] ?? "")}
-                        onCommit={(r) => set(channel, { [f.key]: r } as unknown as Partial<NotificationSettings[typeof channel]>)}
-                      />
-                    </label>
-                  ))}
-                  {error && <p className="text-xs text-danger">{error}</p>}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </SettingsSection>
-    </>
+    <SettingsSection title={t("settings.sections.notification")}>
+      {/* 系统通知只有桌面版有；服务端版没有通知中心 */}
+      {isTauri && (
+        <SettingRow label={t("settings.notification.channels.system")} hint={t("settings.notification.channels.systemHint")} htmlFor="notify-system">
+          <TestButton channel="system" />
+          <Switch id="notify-system" checked={n.system.enabled} onCheckedChange={(v) => set("system", { enabled: v })} />
+        </SettingRow>
+      )}
+      {channels.map((channel) => {
+        const cfg = n[channel] as unknown as Record<string, string | boolean>;
+        const error = fieldError(`notification.${channel}`);
+        return (
+          <div key={channel}>
+            <SettingRow label={t(`settings.notification.channels.${channel}`)} hint={t(`settings.notification.channels.${channel}Hint`)} error={cfg.enabled ? undefined : error} htmlFor={`notify-${channel}`}>
+              {cfg.enabled && <TestButton channel={channel} />}
+              <Switch id={`notify-${channel}`} checked={!!cfg.enabled} onCheckedChange={(v) => set(channel, { enabled: v } as Partial<NotificationSettings[typeof channel]>)} />
+            </SettingRow>
+            {cfg.enabled && (
+              <div className="flex flex-col gap-3 border-t border-border bg-surface/40 px-5 py-3">
+                {(FIELDS[channel] as Field<typeof channel>[]).map((f) => (
+                  <label key={f.key} className="flex flex-col gap-1.5">
+                    <span className="text-[13px] text-fg-muted">{t(`settings.notification.fields.${channel}.${f.key}` as "settings.notification.fields.bark.serverUrl")}</span>
+                    <CommitInput
+                      id={`notify-${channel}-${f.key}`}
+                      type={f.secret ? "password" : "text"}
+                      className="w-full font-mono"
+                      placeholder={f.placeholder}
+                      invalid={!!error}
+                      value={String(cfg[f.key] ?? "")}
+                      onCommit={(r) => set(channel, { [f.key]: r } as unknown as Partial<NotificationSettings[typeof channel]>)}
+                    />
+                  </label>
+                ))}
+                {error && <p className="text-xs text-danger">{error}</p>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </SettingsSection>
   );
 }

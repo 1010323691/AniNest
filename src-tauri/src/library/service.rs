@@ -46,13 +46,35 @@ pub struct LibraryEntry {
     pub unwatched: i64,
     /// 上次观看之后新入库、还没播放过的集；从没看过的番为 0
     pub new_episodes: i64,
+    /// 最近播放的那一集的集号；没播过或该文件没有集号时为空
+    pub last_episode: Option<i64>,
+    /// 最近播放的那一集是否已看完
+    pub last_finished: Option<bool>,
 }
 
-#[derive(Debug, Default, Clone, Copy, Serialize)]
+#[derive(Debug, Default, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanReport {
     pub added: usize,
     pub missing: usize,
+    /// 导入时自动匹配到 Bangumi 条目的番剧数（只有导入会做）
+    pub matched: usize,
+    /// 导入后仍未识别、需要手动匹配的番剧数
+    pub unmatched: usize,
+    /// 因为有了文件而自动追番的番剧数
+    pub followed: usize,
+    /// 这次新登记的文件归到的番剧（自动追番用，不发给前端）
+    #[serde(skip)]
+    pub anime_ids: Vec<i64>,
+}
+
+/// 目录路径加上结尾分隔符，按前缀筛选「这个目录下的文件」时不会误中同名前缀的兄弟目录
+fn dir_prefix(root: &Path) -> String {
+    let mut prefix = root.to_string_lossy().into_owned();
+    if !prefix.ends_with(std::path::MAIN_SEPARATOR) {
+        prefix.push(std::path::MAIN_SEPARATOR);
+    }
+    prefix
 }
 
 const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path, m.size, m.source, m.missing, m.added_at,
@@ -140,7 +162,9 @@ impl Library<'_> {
                     COUNT(*) AS episodes, SUM(CASE WHEN f.finished = 1 THEN 1 ELSE 0 END) AS watched,
                     SUM(CASE WHEN f.missing = 0 THEN f.size ELSE 0 END) AS total_size, MAX(f.added_at) AS last_added, lp.last_played,
                     SUM(CASE WHEN f.missing = 0 AND COALESCE(f.finished, 0) = 0 THEN 1 ELSE 0 END) AS unwatched,
-                    SUM(CASE WHEN f.missing = 0 AND f.played IS NULL AND lp.last_played IS NOT NULL AND f.added_at > lp.last_played THEN 1 ELSE 0 END) AS new_episodes
+                    SUM(CASE WHEN f.missing = 0 AND f.played IS NULL AND lp.last_played IS NOT NULL AND f.added_at > lp.last_played THEN 1 ELSE 0 END) AS new_episodes,
+                    MAX(CASE WHEN f.played = lp.last_played THEN f.episode END) AS last_episode,
+                    MAX(CASE WHEN f.played = lp.last_played THEN COALESCE(f.finished, 0) END) AS last_finished
              FROM f JOIN lp ON lp.k = f.k LEFT JOIN anime a ON a.id = f.anime_id
              GROUP BY f.k
              HAVING SUM(CASE WHEN f.missing = 0 THEN 1 ELSE 0 END) > 0
@@ -244,6 +268,64 @@ impl Library<'_> {
         Ok(res.rows_affected())
     }
 
+    /// 某个目录下仍未识别的番名，每个番名附一条文件路径（用来取目录里的年份）
+    pub async fn unmatched_under(&self, root: &Path) -> AppResult<Vec<(String, String)>> {
+        let prefix = dir_prefix(root);
+        Ok(sqlx::query_as(
+            "SELECT title, MIN(path) FROM media_file WHERE anime_id IS NULL AND deleted = 0 AND substr(path, 1, ?) = ? GROUP BY title ORDER BY title",
+        )
+        .bind(prefix.chars().count() as i64)
+        .bind(&prefix)
+        .fetch_all(self.db)
+        .await?)
+    }
+
+    /// 把一个未识别的番名归到番剧（自动匹配用）：与扫描相同，`Season NN` 目录与标准文件名按系列换算到对应的那一部；
+    /// 找不到那一季的条目时宁可留着不认，也不把续作的集算进第一季。返回归属的文件数
+    pub async fn assign_title(&self, root: &Path, title: &str, anime_id: i64) -> AppResult<Vec<i64>> {
+        let prefix = dir_prefix(root);
+        let rows: Vec<(i64, String, Option<i64>)> =
+            sqlx::query_as("SELECT id, path, episode FROM media_file WHERE anime_id IS NULL AND deleted = 0 AND title = ? AND substr(path, 1, ?) = ?")
+                .bind(title)
+                .bind(prefix.chars().count() as i64)
+                .bind(&prefix)
+                .fetch_all(self.db)
+                .await?;
+        let mut assigned = Vec::new();
+        for (id, path, episode) in rows {
+            let path = Path::new(&path);
+            let season = season_of(path);
+            let target = if season > 1 || is_standard_layout(path) {
+                match super::series::season_of_series(self.db, anime_id, i64::from(season), episode).await? {
+                    Some(hit) => Some(hit),
+                    None if season <= 1 => Some((anime_id, episode)),
+                    None => None,
+                }
+            } else {
+                Some((anime_id, episode))
+            };
+            if let Some((aid, ep)) = target {
+                sqlx::query("UPDATE media_file SET anime_id = ?, episode = ? WHERE id = ?")
+                    .bind(aid)
+                    .bind(ep)
+                    .bind(id)
+                    .execute(self.db)
+                    .await?;
+                assigned.push(aid);
+            }
+        }
+        Ok(assigned)
+    }
+
+    /// 番剧是否还有文件（没被删除的都算，暂时找不到的也算，比如网络盘没挂上）；删光了就该取消追番
+    pub async fn has_files(&self, anime_id: i64) -> AppResult<bool> {
+        let row: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM media_file WHERE anime_id = ? AND deleted = 0 LIMIT 1")
+            .bind(anime_id)
+            .fetch_optional(self.db)
+            .await?;
+        Ok(row.is_some())
+    }
+
     /// 文件已从磁盘移走后移除登记：有观看记录的保留为「已删除」，同一集重新入库时接上记录（见 [`Self::register`]）
     pub async fn forget(&self, id: i64) -> AppResult<()> {
         let watched: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM playback_history WHERE media_file_id = ?")
@@ -303,12 +385,13 @@ impl Library<'_> {
             }
             self.register(anime_id, &title, episode, &path, size, source, None).await?;
             report.added += 1;
+            report.anime_ids.extend(anime_id);
         }
         report.missing = self.check_integrity().await?;
         Ok(report)
     }
 
-    /// 标记已不存在或大小为 0 的文件，返回缺失数。
+    /// 标记已不存在或大小为 0 的文件，返回这次新发现缺失的文件数（一直缺失的不重复计数，免得每次打开都提示）。
     pub async fn check_integrity(&self) -> AppResult<usize> {
         let rows: Vec<(i64, String, bool)> = sqlx::query_as("SELECT id, path, missing FROM media_file WHERE deleted = 0")
             .fetch_all(self.db)
@@ -324,7 +407,7 @@ impl Library<'_> {
         })
         .await
         .map_err(|e| AppError::Platform(e.to_string()))?;
-        let missing = probed.iter().filter(|(_, m, _)| *m).count();
+        let missing = probed.iter().filter(|(_, now, was)| *now && !*was).count();
         let mut tx = self.db.begin().await?;
         for (id, now, _) in probed.into_iter().filter(|(_, now, was)| now != was) {
             sqlx::query("UPDATE media_file SET missing = ? WHERE id = ?")
@@ -1069,6 +1152,34 @@ mod tests {
             .expect("u");
         let e = &l.entries().await.expect("entries")[0];
         assert_eq!((e.new_episodes, e.unwatched), (1, 2), "上次观看后入库的第 3 集是新集");
+        assert_eq!((e.last_episode, e.last_finished), (Some(2), Some(true)), "最近播放的是看完的第 2 集");
+    }
+
+    #[tokio::test]
+    async fn auto_match_assigns_only_what_it_can_place() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        let l = Library { db: &db };
+        let root = tmp.path().join("导入");
+        for (rel, ep) in [("番/Season 01/番 - S01E01.mkv", 1), ("番/Season 02/番 - S02E01.mkv", 1)] {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).expect("dir");
+            std::fs::write(&p, b"x").expect("w");
+            l.register(None, "番", Some(ep), &p, 1, "import", None).await.expect("reg");
+        }
+        let outside = tmp.path().join("别处.mkv");
+        std::fs::write(&outside, b"x").expect("w");
+        l.register(None, "别处", Some(1), &outside, 1, "scan", None).await.expect("reg");
+        let titles: Vec<String> = l.unmatched_under(&root).await.expect("titles").into_iter().map(|(t, _)| t).collect();
+        assert_eq!(titles, ["番"], "只看导入目录下的文件");
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (9, 'n', '番')")
+            .execute(&db)
+            .await
+            .expect("anime");
+        assert_eq!(l.assign_title(&root, "番", 9).await.expect("assign"), [9], "第二季找不到对应条目时不算进第一季");
+        assert!(l.has_files(9).await.expect("has"));
+        assert!(!l.has_files(10).await.expect("has"));
+        assert_eq!(l.unmatched_under(&root).await.expect("titles").len(), 1);
     }
 
     #[tokio::test]
@@ -1223,6 +1334,7 @@ mod tests {
 
         std::fs::remove_file(&ep).expect("rm");
         assert_eq!(l.check_integrity().await.expect("check"), 1);
+        assert_eq!(l.check_integrity().await.expect("check"), 0, "一直缺失的不重复计数");
         assert!(l.entries().await.expect("entries").iter().all(|e| e.anime_id != Some(1)));
     }
 

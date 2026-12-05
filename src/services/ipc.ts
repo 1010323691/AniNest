@@ -3,7 +3,7 @@ import i18n from "@/i18n";
 import { isTauri } from "@/services/runtime";
 import type { AppError, AppInfo, AuthStatus, ImportReport as DataImportReport, Location, NetworkProbe, ReleaseNotes, UpdateInfo } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
-import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
+import type { DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DraftStatus, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
@@ -166,7 +166,6 @@ export const ipc = {
 
   listLibrary: () => call<LibraryEntry[]>("list_library"),
   listLibraryFiles: (animeId: number | null, title: string) => call<MediaFile[]>("list_library_files", { animeId, title }),
-  auditSeasonCorrections: () => call<CorrectionPreview[]>("audit_season_corrections"),
   scanLibrary: () => call<ScanReport>("scan_library"),
   importFolder: (path: string) => call<ScanReport>("import_folder", { path }),
   savePlayback: (id: number, position: number, duration: number | null, finished: boolean) =>

@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Download, FileText, KeyRound, LogOut, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { auth, ipc } from "@/services/ipc";
+import { queryKeys } from "@/services/queryClient";
 import { isTauri } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError, AuthStatus, ImportReport } from "@/types/app";
@@ -22,8 +23,8 @@ function download(name: string, text: string, type: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** 数据：导出 / 导入（设置、订阅、观看进度）与诊断信息 */
-export function DataSection() {
+/** 数据与诊断：导出 / 导入（设置、订阅、观看进度）、追番列表与诊断信息；`children` 接在诊断信息之后（日志级别等） */
+export function DataSection({ children }: { children?: ReactNode }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const file = useRef<HTMLInputElement>(null);
@@ -102,13 +103,83 @@ export function DataSection() {
           e.target.value = "";
         }} />
       </SettingRow>
+      <SubscriptionListRow />
       <SettingRow label={t("settings.data.diagnostics")} hint={t("settings.data.diagnosticsHint")}>
         <Button size="sm" variant="outline" loading={busy === "diagnostics"} disabled={!!busy} onClick={() => void diagnostics()}>
           <FileText />
           {t("settings.data.diagnosticsExport")}
         </Button>
       </SettingRow>
+      {children}
     </SettingsSection>
+  );
+}
+
+/** 只导出 / 导入追番列表（JSON），方便分享或在别的设备上快速追同一批番；原来放在追番页，合并成「我的番剧」后移到这里 */
+function SubscriptionListRow() {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState<"export" | "import" | null>(null);
+
+  const exportAll = async () => {
+    setBusy("export");
+    try {
+      const data = await ipc.exportSubscriptions();
+      const list = (data as { subscriptions?: unknown[] } | null)?.subscriptions;
+      const count = Array.isArray(list) ? list.length : 0;
+      const name = `aninest-subscriptions-${stamp()}.json`;
+      if (await ipc.saveTextFile(t("subscription.export"), name, JSON.stringify(data, null, 2))) toast.success(t("subscription.exported", { count }));
+    } catch (e) {
+      toast.error(t("subscription.exportFailed"), (e as AppError).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const importFile = async (f: File) => {
+    setBusy("import");
+    try {
+      let data: unknown;
+      try {
+        data = JSON.parse(await f.text());
+      } catch {
+        throw { message: t("subscription.importInvalid") };
+      }
+      const report = await ipc.importSubscriptions(data);
+      void qc.invalidateQueries({ queryKey: queryKeys.subscriptions });
+      const summary = t("subscription.importedDesc", { added: report.added, skipped: report.skipped, failed: report.failed.length });
+      if (report.failed.length) toast.error(t("subscription.imported"), `${summary}\n${report.failed.slice(0, 5).join("\n")}`);
+      else toast.success(t("subscription.imported"), summary);
+    } catch (e) {
+      toast.error(t("subscription.importFailed"), (e as AppError).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <SettingRow label={t("settings.data.subscriptions")} hint={t("settings.data.subscriptionsHint")}>
+      <Button size="sm" variant="outline" loading={busy === "export"} disabled={!!busy} onClick={() => void exportAll()}>
+        <Download />
+        {t("subscription.export")}
+      </Button>
+      <Button size="sm" variant="outline" loading={busy === "import"} disabled={!!busy} onClick={() => input.current?.click()}>
+        <Upload />
+        {t("subscription.import")}
+      </Button>
+      <input
+        ref={input}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void importFile(f);
+        }}
+      />
+    </SettingRow>
   );
 }
 

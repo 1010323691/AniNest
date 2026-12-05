@@ -13,6 +13,8 @@ In "Settings → Sources" (or step two of the first-launch setup), paste a link 
 
 Source sites are stored in the local data directory and are not distributed with the code. Once detected they fall into two types: "Keyword search" searches by show title; "Series page" first finds the show's page on the site, then subscribes to that show's RSS.
 
+On the Settings page the source list is collapsed into a one-line summary (how many are enabled out of the total); click it to manage them. Adding is at the top, and a filter box appears when there are more than 8 sites. Each site has a switch: a disabled site stays in the list but isn't searched, and you can turn it back on at any time.
+
 ## Automatically recognized source sites
 
 **Names only; find the addresses yourself.**
@@ -32,7 +34,7 @@ Other sites can also be recognized as long as they provide either of the RSS for
 
 ## Searching and verification
 
-- With "All sources" selected, all sites are searched at once and the results merged without duplicates ("Settings → Preferences → Source" lets you use only one site).
+- With "All sources" selected, all sites are searched at once and the results merged without duplicates (expand "Settings → Sources" and use "Source" below the list to use only one site).
 - Releases found by keyword are checked against the show title before deciding whether to download automatically: Traditional and Simplified spellings are treated as the same, and the show's aliases (Simplified, Traditional and English titles from Bangumi and bangumi-data) count too; when the Traditional Chinese title uses different characters from the Simplified Chinese title, an extra search is run.
 - Sequels only match aliases that include the season number, so earlier seasons' releases aren't taken as this season's; movies and same-name shows aren't downloaded by mistake either. Uncertain releases are marked "Title unconfirmed" and only listed, not downloaded automatically.
 - The fansub group, episode, resolution, Simplified/Traditional, softsub (embedded track) / hardsub, batch range and so on in torrent names are recognized by the built-in parser.

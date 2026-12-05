@@ -8,7 +8,7 @@ AniNest needs access to Bangumi, which cannot be reached directly from mainland 
 
 ## No releases are ever found after following a show
 
-1. Make sure there is at least one source site under "Settings → Sources"; see [Source Sites](sources.en.md).
+1. Make sure there is at least one enabled source site under "Settings → Sources"; see [Source Sites](sources.en.md).
 2. Check whether the source site itself is reachable (e.g. Mikan Project usually can't be reached directly from mainland China), and configure a proxy if needed.
 3. Check whether the fansub group, include / exclude words in the subscription settings, or the global exclude words are too strict.
 4. Right after a new episode airs, releases may not be out yet, or AniNest may still be in "Wait for better releases" (60 minutes by default).
@@ -22,7 +22,7 @@ These are episodes that aired more than two days ago and still have no release t
 
 ## Episode numbers don't match, or the previous season was downloaded
 
-When a sequel is released with continuous episode numbering, AniNest converts the numbers automatically; when it can't work them out, the release is marked "Episode number pending" and you just pick it manually. You can also set an "Episode offset" in the subscription settings. For files already organized incorrectly, use "Library → Check seasons" to list suspicious items.
+When a sequel is released with continuous episode numbering, AniNest converts the numbers automatically; when it can't work them out, the release is marked "Episode number pending" and you just pick it manually. You can also set an "Episode offset" in the subscription settings.
 
 ## Downloads are slow or have no speed at all
 
@@ -41,7 +41,7 @@ The download folder and the library are not on the same partition / mount point,
 
 ## Black screen, artifacts or stuttering during playback
 
-Turn off hardware decoding in "Settings → Playback" and try again.
+Turn off hardware decoding in "Settings → Advanced → Playback" and try again.
 
 ## The web edition can't play a video
 
@@ -61,4 +61,4 @@ See [NAS / Docker Deployment → Web Edition vs. Desktop Edition](deploy.en.md#w
 
 ## How do I report a problem
 
-Click "Export diagnostics" (redacted) in "Settings → Data & diagnostics" and attach it to [GitHub Issues](https://github.com/1010323691/AniNest/issues).
+Click "Export diagnostics" (redacted) in "Settings → Advanced → Data & diagnostics" and attach it to [GitHub Issues](https://github.com/1010323691/AniNest/issues).
