@@ -63,3 +63,4 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 - [开发路线](roadmap.md)
 - [架构决策记录](adr/)
 - [UI 规范](design/ui-spec.md)
+- [播放插帧](design/video-interpolation.md)

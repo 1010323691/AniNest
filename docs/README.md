@@ -32,3 +32,4 @@
 | [开发路线](dev/roadmap.md) | 各阶段进度 |
 | [架构决策记录](dev/adr/) | 设置存储、下载内核、播放器、选版与命名、bangumi-data、跳过片头片尾等决策 |
 | [UI 规范](dev/design/ui-spec.md) | 设计系统与吉祥物设定 |
+| [播放插帧](dev/design/video-interpolation.md) | 插帧方案选型、分阶段目标与验收标准 |
