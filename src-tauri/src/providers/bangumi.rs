@@ -28,8 +28,12 @@ const SUBJECT_TYPE_ANIME: i64 = 2;
 /// 动画分类：TV 与 WEB（Bangumi 的 cat 参数）
 const CAT_TV: u8 = 1;
 pub const CAT_WEB: u8 = 5;
-/// 放送日历与当季、未来季度番剧列表的更新周期
+/// 放送日历的更新周期（一次请求、内容小，跟得紧一些）
 pub const LIST_TTL: Duration = Duration::from_secs(6 * 3600);
+/// 当季、未来季度番剧列表的更新周期：一季要 4 次左右的慢请求，新条目一天内补上即可
+const SEASON_TTL: Duration = Duration::from_secs(12 * 3600);
+/// 当季 WEB 短片列表（只给放送表标类型）的更新周期
+const WEB_LIST_TTL: Duration = Duration::from_secs(24 * 3600);
 /// 已结束季度的番剧列表很少变化，一周更新一次
 const PAST_SEASON_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 
@@ -152,7 +156,7 @@ enum Load {
 }
 
 /// 列表获取进度（按请求页数），供界面在首次获取等较慢的场景显示
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListProgress {
     /// 已取得的页数
@@ -161,6 +165,9 @@ pub struct ListProgress {
     pub total: u32,
     /// 已取得的番剧数
     pub items: u32,
+    /// 季度列表已取到的部分（按热度排好）：界面取到一页就先显示，不用等全部取完；放送日历没有
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub preview: Vec<AnimeSummary>,
 }
 
 /// 进度表的键：界面按同样的规则查询
@@ -192,7 +199,7 @@ impl Drop for ProgressGuard<'_> {
 }
 
 fn season_ttl(year: u16, season: u8) -> Duration {
-    if (year, season) < current_season() { PAST_SEASON_TTL } else { LIST_TTL }
+    if (year, season) < current_season() { PAST_SEASON_TTL } else { SEASON_TTL }
 }
 
 pub struct Bangumi {
@@ -206,6 +213,15 @@ pub struct Bangumi {
     official_down_at: StdMutex<Option<Instant>>,
     /// 官方接口地址；测试里换成本机地址
     official_api: String,
+}
+
+/// 没有备用源时官方接口连不上：界面据错误键弹窗提示科学上网或切换备用源
+fn official_unreachable_error() -> AppError {
+    AppError::Localized {
+        code: "network",
+        key: "bangumiUnreachable",
+        message: "无法访问 Bangumi 官方数据源，请科学上网，或在设置中切换备用数据源".into(),
+    }
 }
 
 /// 备用源返回的内容把图片地址改成了自己的域名，换回官方域名后再缓存，切换数据源不影响已有数据
@@ -661,23 +677,69 @@ impl Bangumi {
         *self.official_down_at.lock().unwrap_or_else(|e| e.into_inner()) = (!reachable).then(Instant::now);
     }
 
-    /// 请求 Bangumi 接口：没有备用源时只走官方（带重试）。有备用源时官方只试一次：
-    /// 连不上或超时就换备用源，并在之后一段时间先走备用源；服务端暂时出错（429、5xx）只这一次换源；
+    /// 官方接口最近连不上（之后还没连通过）：界面据此提示科学上网或切换备用源，有备用源时封面也先走备用源
+    pub fn official_unreachable(&self) -> bool {
+        self.official_down()
+    }
+
+    /// 外部得知的官方连通情况：网络检测的结果，或代理变了（之前的「连不上」不再作数，下次请求重新试官方）
+    pub fn set_official_reachable(&self, reachable: bool) {
+        self.mark_official(reachable);
+    }
+
+    /// 试连一次官方接口（放送日历，一次小请求）并据此更新连通状态，返回是否仍连不上。
+    /// 「连不上」弹窗点「确定」时用：页面数据可能全在缓存里，单靠重取页面不会访问官方
+    pub async fn probe_official(&self) -> bool {
+        self.throttle().await;
+        let unreachable = matches!(
+            self.http.try_get_text(&format!("{}/calendar", self.official_api)).await,
+            Err(f) if f.kind == FailKind::Unreachable
+        );
+        self.mark_official(!unreachable);
+        unreachable
+    }
+
+    /// 请求 Bangumi 接口。没有备用源时只走官方：连不上或超时立即报错（不再重试干等），提示科学上网或切换备用源；
+    /// 服务端暂时出错（429、5xx）照常重试。有备用源时官方只试一次：
+    /// 连不上或超时就换备用源，并在之后一段时间先走备用源；服务端暂时出错只这一次换源；
     /// 4xx 说明请求本身有问题，不换源。返回内容里的图片地址统一为官方域名。
     async fn request(&self, path: &str, body: Option<&serde_json::Value>) -> AppResult<String> {
         let official = format!("{}{path}", self.official_api);
-        let Some(mirror) = self.http.bangumi_mirror() else {
-            self.throttle().await;
-            return match body {
-                Some(b) => self.http.post_json_text(&official, b).await,
-                None => self.http.get_text(&official).await,
-            };
+        // 请求期间改了代理或备用源：旧设置下的结果不再改写官方连通状态
+        let generation = self.http.generation();
+        let mark_official = |reachable| {
+            if self.http.generation() == generation {
+                self.mark_official(reachable);
+            }
         };
         let try_official = || async {
             self.throttle().await;
             match body {
                 Some(b) => self.http.try_post_json_text(&official, b).await,
                 None => self.http.try_get_text(&official).await,
+            }
+        };
+        let Some(mirror) = self.http.bangumi_mirror() else {
+            // 最多 3 次，按指数退避；只有服务端暂时出错（429、5xx）才重试
+            let mut delay = Duration::from_millis(500);
+            let mut attempt = 0;
+            loop {
+                match try_official().await {
+                    Ok(text) => {
+                        mark_official(true);
+                        return Ok(text);
+                    }
+                    Err(f) if f.kind == FailKind::Unreachable => {
+                        tracing::warn!(path, error = %f.error, "官方 Bangumi 接口连不上，且未设置备用数据源");
+                        mark_official(false);
+                        return Err(official_unreachable_error());
+                    }
+                    Err(f) if f.kind == FailKind::Request || attempt == 2 => return Err(f.error),
+                    Err(_) => {}
+                }
+                attempt += 1;
+                tokio::time::sleep(delay).await;
+                delay *= 3;
             }
         };
         let via_mirror = || async {
@@ -696,7 +758,7 @@ impl Bangumi {
             }
             let result = try_official().await;
             if result.is_ok() {
-                self.mark_official(true);
+                mark_official(true);
             }
             return result.map_err(|f| f.error);
         }
@@ -706,7 +768,7 @@ impl Bangumi {
             Err(f) => {
                 tracing::warn!(path, error = %f.error, "官方 Bangumi 接口不可用，改用备用数据源");
                 if f.kind == FailKind::Unreachable {
-                    self.mark_official(false);
+                    mark_official(false);
                 }
                 via_mirror().await
             }
@@ -726,7 +788,7 @@ impl Bangumi {
 
     /// 正在获取的列表的进度；不在获取中时为 `None`
     pub fn progress(&self, key: &str) -> Option<ListProgress> {
-        self.progress.lock().unwrap_or_else(|e| e.into_inner()).get(key).map(|(_, p)| *p)
+        self.progress.lock().unwrap_or_else(|e| e.into_inner()).get(key).map(|(_, p)| p.clone())
     }
 
     fn track(&self, key: String) -> ProgressGuard<'_> {
@@ -743,9 +805,7 @@ impl Bangumi {
 
     /// 只取本地缓存（不论新旧），没有就返回 `None`，不发请求
     async fn cache_only(&self, path: &str) -> Option<(String, i64)> {
-        let url = format!("{API}{path}");
-        let none = || async { Err(AppError::Network("无缓存".into())) };
-        self.http.cached_entry(&url, Duration::ZERO, true, none).await.ok()
+        self.http.cached_row(&format!("{API}{path}")).await
     }
 
     async fn get(&self, path: &str, ttl: Duration) -> AppResult<String> {
@@ -754,7 +814,11 @@ impl Bangumi {
 
     pub async fn calendar(&self, fetch: Fetch) -> AppResult<Cached<Vec<CalendarDay>>> {
         let guard = self.track(CALENDAR_PROGRESS_KEY.to_owned());
-        guard.set(ListProgress { done: 0, total: 1, items: 0 });
+        guard.set(ListProgress {
+            done: 0,
+            total: 1,
+            ..Default::default()
+        });
         let (body, fetched_at) = self.get_entry("/calendar", fetch.ttl(LIST_TTL), fetch != Fetch::Cached).await?;
         drop(guard);
         let days: Vec<RawCalendarDay> = serde_json::from_str(&body)?;
@@ -808,22 +872,32 @@ impl Bangumi {
         if !(1990..=2100).contains(&year) {
             return Err(AppError::validation("year", "年份无效"));
         }
-        let ttl = season_ttl(year, season);
+        // WEB 短片列表只用来给放送表标类型，变化不影响主要内容：一天更新一次就够
+        let ttl = if cat == CAT_WEB {
+            season_ttl(year, season).max(WEB_LIST_TTL)
+        } else {
+            season_ttl(year, season)
+        };
         let guard = (cat == CAT_TV && matches!(load, Load::Network(_))).then(|| self.track(season_progress_key(year, season)));
         // 每月的页数：第一页返回后才知道，之前按一页估计
         let mut month_pages = [None::<u32>; 3];
         let mut done = 0u32;
-        let report = |month_pages: &[Option<u32>; 3], done: u32, items: usize| {
+        let report = |month_pages: &[Option<u32>; 3], done: u32, all: &[AnimeSummary]| {
             if let Some(g) = &guard {
                 let total = month_pages.iter().map(|p| p.unwrap_or(1)).sum::<u32>().max(done);
+                // 已取到的部分按最终的规则排好、补上放送信息，界面直接显示
+                let mut preview = all.to_vec();
+                preview.sort_by_key(|a| std::cmp::Reverse(a.popularity));
+                self.data.annotate(&mut preview);
                 g.set(ListProgress {
                     done,
                     total,
-                    items: items as u32,
+                    items: all.len() as u32,
+                    preview,
                 });
             }
         };
-        report(&month_pages, 0, 0);
+        report(&month_pages, 0, &[]);
         let mut all: Vec<AnimeSummary> = Vec::new();
         // 由多页拼成：以最旧的一页为准
         let mut fetched_at = i64::MAX;
@@ -853,7 +927,7 @@ impl Bangumi {
                 done += 1;
                 // 与翻页上限一致：一个月最多 6 页
                 month_pages[i].get_or_insert(((page.total.max(1) + 49) / 50).min(6) as u32);
-                report(&month_pages, done, all.len());
+                report(&month_pages, done, &all);
                 if n == 0 || offset >= page.total {
                     break;
                 }
@@ -1603,9 +1677,15 @@ pub(crate) mod tests {
         // 并发获取同一列表：先结束的一方不撤下仍在进行的那一方的进度
         let a = bangumi.track(key.clone());
         let b = bangumi.track(key.clone());
-        b.set(ListProgress { done: 1, total: 3, items: 50 });
+        let p = ListProgress {
+            done: 1,
+            total: 3,
+            items: 50,
+            ..Default::default()
+        };
+        b.set(p.clone());
         drop(a);
-        assert_eq!(bangumi.progress(&key), Some(ListProgress { done: 1, total: 3, items: 50 }));
+        assert_eq!(bangumi.progress(&key), Some(p));
         drop(b);
         assert_eq!(bangumi.progress(&key), None);
 
@@ -1620,6 +1700,48 @@ pub(crate) mod tests {
         }
         assert_eq!(bangumi.season(2025, 1, Fetch::Cached).await.unwrap().data.len(), 1);
         assert_eq!(bangumi.progress(&key), None);
+    }
+
+    #[tokio::test]
+    async fn season_progress_carries_partial_list_while_fetching() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db).unwrap()));
+        // 每页慢 300 毫秒返回：第一个月取完时还在取后两个月
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        bangumi.official_api = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut n = 0;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                n += 1;
+                let body = format!(r#"{{"data":[{{"id":{n},"name":"A{n}"}}],"total":1,"offset":0}}"#);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let key = season_progress_key(2025, 2);
+        let poll = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if let Some(p) = bangumi.progress(&key).filter(|p| p.done >= 1) {
+                    return p;
+                }
+            }
+        };
+        let (list, seen) = tokio::join!(bangumi.season(2025, 2, Fetch::Cached), poll);
+        assert_eq!(list.unwrap().data.len(), 3);
+        assert!(seen.done < 3, "取完前就拿到了部分结果");
+        assert_eq!(seen.preview.len(), seen.items as usize);
+        assert!(!seen.preview.is_empty());
     }
 
     #[test]
@@ -1764,7 +1886,36 @@ pub(crate) mod tests {
         let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
         let mut bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db).unwrap()));
         bangumi.official_api = "http://127.0.0.1:1".into();
+        let started = Instant::now();
+        let err = bangumi.request("/v0/subjects/1", None).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AppError::Localized {
+                    code: "network",
+                    key: "bangumiUnreachable",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        // Windows 上连接被拒约需 2 秒；带重试时至少三次连接加 2 秒退避
+        assert!(started.elapsed() < Duration::from_secs(4), "连不上时只试一次，不重试");
+        assert!(bangumi.official_unreachable());
+        bangumi.set_official_reachable(true);
+        assert!(!bangumi.official_unreachable());
+    }
+
+    #[tokio::test]
+    async fn without_mirror_server_errors_still_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db).unwrap()));
+        let (unavailable, seen) = stub_server_with("503 Service Unavailable", "{}").await;
+        bangumi.official_api = unavailable;
         assert!(matches!(bangumi.request("/v0/subjects/1", None).await, Err(AppError::Network(_))));
+        assert_eq!(seen.lock().unwrap().len(), 3, "5xx 照常重试，共 3 次");
+        assert!(!bangumi.official_unreachable(), "5xx 不算连不上");
     }
 
     /// 联网：两个预设备用源返回的条目与官方一致。`cargo test --lib -- --ignored live_mirror`

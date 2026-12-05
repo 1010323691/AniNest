@@ -8,7 +8,7 @@ import { AnimeCard, AnimeGrid, AnimeGridSkeleton } from "@/components/anime/anim
 import { EmptyState } from "@/components/feedback/empty-state";
 import { ErrorState } from "@/components/feedback/error-state";
 import { FreshnessHint } from "@/components/feedback/freshness-hint";
-import { ListLoading } from "@/components/feedback/list-loading";
+import { ListLoading, ListLoadingBar } from "@/components/feedback/list-loading";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { SearchInput } from "@/components/ui/search-input";
@@ -61,6 +61,9 @@ function SeasonBrowser() {
     progressKeys.season(selected.year, selected.season),
     (mode) => ipc.getSeason(selected.year, selected.season, mode),
   );
+  // 第一次获取这一季时，后端每取到一页就把已有的部分（按热度排好）放在进度里，先显示出来
+  const partial = query.isPending ? (progress?.preview ?? []) : [];
+  const items = query.data?.data ?? partial;
 
   return (
     <div className="flex flex-1 flex-col">
@@ -84,18 +87,22 @@ function SeasonBrowser() {
         <FreshnessHint className="ml-auto" freshness={freshness} fetchedAt={query.data?.fetchedAt} busy={busy} onRefresh={refreshNow} />
       </div>
 
-      {query.isPending ? (
-        <ListLoading name={label(selected)} progress={progress} />
-      ) : query.isError ? (
+      {query.isError ? (
         <ErrorState title={t("discovery.loadFailed")} message={query.error.message} onRetry={() => void query.refetch()} />
-      ) : query.data.data.length === 0 ? (
+      ) : query.isPending && partial.length === 0 ? (
+        <ListLoading name={label(selected)} progress={progress} />
+      ) : items.length === 0 ? (
         <EmptyState icon={Sparkles} title={t("discovery.seasonEmpty")} />
       ) : (
-        <AnimeGrid>
-          {query.data.data.map((a) => (
-            <AnimeCard key={a.id} anime={a} followed={followed.has(a.id)} airing={airing.has(a.id)} />
-          ))}
-        </AnimeGrid>
+        <>
+          {/* 先显示已取到的部分；列表保持在同一位置，取完后卡片原地重排，封面不会重新加载 */}
+          {query.isPending && <ListLoadingBar name={label(selected)} progress={progress} />}
+          <AnimeGrid>
+            {items.map((a) => (
+              <AnimeCard key={a.id} anime={a} followed={followed.has(a.id)} airing={airing.has(a.id)} />
+            ))}
+          </AnimeGrid>
+        </>
       )}
     </div>
   );

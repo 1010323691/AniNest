@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicI64};
 
 use sqlx::SqlitePool;
 use tokio::sync::{Mutex, Notify, RwLock};
@@ -21,6 +21,9 @@ pub struct AppState {
     pub minimize_to_tray: AtomicBool,
     /// 首次运行、尚未完成引导：界面显示引导向导
     pub onboarding: AtomicBool,
+    /// 界面最近一次调用命令的时刻（Unix 秒），启动时记为启动时刻；
+    /// 长时间没人打开界面（例如 NAS 上常开）时后台不再预加载番剧列表
+    pub ui_active_at: AtomicI64,
     pub http: Arc<Http>,
     pub bangumi: Bangumi,
     pub custom_rss: CustomRss,

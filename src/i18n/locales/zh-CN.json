@@ -672,7 +672,16 @@
     "loadingHint": "首次获取需要一些时间，之后打开会直接显示",
     "calendarName": "放送表"
   },
+  "sourceAlert": {
+    "title": "呜…连不上 Bangumi 啦",
+    "desc": "番剧资料都来自 Bangumi（bgm.tv），可是现在的网络访问不了官方数据源，小巢被网线缠住了～",
+    "tipProxy": "打开科学上网后点「确定」，小巢马上再试一次",
+    "tipMirror": "或者去设置页切换一个备用数据源",
+    "openSettings": "去设置切换备用源",
+    "ok": "确定"
+  },
   "errors": {
+    "bangumiUnreachable": "无法访问 Bangumi 官方数据源，请科学上网，或在设置中切换备用数据源",
     "dirsSame": "下载目录与媒体库目录不能相同",
     "dirsNested": "下载目录与媒体库目录不能互相包含",
     "resolutionFallback": "清晰度降级顺序不能重复，也不能包含「不限」",

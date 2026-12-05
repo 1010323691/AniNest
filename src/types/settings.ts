@@ -18,6 +18,10 @@ export function mirrorImageHost(n: Settings["network"]): string | null {
   if (n.bangumiMirror === "custom") return n.bangumiApiUrl && n.bangumiImageUrl ? n.bangumiImageUrl.replace(/\/+$/, "") : null;
   return MIRROR_IMAGE_HOSTS[n.bangumiMirror];
 }
+/** 是否启用了备用数据源（自定义但没填接口地址视同关闭，与后端 `mirror_hosts` 一致） */
+export function mirrorEnabled(n: Settings["network"]): boolean {
+  return n.bangumiMirror !== "off" && (n.bangumiMirror !== "custom" || n.bangumiApiUrl.trim() !== "");
+}
 /** 资源来源取值：全部资源站 */
 export const ALL_SITES = "all";
 /** search：关键字搜索 RSS；bangumiPage：先找番剧页再订阅（结果可信） */

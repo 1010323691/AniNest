@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
+import { refetchBangumiData } from "@/hooks/useSourceStatus";
 import type { AppError } from "@/types/app";
 import type { Settings, SettingsPatch } from "@/types/settings";
 
@@ -53,6 +54,10 @@ export function useUpdateSettings() {
       // 是否包含 WEB 条目决定搜索结果：改后重新搜索
       if (patch.network && "bangumiWeb" in patch.network) {
         void qc.invalidateQueries({ queryKey: ["search"] });
+      }
+      // 换了代理或备用源：不再等之前卡着的请求，回到发现页、时间表时立即按新设置重取
+      if (patch.network && ["proxyUrl", "bangumiMirror", "bangumiApiUrl", "bangumiImageUrl"].some((k) => k in patch.network!)) {
+        void refetchBangumiData(qc);
       }
     },
   });
