@@ -41,8 +41,9 @@ pub fn spawn(host: Host) {
     });
 }
 
-/// 预加载放送日历与当季番剧：启动后立即检查一次，之后每小时检查，超过更新周期（6 小时）才请求 Bangumi，
-/// 访问量与按需刷新相同。页面打开时总能直接显示缓存
+/// 预加载放送日历与当季番剧：启动后立即检查一次，之后每小时检查，超过更新周期才请求 Bangumi
+/// （放送日历 6 小时、当季列表 12 小时、WEB 短片列表 1 天、往季 1 周）。页面打开时总能直接显示缓存。
+/// 界面超过 [`IDLE_PAUSE`] 没人用就不再预加载，减少对官方接口的访问；下次打开页面时先显示旧缓存，再按需更新
 pub fn spawn_list_warmer(host: Host) {
     Host::spawn(async move {
         let c = host.cancel_token();
@@ -53,13 +54,20 @@ pub fn spawn_list_warmer(host: Host) {
                 Ok(extra) => host.bangumi.data.refresh(&extra).await,
                 Err(e) => tracing::warn!(error = %e, "读取已追番剧失败"),
             }
+            if ui_idle(&host) {
+                tracing::debug!("界面长时间未使用，跳过预加载番剧列表");
+                tokio::select! {
+                    _ = tokio::time::sleep(WARM_CHECK_INTERVAL) => continue,
+                    _ = c.cancelled() => break,
+                }
+            }
             if let Err(e) = host.bangumi.calendar(crate::providers::bangumi::Fetch::Refresh).await {
                 tracing::warn!(error = %e, "预加载放送日历失败");
             }
             if let Err(e) = host.bangumi.season(year, season, crate::providers::bangumi::Fetch::Refresh).await {
                 tracing::warn!(year, season, error = %e, "预加载当季番剧失败");
             }
-            // 当季 WEB 短片列表：给放送表里的 WEB 条目补上类型（6 小时更新一次）
+            // 当季 WEB 短片列表：给放送表里的 WEB 条目补上类型（一天更新一次）
             if let Err(e) = host.bangumi.warm_category(year, season, crate::providers::bangumi::CAT_WEB).await {
                 tracing::warn!(year, season, error = %e, "预加载当季 WEB 番剧失败");
             }
@@ -77,8 +85,15 @@ pub fn spawn_list_warmer(host: Host) {
     });
 }
 
-/// 预加载的检查间隔：比更新周期短，保证缓存最多比 6 小时旧一个间隔
+/// 预加载的检查间隔：比更新周期短，保证缓存最多比更新周期旧一个间隔
 const WARM_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
+/// 界面这么久没人用就暂停预加载番剧列表（追番刷新不受影响）
+const IDLE_PAUSE: Duration = Duration::from_secs(24 * 3600);
+
+pub(crate) fn ui_idle(host: &Host) -> bool {
+    let last = host.ui_active_at.load(std::sync::atomic::Ordering::Relaxed);
+    chrono::Utc::now().timestamp() - last > IDLE_PAUSE.as_secs() as i64
+}
 
 /// 刷新一个订阅；供调度器与「立即刷新」共用，持有全局刷新锁。
 pub async fn refresh_one(app: &Host, id: i64) -> crate::core::AppResult<crate::subscription::service::RefreshOutcome> {

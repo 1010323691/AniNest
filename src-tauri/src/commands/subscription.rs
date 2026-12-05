@@ -454,6 +454,7 @@ pub(super) mod tests {
             db,
             minimize_to_tray: Default::default(),
             onboarding: Default::default(),
+            ui_active_at: Default::default(),
             settings: RwLock::new(settings),
             log: crate::core::logging::LogHandle::for_test(),
             refresh_lock: Mutex::new(()),

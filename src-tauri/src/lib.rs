@@ -79,6 +79,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
         db,
         minimize_to_tray: std::sync::atomic::AtomicBool::new(settings.general.minimize_to_tray),
         onboarding: std::sync::atomic::AtomicBool::new(first_run),
+        ui_active_at: std::sync::atomic::AtomicI64::new(chrono::Utc::now().timestamp()),
         settings: RwLock::new(settings),
         log,
         refresh_lock: Mutex::new(()),

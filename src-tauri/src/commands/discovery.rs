@@ -29,6 +29,27 @@ pub async fn get_list_progress(state: &Host, key: String) -> AppResult<Option<Li
     Ok(state.bangumi.progress(&key))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceStatus {
+    /// 官方 Bangumi 接口最近连不上（之后还没连通过）
+    pub official_unreachable: bool,
+}
+
+/// 数据源状态：只读本机记录，不发请求
+pub async fn get_source_status(state: &Host) -> AppResult<SourceStatus> {
+    Ok(SourceStatus {
+        official_unreachable: state.bangumi.official_unreachable(),
+    })
+}
+
+/// 试连一次官方 Bangumi 并更新连通状态（「连不上」弹窗点「确定」时）
+pub async fn probe_source(state: &Host) -> AppResult<SourceStatus> {
+    Ok(SourceStatus {
+        official_unreachable: state.bangumi.probe_official().await,
+    })
+}
+
 pub async fn search_anime(state: &Host, keyword: String, offset: Option<i64>) -> AppResult<Page<AnimeSummary>> {
     let web = state.settings.read().await.network.bangumi_web;
     state.bangumi.search(&keyword, offset.unwrap_or(0), web).await

@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "react-router";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -8,10 +9,12 @@ import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
 import { UpdateDialog } from "@/features/updater/update-dialog";
 import { AuthGate } from "@/features/auth/auth-gate";
 import { OnboardingDialog } from "@/features/onboarding/onboarding-dialog";
+import { SourceAlertDialog } from "@/features/source-alert/source-alert-dialog";
 import { isWeb } from "@/services/runtime";
 import { useApplyPreferences } from "@/hooks/useApplyPreferences";
 import { useServerUpgradeReload } from "@/hooks/useServerUpgradeReload";
 import { useSettings } from "@/hooks/useSettings";
+import { useSourceWatcher } from "@/hooks/useSourceStatus";
 import { useSubscriptionEvents } from "@/hooks/useSubscriptions";
 import { queryClient } from "@/services/queryClient";
 import { router } from "./router";
@@ -21,15 +24,21 @@ function Preferences() {
   useApplyPreferences(data);
   useSubscriptionEvents();
   useServerUpgradeReload();
+  useSourceWatcher();
   return null;
 }
 
+/** 弹窗等挂在路由之外的组件读取当前页面路径 */
+const usePathname = () => useSyncExternalStore(router.subscribe, () => router.state.location.pathname);
+
 function Main() {
+  const pathname = usePathname();
   return (
     <>
       <Preferences />
       <RouterProvider router={router} />
       <OnboardingDialog />
+      <SourceAlertDialog pathname={pathname} onNavigate={(to) => void router.navigate(to)} />
       <WhatsNewDialog />
       <UpdateDialog />
       {isWeb && <DirectoryPickerHost />}

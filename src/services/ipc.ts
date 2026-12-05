@@ -123,6 +123,10 @@ export const ipc = {
   getCalendar: (mode: FetchMode = "cached") => call<Cached<CalendarDay[]>>("get_calendar", fetchArgs(mode)),
   getSeason: (year: number, season: number, mode: FetchMode = "cached") => call<Cached<AnimeSummary[]>>("get_season", { year, season, ...fetchArgs(mode) }),
   getListProgress: (key: string) => call<ListProgress | null>("get_list_progress", { key }),
+  /** 数据源状态（只读本机记录，不发请求） */
+  getSourceStatus: () => call<{ officialUnreachable: boolean }>("get_source_status"),
+  /** 试连一次官方 Bangumi 并更新连通状态 */
+  probeSource: () => call<{ officialUnreachable: boolean }>("probe_source"),
   searchAnime: (keyword: string, offset = 0) => call<Page<AnimeSummary>>("search_anime", { keyword, offset }),
   getAnime: (id: number) => call<AnimeDetail>("get_anime", { id }),
 

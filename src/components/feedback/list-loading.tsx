@@ -5,6 +5,26 @@ import { Progress } from "@/components/ui/progress";
 import type { ListProgress } from "@/types/anime";
 
 /**
+ * 已经先显示了取到的部分、还在取剩下的：列表上方一条细进度条，不挡内容。
+ * 剩下的取到后列表会按热度重新排好
+ */
+export function ListLoadingBar({ name, progress }: { name: string; progress: ListProgress | null }) {
+  const { t } = useTranslation();
+  const value = progress ? Math.max(progress.done / Math.max(progress.total, 1), 0.04) : 0.04;
+  return (
+    <div role="status" aria-live="polite" className="mb-5 flex animate-fade-in items-center gap-3 rounded-xl border border-border bg-surface-2 px-4 py-2.5 shadow-card">
+      <Loader2 className="size-4 shrink-0 animate-spin text-accent" />
+      <span className="truncate text-[13px] font-medium text-fg">{t("freshness.loadingTitle", { name })}</span>
+      <span className="shrink-0 text-[12px] text-fg-muted tabular-nums">
+        {progress && progress.items > 0 ? t("freshness.loadingItems", { count: progress.items }) : ""}
+        {progress && progress.total > 1 ? ` · ${t("freshness.loadingPages", { done: progress.done, total: progress.total })}` : ""}
+      </span>
+      <Progress value={value} className="ml-auto w-32 shrink-0" />
+    </div>
+  );
+}
+
+/**
  * 没有缓存时的首次获取：骨架屏上叠一张进度卡，说明在取什么、取到哪里。
  * 卡片绝对定位，数据到来后整块换成列表，不引起布局跳动。
  */
