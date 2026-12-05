@@ -31,6 +31,6 @@ Developer docs are in Chinese only.
 | [Development guide](dev/development.md) | Dev environment, common commands, environment variables, code layout |
 | [Build and release](dev/release.md) | Pre-commit checks, packaging per platform, update signing, release steps |
 | [Windows build](dev/build-windows.md) | One-command Windows packaging and troubleshooting |
-| [Roadmap](dev/roadmap.md) | Phases and progress |
+| [Roadmap](dev/roadmap.md) | Progress by phase |
 | [Architecture decision records](dev/adr/) | Settings storage, download engine, player, release picking and naming, bangumi-data, skipping openings/endings |
 | [UI spec](dev/design/ui-spec.md) | Design system and mascot |

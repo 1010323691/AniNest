@@ -5,7 +5,7 @@
 
 ## 背景
 
-`plan.md` 原计划把 qBittorrent 作为受控独立进程，通过 WebUI API 管理。调研发现：
+最初的开发计划把 qBittorrent 作为受控独立进程，通过 WebUI API 管理。调研发现：
 
 - qBittorrent 官方不提供 Windows 版 qbittorrent-nox，只能托管 GUI 版并设法隐藏窗口，静默运行不可控。
 - 外挂进程带来端口、鉴权、进程守护、残留进程等一整套额外复杂度。

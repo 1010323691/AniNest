@@ -29,6 +29,6 @@
 | [开发指南](dev/development.md) | 开发环境、常用命令、环境变量、目录速览 |
 | [本机构建与发版](dev/release.md) | 自测、各平台打包、自动更新签名、发版步骤 |
 | [Windows 构建](dev/build-windows.md) | Windows 安装包的一键打包与排错 |
-| [开发路线](dev/roadmap.md) | 阶段进度与编排 |
+| [开发路线](dev/roadmap.md) | 各阶段进度 |
 | [架构决策记录](dev/adr/) | 设置存储、下载内核、播放器、选版与命名、bangumi-data、跳过片头片尾等决策 |
 | [UI 规范](dev/design/ui-spec.md) | 设计系统与吉祥物设定 |
