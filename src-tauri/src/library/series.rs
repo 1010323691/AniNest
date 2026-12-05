@@ -405,6 +405,8 @@ mod tests {
             json!({"id": 11, "name": "其他番 第二季 OVA", "date": "2023-01-01", "platform": "OVA"}),
         )
         .await;
+        // 关系也放进缓存：测试不联网（连不上时 Windows 要等到超时才失败）
+        cache(&db, "/v0/subjects/11/subjects", json!([])).await;
         sqlx::query("INSERT INTO anime (id, name) VALUES (11, '其他番 第二季 OVA')")
             .execute(&db)
             .await
