@@ -10,7 +10,7 @@
  * - 版本号取 src-tauri/Cargo.toml，签名取 <file>.sig（打包时生成），下载地址指向 v<版本> Release 里同名文件。
  * - macOS 的更新包 Tauri 一律命名为 AniNest.app.tar.gz，Apple 芯片与 Intel 同名会在 Release 里互相覆盖，
  *   所以复制一份带版本与架构的 AniNest_<版本>_<架构>.app.tar.gz（及 .sig），上传与下载地址都用它。
- * - 更新说明取 src/features/whats-new/changelog.json 里同版本的条目：notes 放中文，notes_i18n 放中英两份（界面按语言显示）。
+ * - 不写更新说明：客户端直接读 GitHub Release 正文里的「## 更新内容」（见 docs/release.md）。
  * - --out 已存在且版本相同则合并平台（两台电脑分别打包时，把先生成的 latest.json 拷过来再跑）；版本不同则覆盖。
  */
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -42,14 +42,11 @@ const baseUrl = arg("base-url")?.replace(/\/+$/, "");
 // 版本号唯一来源：src-tauri/Cargo.toml（tauri.conf.json 不写 version，Tauri 取 Cargo.toml 的）
 const version = readFileSync(join(root, "src-tauri", "Cargo.toml"), "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 if (!version) fail("无法从 src-tauri/Cargo.toml 读取版本号");
-const changelog = JSON.parse(readFileSync(join(root, "src", "features", "whats-new", "changelog.json"), "utf8"));
-const entry = changelog.find((e) => e.version === version);
-if (!entry) console.warn(`updater-manifest：changelog.json 里没有 ${version} 的条目，更新弹窗将不显示更新说明`);
 
 let manifest = existsSync(out) ? JSON.parse(readFileSync(out, "utf8")) : null;
 if (manifest?.version !== version) manifest = { version, platforms: {} };
-manifest.notes = entry ? entry.notes["zh-CN"].map((n) => `- ${n}`).join("\n") : "";
-if (entry) manifest.notes_i18n = entry.notes;
+delete manifest.notes;
+delete manifest.notes_i18n;
 manifest.pub_date = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 let asset = file;
 if (platform.startsWith("darwin-")) {

@@ -1,5 +1,5 @@
 //! 自动更新：读 GitHub Releases 里最新一版的 `latest.json`（端点与公钥见 tauri.conf.json），
-//! 下载后用公钥校验签名，校验不过不会安装。检查与安装都由前端发起，用户点了「立即更新」才下载。
+//! 下载后用公钥校验签名，校验不过不会安装。更新说明取 GitHub Release 正文（见 `providers::github_release`）。检查与安装都由前端发起，用户点了「立即更新」才下载。
 
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,7 @@ use url::Url;
 
 use crate::core::host::Host;
 use crate::core::{AppError, AppResult};
+use crate::providers::github_release;
 
 /// 下载进度事件，载荷为 [`Progress`]
 pub const PROGRESS_EVENT: &str = "update-progress";
@@ -23,11 +24,11 @@ pub struct PendingUpdate(tokio::sync::Mutex<Option<Update>>);
 pub struct UpdateInfo {
     version: String,
     current_version: String,
-    /// latest.json 里的 notes
+    /// latest.json 里的 notes（旧版清单才有）
     notes: Option<String>,
-    /// latest.json 里的自定义字段 notes_i18n：{"zh-CN": [...], "en-US": [...]}，界面按语言挑一份
+    /// 分语言的更新说明 {"zh-CN": [...], "en-US": [...]}：取自 GitHub Release 正文，旧版清单回退到 notes_i18n
     notes_i18n: Option<serde_json::Value>,
-    /// latest.json 里的 pub_date（RFC 3339）
+    /// 发布时间（RFC 3339）
     date: Option<String>,
 }
 
@@ -56,13 +57,25 @@ async fn updater(app: &AppHandle, host: &Host) -> AppResult<tauri_plugin_updater
 /// 有新版本时返回版本信息，并记下这个版本供 [`install`] 使用。
 pub async fn check(app: &AppHandle, host: &Host) -> AppResult<Option<UpdateInfo>> {
     let update = updater(app, host).await?.check().await.map_err(|e| network("检查更新失败", e))?;
-    let info = update.as_ref().map(|u| UpdateInfo {
-        version: u.version.clone(),
-        current_version: u.current_version.clone(),
-        notes: u.body.clone().filter(|s| !s.trim().is_empty()),
-        notes_i18n: u.raw_json.get("notes_i18n").filter(|v| v.is_object()).cloned(),
-        date: u.raw_json.get("pub_date").and_then(|v| v.as_str()).map(str::to_owned),
-    });
+    let info = match &update {
+        Some(u) => {
+            // 同时写入缓存：升级后离线也能显示「更新内容」
+            let release = github_release::for_version(&host.http, &u.version).await;
+            Some(UpdateInfo {
+                version: u.version.clone(),
+                current_version: u.current_version.clone(),
+                notes: u.body.clone().filter(|s| !s.trim().is_empty()),
+                notes_i18n: release
+                    .as_ref()
+                    .and_then(|r| r.notes_json())
+                    .or_else(|| u.raw_json.get("notes_i18n").filter(|v| v.is_object()).cloned()),
+                date: release
+                    .and_then(|r| r.date)
+                    .or_else(|| u.raw_json.get("pub_date").and_then(|v| v.as_str()).map(str::to_owned)),
+            })
+        }
+        None => None,
+    };
     *app.state::<PendingUpdate>().0.lock().await = update;
     Ok(info)
 }

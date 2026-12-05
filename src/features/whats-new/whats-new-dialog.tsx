@@ -8,8 +8,7 @@ import { Illustration } from "@/components/illustration";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
-import type { AppError } from "@/types/app";
-import { compareVersions, entriesSince, type ChangelogEntry } from "./changelog";
+import type { AppError, ReleaseNotes } from "@/types/app";
 
 /** 上次运行的版本号，用来判断是否刚升级 */
 const LAST_VERSION_KEY = "aninest.lastVersion";
@@ -33,18 +32,44 @@ const upgradedFromLegacy = (() => {
   }
 })();
 
-/** 本次启动要展示的更新内容；当场记下当前版本，所以每次升级只弹一次。全新安装不弹。 */
-function pendingEntries(current: string): ChangelogEntry[] {
+/** 按数字比较版本号（忽略预发布后缀），a > b 返回正数。 */
+function compareVersions(a: string, b: string): number {
+  const parts = (v: string) => (v.split(/[-+]/)[0] ?? "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+function remember(version: string) {
+  try {
+    localStorage.setItem(LAST_VERSION_KEY, version);
+  } catch {
+    // 存不了就算了，最多下次再弹一次
+  }
+}
+
+/**
+ * 刚升级时返回上次运行的版本（取更新说明的起点），否则返回 undefined。全新安装与降级当场记下当前版本、不弹。
+ * 刚升级时先不记：等更新说明取到再记，离线取不到就下次启动再试，保证每次升级弹且只弹一次。
+ */
+function upgradedFrom(current: string): string | undefined {
   let previous: string | null;
   try {
     previous = localStorage.getItem(LAST_VERSION_KEY);
-    localStorage.setItem(LAST_VERSION_KEY, current);
   } catch {
-    return [];
+    return undefined;
   }
-  if (previous === null) return upgradedFromLegacy ? entriesSince(LEGACY_VERSION, current) : [];
-  if (compareVersions(current, previous) <= 0) return [];
-  return entriesSince(previous, current);
+  if (previous === null && upgradedFromLegacy) {
+    // 先记成旧版本号：这次没取到说明，下次启动仍按升级处理（届时已分不出旧版升级）
+    remember(LEGACY_VERSION);
+    return LEGACY_VERSION;
+  }
+  if (previous !== null && compareVersions(current, previous) > 0) return previous;
+  if (previous !== current) remember(current);
+  return undefined;
 }
 
 const DOTS = ["bg-sakura", "bg-mint", "bg-sky", "bg-apricot"];
@@ -53,16 +78,29 @@ export function WhatsNewDialog() {
   const { t, i18n } = useTranslation();
   const appInfo = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity });
   const version = appInfo.data?.version;
-  const [entries, setEntries] = useState<ChangelogEntry[]>([]);
+  const [entries, setEntries] = useState<ReleaseNotes[]>([]);
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
     if (!version) return;
-    const list = pendingEntries(version);
-    if (list.length) {
-      setEntries(list);
-      setOpen(true);
-    }
+    const since = upgradedFrom(version);
+    if (since === undefined) return;
+    let active = true;
+    // 更新说明取自 GitHub Release 正文；发现新版本时已缓存，离线也能取到
+    ipc
+      .getReleaseNotes(since)
+      .then((list) => {
+        if (!active) return;
+        remember(version);
+        if (list.length) {
+          setEntries(list);
+          setOpen(true);
+        }
+      })
+      .catch((e: AppError) => console.warn("读取更新内容失败，下次启动再试", e));
+    return () => {
+      active = false;
+    };
   }, [version]);
 
   const latest = entries[0]?.version;
@@ -98,7 +136,7 @@ export function WhatsNewDialog() {
               <section key={entry.version} className="py-1">
                 {entries.length > 1 && <h3 className="mb-1.5 text-[12px] font-medium text-fg-subtle tabular-nums">v{entry.version}</h3>}
                 <ul className="space-y-2">
-                  {(entry.notes[lang] ?? entry.notes["zh-CN"]).map((note, i) => (
+                  {(entry.notes[lang] ?? entry.notes["zh-CN"] ?? []).map((note, i) => (
                     <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed">
                       <span aria-hidden className={`mt-[7px] size-1.5 shrink-0 rounded-full ${DOTS[i % DOTS.length]}`} />
                       <span>{note}</span>
