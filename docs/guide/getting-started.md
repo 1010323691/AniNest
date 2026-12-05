@@ -4,6 +4,8 @@
 
 ## 安装
 
+<p align="center"><img src="../images/deploy.webp" alt="Windows、macOS 桌面版与 NAS / Docker 服务端版" width="100%"></p>
+
 | 平台 | 形态 | 怎么装 |
 | --- | --- | --- |
 | Windows 10 / 11（x64） | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_x64-setup.exe` 双击安装，自带 mpv 播放器。详见 [Windows 桌面版](windows.md) |

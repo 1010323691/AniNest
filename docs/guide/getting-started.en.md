@@ -4,6 +4,8 @@
 
 ## Installation
 
+<p align="center"><img src="../images/deploy.webp" alt="Windows and macOS desktop editions, NAS / Docker server edition" width="100%"></p>
+
 | Platform | Edition | How to install |
 | --- | --- | --- |
 | Windows 10 / 11 (x64) | Desktop | Download `AniNest_<version>_x64-setup.exe` from [Releases](https://github.com/1010323691/AniNest/releases) and double-click to install; the mpv player is bundled. See [Windows desktop](windows.en.md) |

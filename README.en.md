@@ -3,6 +3,7 @@
 <img src="docs/images/banner-en.webp" alt="AniNest: track anime in one click, watch at ease" width="100%">
 
 <p>
+  <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/github/v/release/1010323691/AniNest?style=flat-square&color=e8578a&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-e8578a?style=flat-square" alt="GPL-3.0"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20NAS-9fdcc4?style=flat-square" alt="Windows | macOS | NAS">
   <img src="https://img.shields.io/badge/Rust-Tauri%202-a9cdf2?style=flat-square&logo=tauri&logoColor=white" alt="Rust · Tauri 2">
@@ -37,16 +38,58 @@
 
 ## Highlights
 
-- **Discover**: weekly airing schedule, this season and past seasons, search; data from Bangumi and bangumi-data.
-- **One-click follow**: searches several sources at once and merges duplicates; checks titles and episode numbers so sequels, movies and same-name shows are never grabbed by mistake.
-- **Smart release picking**: picks by subtitles and resolution automatically, or lets you pin a fansub group; supports fallback order, automatic upgrades, and switching sources when a download stalls.
-- **Built-in download engine**: libtorrent inside, no separate download client; speed limits, seeding limits, downloads only the files you need.
-- **Library organizing**: names files `Title (Year)/Season 01/Title - S01E01`, puts sequels in later seasons and spin-offs in Specials, uses hard links so nothing takes double space; Jellyfin / Emby / Plex recognize it as is.
-- **Playback**: mpv window on desktop, right in the browser on the web edition; resume, auto-play next, skip openings and endings.
-- **Notifications**: new episodes, missing episodes, failed downloads and more, pushed to system notifications, Telegram or Bark.
-- **One UI everywhere**: English / Simplified Chinese, light / dark; in-app updates, and settings and follows can be exported to another device.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/feature-discover.webp" alt="" width="64" align="left">
+      <b>Discover</b><br>
+      <sub>Weekly airing schedule, this season and past seasons, search; data from Bangumi and bangumi-data</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/feature-follow.webp" alt="" width="64" align="left">
+      <b>One-click follow</b><br>
+      <sub>Searches several sources at once and merges duplicates; checks titles and episode numbers so sequels and same-name shows are never grabbed by mistake</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/feature-pick.webp" alt="" width="64" align="left">
+      <b>Smart release picking</b><br>
+      <sub>Picks by subtitles and resolution or by a pinned fansub group; fallback order, automatic upgrades, switching when a download stalls</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/feature-engine.webp" alt="" width="64" align="left">
+      <b>Built-in download engine</b><br>
+      <sub>libtorrent inside, no separate client; speed limits, seeding limits, downloads only the files you need</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/feature-library.webp" alt="" width="64" align="left">
+      <b>Library organizing</b><br>
+      <sub>Sequels in later seasons, spin-offs in Specials, hard links so nothing takes double space; Jellyfin / Emby / Plex ready</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/feature-play.webp" alt="" width="64" align="left">
+      <b>Native playback</b><br>
+      <sub>mpv window on desktop, right in the browser on the web edition; resume, auto-play next, skip openings and endings</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/images/feature-notify.webp" alt="" width="64" align="left">
+      <b>Notifications</b><br>
+      <sub>New episodes, missing episodes, failed downloads and more, pushed to system notifications, Telegram or Bark</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/images/feature-sync.webp" alt="" width="64" align="left">
+      <b>One UI everywhere</b><br>
+      <sub>English / Simplified Chinese, light / dark; in-app updates, settings and follows can move to another device</sub>
+    </td>
+  </tr>
+</table>
 
-Full details: [Features](docs/guide/features.en.md).
+<p align="right"><a href="docs/guide/features.en.md">All features →</a></p>
 
 ## Screenshots
 
@@ -67,27 +110,64 @@ The UI also comes in English; the screenshots below show the Simplified Chinese 
 
 ## Quick start
 
-<p align="center"><img src="docs/images/deploy.webp" alt="Windows and macOS desktop editions, NAS / Docker server edition" width="100%"></p>
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/images/platform-windows.webp" alt="Windows desktop edition" width="100%"><br>
+      <b>Windows desktop</b><br>
+      <sub>Windows 10 / 11 · x64 · mpv included</sub><br><br>
+      <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/badge/download-installer-e8578a?style=for-the-badge" alt="Download the Windows installer"></a><br>
+      <sub><a href="docs/guide/windows.en.md">Install and use</a></sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/images/platform-macos.webp" alt="macOS desktop edition" width="100%"><br>
+      <b>macOS desktop</b><br>
+      <sub>Apple silicon · install mpv for playback</sub><br><br>
+      <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/badge/download-dmg-e8578a?style=for-the-badge" alt="Download the macOS dmg"></a><br>
+      <sub><a href="docs/guide/getting-started.en.md#installation">macOS notes</a></sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/images/platform-nas.webp" alt="NAS / Docker server edition" width="100%"><br>
+      <b>NAS / Docker server</b><br>
+      <sub>Synology, UGREEN, QNAP or any Docker host</sub><br><br>
+      <code>docker compose up -d</code><br>
+      <sub><a href="docs/guide/deploy.en.md">Deployment guide</a></sub>
+    </td>
+  </tr>
+</table>
 
-| Platform | Edition | How |
-| --- | --- | --- |
-| Windows 10 / 11 | Desktop | Download `AniNest_<version>_x64-setup.exe` from [Releases](https://github.com/1010323691/AniNest/releases) and run it (mpv included). See [Windows desktop edition](docs/guide/windows.en.md) |
-| macOS (Apple silicon) | Desktop | Download `AniNest_<version>_aarch64.dmg` from [Releases](https://github.com/1010323691/AniNest/releases) and drag it into Applications; install mpv for playback |
-| NAS / Docker | Server | Run `docker compose up -d` in `deploy/`, then open `http://<host>:8686` in a browser. See [NAS / Docker deployment](docs/guide/deploy.en.md) |
-
-On first launch a short guide helps you pick storage folders, add sources and test the network. Step-by-step instructions, macOS notes and building from source: [Getting started](docs/guide/getting-started.en.md).
+On first launch a short guide helps you pick storage folders, add sources and test the network. See [Getting started](docs/guide/getting-started.en.md).
 
 ## Documentation
 
-| | |
-| --- | --- |
-| **Using** | [Getting started](docs/guide/getting-started.en.md) · [Features](docs/guide/features.en.md) · [Following and release selection](docs/guide/subscription.en.md) · [Library organization](docs/guide/library.en.md) · [Source sites](docs/guide/sources.en.md) · [Network](docs/guide/network.en.md) · [Data and backup](docs/guide/data.en.md) · [FAQ](docs/guide/faq.en.md) |
-| **Deploying** | [NAS / Docker](docs/guide/deploy.en.md) · [Windows desktop edition](docs/guide/windows.en.md) |
-| **Developing** (in Chinese) | [Development guide](docs/dev/development.md) · [Build and release](docs/dev/release.md) · [Roadmap](docs/dev/roadmap.md) · [Architecture decision records](docs/dev/adr/) |
+<table>
+  <tr>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/images/section-guide.webp" alt="" width="100%"><br>
+      <b>User guide</b><br>
+      <sub><a href="docs/guide/getting-started.en.md">Getting started</a> · <a href="docs/guide/features.en.md">Features</a><br><a href="docs/guide/subscription.en.md">Following</a> · <a href="docs/guide/library.en.md">Library</a><br><a href="docs/guide/sources.en.md">Sources</a> · <a href="docs/guide/network.en.md">Network</a><br><a href="docs/guide/data.en.md">Data and backup</a> · <a href="docs/guide/faq.en.md">FAQ</a></sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/images/section-deploy.webp" alt="" width="100%"><br>
+      <b>Deploying</b><br>
+      <sub><a href="docs/guide/deploy.en.md">NAS / Docker</a><br><a href="docs/guide/windows.en.md">Windows desktop</a></sub>
+    </td>
+    <td width="33%" align="center" valign="top">
+      <img src="docs/images/section-dev.webp" alt="" width="100%"><br>
+      <b>Developing (in Chinese)</b><br>
+      <sub><a href="docs/dev/development.md">Development guide</a><br><a href="docs/dev/release.md">Build and release</a><br><a href="docs/dev/roadmap.md">Roadmap</a> · <a href="docs/dev/adr/">ADRs</a></sub>
+    </td>
+  </tr>
+</table>
 
-All docs: [documentation home](docs/README.en.md).
+<p align="right"><a href="docs/README.en.md">Documentation home →</a></p>
 
 ## Disclaimer
+
+AniNest is a tool that runs locally. It **does not provide, host or distribute any video content**, and it has no built-in source site addresses.
+
+<details>
+<summary>Full disclaimer</summary>
 
 - AniNest is a tool that runs locally. It **does not provide, host or distribute any video content**, and it has no built-in source site addresses. All content comes from third-party sites that users add themselves, and AniNest has no affiliation with those sites.
 - You are responsible for making sure the sources you add and the content you download are legal, for following the laws of your country or region, and for respecting the rights of copyright holders. Please support official releases.
@@ -95,6 +175,8 @@ All docs: [documentation home](docs/README.en.md).
 - Show information comes from Bangumi's public API; copyright belongs to the original authors and rights holders.
 - Air times, end dates, translated titles and other supplementary data come from [bangumi-data](https://github.com/bangumi-data/bangumi-data) (CC BY 4.0), filtered and cross-checked against Bangumi before use; opening and ending times come from [AniSkip](https://api.aniskip.com).
 - This software is provided "as is", without warranty of any kind, express or implied; see sections 15 and 16 of the GPL-3.0.
+
+</details>
 
 **Privacy:** AniNest collects no user data and has no telemetry. It only contacts public services for show information and updates, the sources you add yourself, and the notification channels you configure. Full list: [Network and fallback data sources](docs/guide/network.en.md#which-addresses-aninest-contacts).
 
@@ -114,5 +196,7 @@ And many other open-source libraries such as Tokio, axum, SQLx, React and Vite. 
 ## License
 
 AniNest is released under the [GNU General Public License v3.0 (GPL-3.0-only)](LICENSE): you may use, modify and redistribute it freely; if you distribute a modified version, it must also be open source under GPL-3.0 and keep the copyright and license notices. Third-party components shipped with the app follow their own licenses.
+
+<p align="center"><img src="docs/images/mascot-wave.webp" alt="The mascot Xiaochao" width="240"></p>
 
 <p align="center"><sub>Made with ❤ for anime fans · The mascot "Xiaochao" and the README artwork were made for this project</sub></p>
