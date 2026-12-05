@@ -10,7 +10,7 @@
  * - 版本号取 src-tauri/Cargo.toml，签名取 <file>.sig（打包时生成），下载地址指向 v<版本> Release 里同名文件。
  * - macOS 的更新包 Tauri 一律命名为 AniNest.app.tar.gz，Apple 芯片与 Intel 同名会在 Release 里互相覆盖，
  *   所以复制一份带版本与架构的 AniNest_<版本>_<架构>.app.tar.gz（及 .sig），上传与下载地址都用它。
- * - 不写更新说明：客户端直接读 GitHub Release 正文里的「## 更新内容」（见 docs/release.md）。
+ * - 不写更新说明：客户端直接读 GitHub Release 正文里的「## 更新内容」（见 docs/dev/release.md）。
  * - --out 已存在且版本相同则合并平台（两台电脑分别打包时，把先生成的 latest.json 拷过来再跑）；版本不同则覆盖。
  */
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
