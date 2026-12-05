@@ -118,6 +118,16 @@ pub const DEAD_MAX_PROGRESS: f64 = 0.10;
 /// 最近一次失败须是确定性的（`dispatch_fatal`）：断网等临时故障重试用尽不算
 const UNDISPATCHABLE: &str = "t.state = 'error' AND t.superseded = 0 AND t.dispatched_at IS NULL AND t.attempts >= ? AND t.dispatch_fatal = 1";
 
+/// 下载彻底失败的提醒（同一任务只提醒一次，见 [`crate::notify`]）
+fn notify_failed(t: &DownloadTask, reason: &str) {
+    crate::notify::emit(crate::notify::Event::DownloadFailed {
+        task_id: t.id,
+        anime: t.anime_title.clone().unwrap_or_else(|| t.title.clone()),
+        episode: t.episode,
+        reason: reason.to_owned(),
+    });
+}
+
 const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state, t.progress, t.size, t.downloaded, t.dl_speed, t.up_speed, t.eta, t.error,
     t.organized, t.organize_error, t.organize_note, t.superseded, t.racing,
     CASE WHEN t.racing = 1 AND t.completed_at IS NULL THEN (SELECT n.id FROM download_task n WHERE n.release_id = t.replaced_by AND n.id <> t.id
@@ -234,6 +244,7 @@ impl Downloads<'_> {
             if let Ok(free) = fs4::available_space(&t.save_path) {
                 if free < need {
                     self.set_error(t.id, "queued", &format!("磁盘空间不足（剩余 {} MB）", free >> 20)).await?;
+                    crate::notify::emit(crate::notify::Event::DiskLow { free_mb: free >> 20 });
                     continue;
                 }
             }
@@ -305,11 +316,16 @@ impl Downloads<'_> {
                     let state = if t.attempts + 1 >= MAX_ATTEMPTS { "error" } else { "queued" };
                     self.set_error(t.id, state, &e.to_string()).await?;
                     // 地址 4xx、不是有效种子等确定性失败才可能自动换源，网络故障不算
+                    let fatal = matches!(e, AppError::Validation { .. });
                     sqlx::query("UPDATE download_task SET dispatch_fatal = ? WHERE id = ?")
-                        .bind(matches!(e, AppError::Validation { .. }))
+                        .bind(fatal)
                         .bind(t.id)
                         .execute(self.db)
                         .await?;
+                    // 重试用尽且不会自动换源：需要用户处理（确定性失败由换源流程决定要不要提醒）
+                    if state == "error" && !fatal {
+                        notify_failed(&t, &e.to_string());
+                    }
                 }
             }
         }
@@ -357,10 +373,16 @@ impl Downloads<'_> {
             else {
                 if matches!(t.state.as_str(), "downloading" | "paused") {
                     self.set_error(t.id, "error", "任务在下载引擎中丢失，可点击重试").await?;
+                    notify_failed(&t, "任务在下载引擎中丢失，可点击重试");
                 }
                 continue;
             };
             let state = map_state(info);
+            if state == "error" && t.state != "error" {
+                if let TorrentState::Error(e) = &info.state {
+                    notify_failed(&t, e);
+                }
+            }
             let done = info.finished;
             if done && t.completed_at.is_none() {
                 completed.push(t.id);

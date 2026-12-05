@@ -20,6 +20,11 @@ pub trait Platform: Send + Sync {
     fn set_launch_at_login(&self, _enabled: bool) -> super::AppResult<()> {
         Ok(())
     }
+
+    /// 弹出系统通知（只有桌面版支持）
+    fn system_notify(&self, _title: &str, _body: &str) -> super::AppResult<()> {
+        Err(super::AppError::Platform("服务端版没有系统通知，请使用其他推送渠道".into()))
+    }
 }
 
 struct Inner {

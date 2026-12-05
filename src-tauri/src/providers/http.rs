@@ -126,6 +126,16 @@ impl Http {
         Err(last_err.unwrap_or_else(|| AppError::Network("请求失败".into())))
     }
 
+    /// 只发一次、不重试，返回状态码与响应正文（推送通知用：服务的错误说明在正文里）。
+    /// 错误信息不含请求地址：地址里可能带令牌
+    pub async fn send_once(&self, build: impl FnOnce(&Client) -> reqwest::RequestBuilder) -> AppResult<(u16, String)> {
+        let resp = build(&self.client()).send().await.map_err(|e| network_error(e.without_url()))?;
+        let status = resp.status().as_u16();
+        // 响应正文只用来给出错误说明，读取失败不影响结果
+        let bytes = read_limited(resp, MAX_BODY_BYTES).await.unwrap_or_default();
+        Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
     pub async fn post_json_text(&self, url: &str, body: &serde_json::Value) -> AppResult<String> {
         self.request_text(|c| c.post(url).json(body)).await
     }

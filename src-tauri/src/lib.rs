@@ -7,6 +7,7 @@ mod database;
 mod downloader;
 mod library;
 mod models;
+pub(crate) mod notify;
 #[cfg(feature = "desktop")]
 mod platform;
 mod player;
@@ -73,6 +74,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
 
 /// 启动订阅调度与下载循环（应用退出时由 [`Host::shutdown`] 取消）
 pub(crate) fn start_background(host: &Host) {
+    notify::spawn(host.clone());
     scheduler::spawn(host.clone());
     scheduler::spawn_list_warmer(host.clone());
     downloader::runner::spawn(host.clone());

@@ -40,6 +40,9 @@ pub async fn load_settings(db: &SqlitePool) -> AppResult<Settings> {
     } else if let Some(pw) = secret::load_proxy_password() {
         settings.network.proxy_url = secret::with_password(&url, &pw);
     }
+    if let Some(stored) = secret::load_notification_secrets() {
+        secret::restore_notification_secrets(&mut settings, &stored);
+    }
     Ok(settings)
 }
 
@@ -63,7 +66,7 @@ fn migrate_legacy_site(stored: &Value, settings: &mut Settings) {
     }
 }
 
-/// 保存设置：代理密码写入系统凭据存储，数据库里的地址不含密码
+/// 保存设置：代理密码与通知凭据写入系统凭据存储，数据库里不含这些值
 pub async fn save_settings(db: &SqlitePool, settings: &Settings) -> AppResult<()> {
     let (url, password) = secret::split_password(&settings.network.proxy_url);
     match &password {
@@ -76,6 +79,14 @@ pub async fn save_settings(db: &SqlitePool, settings: &Settings) -> AppResult<()
     }
     let mut stored = settings.clone();
     stored.network.proxy_url = url;
+    match secret::take_notification_secrets(&mut stored) {
+        Some(blob) => secret::store_notification_secrets(Some(&blob))?,
+        None => {
+            if let Err(e) = secret::store_notification_secrets(None) {
+                tracing::debug!(error = %e, "清除通知凭据失败");
+            }
+        }
+    }
     upsert(db, SETTINGS_KEY, &serde_json::to_string(&stored)?).await
 }
 

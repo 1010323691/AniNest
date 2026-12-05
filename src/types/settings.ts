@@ -112,6 +112,34 @@ export interface Settings {
   diagnostics: {
     logLevel: LogLevel;
   };
+  notification: NotificationSettings;
+}
+
+/** 推送渠道，与后端 `notify::Channel` 一致 */
+export type NotificationChannel = "system" | "telegram" | "bark" | "ntfy" | "serverChan" | "webhook";
+/** 凭据字段在界面上的掩码，原样提交表示不变 */
+export const SECRET_MASK = "********";
+
+export interface NotificationSettings {
+  events: {
+    /** 新集下载完成并入库 */
+    libraryAdded: boolean;
+    /** 下载彻底失败 */
+    downloadFailed: boolean;
+    /** 磁盘空间不足 */
+    diskLow: boolean;
+    /** 缺集提醒 */
+    episodeMissing: boolean;
+    /** 有新版本 */
+    updateAvailable: boolean;
+  };
+  /** 桌面系统通知（服务端版没有） */
+  system: { enabled: boolean };
+  telegram: { enabled: boolean; botToken: string; chatId: string; apiUrl: string };
+  bark: { enabled: boolean; serverUrl: string; deviceKey: string };
+  ntfy: { enabled: boolean; serverUrl: string; topic: string; token: string };
+  serverChan: { enabled: boolean; sendKey: string };
+  webhook: { enabled: boolean; url: string };
 }
 
 export type SettingsPatch = { [K in keyof Settings]?: Partial<Settings[K]> };

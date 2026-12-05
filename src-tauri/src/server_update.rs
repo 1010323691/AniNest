@@ -179,6 +179,7 @@ pub async fn check(host: &Host) -> AppResult<Option<UpdateInfo>> {
         return Ok(None);
     }
     // 更新说明只是锦上添花：取不到也照样提示新版本
+    crate::notify::emit(crate::notify::Event::UpdateAvailable { version: version.clone() });
     let release = github_release::for_version(&host.http, &version).await;
     Ok(Some(UpdateInfo {
         current_version: current.to_owned(),

@@ -43,6 +43,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "update_settings" => settings::update_settings, patch: Value;
         "reset_settings" => settings::reset_settings;
         "detect_site" => settings::detect_site, input: String;
+        "test_notification" => settings::test_notification, channel: crate::notify::Channel;
         "get_calendar" => discovery::get_calendar, refresh: Option<bool>, force: Option<bool>;
         "get_season" => discovery::get_season, year: u16, season: u8, refresh: Option<bool>, force: Option<bool>;
         "get_list_progress" => discovery::get_list_progress, key: String;
