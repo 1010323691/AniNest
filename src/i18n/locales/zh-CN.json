@@ -119,6 +119,16 @@
       "speedHint": "KB/s，0 表示不限",
       "maxActive": "同时下载数",
       "seed": "下载完成后继续做种",
+      "seedRatio": "分享率上限",
+      "seedRatioHint": "分享率（上传量 ÷ 文件大小）达到后停止做种，0 表示不限",
+      "seedTime": "做种时长上限",
+      "seedTimeHint": "分钟，做种达到该时长后停止，0 表示不限",
+      "deleteAfterSeeding": "停止做种后删除下载副本",
+      "deleteAfterSeedingHint": "只删除下载目录里已整理进媒体库的文件；硬链接时媒体库文件不受影响，复制时可释放双份空间",
+      "skipUnneeded": "只下载需要的文件",
+      "skipUnneededHint": "合集跳过媒体库已有的集，以及 NCOP、NCED、CM、PV 等附带视频",
+      "listenPort": "BT 监听端口",
+      "listenPortHint": "TCP 与 UDP 共用，路由器转发后下载更快；0 表示随机。Docker 版由 BT_PORT 决定",
       "organizeMode": "文件整理方式",
       "organizeHardlink": "硬链接优先（推荐）",
       "organizeCopy": "始终复制",
@@ -406,6 +416,27 @@
       "paused": "已暂停",
       "error": "出错",
       "done": "已完成"
+    },
+    "port": {
+      "reachable": "端口 {{port}} 可从外网访问",
+      "unknown": "端口 {{port}}",
+      "failed": "端口监听失败",
+      "listening": "正在监听端口 {{port}}",
+      "listenFailed": "监听失败：{{reason}}",
+      "mapped": "路由器已自动映射外部端口 {{port}}（UPnP / NAT-PMP）",
+      "mappingFailed": "路由器自动映射失败：{{reason}}",
+      "reachableHint": "已收到外部节点的主动连接",
+      "unreachableHint": "尚未收到外部节点的主动连接：端口可能未转发，或暂时没有节点连接。能下载，但可连接的节点会少一些",
+      "locked": "Docker 版端口由 BT_PORT 决定，设置里的端口不生效"
+    },
+    "peers": {
+      "seeds": "做种 {{n}}",
+      "seedsSwarm": "做种 {{n}}（共 {{total}}）",
+      "connections": "连接 {{n}}",
+      "ratio": "分享率 {{ratio}}",
+      "trackerOk": "Tracker 正常",
+      "trackerError": "Tracker 失败",
+      "dhtOnly": "仅 DHT"
     }
   },
   "library": {

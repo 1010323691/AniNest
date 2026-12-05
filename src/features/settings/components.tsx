@@ -77,6 +77,7 @@ export function CommitInput({
   placeholder,
   min,
   max,
+  step,
 }: {
   id: string;
   value: string | number;
@@ -87,6 +88,8 @@ export function CommitInput({
   placeholder?: string;
   min?: number;
   max?: number;
+  /** 小数步长；给出时移动端弹出带小数点的键盘 */
+  step?: number;
 }) {
   const [draft, setDraft] = useState(String(value));
   useEffect(() => setDraft(String(value)), [value]);
@@ -99,9 +102,10 @@ export function CommitInput({
     <Input
       id={id}
       type={type}
-      inputMode={type === "number" ? "numeric" : undefined}
+      inputMode={type === "number" ? (step && !Number.isInteger(step) ? "decimal" : "numeric") : undefined}
       min={min}
       max={max}
+      step={step}
       value={draft}
       placeholder={placeholder}
       invalid={invalid}

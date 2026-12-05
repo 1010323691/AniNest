@@ -18,6 +18,8 @@ pub mod bridge {
         proxy_password: String,
         /// 是否让 peer 连接也走代理（仅 socks5 可靠）
         proxy_peers: bool,
+        /// BT 监听端口（TCP 与 uTP 共用），0 表示随机
+        listen_port: u16,
     }
 
     struct LtTorrent {
@@ -44,9 +46,28 @@ pub mod bridge {
         save_path: String,
         /// 空字符串表示无错误
         error: String,
+        /// 已连接的做种者 / 全部 peer 数
+        num_seeds: i32,
+        num_peers: i32,
+        /// tracker 汇报的整个种子群做种者 / 下载者数，未知时为 -1 或 0
+        list_seeds: i32,
+        list_peers: i32,
+        /// 累计上传 / 下载字节（随断点数据保存，重启不清零）
+        all_time_upload: i64,
+        all_time_download: i64,
+        /// 累计做种时长（秒）
+        seeding_secs: i64,
+        /// 当前正常工作的 tracker，空表示没有
+        tracker: String,
+        /// 最近一次 tracker 汇报失败的原因
+        tracker_error: String,
     }
 
     struct LtFile {
+        /// 内核中的文件序号（含填充文件），设置优先级时使用
+        index: i32,
+        /// 0 不下载，1–7 下载（4 为默认）
+        priority: u8,
         /// 相对保存目录的路径
         path: String,
         size: i64,
@@ -61,6 +82,18 @@ pub mod bridge {
         hash: String,
         data: Vec<u8>,
         message: String,
+    }
+
+    /// 端口与连通性
+    struct LtNetStatus {
+        listen_port: u16,
+        /// 监听失败的原因，空表示正常
+        listen_error: String,
+        /// UPnP / NAT-PMP 映射成功的外部端口，0 表示没有
+        mapped_port: u16,
+        mapping_error: String,
+        /// 收到过外部 peer 的主动连接：端口可从外网访问
+        has_incoming: bool,
     }
 
     unsafe extern "C++" {
@@ -79,6 +112,8 @@ pub mod bridge {
         fn add_resume_data(self: &Session, data: &[u8]) -> Result<String>;
         fn torrents(self: &Session) -> Result<Vec<LtTorrent>>;
         fn files(self: &Session, hash: &str) -> Result<Vec<LtFile>>;
+        /// 设置文件优先级：`indices[i]` 号文件设为 `priorities[i]`，其余不变
+        fn set_file_priorities(self: &Session, hash: &str, indices: &[i32], priorities: &[u8]) -> Result<()>;
         fn pause(self: &Session, hash: &str) -> Result<()>;
         fn resume(self: &Session, hash: &str) -> Result<()>;
         /// extra=true：移出自动队列直接下载，不占用同时下载数；false：回到自动队列（排在最前）
@@ -94,6 +129,9 @@ pub mod bridge {
         fn pause_session(self: &Session) -> Result<()>;
         /// 当前监听端口
         fn listen_port(self: &Session) -> Result<u16>;
+        /// 请求会话统计（结果经 pump 更新端口连通状态）
+        fn post_stats(self: &Session) -> Result<()>;
+        fn net_status(self: &Session) -> Result<LtNetStatus>;
         /// 主动连接指定 peer（测试中用于本机互连）
         #[allow(dead_code)]
         fn connect_peer(self: &Session, hash: &str, ip: &str, port: u16) -> Result<()>;

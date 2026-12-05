@@ -119,6 +119,16 @@
       "speedHint": "KB/s, 0 for unlimited",
       "maxActive": "Concurrent downloads",
       "seed": "Keep seeding after download",
+      "seedRatio": "Seed ratio limit",
+      "seedRatioHint": "Stop seeding once uploaded ÷ size reaches this value, 0 for unlimited",
+      "seedTime": "Seeding time limit",
+      "seedTimeHint": "Minutes; stop seeding after this long, 0 for unlimited",
+      "deleteAfterSeeding": "Delete download copy after seeding",
+      "deleteAfterSeedingHint": "Only files already organized into the library are deleted; hard-linked library files are unaffected, copies free up the duplicate space",
+      "skipUnneeded": "Download only needed files",
+      "skipUnneededHint": "Batches skip episodes already in the library and extras like NCOP, NCED, CM and PV",
+      "listenPort": "BT listening port",
+      "listenPortHint": "Shared by TCP and UDP; forward it on your router for faster downloads. 0 for random. The Docker edition uses BT_PORT",
       "organizeMode": "File organizing",
       "organizeHardlink": "Hard link first (recommended)",
       "organizeCopy": "Always copy",
@@ -406,6 +416,27 @@
       "paused": "Paused",
       "error": "Error",
       "done": "Done"
+    },
+    "port": {
+      "reachable": "Port {{port}} reachable",
+      "unknown": "Port {{port}}",
+      "failed": "Port listen failed",
+      "listening": "Listening on port {{port}}",
+      "listenFailed": "Listen failed: {{reason}}",
+      "mapped": "Router mapped external port {{port}} (UPnP / NAT-PMP)",
+      "mappingFailed": "Router port mapping failed: {{reason}}",
+      "reachableHint": "Incoming connections from peers received",
+      "unreachableHint": "No incoming connections yet: the port may not be forwarded, or no peer has connected. Downloads still work with fewer peers",
+      "locked": "In the Docker edition the port comes from BT_PORT; the setting has no effect"
+    },
+    "peers": {
+      "seeds": "{{n}} seeds",
+      "seedsSwarm": "{{n}} seeds ({{total}} total)",
+      "connections": "{{n}} peers",
+      "ratio": "Ratio {{ratio}}",
+      "trackerOk": "Tracker OK",
+      "trackerError": "Tracker failed",
+      "dhtOnly": "DHT only"
     }
   },
   "library": {

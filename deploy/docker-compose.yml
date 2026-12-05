@@ -11,6 +11,8 @@ services:
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       ANINEST_PASSWORD: ${PASSWORD:-}
+      # BT 监听端口：容器内外用同一个端口，tracker 与其他 peer 才能按这个端口连进来
+      ANINEST_BT_PORT: ${BT_PORT:-6881}
       # 检查更新时查这个镜像标签在 GHCR 上的最新版本
       ANINEST_IMAGE: ${IMAGE:-ghcr.io/1010323691/aninest:latest}
       # 网页上「立即更新」时调用的更新器（下面的 updater）；删掉这两行则只提示手动更新命令
@@ -19,8 +21,8 @@ services:
     ports:
       - "${WEB_PORT:-8686}:8686"
       # BT 监听端口：路由器转发这个端口可提升下载速度（可选）
-      - "${BT_PORT:-6881}:6881/tcp"
-      - "${BT_PORT:-6881}:6881/udp"
+      - "${BT_PORT:-6881}:${BT_PORT:-6881}/tcp"
+      - "${BT_PORT:-6881}:${BT_PORT:-6881}/udp"
     volumes:
       - ${CONFIG_DIR:-./config}:/config
       # 下载目录（/data/Downloads）与媒体库（/data/Anime）必须在同一个挂载点下

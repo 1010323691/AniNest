@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, ArrowDown, ArrowUp, Download, HardDrive, Pause, Pin, Play, RotateCcw, RotateCw, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Download, Globe, HardDrive, Pause, Pin, Play, RotateCcw, RotateCw, Trash2 } from "lucide-react";
 import { AlertDialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -75,6 +75,7 @@ export function DownloadPage() {
                 {t("download.free", { size: formatBytes(o.freeSpace) })}
               </span>
             )}
+            <PortStatus overview={o} />
             <EngineStatus overview={o} />
           </span>
         ) : (
@@ -123,6 +124,49 @@ function EngineStatus({ overview }: { overview: DownloadOverview }) {
     </Tooltip>
   );
 }
+
+/** BT 端口与连通性：收到过外部主动连接即视为可从外网访问；详情（UPnP 映射、监听错误）悬停查看。 */
+function PortStatus({ overview }: { overview: DownloadOverview }) {
+  const { t } = useTranslation();
+  const n = overview.network;
+  if (!n) return null;
+  const failed = !!n.listenError || n.listenPort === 0;
+  const details = [
+    failed ? t("download.port.listenFailed", { reason: n.listenError ?? "" }) : t("download.port.listening", { port: n.listenPort }),
+    n.mappedPort ? t("download.port.mapped", { port: n.mappedPort }) : n.mappingError ? t("download.port.mappingFailed", { reason: n.mappingError }) : null,
+    n.reachable ? t("download.port.reachableHint") : t("download.port.unreachableHint"),
+    n.portLocked ? t("download.port.locked") : null,
+  ].filter(Boolean);
+  return (
+    <Tooltip side="bottom" content={<span className="block max-w-80 whitespace-pre-line break-all">{details.join("\n")}</span>}>
+      <span role="status" tabIndex={0} className={cn("flex cursor-help items-center gap-1", failed ? "text-warning" : n.reachable ? "text-success" : undefined)}>
+        <Globe className="size-3.5" />
+        {failed ? t("download.port.failed") : t(n.reachable ? "download.port.reachable" : "download.port.unknown", { port: n.listenPort })}
+      </span>
+    </Tooltip>
+  );
+}
+
+/** 连接与做种信息：下载中显示做种者 / 连接数，做种中显示分享率；tracker 失败时提示 */
+function peerStats(task: DownloadTask, t: TFunction): string[] {
+  const p = task.peers;
+  if (!p) return [];
+  const out: string[] = [];
+  if (task.state === "downloading" && !task.queued) {
+    out.push(p.swarmSeeds != null ? t("download.peers.seedsSwarm", { n: p.seeds, total: p.swarmSeeds }) : t("download.peers.seeds", { n: p.seeds }));
+    out.push(t("download.peers.connections", { n: p.peers }));
+  }
+  if (task.state === "seeding" || task.state === "completed") {
+    out.push(t("download.peers.ratio", { ratio: (task.ratio ?? 0).toFixed(2) }));
+    if (task.state === "seeding") out.push(t("download.peers.connections", { n: p.peers }));
+  }
+  if (task.state === "downloading" || task.state === "seeding") {
+    out.push(p.tracker.state === "working" ? t("download.peers.trackerOk") : p.tracker.state === "error" ? t("download.peers.trackerError") : t("download.peers.dhtOnly"));
+  }
+  return out;
+}
+
+const trackerTitle = (task: DownloadTask) => (task.peers?.tracker.state === "error" ? task.peers.tracker.message : task.peers?.tracker.state === "working" ? task.peers.tracker.url : undefined);
 
 /** 与真实布局同尺寸的骨架：筛选条 + 任务行。 */
 function DownloadSkeleton() {
@@ -282,6 +326,8 @@ function TaskRow({ task }: { task: DownloadTask }) {
     task.size ? `${formatBytes(task.downloaded)} / ${formatBytes(task.size)}` : null,
     task.state === "downloading" && !waiting && task.dlSpeed > 0 ? formatSpeed(task.dlSpeed) : null,
     task.state === "downloading" && !waiting && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
+    task.state === "seeding" && task.upSpeed > 0 ? `↑ ${formatSpeed(task.upSpeed)}` : null,
+    ...peerStats(task, t),
   ].filter(Boolean);
 
   return (
@@ -300,7 +346,9 @@ function TaskRow({ task }: { task: DownloadTask }) {
           {task.organizeError ? t("download.organizeFailed", { reason: task.organizeError }) : (task.error ?? hint ?? task.organizeNote ?? task.title)}
         </p>
         <Progress value={task.progress} tone={tone} className="mt-2.5" />
-        <p className="mt-1.5 text-xs text-fg-muted tabular-nums">{stats.join(" · ")}</p>
+        <p className="mt-1.5 truncate text-xs text-fg-muted tabular-nums" title={trackerTitle(task)}>
+          {stats.join(" · ")}
+        </p>
       </div>
       {/* 操作区固定四个槽位（重试 / 暂停或继续 / 重置导入 / 删除），按钮出现或消失时不改变行内宽度 */}
       <div className="flex shrink-0 items-center gap-1">
@@ -349,8 +397,8 @@ function TaskRow({ task }: { task: DownloadTask }) {
           <IconAction label={t("download.resume")} onClick={() => act.mutate(() => ipc.resumeDownload(task.id))}>
             <Play />
           </IconAction>
-        ) : task.state === "completed" ? (
-          // 已下载完、做种已暂停（手动暂停或「完成后不做种」）：可以继续做种
+        ) : task.state === "completed" && task.peers ? (
+          // 已下载完、做种已暂停（手动暂停、「完成后不做种」或达到做种上限）：可以继续做种；下载副本已删除的不在内核中，不能继续
           <IconAction label={t("download.resumeSeeding")} onClick={() => act.mutate(() => ipc.resumeDownload(task.id))}>
             <Play />
           </IconAction>

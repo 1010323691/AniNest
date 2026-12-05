@@ -37,6 +37,36 @@ export interface DownloadTask {
   cover: string | null;
   /** 订阅下载的单集任务：可以「重置导入」 */
   resettable: boolean;
+  /** 内核中的连接、做种与 tracker 状态；任务不在内核中时为空 */
+  peers: PeerStats | null;
+  /** 分享率（累计上传 / 大小） */
+  ratio: number | null;
+}
+
+export type TrackerStatus = { state: "working"; url: string } | { state: "error"; message: string } | { state: "none" };
+
+export interface PeerStats {
+  /** 已连接的做种者数 */
+  seeds: number;
+  /** 已连接的 peer 总数（含做种者） */
+  peers: number;
+  /** tracker 汇报的整个种子群做种者 / 下载者数，未知为空 */
+  swarmSeeds: number | null;
+  swarmPeers: number | null;
+  uploaded: number;
+  seedingSecs: number;
+  tracker: TrackerStatus;
+}
+
+export interface NetStatus {
+  listenPort: number;
+  listenError: string | null;
+  mappedPort: number | null;
+  mappingError: string | null;
+  /** 收到过外部主动连接：端口可从外网访问 */
+  reachable: boolean;
+  /** 端口由 BT_PORT（Docker）决定，设置里的端口不生效 */
+  portLocked: boolean;
 }
 
 export interface DownloadOverview {
@@ -45,6 +75,8 @@ export interface DownloadOverview {
   downloadSpeed: number;
   uploadSpeed: number;
   freeSpace: number | null;
+  /** BT 监听端口与连通性；内核不可用时为空 */
+  network: NetStatus | null;
 }
 
 export interface LibraryEntry {

@@ -215,6 +215,26 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
     save(n);
   };
 
+  const commitNumber = (field: string, raw: string, min: number, max: number, save: (n: number) => void) => {
+    const n = Number(raw);
+    if (raw === "" || !Number.isFinite(n) || n < min || n > max) {
+      setLocalErrors((e) => ({ ...e, [field]: t("settings.rangeError", { min, max }) }));
+      return;
+    }
+    setLocalErrors(({ [field]: _, ...rest }) => rest);
+    save(n);
+  };
+
+  // 0 表示随机端口，其余需在 1024–65535
+  const commitPort = (raw: string) =>
+    commitInt("download.listenPort", raw, 0, 65535, (n) => {
+      if (n !== 0 && n < 1024) {
+        setLocalErrors((e) => ({ ...e, "download.listenPort": t("settings.rangeError", { min: 1024, max: 65535 }) }));
+        return;
+      }
+      void patch("download", { listenPort: n });
+    });
+
   const pickDir = async (key: "downloadDir" | "libraryDir", title: string) => {
     try {
       const dir = await chooseDirectory(title, s.storage[key]);
@@ -309,7 +329,7 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
         </SettingRow>
       </SettingsSection>}
 
-      <AdvancedSettings s={s} patch={patch} fieldError={fieldError} dirError={dirError} commitInt={commitInt} pickDir={pickDir} />
+      <AdvancedSettings s={s} patch={patch} fieldError={fieldError} dirError={dirError} commitInt={commitInt} commitNumber={commitNumber} commitPort={commitPort} pickDir={pickDir} />
     </div>
   );
 }
@@ -320,6 +340,8 @@ interface AdvancedProps {
   fieldError: (field: string) => string | undefined;
   dirError: (key: "downloadDir" | "libraryDir") => string | undefined;
   commitInt: (field: string, raw: string, min: number, max: number, save: (n: number) => void) => void;
+  commitNumber: (field: string, raw: string, min: number, max: number, save: (n: number) => void) => void;
+  commitPort: (raw: string) => void;
   pickDir: (key: "downloadDir" | "libraryDir", title: string) => Promise<void>;
 }
 
@@ -341,7 +363,7 @@ function CheckUpdateButton() {
 }
 
 /** 非必要配置统一收纳于此，默认折叠。 */
-function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }: AdvancedProps) {
+function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNumber, commitPort, pickDir }: AdvancedProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const reset = useResetSettings();
@@ -375,6 +397,35 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, pickDir }
           </SettingRow>
           <SettingRow label={t("settings.advanced.seed")} htmlFor="seed">
             <Switch id="seed" checked={s.download.seedAfterComplete} onCheckedChange={(v) => void patch("download", { seedAfterComplete: v })} />
+          </SettingRow>
+          {s.download.seedAfterComplete && (
+            <>
+              <SettingRow label={t("settings.advanced.seedRatio")} hint={t("settings.advanced.seedRatioHint")} error={fieldError("download.seedRatioLimit")} htmlFor="seed-ratio">
+                <CommitInput
+                  id="seed-ratio"
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={0.1}
+                  className="w-28 text-right"
+                  invalid={!!fieldError("download.seedRatioLimit")}
+                  value={s.download.seedRatioLimit}
+                  onCommit={(r) => commitNumber("download.seedRatioLimit", r, 0, 100, (n) => void patch("download", { seedRatioLimit: n }))}
+                />
+              </SettingRow>
+              <SettingRow label={t("settings.advanced.seedTime")} hint={t("settings.advanced.seedTimeHint")} error={fieldError("download.seedTimeLimitMinutes")} htmlFor="seed-time">
+                <CommitInput id="seed-time" type="number" min={0} className="w-28 text-right" invalid={!!fieldError("download.seedTimeLimitMinutes")} value={s.download.seedTimeLimitMinutes} onCommit={(r) => commitInt("download.seedTimeLimitMinutes", r, 0, 525_600, (n) => void patch("download", { seedTimeLimitMinutes: n }))} />
+              </SettingRow>
+              <SettingRow label={t("settings.advanced.deleteAfterSeeding")} hint={t("settings.advanced.deleteAfterSeedingHint")} htmlFor="delete-after-seeding">
+                <Switch id="delete-after-seeding" checked={s.download.deleteAfterSeeding} onCheckedChange={(v) => void patch("download", { deleteAfterSeeding: v })} />
+              </SettingRow>
+            </>
+          )}
+          <SettingRow label={t("settings.advanced.skipUnneeded")} hint={t("settings.advanced.skipUnneededHint")} htmlFor="skip-unneeded">
+            <Switch id="skip-unneeded" checked={s.download.skipUnneededFiles} onCheckedChange={(v) => void patch("download", { skipUnneededFiles: v })} />
+          </SettingRow>
+          <SettingRow label={t("settings.advanced.listenPort")} hint={t("settings.advanced.listenPortHint")} error={fieldError("download.listenPort")} htmlFor="listen-port">
+            <CommitInput id="listen-port" type="number" min={0} max={65535} className="w-28 text-right" invalid={!!fieldError("download.listenPort")} value={s.download.listenPort} onCommit={(r) => commitPort(r)} />
           </SettingRow>
           <SettingRow label={t("settings.advanced.organizeMode")} hint={t("settings.advanced.organizeHint")}>
             <Select

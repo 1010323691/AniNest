@@ -101,6 +101,12 @@ pub struct DownloadTask {
     /// 本监测周期开始时的进度；为空表示尚未开始计
     #[serde(skip)]
     pub watch_progress: Option<f64>,
+    /// 内核中的连接、做种与 tracker 状态（列表接口实时合并，不入库）
+    #[sqlx(skip)]
+    pub peers: Option<super::engine::PeerStats>,
+    /// 分享率（累计上传 / 大小），随 `peers` 一起合并
+    #[sqlx(skip)]
+    pub ratio: Option<f64>,
 }
 
 /// 零进度判定：一个周期内进度增加不足 1 个百分点、且总进度不足 10% 的来源视为无有效进度
@@ -408,55 +414,8 @@ impl Downloads<'_> {
         let mut placed = 0;
         let mut replaced = 0;
         let mut errors = Vec::new();
-        let parsed: Vec<_> = videos
-            .iter()
-            .map(|f| parse_title(&Path::new(&f.path).file_stem().unwrap_or_default().to_string_lossy()))
-            .collect();
-        let names = [
-            title.as_str(),
-            t.original_anime_title.as_deref().unwrap_or_default(),
-            t.subscription_keyword.as_deref().unwrap_or_default(),
-        ];
-        let numbering = Numbering::for_subject(t.ep_offset, t.season_total, t.known_first, &names);
-        // 单文件任务沿用资源已判定的集号（订阅刷新后以资源为准）
-        let selected = t.release_episode.or(t.episode);
+        let (parsed, mapped) = map_episodes(&t, &title, &videos);
         let single = videos.len() == 1;
-        // 合集：各文件的编号整段只采用同一种解释（都按本季编号或都按系列编号），且落在资源判定的范围内
-        let pack = t.release_end.zip(selected).map(|(last, first)| EpisodeRange { first, last });
-        let interpretations: Vec<_> = parsed
-            .iter()
-            .map(|p| {
-                numbering
-                    .interpretations(p)
-                    .map(|r| r.filter(|r| pack.is_none_or(|p| p.first <= r.first && r.last <= p.last)))
-            })
-            .collect();
-        let consistent = [0, 1].map(|i| {
-            parsed
-                .iter()
-                .zip(&interpretations)
-                .all(|(p, r)| p.numbered_range().is_none() || r[if p.season.is_some() { 0 } else { i }].is_some())
-        });
-        let mapped: Vec<Option<i64>> = parsed
-            .iter()
-            .zip(&interpretations)
-            .map(|(p, &[relative, absolute])| {
-                if single {
-                    selected.or_else(|| p.episode.map(i64::from))
-                } else if p.season.is_some() {
-                    relative.map(|r| r.first)
-                } else {
-                    match consistent {
-                        [true, false] => relative,
-                        [false, true] => absolute,
-                        // 没有系列编号可换算（第一季或偏移未知）：沿用文件里的编号
-                        [false, false] if numbering.offset.is_none_or(|o| o <= 0) => p.numbered_range(),
-                        _ => None,
-                    }
-                    .map(|r| r.first)
-                }
-            })
-            .collect();
         let mut seen = std::collections::HashSet::new();
         let duplicates: std::collections::HashSet<_> = mapped.iter().flatten().filter(|ep| !seen.insert(**ep)).copied().collect();
         for ((f, p), episode) in videos.iter().zip(&parsed).zip(mapped) {
@@ -1103,6 +1062,104 @@ impl Downloads<'_> {
         Ok(changed)
     }
 
+    /// 已提交给内核、尚未完成、还没决定要下载哪些文件的多文件任务（取得元数据后再决定）
+    pub async fn unplanned(&self) -> AppResult<Vec<DownloadTask>> {
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "{TASK_SELECT} WHERE t.files_planned = 0 AND t.attempts > 0 AND t.superseded = 0 AND t.completed_at IS NULL
+             AND t.info_hash IS NOT NULL AND t.state IN ('downloading', 'paused')"
+        )))
+        .fetch_all(self.db)
+        .await?)
+    }
+
+    pub async fn set_files_planned(&self, id: i64) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET files_planned = 1 WHERE id = ?")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 决定多文件任务里不需要下载的文件（返回内核文件序号）：NCOP / NCED / CM / PV 等附带视频，
+    /// 以及合集里媒体库已有的集；对应的外挂字幕一并跳过。只有一个视频、或全部视频都会被跳过时不跳过任何集
+    pub async fn plan_skipped_files(&self, t: &DownloadTask, files: &[super::engine::TorrentFile]) -> AppResult<Vec<i32>> {
+        let videos: Vec<_> = files.iter().filter(|f| is_video(Path::new(&f.path))).collect();
+        if videos.len() <= 1 {
+            return Ok(Vec::new());
+        }
+        let title = t.anime_title.clone().unwrap_or_else(|| t.title.clone());
+        let (_, mapped) = map_episodes(t, &title, &videos);
+        let mut extras = Vec::new();
+        let mut owned = Vec::new();
+        for (f, ep) in videos.iter().zip(&mapped) {
+            if is_extra_video(&f.path) {
+                extras.push(*f);
+            } else if let Some(ep) = ep
+                && self.in_library(t.anime_id, *ep).await?
+            {
+                owned.push(*f);
+            }
+        }
+        let mut skipped: Vec<&super::engine::TorrentFile> = extras.clone();
+        // 合集里的集都已在媒体库：说明集号判断可能有误，保守起见照常下载正片
+        if extras.len() + owned.len() < videos.len() {
+            skipped.extend(owned);
+        }
+        if skipped.len() >= videos.len() {
+            return Ok(Vec::new());
+        }
+        let mut out: Vec<i32> = skipped.iter().map(|f| f.index).collect();
+        for sub in files.iter().filter(|x| is_subtitle(Path::new(&x.path))) {
+            let follows = skipped.iter().any(|v| {
+                let base = v.path.rsplit_once('.').map_or(v.path.as_str(), |(b, _)| b);
+                sub.path.starts_with(base) && sub.path[base.len()..].starts_with('.')
+            });
+            if follows {
+                out.push(sub.index);
+            }
+        }
+        Ok(out)
+    }
+
+    /// 媒体库里已有这一集（任何来源，文件仍存在）
+    async fn in_library(&self, anime_id: Option<i64>, episode: i64) -> AppResult<bool> {
+        let Some(anime_id) = anime_id else { return Ok(false) };
+        let found: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM media_file WHERE anime_id = ? AND episode = ? AND missing = 0 LIMIT 1")
+            .bind(anime_id)
+            .bind(episode)
+            .fetch_optional(self.db)
+            .await?;
+        Ok(found.is_some())
+    }
+
+    /// 做种中、尚未因上限停止做种的已完成任务（info hash, 任务 ID, 是否已整理成功）
+    pub async fn seeding_tasks(&self) -> AppResult<Vec<(i64, String, bool)>> {
+        Ok(sqlx::query_as(
+            "SELECT id, info_hash, organized = 1 AND organize_error IS NULL FROM download_task
+             WHERE seed_stopped = 0 AND completed_at IS NOT NULL AND superseded = 0 AND info_hash IS NOT NULL AND attempts > 0 AND state = 'seeding'",
+        )
+        .fetch_all(self.db)
+        .await?)
+    }
+
+    /// 达到做种上限：记下已停止（之后用户手动继续做种不再干预）；删除了下载副本时任务改为已完成、清空速度
+    pub async fn set_seed_stopped(&self, id: i64, removed: bool) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE download_task SET seed_stopped = 1,
+             state = CASE WHEN ? THEN 'completed' ELSE state END, dl_speed = CASE WHEN ? THEN 0 ELSE dl_speed END,
+             up_speed = CASE WHEN ? THEN 0 ELSE up_speed END,
+             organize_note = CASE WHEN ? THEN '已达到做种上限，下载目录里的副本已删除，媒体库文件不受影响' ELSE organize_note END WHERE id = ?",
+        )
+        .bind(removed)
+        .bind(removed)
+        .bind(removed)
+        .bind(removed)
+        .bind(id)
+        .execute(self.db)
+        .await?;
+        Ok(())
+    }
+
     /// 内核中仍在的报错任务清错后继续下载（保留尝试次数与内核归属）
     pub async fn resume_errored(&self, id: i64) -> AppResult<()> {
         sqlx::query("UPDATE download_task SET state = 'downloading', error = NULL WHERE id = ? AND state = 'error'")
@@ -1139,6 +1196,76 @@ impl Downloads<'_> {
         sqlx::query("DELETE FROM download_task WHERE id = ?").bind(id).execute(self.db).await?;
         Ok(t)
     }
+}
+
+/// 无字幕片头片尾、广告、预告、菜单等附带视频（按路径里被分隔符隔开的独立标记判断）
+pub fn is_extra_video(path: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(?:^|[\s\[\(_./\\-])(?:NC[ _.-]?(?:OP|ED)\d*[a-z]?|creditless|CM\d*|PV\d*|Menu\d*|Preview\d*|Trailer\d*|Teaser\d*|SPOT\d*|Advertisement)(?:$|[\s\]\)_./\\-])",
+        )
+        .expect("extra video regex")
+    });
+    RE.is_match(path)
+}
+
+/// 多文件任务里每个视频对应本季的哪一集（整理与选择要下载的文件共用）。
+/// 单文件任务沿用资源已判定的集号；合集的编号整段只采用同一种解释，且落在资源判定的范围内
+fn map_episodes(
+    t: &DownloadTask,
+    title: &str,
+    videos: &[&super::engine::TorrentFile],
+) -> (Vec<crate::providers::release_parser::ParsedRelease>, Vec<Option<i64>>) {
+    let parsed: Vec<_> = videos
+        .iter()
+        .map(|f| parse_title(&Path::new(&f.path).file_stem().unwrap_or_default().to_string_lossy()))
+        .collect();
+    let names = [
+        title,
+        t.original_anime_title.as_deref().unwrap_or_default(),
+        t.subscription_keyword.as_deref().unwrap_or_default(),
+    ];
+    let numbering = Numbering::for_subject(t.ep_offset, t.season_total, t.known_first, &names);
+    // 单文件任务沿用资源已判定的集号（订阅刷新后以资源为准）
+    let selected = t.release_episode.or(t.episode);
+    let single = videos.len() == 1;
+    // 合集：各文件的编号整段只采用同一种解释（都按本季编号或都按系列编号），且落在资源判定的范围内
+    let pack = t.release_end.zip(selected).map(|(last, first)| EpisodeRange { first, last });
+    let interpretations: Vec<_> = parsed
+        .iter()
+        .map(|p| {
+            numbering
+                .interpretations(p)
+                .map(|r| r.filter(|r| pack.is_none_or(|p| p.first <= r.first && r.last <= p.last)))
+        })
+        .collect();
+    let consistent = [0, 1].map(|i| {
+        parsed
+            .iter()
+            .zip(&interpretations)
+            .all(|(p, r)| p.numbered_range().is_none() || r[if p.season.is_some() { 0 } else { i }].is_some())
+    });
+    let mapped: Vec<Option<i64>> = parsed
+        .iter()
+        .zip(&interpretations)
+        .map(|(p, &[relative, absolute])| {
+            if single {
+                selected.or_else(|| p.episode.map(i64::from))
+            } else if p.season.is_some() {
+                relative.map(|r| r.first)
+            } else {
+                match consistent {
+                    [true, false] => relative,
+                    [false, true] => absolute,
+                    // 没有系列编号可换算（第一季或偏移未知）：沿用文件里的编号
+                    [false, false] if numbering.offset.is_none_or(|o| o <= 0) => p.numbered_range(),
+                    _ => None,
+                }
+                .map(|r| r.first)
+            }
+        })
+        .collect();
+    (parsed, mapped)
 }
 
 /// 一集正在下载的来源：主任务（这一集选中的版本）与并行下载的其他来源（每集最多两个来源同时下载）
@@ -1202,6 +1329,7 @@ mod tests {
             queued: false,
             managed: true,
             finished: progress >= 1.0,
+            peers: Default::default(),
         }
     }
 
@@ -1501,11 +1629,7 @@ mod tests {
         std::fs::create_dir_all(&save).expect("mkdir");
         let source = save.join("某番 - 01.mkv");
         std::fs::write(&source, b"ep1").expect("write");
-        let engine = FilesEngine(vec![TorrentFile {
-            path: "某番 - 01.mkv".into(),
-            size: 3,
-            progress: 1.0,
-        }]);
+        let engine = FilesEngine(vec![TorrentFile::new("某番 - 01.mkv", 3, 1.0)]);
         let mut settings = Settings::default();
         settings.storage.library_dir = tmp.path().join("lib");
         assert_eq!(downloads.organize(&engine, &settings, 1).await.expect("organize"), 1);
@@ -1546,11 +1670,7 @@ mod tests {
         std::fs::write(save.join("pack/[G] 某番 - 01 [1080p].mkv"), b"ep1").expect("w");
         std::fs::write(save.join("pack/[G] 某番 - 01 [1080p].ass"), b"sub").expect("w");
         std::fs::write(save.join("pack/[G] 某番 剧场版 [1080p].mkv"), b"movie").expect("w");
-        let file = |p: &str, size: i64| TorrentFile {
-            path: p.into(),
-            size,
-            progress: 1.0,
-        };
+        let file = |p: &str, size: i64| TorrentFile::new(p, size, 1.0);
         let engine = FilesEngine(vec![
             file("pack/[G] 某番 - 01 [1080p].mkv", 3),
             file("pack/[G] 某番 - 01 [1080p].ass", 3),
@@ -1600,11 +1720,7 @@ mod tests {
         .expect("u");
         std::fs::create_dir_all(&save).expect("mkdir");
         std::fs::write(save.join("[G] 番剧 第二季 - 01 [1080p].mkv"), b"ep").expect("w");
-        let engine = FilesEngine(vec![TorrentFile {
-            path: "[G] 番剧 第二季 - 01 [1080p].mkv".into(),
-            size: 3,
-            progress: 1.0,
-        }]);
+        let engine = FilesEngine(vec![TorrentFile::new("[G] 番剧 第二季 - 01 [1080p].mkv", 3, 1.0)]);
         let mut settings = Settings::default();
         settings.storage.library_dir = tmp.path().join("lib");
 
@@ -1653,11 +1769,7 @@ mod tests {
             ("[H] 番剧 剧场版 [1080p].mkv", b"v2".as_slice()),
         ] {
             std::fs::write(save.join(name), body).expect("w");
-            let engine = FilesEngine(vec![TorrentFile {
-                path: name.into(),
-                size: 2,
-                progress: 1.0,
-            }]);
+            let engine = FilesEngine(vec![TorrentFile::new(name, 2, 1.0)]);
             sqlx::query("UPDATE download_task SET organized = 0").execute(&db).await.expect("u");
             assert_eq!(d.organize(&engine, &settings, 1).await.expect("organize"), 1);
         }
@@ -1669,11 +1781,7 @@ mod tests {
         sqlx::query("UPDATE anime SET eps = 2").execute(&db).await.expect("u");
         let name = "[I] 番剧 剧场版 [1080p].mkv";
         std::fs::write(save.join(name), b"v3").expect("w");
-        let engine = FilesEngine(vec![TorrentFile {
-            path: name.into(),
-            size: 2,
-            progress: 1.0,
-        }]);
+        let engine = FilesEngine(vec![TorrentFile::new(name, 2, 1.0)]);
         sqlx::query("UPDATE download_task SET organized = 0").execute(&db).await.expect("u");
         assert_eq!(d.organize(&engine, &settings, 1).await.expect("organize"), 1);
         assert_eq!(std::fs::read_dir(&specials).expect("dir").count(), 2);
@@ -1700,16 +1808,7 @@ mod tests {
         for name in ["[G] Show [13].mkv", "[G] Show [14].mkv"] {
             std::fs::write(save.join(name), b"video").unwrap();
         }
-        let engine = FilesEngine(
-            [13, 14]
-                .into_iter()
-                .map(|n| TorrentFile {
-                    path: format!("[G] Show [{n}].mkv"),
-                    size: 5,
-                    progress: 1.0,
-                })
-                .collect(),
-        );
+        let engine = FilesEngine([13, 14].into_iter().map(|n| TorrentFile::new(format!("[G] Show [{n}].mkv"), 5, 1.0)).collect());
         let mut settings = Settings::default();
         settings.storage.library_dir = tmp.path().join("library");
         assert!(downloads.organize(&engine, &settings, 1).await.is_err());
@@ -1754,11 +1853,7 @@ mod tests {
         let engine = FilesEngine(
             ["01", "02"]
                 .into_iter()
-                .map(|n| TorrentFile {
-                    path: format!("[G] Show [{n}].mkv"),
-                    size: 5,
-                    progress: 1.0,
-                })
+                .map(|n| TorrentFile::new(format!("[G] Show [{n}].mkv"), 5, 1.0))
                 .collect(),
         );
         let mut settings = Settings::default();
@@ -1769,6 +1864,100 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, [(1, "import".to_owned()), (2, "download".to_owned())]);
+    }
+
+    #[test]
+    fn detects_extra_videos() {
+        for p in [
+            "[G] Show [NCOP].mkv",
+            "[G] Show NCED2.mkv",
+            "Show/SPs/[G] Show [NC OP1].mkv",
+            "[G] Show [CM01].mkv",
+            "[G] Show - PV.mp4",
+            "[G] Show [Menu02].mkv",
+            "Show/Extras/Creditless ED.mkv",
+            "[G] Show [Preview 03].mkv",
+        ] {
+            assert!(is_extra_video(p), "{p}");
+        }
+        for p in [
+            "[G] Show - 01 [1080p].mkv",
+            "[G] Show [12v2].mkv",
+            "[G] Commander - 03.mkv",
+            "[G] PVZ - 01.mkv",
+            "[G] Show SP01.mkv",
+        ] {
+            assert!(!is_extra_video(p), "{p}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pack_skips_owned_episodes_and_extras() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let downloads = Downloads { db: &db };
+        downloads.enqueue_selected(&tmp.path().join("dl")).await.unwrap();
+        sqlx::raw_sql(
+            "UPDATE release SET episode=1, ep_to=3, is_batch=1, title='[G] Show [01-03]' WHERE id=1;
+            UPDATE download_task SET title='[G] Show [01-03]', episode=NULL, info_hash='abc', attempts=1, state='downloading' WHERE id=1;
+            INSERT INTO media_file (anime_id, title, episode, path, size, source)
+                SELECT anime_id, 't', 1, '/old/1.mkv', 3, 'download' FROM download_task WHERE id=1",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let file = |i: i32, p: &str| TorrentFile {
+            index: i,
+            ..TorrentFile::new(p, 5, 0.0)
+        };
+        let files = vec![
+            file(0, "[G] Show [01].mkv"),
+            file(1, "[G] Show [01].sc.ass"),
+            file(2, "[G] Show [02].mkv"),
+            file(3, "[G] Show [03].mkv"),
+            file(4, "[G] Show [NCOP].mkv"),
+            file(5, "[G] Show [CM01].mkv"),
+        ];
+        let tasks = downloads.unplanned().await.unwrap();
+        assert_eq!(tasks.len(), 1);
+        let mut skip = downloads.plan_skipped_files(&tasks[0], &files).await.unwrap();
+        skip.sort_unstable();
+        assert_eq!(skip, [0, 1, 4, 5], "媒体库已有第 1 集（含字幕）与附带视频不下载");
+        downloads.set_files_planned(1).await.unwrap();
+        assert!(downloads.unplanned().await.unwrap().is_empty());
+
+        // 正片都已在媒体库：集号判断可疑，只跳过附带视频
+        sqlx::raw_sql(
+            "INSERT INTO media_file (anime_id, title, episode, path, size, source) SELECT anime_id, 't', 2, '/old/2.mkv', 3, 'download' FROM download_task WHERE id=1;
+             INSERT INTO media_file (anime_id, title, episode, path, size, source) SELECT anime_id, 't', 3, '/old/3.mkv', 3, 'download' FROM download_task WHERE id=1",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let mut skip = downloads.plan_skipped_files(&tasks[0], &files).await.unwrap();
+        skip.sort_unstable();
+        assert_eq!(skip, [4, 5]);
+        // 只有一个视频时什么都不跳过
+        assert!(downloads.plan_skipped_files(&tasks[0], &files[4..5]).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn seed_stop_marks_task_once() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(&tmp.path().join("dl")).await.unwrap();
+        sqlx::query(
+            "UPDATE download_task SET info_hash = 'abc', state = 'seeding', completed_at = CURRENT_TIMESTAMP, attempts = 1, organized = 1, up_speed = 9",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(d.seeding_tasks().await.unwrap(), [(1, "abc".to_owned(), true)]);
+        d.set_seed_stopped(1, true).await.unwrap();
+        assert!(d.seeding_tasks().await.unwrap().is_empty());
+        let t = d.get(1).await.unwrap();
+        assert_eq!((t.state.as_str(), t.up_speed), ("completed", 0));
+        assert!(t.organize_note.is_some());
     }
 
     async fn set_progress(db: &SqlitePool, id: i64, progress: f64) {
