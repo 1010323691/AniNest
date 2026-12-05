@@ -157,7 +157,8 @@ impl Auth {
         } else {
             let stored: Option<StoredPassword> = get(&db, KEY_PASSWORD).await?.and_then(|raw| serde_json::from_str(&raw).ok());
             Source::Db(match (stored, std::env::var(LEGACY_PASSWORD_ENV).ok().filter(|p| !p.is_empty())) {
-                (None, Some(pw)) if check_strength(&pw).is_ok() => {
+                // 旧密码不足新的最短长度也照样导入：不能因此退回「谁先打开谁设置密码」
+                (None, Some(pw)) => {
                     let s = hash_password(&pw, 1)?;
                     put(&db, KEY_PASSWORD, &serde_json::to_string(&s)?).await?;
                     tracing::warn!("{LEGACY_PASSWORD_ENV} 已停用：已导入为网页访问密码，之后请在设置页修改，并从 .env / compose 里删除该变量");
