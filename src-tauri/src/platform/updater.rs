@@ -59,6 +59,7 @@ pub async fn check(app: &AppHandle, host: &Host) -> AppResult<Option<UpdateInfo>
     let update = updater(app, host).await?.check().await.map_err(|e| network("检查更新失败", e))?;
     let info = match &update {
         Some(u) => {
+            crate::notify::emit(crate::notify::Event::UpdateAvailable { version: u.version.clone() });
             // 同时写入缓存：升级后离线也能显示「更新内容」
             let release = github_release::for_version(&host.http, &u.version).await;
             Some(UpdateInfo {

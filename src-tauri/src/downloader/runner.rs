@@ -163,7 +163,12 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
                 organized += n;
                 // 洗版：新版本已入库，再移除旧版本的任务与下载数据
                 if n > 0 {
-                    if let Some(release) = downloads.get(id).await?.release_id {
+                    let task = downloads.get(id).await?;
+                    crate::notify::emit(crate::notify::Event::LibraryAdded {
+                        anime: task.anime_title.clone().unwrap_or_else(|| task.title.clone()),
+                        episode: task.episode,
+                    });
+                    if let Some(release) = task.release_id {
                         for old in downloads.replaced_by(release).await? {
                             if let Err(e) = crate::commands::downloads::remove_task(state, old, true).await {
                                 tracing::warn!(id = old, error = %e, "移除被替换的旧版本任务失败");
@@ -328,6 +333,15 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
             continue;
         }
         tracing::info!(id = t.id, title = %t.title, to = ?next.as_ref().map(|(r, _)| r), error = ?t.error, "坏种已清理并换源");
+        if next.is_none() {
+            // 坏种且没有替代版本：这一集要等新资源，告诉用户
+            crate::notify::emit(crate::notify::Event::DownloadFailed {
+                task_id: t.id,
+                anime: t.anime_title.clone().unwrap_or_else(|| t.title.clone()),
+                episode: t.episode,
+                reason: t.error.clone().unwrap_or_else(|| "种子无法获取，暂无可替换的版本".into()),
+            });
+        }
         // 替代版本刚好已被选走或忽略、没有替代版本或是合集时，这一集没有选中的版本：按正常规则补选
         if !reselect.contains(&sub_id) {
             reselect.push(sub_id);

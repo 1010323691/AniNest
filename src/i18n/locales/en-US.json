@@ -69,7 +69,9 @@
       "startup": "Startup & background",
       "sites": "Sources",
       "preference": "Preferences",
-      "player": "Playback"
+      "player": "Playback",
+      "notification": "Notifications",
+      "notificationChannels": "Notification channels"
     },
     "storage": {
       "downloadDir": "Download folder",
@@ -184,6 +186,59 @@
       "remove": "Remove",
       "kindSearch": "Keyword search",
       "kindPage": "Series page"
+    },
+    "notification": {
+      "test": "Test",
+      "testSent": "Test notification sent. Check that it arrived",
+      "testFailed": "Test notification failed",
+      "events": {
+        "libraryAdded": "New episode added",
+        "libraryAddedHint": "When a new episode finishes downloading and is added to the library",
+        "downloadFailed": "Download failed",
+        "downloadFailedHint": "Retries exhausted, engine error, or a dead torrent with no replacement",
+        "diskLow": "Low disk space",
+        "diskLowHint": "New downloads can't start because the disk is full (at most every 6 hours)",
+        "episodeMissing": "Missing episodes",
+        "episodeMissingHint": "Same as the \"missing\" badge on subscriptions: episodes aired over two days ago with no matching release; each episode is reported once",
+        "updateAvailable": "Update available",
+        "updateAvailableHint": "Once per version"
+      },
+      "channels": {
+        "system": "System notifications",
+        "systemHint": "Windows notification center / macOS notifications",
+        "telegram": "Telegram",
+        "telegramHint": "Send via a bot to a chat or group",
+        "bark": "Bark",
+        "barkHint": "iOS push; self-hosted servers supported",
+        "ntfy": "ntfy",
+        "ntfyHint": "Open-source push; self-hosted servers supported",
+        "serverChan": "ServerChan",
+        "serverChanHint": "Push to WeChat and more; Turbo and ServerChan³ keys",
+        "webhook": "Webhook",
+        "webhookHint": "POSTs JSON: app, event, title, body, text, timestamp"
+      },
+      "fields": {
+        "telegram": {
+          "botToken": "Bot token (create one with @BotFather)",
+          "chatId": "Chat ID",
+          "apiUrl": "Bot API URL (optional, for a self-hosted proxy)"
+        },
+        "bark": {
+          "serverUrl": "Server URL",
+          "deviceKey": "Device key"
+        },
+        "ntfy": {
+          "serverUrl": "Server URL",
+          "topic": "Topic",
+          "token": "Access token (optional)"
+        },
+        "serverChan": {
+          "sendKey": "SendKey"
+        },
+        "webhook": {
+          "url": "URL"
+        }
+      }
     }
   },
   "anime": {

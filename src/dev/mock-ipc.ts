@@ -93,6 +93,15 @@ const defaults: Settings = {
   player: { autoPlayNext: true, resumePlayback: true, hardwareDecoding: true, autoSkip: false },
   network: { proxyUrl: "", bangumiMirror: "off", bangumiApiUrl: "", bangumiImageUrl: "", bangumiWeb: false },
   diagnostics: { logLevel: "info" },
+  notification: {
+    events: { libraryAdded: true, downloadFailed: true, diskLow: true, episodeMissing: true, updateAvailable: true },
+    system: { enabled: true },
+    telegram: { enabled: false, botToken: "", chatId: "", apiUrl: "" },
+    bark: { enabled: false, serverUrl: "https://api.day.app", deviceKey: "" },
+    ntfy: { enabled: false, serverUrl: "https://ntfy.sh", topic: "", token: "" },
+    serverChan: { enabled: false, sendKey: "" },
+    webhook: { enabled: false, url: "" },
+  },
 };
 
 export function installMockIpc() {
@@ -116,6 +125,8 @@ export function installMockIpc() {
         settings = n;
         return settings;
       }
+      case "test_notification":
+        return null;
       case "detect_site": {
         const input = String((args as { input: string }).input);
         const host = input.replace(/^\w+:\/\//, "").split(/[/?#]/)[0] ?? "";

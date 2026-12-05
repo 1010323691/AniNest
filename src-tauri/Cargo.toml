@@ -24,6 +24,7 @@ desktop = [
     "dep:tauri-plugin-autostart",
     "dep:tauri-plugin-single-instance",
     "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-notification",
     "dep:keyring",
     "dep:tray-icon",
 ]
@@ -51,6 +52,7 @@ tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-notification = { version = "2", optional = true }
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }

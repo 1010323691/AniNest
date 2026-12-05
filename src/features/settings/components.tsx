@@ -82,7 +82,7 @@ export function CommitInput({
   id: string;
   value: string | number;
   onCommit: (raw: string) => void;
-  type?: "text" | "number";
+  type?: "text" | "number" | "password";
   invalid?: boolean;
   className?: string;
   placeholder?: string;

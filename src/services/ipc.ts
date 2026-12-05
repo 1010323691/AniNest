@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/services/runtime";
 import type { AppError, AppInfo, Location, ReleaseNotes, UpdateInfo } from "@/types/app";
-import type { DetectedSite, Settings, SettingsPatch } from "@/types/settings";
+import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
@@ -71,6 +71,8 @@ export const ipc = {
   updateSettings: (patch: SettingsPatch) => call<Settings>("update_settings", { patch }),
   resetSettings: () => call<Settings>("reset_settings"),
   detectSite: (input: string) => call<DetectedSite>("detect_site", { input }),
+  /** 用已保存的设置向指定渠道发一条测试通知，失败时抛出原因 */
+  testNotification: (channel: NotificationChannel) => call<void>("test_notification", { channel }),
 
   getCalendar: (mode: FetchMode = "cached") => call<Cached<CalendarDay[]>>("get_calendar", fetchArgs(mode)),
   getSeason: (year: number, season: number, mode: FetchMode = "cached") => call<Cached<AnimeSummary[]>>("get_season", { year, season, ...fetchArgs(mode) }),

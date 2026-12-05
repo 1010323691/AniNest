@@ -1,4 +1,4 @@
-//! 代理密码等敏感凭据放在系统安全存储（macOS 钥匙串、Windows 凭据管理器），不写入 SQLite，
+//! 代理密码、通知渠道令牌等敏感凭据放在系统安全存储（macOS 钥匙串、Windows 凭据管理器），不写入 SQLite，
 //! 也不经 IPC 回传给界面（界面只看到掩码）。
 
 use url::Url;
@@ -31,14 +31,65 @@ pub fn with_password(proxy_url: &str, password: &str) -> String {
     url.to_string()
 }
 
-/// 给界面的副本：代理密码换成掩码
+/// 给界面的副本：代理密码、通知凭据换成掩码
 pub fn redacted(settings: &Settings) -> Settings {
     let mut s = settings.clone();
     let (url, pw) = split_password(&s.network.proxy_url);
     if pw.is_some() {
         s.network.proxy_url = with_password(&url, MASK);
     }
+    for (_, v) in notification_secrets(&mut s) {
+        if !v.is_empty() {
+            *v = MASK.to_owned();
+        }
+    }
     s
+}
+
+/// 通知渠道里的凭据字段：（存储用的键，字段）
+fn notification_secrets(s: &mut Settings) -> [(&'static str, &mut String); 5] {
+    let n = &mut s.notification;
+    [
+        ("telegramBotToken", &mut n.telegram.bot_token),
+        ("barkDeviceKey", &mut n.bark.device_key),
+        ("ntfyToken", &mut n.ntfy.token),
+        ("serverChanSendKey", &mut n.server_chan.send_key),
+        ("webhookUrl", &mut n.webhook.url),
+    ]
+}
+
+/// 界面提交的通知凭据仍是掩码时，换回当前真实值
+pub fn unmask_notification(submitted: &mut Settings, current: &Settings) {
+    let mut current = current.clone();
+    let real: Vec<String> = notification_secrets(&mut current).into_iter().map(|(_, v)| v.clone()).collect();
+    for ((_, v), real) in notification_secrets(submitted).into_iter().zip(real) {
+        if v == MASK {
+            *v = real;
+        }
+    }
+}
+
+/// 取出通知凭据（设置里清空），返回 JSON 文本；没有任何凭据时为 `None`
+pub fn take_notification_secrets(s: &mut Settings) -> Option<String> {
+    let mut map = serde_json::Map::new();
+    for (key, v) in notification_secrets(s) {
+        if !v.is_empty() {
+            map.insert(key.to_owned(), serde_json::Value::String(std::mem::take(v)));
+        }
+    }
+    (!map.is_empty()).then(|| serde_json::Value::Object(map).to_string())
+}
+
+/// 把存储里的通知凭据填回设置（设置里已有值的字段不动）
+pub fn restore_notification_secrets(s: &mut Settings, stored: &str) {
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str(stored) else {
+        return;
+    };
+    for (key, v) in notification_secrets(s) {
+        if let (true, Some(val)) = (v.is_empty(), map.get(key).and_then(|x| x.as_str())) {
+            *v = val.to_owned();
+        }
+    }
 }
 
 /// 界面提交的代理地址里密码仍是掩码时，换回当前真实密码
@@ -49,29 +100,39 @@ pub fn unmask(submitted: &str, current: &str) -> String {
     }
 }
 
+const PROXY_ACCOUNT: &str = "proxy-password";
+const NOTIFICATION_ACCOUNT: &str = "notification-secrets";
+
 pub fn load_proxy_password() -> Option<String> {
-    store::get()
+    store::get(PROXY_ACCOUNT)
 }
 
 pub fn store_proxy_password(password: Option<&str>) -> crate::core::AppResult<()> {
-    store::set(password).map_err(|e| crate::core::AppError::Platform(format!("无法写入系统凭据存储：{e}")))
+    store::set(PROXY_ACCOUNT, password).map_err(|e| crate::core::AppError::Platform(format!("无法写入系统凭据存储：{e}")))
+}
+
+pub fn load_notification_secrets() -> Option<String> {
+    store::get(NOTIFICATION_ACCOUNT)
+}
+
+pub fn store_notification_secrets(secrets: Option<&str>) -> crate::core::AppResult<()> {
+    store::set(NOTIFICATION_ACCOUNT, secrets).map_err(|e| crate::core::AppError::Platform(format!("无法写入系统凭据存储：{e}")))
 }
 
 #[cfg(all(not(test), feature = "desktop"))]
 mod store {
     const SERVICE: &str = "AniNest";
-    const PROXY_ACCOUNT: &str = "proxy-password";
 
-    fn entry() -> keyring::Result<keyring::Entry> {
-        keyring::Entry::new(SERVICE, PROXY_ACCOUNT)
+    fn entry(account: &str) -> keyring::Result<keyring::Entry> {
+        keyring::Entry::new(SERVICE, account)
     }
 
-    pub fn get() -> Option<String> {
-        entry().and_then(|e| e.get_password()).ok()
+    pub fn get(account: &str) -> Option<String> {
+        entry(account).and_then(|e| e.get_password()).ok()
     }
 
-    pub fn set(password: Option<&str>) -> keyring::Result<()> {
-        let e = entry()?;
+    pub fn set(account: &str, password: Option<&str>) -> keyring::Result<()> {
+        let e = entry(account)?;
         match password {
             Some(p) => e.set_password(p),
             None => match e.delete_credential() {
@@ -82,22 +143,22 @@ mod store {
     }
 }
 
-/// 服务端版（NAS / Docker）没有系统钥匙串：密码单独存在数据目录的 `config/proxy-password`（仅属主可读），
+/// 服务端版（NAS / Docker）没有系统钥匙串：凭据单独存在数据目录的 `config/<名称>`（如 `config/proxy-password`，仅属主可读），
 /// 仍不写入数据库、不回传界面
 #[cfg(all(not(test), not(feature = "desktop")))]
 mod store {
     use std::path::PathBuf;
 
-    fn file() -> Option<PathBuf> {
-        crate::core::paths::AppPaths::resolve().ok().map(|p| p.config.join("proxy-password"))
+    fn file(account: &str) -> Option<PathBuf> {
+        crate::core::paths::AppPaths::resolve().ok().map(|p| p.config.join(account))
     }
 
-    pub fn get() -> Option<String> {
-        std::fs::read_to_string(file()?).ok().filter(|s| !s.is_empty())
+    pub fn get(account: &str) -> Option<String> {
+        std::fs::read_to_string(file(account)?).ok().filter(|s| !s.is_empty())
     }
 
-    pub fn set(password: Option<&str>) -> std::io::Result<()> {
-        let path = file().ok_or_else(|| std::io::Error::other("无法定位数据目录"))?;
+    pub fn set(account: &str, password: Option<&str>) -> std::io::Result<()> {
+        let path = file(account).ok_or_else(|| std::io::Error::other("无法定位数据目录"))?;
         match password {
             Some(p) => {
                 #[cfg(unix)]
@@ -121,16 +182,22 @@ mod store {
 /// 测试中不碰真实钥匙串
 #[cfg(test)]
 mod store {
+    use std::collections::HashMap;
     use std::sync::Mutex;
 
-    static MEM: Mutex<Option<String>> = Mutex::new(None);
+    static MEM: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
-    pub fn get() -> Option<String> {
-        MEM.lock().ok().and_then(|g| g.clone())
+    pub fn get(account: &str) -> Option<String> {
+        MEM.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(account).cloned()))
     }
 
-    pub fn set(password: Option<&str>) -> Result<(), String> {
-        *MEM.lock().map_err(|e| e.to_string())? = password.map(str::to_owned);
+    pub fn set(account: &str, password: Option<&str>) -> Result<(), String> {
+        let mut g = MEM.lock().map_err(|e| e.to_string())?;
+        let m = g.get_or_insert_with(HashMap::new);
+        match password {
+            Some(p) => m.insert(account.to_owned(), p.to_owned()),
+            None => m.remove(account),
+        };
         Ok(())
     }
 }
@@ -152,5 +219,31 @@ mod tests {
         assert_eq!(unmask(&shown, &s.network.proxy_url), "http://u:secret@proxy.lan:8080/");
         assert_eq!(unmask("http://u:new@proxy.lan:8080", &s.network.proxy_url), "http://u:new@proxy.lan:8080");
         assert_eq!(split_password("socks5://127.0.0.1:1080").1, None);
+    }
+
+    #[test]
+    fn notification_secrets_are_masked_moved_and_restored() {
+        let mut s = Settings::default();
+        s.notification.telegram.bot_token = "123:abc".into();
+        s.notification.webhook.url = "https://hook.example.com/t0ken".into();
+        let shown = redacted(&s);
+        assert_eq!(shown.notification.telegram.bot_token, MASK);
+        assert_eq!(shown.notification.webhook.url, MASK);
+        assert_eq!(shown.notification.bark.device_key, "", "空值不加掩码");
+
+        let mut submitted = shown.clone();
+        submitted.notification.bark.device_key = "newkey".into();
+        unmask_notification(&mut submitted, &s);
+        assert_eq!(submitted.notification.telegram.bot_token, "123:abc");
+        assert_eq!(submitted.notification.webhook.url, "https://hook.example.com/t0ken");
+        assert_eq!(submitted.notification.bark.device_key, "newkey");
+
+        let mut stored = submitted.clone();
+        let blob = take_notification_secrets(&mut stored).expect("有凭据");
+        assert_eq!(stored.notification.telegram.bot_token, "");
+        assert!(!serde_json::to_string(&stored).unwrap().contains("abc"));
+        restore_notification_secrets(&mut stored, &blob);
+        assert_eq!(stored, submitted);
+        assert_eq!(take_notification_secrets(&mut Settings::default()), None);
     }
 }

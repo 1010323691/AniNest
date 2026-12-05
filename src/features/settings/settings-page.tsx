@@ -22,6 +22,7 @@ import { ALL_SITES, type Resolution, type Settings, type SubtitleFallback } from
 import { Chip } from "@/components/ui/chip";
 import { Input } from "@/components/ui/input";
 import { CommitInput, DirectoryField, SettingRow, SettingsSection } from "./components";
+import { NotificationSection } from "./notification-section";
 import { cn } from "@/lib/utils";
 import { useUpdateStore } from "@/features/updater/update-store";
 
@@ -337,6 +338,8 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
           <Switch id="minimize-to-tray" checked={s.general.minimizeToTray} onCheckedChange={(v) => void patch("general", { minimizeToTray: v })} />
         </SettingRow>
       </SettingsSection>}
+
+      <NotificationSection s={s} patch={patch} fieldError={fieldError} />
 
       <AdvancedSettings s={s} patch={patch} fieldError={fieldError} dirError={dirError} commitInt={commitInt} commitNumber={commitNumber} commitPort={commitPort} pickDir={pickDir} />
     </div>

@@ -159,7 +159,25 @@ async fn run_once(app: &Host, all: bool) {
         state.download_notify.notify_one();
     }
     app.emit(EVENT_SUBSCRIPTIONS_CHANGED);
+    check_missing(app).await;
 }
+
+/// 缺集提醒：刷新后检查，最多每 6 小时一次
+async fn check_missing(app: &Host) {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.is_some_and(|t| t.elapsed() < MISSING_CHECK_INTERVAL) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    if let Err(e) = crate::notify::missing::check(app).await {
+        tracing::warn!(error = %e, "检查缺集失败");
+    }
+}
+
+const MISSING_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 /// 洗版后移除旧版本的下载任务与下载目录中的数据（媒体库里的旧文件等新版本入库时再替换）
 async fn drop_replaced(state: &AppState, tasks: &[i64]) {

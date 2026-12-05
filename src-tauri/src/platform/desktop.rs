@@ -37,6 +37,17 @@ impl Platform for Desktop {
     fn set_launch_at_login(&self, enabled: bool) -> AppResult<()> {
         autostart::set_enabled(&self.0, enabled)
     }
+
+    fn system_notify(&self, title: &str, body: &str) -> AppResult<()> {
+        use tauri_plugin_notification::NotificationExt;
+        self.0
+            .notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+            .map_err(|e| AppError::Platform(format!("系统通知失败：{e}")))
+    }
 }
 
 /// 以系统实际的开机启动状态为准（用户可能在系统设置中修改过）。
@@ -138,6 +149,7 @@ pub fn run() {
             Some(vec![autostart::MINIMIZED_ARG]),
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .manage(updater::PendingUpdate::default())
         .setup(|app| {
             let state = match tauri::async_runtime::block_on(crate::init_state()) {

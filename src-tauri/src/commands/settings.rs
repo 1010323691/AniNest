@@ -17,6 +17,7 @@ pub async fn update_settings(state: &Host, patch: Value) -> AppResult<Settings> 
     let mut next = apply_patch(&guard, &patch)?;
     // 界面拿到的是掩码，原样提交回来表示密码不变
     next.network.proxy_url = secret::unmask(&next.network.proxy_url, &guard.network.proxy_url);
+    secret::unmask_notification(&mut next, &guard);
     let next = next.normalized()?;
     apply(state, &mut guard, next).await.map(|s| secret::redacted(&s))
 }
@@ -24,6 +25,11 @@ pub async fn update_settings(state: &Host, patch: Value) -> AppResult<Settings> 
 /// 由用户粘贴的链接识别资源站（只识别，不保存）
 pub async fn detect_site(state: &Host, input: String) -> AppResult<crate::providers::sites::DetectedSite> {
     state.sites.detect(&input).await
+}
+
+/// 设置页「测试」按钮：向指定渠道发一条测试消息
+pub async fn test_notification(state: &Host, channel: crate::notify::Channel) -> AppResult<()> {
+    crate::notify::test(state, channel).await
 }
 
 pub async fn reset_settings(state: &Host) -> AppResult<Settings> {
