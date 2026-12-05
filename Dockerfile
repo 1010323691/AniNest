@@ -51,6 +51,7 @@ ENV ANINEST_DATA_DIR=/config \
     TZ=Asia/Shanghai
 VOLUME ["/config", "/data"]
 EXPOSE 8686 6881/tcp 6881/udp
+# /api/health 不需要登录：检查数据库与下载内核
 HEALTHCHECK --interval=60s --timeout=5s --start-period=30s \
-    CMD curl -fs -o /dev/null -w '%{http_code}' http://127.0.0.1:8686/ | grep -qE '200|401' || exit 1
+    CMD curl -fs -o /dev/null http://127.0.0.1:8686/api/health || exit 1
 CMD ["aninest-server"]

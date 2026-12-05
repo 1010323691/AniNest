@@ -9,6 +9,69 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use crate::core::AppResult;
 use crate::providers::bangumi::decode_html_entities;
 
+/// 迁移前快照保留的份数
+pub const KEEP_BACKUPS: usize = 5;
+
+/// 打开数据库；有待执行的迁移时先把现有数据库快照到 `backups`（`VACUUM INTO`，一致且不含 WAL），迁移失败也能回退
+pub async fn connect_with_backup(file: &Path, backups: &Path) -> AppResult<SqlitePool> {
+    if let Err(e) = snapshot_before_migrate(file, backups).await {
+        // 快照失败不阻止启动：迁移本身在事务里执行
+        tracing::warn!(error = %e, "迁移前备份数据库失败");
+    }
+    connect(file).await
+}
+
+/// 返回生成的快照路径；没有待执行迁移或数据库还不存在时为 None
+pub async fn snapshot_before_migrate(file: &Path, backups: &Path) -> AppResult<Option<std::path::PathBuf>> {
+    if !file.is_file() {
+        return Ok(None);
+    }
+    let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(file).busy_timeout(Duration::from_secs(5))).await?;
+    let result = async {
+        let has_table: Option<(String,)> = sqlx::query_as("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'")
+            .fetch_optional(&pool)
+            .await?;
+        if has_table.is_none() {
+            return Ok(None);
+        }
+        let applied: Vec<(i64,)> = sqlx::query_as("SELECT version FROM _sqlx_migrations WHERE success = 1")
+            .fetch_all(&pool)
+            .await?;
+        let applied: std::collections::HashSet<i64> = applied.into_iter().map(|(v,)| v).collect();
+        let pending = sqlx::migrate!("./migrations").iter().any(|m| !applied.contains(&m.version));
+        if !pending {
+            return Ok(None);
+        }
+        std::fs::create_dir_all(backups)?;
+        let latest = applied.iter().max().copied().unwrap_or(0);
+        let name = format!("aninest-pre-migrate-v{latest:04}-{}.db", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+        let target = backups.join(name);
+        sqlx::query("VACUUM INTO ?").bind(target.to_string_lossy().as_ref()).execute(&pool).await?;
+        tracing::info!(path = %target.display(), "迁移前已备份数据库");
+        prune_backups(backups, "aninest-pre-migrate-", KEEP_BACKUPS);
+        AppResult::Ok(Some(target))
+    }
+    .await;
+    pool.close().await;
+    result
+}
+
+/// 只保留最新的 `keep` 份同前缀快照（文件名里带时间，按名字排序即按时间）
+pub fn prune_backups(dir: &Path, prefix: &str, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut names: Vec<_> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(prefix) && n.ends_with(".db"))
+        .collect();
+    // 按时间戳排序（版本号部分可能不同，取最后 15 个字符的时间）
+    names.sort_by(|a, b| a[a.len().saturating_sub(18)..].cmp(&b[b.len().saturating_sub(18)..]));
+    let excess = names.len().saturating_sub(keep);
+    for name in names.into_iter().take(excess) {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
 pub async fn connect(file: &Path) -> AppResult<SqlitePool> {
     let options = SqliteConnectOptions::new()
         .filename(file)
@@ -90,6 +153,56 @@ mod tests {
         assert_eq!(versions.len(), total, "迁移编号重复");
     }
     use crate::config::{Settings, Theme, load_settings, save_settings};
+
+    #[tokio::test]
+    async fn snapshots_only_when_migrations_are_pending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("aninest.db");
+        let backups = tmp.path().join("backups");
+        // 全新安装：没有数据库，不快照
+        assert!(snapshot_before_migrate(&db, &backups).await.unwrap().is_none());
+        let pool = connect_with_backup(&db, &backups).await.unwrap();
+        sqlx::query("INSERT INTO anime (id, name) VALUES (7, 'x')").execute(&pool).await.unwrap();
+        // 已是最新：不快照
+        pool.close().await;
+        assert!(snapshot_before_migrate(&db, &backups).await.unwrap().is_none());
+        // 模拟旧版本：暂时移走最后一个迁移的记录
+        let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&db)).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE m AS SELECT * FROM _sqlx_migrations WHERE version = (SELECT MAX(version) FROM _sqlx_migrations);
+             DELETE FROM _sqlx_migrations WHERE version IN (SELECT version FROM m);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        let snap = snapshot_before_migrate(&db, &backups).await.unwrap().expect("snapshot");
+        let copy = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&snap)).await.unwrap();
+        let (name,): (String,) = sqlx::query_as("SELECT name FROM anime WHERE id = 7").fetch_one(&copy).await.unwrap();
+        assert_eq!(name, "x");
+        copy.close().await;
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn keeps_latest_backups() {
+        let tmp = tempfile::tempdir().unwrap();
+        for ts in ["20260101-000000", "20260102-000000", "20260103-000000"] {
+            std::fs::write(tmp.path().join(format!("aninest-pre-migrate-v0021-{ts}.db")), b"").unwrap();
+        }
+        std::fs::write(tmp.path().join("aninest-pre-migrate-v0001-20250101-000000.db"), b"").unwrap();
+        prune_backups(tmp.path(), "aninest-pre-migrate-", 2);
+        let mut left: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            ["aninest-pre-migrate-v0021-20260102-000000.db", "aninest-pre-migrate-v0021-20260103-000000.db"]
+        );
+    }
 
     #[tokio::test]
     async fn migrates_legacy_bangumi_titles_and_default_keywords_once() {

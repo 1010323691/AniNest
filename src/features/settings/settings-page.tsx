@@ -14,7 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useResetSettings, useSettings, useUpdateSettings } from "@/hooks/useSettings";
 import { chooseDirectory } from "@/components/directory-picker";
 import { ipc } from "@/services/ipc";
-import { isTauri } from "@/services/runtime";
+import { isTauri, isWeb } from "@/services/runtime";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError, Location } from "@/types/app";
@@ -23,6 +23,7 @@ import { Chip } from "@/components/ui/chip";
 import { Input } from "@/components/ui/input";
 import { CommitInput, DirectoryField, SettingRow, SettingsSection } from "./components";
 import { NotificationSection } from "./notification-section";
+import { DataSection, SecuritySection } from "./data-section";
 import { cn } from "@/lib/utils";
 import { useUpdateStore } from "@/features/updater/update-store";
 
@@ -44,7 +45,7 @@ export function SettingsPage() {
 }
 
 /** 资源站：粘贴链接自动识别格式后添加，程序不内置任何站点地址 */
-function SitesSection({ settings: s, patch }: { settings: Settings; patch: ReturnType<typeof useUpdateSettings>["patch"] }) {
+export function SitesSection({ settings: s, patch }: { settings: Settings; patch: ReturnType<typeof useUpdateSettings>["patch"] }) {
   const { t } = useTranslation();
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -341,6 +342,10 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
 
       <NotificationSection s={s} patch={patch} fieldError={fieldError} />
 
+      {isWeb && <SecuritySection />}
+
+      <DataSection />
+
       <AdvancedSettings s={s} patch={patch} fieldError={fieldError} dirError={dirError} commitInt={commitInt} commitNumber={commitNumber} commitPort={commitPort} pickDir={pickDir} />
     </div>
   );
@@ -525,7 +530,7 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
         </SettingsSection>
 
         <SettingsSection title={t("settings.advanced.diagnostics")}>
-          <SettingRow label={t("settings.advanced.logLevel")}>
+          <SettingRow label={t("settings.advanced.logLevel")} hint={t("settings.advanced.logLevelHint")}>
             <Select
               aria-label={t("settings.advanced.logLevel")}
               value={s.diagnostics.logLevel}

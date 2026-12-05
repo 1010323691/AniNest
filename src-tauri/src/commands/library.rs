@@ -23,8 +23,9 @@ pub async fn scan_library(state: &Host) -> AppResult<ScanReport> {
 /// 导入本地番剧：原地登记所选文件夹，不移动、不修改文件（桌面版由系统对话框选目录后调用）。
 pub async fn import_folder(state: &Host, path: std::path::PathBuf) -> AppResult<ScanReport> {
     if !path.is_dir() {
-        return Err(crate::core::AppError::validation("path", "目录不存在"));
+        return Err(crate::core::AppError::validation_t("path", "dirMissing", &[], "目录不存在"));
     }
+    super::app::ensure_browsable("path", &path)?;
     let report = Library { db: &state.db }.scan(&path, "import").await?;
     state.emit(EVENT_LIBRARY_CHANGED);
     Ok(report)

@@ -18,7 +18,8 @@ pub async fn update_settings(state: &Host, patch: Value) -> AppResult<Settings> 
     // 界面拿到的是掩码，原样提交回来表示密码不变
     next.network.proxy_url = secret::unmask(&next.network.proxy_url, &guard.network.proxy_url);
     secret::unmask_notification(&mut next, &guard);
-    let next = next.normalized()?;
+    let mut next = next.normalized()?;
+    crate::core::maintenance::track_verbose(&guard, &mut next, crate::core::maintenance::now_secs());
     apply(state, &mut guard, next).await.map(|s| secret::redacted(&s))
 }
 
@@ -47,16 +48,18 @@ fn ensure_writable(field: &str, dir: &Path) -> AppResult<()> {
             drop(f);
             std::fs::remove_file(&probe)
         })
-        .map_err(|e| AppError::validation(field, format!("目录无法写入：{e}")))
+        .map_err(|e| AppError::validation_t(field, "dirNotWritable", &[("detail", e.to_string())], format!("目录无法写入：{e}")))
 }
 
 /// 顺序：先做不产生副作用的校验，再落库，最后应用运行时变更。
 /// 开机启动这类外部副作用失败时回滚已保存的设置，保证返回失败时系统、内存与数据库一致。
-async fn apply(state: &Host, guard: &mut Settings, next: Settings) -> AppResult<Settings> {
+pub(crate) async fn apply(state: &Host, guard: &mut Settings, next: Settings) -> AppResult<Settings> {
     if guard.storage.download_dir != next.storage.download_dir {
+        super::app::ensure_browsable("storage.downloadDir", &next.storage.download_dir)?;
         ensure_writable("storage.downloadDir", &next.storage.download_dir)?;
     }
     if guard.storage.library_dir != next.storage.library_dir {
+        super::app::ensure_browsable("storage.libraryDir", &next.storage.library_dir)?;
         ensure_writable("storage.libraryDir", &next.storage.library_dir)?;
     }
     if guard.network != next.network {
@@ -83,6 +86,9 @@ async fn apply(state: &Host, guard: &mut Settings, next: Settings) -> AppResult<
         if let Err(e) = state.log.set_level(next.diagnostics.log_level) {
             tracing::warn!(error = %e, "切换日志级别失败");
         }
+    }
+    if guard.general.language != next.general.language {
+        state.platform().set_language(next.general.language);
     }
     *guard = next.clone();
     state.minimize_to_tray.store(next.general.minimize_to_tray, Ordering::Relaxed);

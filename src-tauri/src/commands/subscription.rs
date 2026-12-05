@@ -341,6 +341,7 @@ mod tests {
             http,
             db,
             minimize_to_tray: Default::default(),
+            onboarding: Default::default(),
             settings: RwLock::new(settings),
             log: crate::core::logging::LogHandle::for_test(),
             refresh_lock: Mutex::new(()),

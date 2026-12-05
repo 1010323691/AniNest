@@ -822,14 +822,14 @@ impl SubscriptionService<'_> {
         let opt = |v: String| Some(v.trim().to_owned()).filter(|v| !v.is_empty());
         if let Some(s) = patch.status {
             if !matches!(s.as_str(), "active" | "paused") {
-                return Err(AppError::validation("status", "状态无效"));
+                return Err(AppError::validation_t("status", "statusInvalid", &[], "状态无效"));
             }
             sub.status = s;
         }
         if let Some(k) = patch.keyword {
             let k = k.trim().to_owned();
             if k.is_empty() || k.chars().count() > 100 {
-                return Err(AppError::validation("keyword", "搜索关键字需为 1 到 100 个字符"));
+                return Err(AppError::validation_t("keyword", "keywordLength", &[], "搜索关键字需为 1 到 100 个字符"));
             }
             if k != sub.keyword {
                 sub.feed_url = None; // 关键字变化后重新定位
@@ -849,14 +849,14 @@ impl SubscriptionService<'_> {
         if let Some(r) = patch.resolution {
             let r = opt(r);
             if r.as_deref().is_some_and(|r| !matches!(r, "2160p" | "1080p" | "720p" | "any")) {
-                return Err(AppError::validation("resolution", "清晰度无效"));
+                return Err(AppError::validation_t("resolution", "resolutionInvalid", &[], "清晰度无效"));
             }
             sub.resolution = r;
         }
         if let Some(s) = patch.subtitle {
             let s = opt(s);
             if s.as_deref().is_some_and(|s| !matches!(s, "zh-Hans" | "zh-Hant" | "any")) {
-                return Err(AppError::validation("subtitle", "字幕语言无效"));
+                return Err(AppError::validation_t("subtitle", "subtitleInvalid", &[], "字幕语言无效"));
             }
             sub.subtitle = s;
         }
@@ -898,7 +898,12 @@ impl SubscriptionService<'_> {
         }
         if let Some(o) = patch.episode_offset {
             if o > 2000 {
-                return Err(AppError::validation("episodeOffset", "集数偏移需在 0 到 2000 之间"));
+                return Err(AppError::validation_t(
+                    "episodeOffset",
+                    "range",
+                    &[("min", "0".into()), ("max", "2000".into())],
+                    "集数偏移需在 0 到 2000 之间",
+                ));
             }
             sub.episode_offset = (o >= 0).then_some(o);
         }
@@ -1258,7 +1263,12 @@ impl SubscriptionService<'_> {
             let keyword = sub.keyword.clone();
             let names = [keyword.as_str(), name_cn.as_str(), name.as_str()];
             if selected.is_empty() {
-                return Err(AppError::validation("subscription.sites", "还没有添加资源站：请到设置里粘贴资源站链接添加"));
+                return Err(AppError::validation_t(
+                    "subscription.sites",
+                    "noSites",
+                    &[],
+                    "还没有添加资源站：请到设置里粘贴资源站链接添加",
+                ));
             }
             self.fetch_sources(sites, &selected, sub, &name, &names, &hints).await?
         };
@@ -1956,10 +1966,10 @@ impl SubscriptionService<'_> {
             (false, None) => (first, end),
             (true, Some(ep)) if first == Some(ep) => (first, end),
             (true, Some(ep)) if alternate == Some(ep) => (alternate, alternate_end),
-            _ => return Err(AppError::validation("release", "请确认该资源的本季集号")),
+            _ => return Err(AppError::validation_t("release", "confirmEpisode", &[], "请确认该资源的本季集号")),
         };
         let Some(from) = from else {
-            return Err(AppError::validation("release", "无法识别该资源的集数，不能用于替换"));
+            return Err(AppError::validation_t("release", "episodeUnknown", &[], "无法识别该资源的集数，不能用于替换"));
         };
         let to = end.unwrap_or(from);
         if pending {

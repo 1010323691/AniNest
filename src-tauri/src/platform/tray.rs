@@ -3,18 +3,39 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 use super::window::show_main;
+use crate::config::Language;
 use crate::core::AppResult;
 
 pub const TRAY_ID: &str = "main";
 
-pub fn install(app: &AppHandle) -> AppResult<()> {
-    let show = MenuItem::with_id(app, "show", "打开 AniNest", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+/// 托盘菜单文案：（打开、退出、悬停提示）
+fn labels(language: Language) -> (&'static str, &'static str, &'static str) {
+    match language {
+        Language::ZhCn => ("打开 AniNest", "退出", "AniNest 番栖"),
+        Language::EnUs => ("Open AniNest", "Quit", "AniNest"),
+    }
+}
 
+fn menu(app: &AppHandle, language: Language) -> AppResult<Menu<tauri::Wry>> {
+    let (show, quit, _) = labels(language);
+    let show = MenuItem::with_id(app, "show", show, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
+    Ok(Menu::with_items(app, &[&show, &quit])?)
+}
+
+/// 切换界面语言后重建托盘菜单
+pub fn set_language(app: &AppHandle, language: Language) -> AppResult<()> {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        tray.set_menu(Some(menu(app, language)?))?;
+        tray.set_tooltip(Some(labels(language).2))?;
+    }
+    Ok(())
+}
+
+pub fn install(app: &AppHandle, language: Language) -> AppResult<()> {
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("AniNest 番栖")
-        .menu(&menu)
+        .tooltip(labels(language).2)
+        .menu(&menu(app, language)?)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),

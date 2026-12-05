@@ -119,7 +119,7 @@ docker compose up -d
 The image is pulled from GHCR (linux/amd64). All three editions update the same way: when a new version is out, a dialog shows what's new and one click on "Update now" installs it, keeping your data. For how to lay out the media folder, building from source, working with Jellyfin and other media servers, and running without Docker, see [Deployment](docs/deploy.md) (in Chinese).
 
 > [!WARNING]
-> If you need access from outside your network, always set `PASSWORD` in `.env`, and prefer a VPN or reverse proxy. Do not expose the port directly to the internet.
+> The web app asks you to set an access password on first visit. If you need access from outside your network, prefer a VPN or reverse proxy. Do not expose the port directly to the internet.
 
 </details>
 

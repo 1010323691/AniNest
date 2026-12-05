@@ -423,7 +423,7 @@ impl Downloads<'_> {
             result => result?,
         };
         if t.episode_pending == Some(true) {
-            return Err(AppError::validation("episode", "请先在订阅资源中确认本季集号"));
+            return Err(AppError::validation_t("episode", "confirmEpisode", &[], "请先在订阅资源中确认本季集号"));
         }
         let Some(hash) = t.info_hash.clone() else {
             return Err(AppError::Platform("任务缺少 info hash".into()));

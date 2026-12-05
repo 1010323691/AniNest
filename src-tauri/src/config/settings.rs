@@ -359,6 +359,11 @@ pub enum LogLevel {
 }
 
 impl LogLevel {
+    /// debug / trace：日志量大，需要自动回落
+    pub fn is_verbose(self) -> bool {
+        matches!(self, Self::Debug | Self::Trace)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Error => "error",
@@ -374,6 +379,8 @@ impl LogLevel {
 #[serde(default, rename_all = "camelCase")]
 pub struct DiagnosticsSettings {
     pub log_level: LogLevel,
+    /// 切到 debug / trace 的时间（Unix 秒），由后端维护：详细日志 24 小时后自动回到 info，避免日志无限增长
+    pub verbose_since: Option<i64>,
 }
 
 /// 通知：按事件开关，推送到启用的渠道（见 [`crate::notify`]）。渠道凭据（令牌、密钥、Webhook 地址）
@@ -541,32 +548,59 @@ impl Settings {
         let (dl, lib) = (comparable_path(&self.storage.download_dir), comparable_path(&self.storage.library_dir));
         let (dl, lib) = (&dl, &lib);
         if dl == lib {
-            return Err(AppError::validation("storage.downloadDir", "下载目录与媒体库目录不能相同"));
+            return Err(AppError::validation_t("storage.downloadDir", "dirsSame", &[], "下载目录与媒体库目录不能相同"));
         }
         if dl.starts_with(lib) || lib.starts_with(dl) {
-            return Err(AppError::validation("storage.downloadDir", "下载目录与媒体库目录不能互相包含"));
+            return Err(AppError::validation_t(
+                "storage.downloadDir",
+                "dirsNested",
+                &[],
+                "下载目录与媒体库目录不能互相包含",
+            ));
         }
 
         let res = &self.subscription.resolution_fallback;
         if res.contains(&Resolution::Any) || res.iter().enumerate().any(|(i, r)| res[..i].contains(r)) {
-            return Err(AppError::validation(
+            return Err(AppError::validation_t(
                 "subscription.resolutionFallback",
+                "resolutionFallback",
+                &[],
                 "清晰度降级顺序不能重复，也不能包含「不限」",
             ));
         }
         let sub = &self.subscription.subtitle_fallback;
         if sub.iter().enumerate().any(|(i, r)| sub[..i].contains(r)) {
-            return Err(AppError::validation("subscription.subtitleFallback", "字幕降级顺序不能重复"));
+            return Err(AppError::validation_t(
+                "subscription.subtitleFallback",
+                "subtitleFallback",
+                &[],
+                "字幕降级顺序不能重复",
+            ));
         }
         if self.subscription.wait_minutes > SubscriptionSettings::MAX_WAIT_MINUTES {
-            return Err(AppError::validation("subscription.waitMinutes", "等待时间需在 0 到 1440 分钟之间"));
+            return Err(AppError::validation_t(
+                "subscription.waitMinutes",
+                "range",
+                &[("min", "0".into()), ("max", "1440".into())],
+                "等待时间需在 0 到 1440 分钟之间",
+            ));
         }
         let window = self.subscription.switch_window_minutes;
         if !(SubscriptionSettings::MIN_SWITCH_WINDOW_MINUTES..=SubscriptionSettings::MAX_SWITCH_WINDOW_MINUTES).contains(&window) {
-            return Err(AppError::validation("subscription.switchWindowMinutes", "监测周期需在 1 到 1440 分钟之间"));
+            return Err(AppError::validation_t(
+                "subscription.switchWindowMinutes",
+                "range",
+                &[("min", "1".into()), ("max", "1440".into())],
+                "监测周期需在 1 到 1440 分钟之间",
+            ));
         }
         if !(1..=SubscriptionSettings::MAX_SWITCH_MIN_PROGRESS).contains(&self.subscription.switch_min_progress) {
-            return Err(AppError::validation("subscription.switchMinProgress", "最低进度增量需在 1 到 100 之间"));
+            return Err(AppError::validation_t(
+                "subscription.switchMinProgress",
+                "range",
+                &[("min", "1".into()), ("max", "100".into())],
+                "最低进度增量需在 1 到 100 之间",
+            ));
         }
 
         if self.subscription.exclude_words.chars().count() > 2000 {
@@ -577,8 +611,13 @@ impl Settings {
 
         let r = &self.subscription.refresh_interval_minutes;
         if !(SubscriptionSettings::MIN_REFRESH_MINUTES..=SubscriptionSettings::MAX_REFRESH_MINUTES).contains(r) {
-            return Err(AppError::validation(
+            return Err(AppError::validation_t(
                 "subscription.refreshIntervalMinutes",
+                "range",
+                &[
+                    ("min", SubscriptionSettings::MIN_REFRESH_MINUTES.to_string()),
+                    ("max", SubscriptionSettings::MAX_REFRESH_MINUTES.to_string()),
+                ],
                 format!(
                     "刷新间隔需在 {} 到 {} 分钟之间",
                     SubscriptionSettings::MIN_REFRESH_MINUTES,
@@ -588,7 +627,12 @@ impl Settings {
         }
 
         if !(1..=20).contains(&self.download.max_active_downloads) {
-            return Err(AppError::validation("download.maxActiveDownloads", "同时下载数需在 1 到 20 之间"));
+            return Err(AppError::validation_t(
+                "download.maxActiveDownloads",
+                "range",
+                &[("min", "1".into()), ("max", "20".into())],
+                "同时下载数需在 1 到 20 之间",
+            ));
         }
         let ratio = self.download.seed_ratio_limit;
         if !ratio.is_finite() || !(0.0..=DownloadSettings::MAX_SEED_RATIO).contains(&ratio) {
@@ -605,18 +649,33 @@ impl Settings {
                 && matches!(site.url.split_once("://").map(|(s, _)| s), Some("http" | "https"))
                 && (site.kind == SiteKind::BangumiPage) != site.url.contains(KEYWORD);
             if !ok {
-                return Err(AppError::validation("subscription.sites", format!("资源站「{}」的地址无效", site.name)));
+                return Err(AppError::validation_t(
+                    "subscription.sites",
+                    "siteInvalid",
+                    &[("name", site.name.clone())],
+                    format!("资源站「{}」的地址无效", site.name),
+                ));
             }
             if self.subscription.sites[..i].iter().any(|s| s.id == site.id) {
-                return Err(AppError::validation("subscription.sites", format!("资源站「{}」重复添加", site.name)));
+                return Err(AppError::validation_t(
+                    "subscription.sites",
+                    "siteDuplicate",
+                    &[("name", site.name.clone())],
+                    format!("资源站「{}」重复添加", site.name),
+                ));
             }
         }
 
         if !self.network.proxy_url.is_empty() {
             let parsed = url::Url::parse(&self.network.proxy_url)
-                .map_err(|_| AppError::validation("network.proxyUrl", "代理地址格式无效，例如 http://127.0.0.1:7890"))?;
+                .map_err(|_| AppError::validation_t("network.proxyUrl", "proxyFormat", &[], "代理地址格式无效，例如 http://127.0.0.1:7890"))?;
             if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h") || parsed.host_str().is_none() {
-                return Err(AppError::validation("network.proxyUrl", "仅支持 http、https、socks5 代理"));
+                return Err(AppError::validation_t(
+                    "network.proxyUrl",
+                    "proxyScheme",
+                    &[],
+                    "仅支持 http、https、socks5 代理",
+                ));
             }
         }
         // 通知渠道：允许先打开开关再填写，只校验已填写的地址格式（掩码表示凭据不变，跳过）
@@ -642,7 +701,7 @@ impl Settings {
             validate_web_url("network.bangumiImageUrl", &self.network.bangumi_image_url)?;
             // 封面在界面里直接加载，页面安全策略只允许 https 图片
             if !self.network.bangumi_image_url.starts_with("https://") {
-                return Err(AppError::validation("network.bangumiImageUrl", "图片地址需使用 https"));
+                return Err(AppError::validation_t("network.bangumiImageUrl", "imageHttps", &[], "图片地址需使用 https"));
             }
         }
         Ok(())
@@ -660,19 +719,19 @@ fn validate_web_url(field: &str, value: &str) -> AppResult<()> {
     if ok {
         Ok(())
     } else {
-        Err(AppError::validation(field, "地址格式无效，例如 https://api.example.com"))
+        Err(AppError::validation_t(field, "urlFormat", &[], "地址格式无效，例如 https://api.example.com"))
     }
 }
 
 fn validate_dir(field: &str, path: &Path) -> AppResult<()> {
     if path.as_os_str().is_empty() {
-        return Err(AppError::validation(field, "请选择目录"));
+        return Err(AppError::validation_t(field, "dirEmpty", &[], "请选择目录"));
     }
     if !path.is_absolute() {
-        return Err(AppError::validation(field, "请使用完整路径"));
+        return Err(AppError::validation_t(field, "dirRelative", &[], "请使用完整路径"));
     }
     if path.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
-        return Err(AppError::validation(field, "路径不能包含 \"..\""));
+        return Err(AppError::validation_t(field, "dirParent", &[], "路径不能包含 \"..\""));
     }
     Ok(())
 }

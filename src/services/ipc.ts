@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
+import i18n from "@/i18n";
 import { isTauri } from "@/services/runtime";
-import type { AppError, AppInfo, Location, ReleaseNotes, UpdateInfo } from "@/types/app";
+import type { AppError, AppInfo, AuthStatus, ImportReport as DataImportReport, Location, NetworkProbe, ReleaseNotes, UpdateInfo } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
@@ -21,28 +22,60 @@ export function isAppError(value: unknown): value is AppError {
   return typeof v.code === "string" && typeof v.message === "string" && (v.field === undefined || v.field === null || typeof v.field === "string");
 }
 
+/** 后端错误带翻译键时，按当前界面语言替换文案（没有对应翻译则保留后端的中文原文） */
+export function localizeError(err: AppError): AppError {
+  if (!err.key) return err;
+  // 键来自后端，运行时才知道：不走类型化的键检查
+  const k = `errors.${err.key}` as never;
+  return i18n.exists(k) ? { ...err, message: String(i18n.t(k, err.params ?? {})) } : err;
+}
+
 export function toAppError(err: unknown): AppError {
-  if (isAppError(err)) return err;
+  if (isAppError(err)) return localizeError(err);
   const message = err instanceof Error ? err.message : String(err);
   return { code: "unknown", message, field: null };
+}
+
+/** 网页版会话失效（或尚未设置密码）时广播，访问控制页据此切回登录 */
+export const UNAUTHORIZED_EVENT = "aninest:unauthorized";
+
+async function post<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body ?? {}),
+  });
+  const data: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    if (res.status === 401 && !url.startsWith("/api/auth/")) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    throw isAppError(data) ? data : { code: "network", message: `HTTP ${res.status}`, field: null };
+  }
+  return data as T;
 }
 
 /** 桌面版经 Tauri IPC、网页版经 HTTP 调用同一套后端命令 */
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     if (isTauri) return await invoke<T>("api", { cmd, args: args ?? {} });
-    const res = await fetch(`/api/invoke/${cmd}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(args ?? {}),
-    });
-    const body: unknown = await res.json().catch(() => null);
-    if (!res.ok) throw isAppError(body) ? body : { code: "network", message: `HTTP ${res.status}`, field: null };
-    return body as T;
+    return await post<T>(`/api/invoke/${cmd}`, args ?? {});
   } catch (err) {
     throw toAppError(err);
   }
 }
+
+/** 网页版访问控制（会话 Cookie） */
+export const auth = {
+  status: async (): Promise<AuthStatus> => {
+    const res = await fetch("/api/auth/status");
+    if (!res.ok) throw toAppError({ code: "network", message: `HTTP ${res.status}`, field: null });
+    return (await res.json()) as AuthStatus;
+  },
+  setup: (password: string) => post<void>("/api/auth/setup", { password }).catch((e: unknown) => Promise.reject(toAppError(e))),
+  login: (password: string) => post<void>("/api/auth/login", { password }).catch((e: unknown) => Promise.reject(toAppError(e))),
+  logout: () => post<void>("/api/auth/logout", {}).catch((e: unknown) => Promise.reject(toAppError(e))),
+  changePassword: (current: string, password: string) =>
+    post<void>("/api/auth/password", { current, password }).catch((e: unknown) => Promise.reject(toAppError(e))),
+};
 
 /** 所有 IPC 调用集中于此，前端不直接访问系统能力。 */
 export const ipc = {
@@ -61,7 +94,7 @@ export const ipc = {
   /** 桌面版：下载并安装上次检查到的新版本，成功后应用自动重启；网页版：让更新器拉取新镜像并重建容器 */
   installUpdate: () => call<void>("install_update"),
   /** 网页版：上一次「立即更新」后来失败的原因，进行中或无错误时为 null */
-  installStatus: () => call<string | null>("install_status"),
+  installStatus: () => call<AppError | null>("install_status").then((e) => (e ? toAppError(e) : null)),
   /** 网页版选择目录：列出服务器上的子目录 */
   listDirs: (path?: string) => call<DirListing>("list_dirs", { path: path ?? null }),
   pickDirectory: (title: string, initial?: string) =>
@@ -70,6 +103,19 @@ export const ipc = {
   /** 只提交改动的字段，后端合并，避免并发保存互相覆盖 */
   updateSettings: (patch: SettingsPatch) => call<Settings>("update_settings", { patch }),
   resetSettings: () => call<Settings>("reset_settings"),
+  /** 导出设置、订阅与观看进度（JSON 对象） */
+  exportData: () => call<unknown>("export_data"),
+  importData: (data: unknown) => call<DataImportReport>("import_data", { data }),
+  /** 诊断信息（脱敏的纯文本） */
+  getDiagnostics: () => call<string>("get_diagnostics"),
+  /** 桌面版：弹出「另存为」保存导出数据或诊断信息，返回保存路径，取消时为 null */
+  saveExport: (kind: "data" | "diagnostics", title: string, fileName: string) => call<string | null>("save_export", { kind, title, fileName }),
+  /** 桌面版：选择导出文件并导入，取消时为 null */
+  openImport: (title: string) => call<DataImportReport | null>("open_import", { title }),
+  testNetwork: () => call<NetworkProbe[]>("test_network"),
+  completeOnboarding: () => call<void>("complete_onboarding"),
+  /** 网页版：外部播放器用的签名链接（相对路径，7 天有效） */
+  mediaLink: (id: number) => call<string>("media_link", { id }),
   detectSite: (input: string) => call<DetectedSite>("detect_site", { input }),
   /** 用已保存的设置向指定渠道发一条测试通知，失败时抛出原因 */
   testNotification: (channel: NotificationChannel) => call<void>("test_notification", { channel }),

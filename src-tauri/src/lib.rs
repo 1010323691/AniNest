@@ -19,6 +19,8 @@ pub mod server;
 mod server_update;
 mod subscription;
 #[cfg(feature = "server")]
+mod web_auth;
+#[cfg(feature = "server")]
 mod web_subtitles;
 
 use std::sync::Arc;
@@ -39,7 +41,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
     // 先初始化日志，确保数据库等后续步骤失败时也有记录
     let log = logging::init(&paths.logs, config::LogLevel::Info)?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), data_dir = %paths.root.display(), "AniNest 启动");
-    let db = database::connect(&paths.database_file()).await?;
+    let db = database::connect_with_backup(&paths.database_file(), &paths.backups).await?;
     let subscriptions = subscription::service::SubscriptionService { db: &db };
     for (id,) in sqlx::query_as::<_, (i64,)>("SELECT DISTINCT subscription_id FROM release WHERE parser_version < ?")
         .bind(providers::release_parser::PARSER_VERSION)
@@ -48,7 +50,19 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
     {
         subscriptions.reparse(&subscriptions.get(id).await?).await?;
     }
-    let settings = config::load_settings(&db).await?;
+    let first_run = commands::data::detect_first_run(&db).await?;
+    let mut settings = config::load_settings(&db).await?;
+    // 旧版本开的详细日志没有记录开始时间：从本次启动算起；已超过 24 小时的直接回到 info
+    let now = core::maintenance::now_secs();
+    let mut verbose = settings.clone();
+    if core::maintenance::track_verbose(&settings, &mut verbose, now) {
+        settings = verbose;
+        config::save_settings(&db, &settings).await?;
+    }
+    if let Some(reverted) = core::maintenance::expire_verbose(&settings, now) {
+        settings = reverted;
+        config::save_settings(&db, &settings).await?;
+    }
     log.set_level(settings.diagnostics.log_level)?;
     let http = Arc::new(providers::http::Http::new(&settings.network, db.clone())?);
     http.prune_cache().await;
@@ -64,6 +78,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
         http,
         db,
         minimize_to_tray: std::sync::atomic::AtomicBool::new(settings.general.minimize_to_tray),
+        onboarding: std::sync::atomic::AtomicBool::new(first_run),
         settings: RwLock::new(settings),
         log,
         refresh_lock: Mutex::new(()),
@@ -80,4 +95,5 @@ pub(crate) fn start_background(host: &Host) {
     scheduler::spawn(host.clone());
     scheduler::spawn_list_warmer(host.clone());
     downloader::runner::spawn(host.clone());
+    core::maintenance::spawn(host.clone());
 }

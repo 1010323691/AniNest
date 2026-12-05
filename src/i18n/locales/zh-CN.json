@@ -176,7 +176,8 @@
       "resolutionFallback": "清晰度降级顺序",
       "subtitleFallback": "字幕降级顺序",
       "fallbackUnknown": "未标注（生肉、日语等）",
-      "fallbackHint": "某集没有首选版本时，按点选顺序立即改用；之后出现首选版本会自动换回（需开启自动洗版）。不选则只下首选"
+      "fallbackHint": "某集没有首选版本时，按点选顺序立即改用；之后出现首选版本会自动换回（需开启自动洗版）。不选则只下首选",
+      "logLevelHint": "DEBUG / TRACE 会在 24 小时后自动恢复为 INFO"
     },
     "rangeError": "请输入 {{min}} 到 {{max}} 之间的整数",
     "sites": {
@@ -189,6 +190,32 @@
       "remove": "移除",
       "kindSearch": "关键字搜索",
       "kindPage": "番剧页订阅"
+    },
+    "data": {
+      "title": "数据与诊断",
+      "backup": "备份与迁移",
+      "backupHint": "导出设置、追番列表与观看进度，可在另一台设备（桌面版或 NAS 版）导入",
+      "export": "导出",
+      "import": "导入",
+      "imported": "导入完成",
+      "importReport": "新增追番 {{added}} 部，跳过 {{skipped}} 部，恢复观看进度 {{playback}} 集",
+      "saved": "已保存",
+      "diagnostics": "诊断信息",
+      "diagnosticsHint": "包含版本、运行状态、脱敏后的设置与最近日志，提 issue 时附上",
+      "diagnosticsExport": "导出诊断信息"
+    },
+    "security": {
+      "title": "访问密码",
+      "password": "访问密码",
+      "envManaged": "由环境变量 ANINEST_PASSWORD 设置，修改请改环境变量后重启容器",
+      "change": "修改密码",
+      "changeHint": "修改后其他设备需要重新登录，已复制的外部播放链接也会失效",
+      "current": "当前密码",
+      "new": "新密码",
+      "save": "保存",
+      "changed": "密码已修改",
+      "logout": "退出登录",
+      "logoutHint": "退出本浏览器的登录"
     },
     "notification": {
       "test": "测试",
@@ -453,7 +480,8 @@
     "webRestartHint": "更新期间服务会短暂中断，完成后页面自动刷新；设置、媒体库和下载任务都会保留。",
     "manualHint": "在 docker-compose.yml 所在目录执行下面的命令完成更新，或在 NAS 的 Docker 管理界面更新镜像：",
     "webTimeout": "更新没有完成，请查看 aninest-updater 容器的日志",
-    "gotIt": "知道了"
+    "gotIt": "知道了",
+    "skip": "跳过此版本"
   },
   "tray": {
     "title": "关闭窗口后继续在后台运行？",
@@ -606,7 +634,6 @@
     "unavailable": "未找到播放器 mpv。Windows 安装包已自带；macOS 请到 mpv.io 下载 mpv.app 拖进「应用程序」文件夹后重试。",
     "unavailableShort": "播放器不可用",
     "copyLink": "复制播放链接",
-    "linkNeedsPassword": "外部播放器打开时需要登录：用户名任填，密码为访问密码（也可写成 http://用户名:密码@主机/…）",
     "linkCopied": "已复制",
     "webUnsupported": "浏览器无法播放这个文件的编码（常见于 HEVC）。可复制播放链接，用 VLC、mpv 或 Infuse 打开。",
     "progressAt": "看到 {{pos}} / {{dur}}",
@@ -616,6 +643,7 @@
     "skipEd": "跳过片尾",
     "skippedOp": "已跳过片头",
     "skippedEd": "已跳过片尾",
+    "linkExpires": "链接 7 天内有效，外部播放器无需输入密码；修改访问密码后失效",
     "subtitles": "字幕",
     "subtitlesOff": "关闭字幕",
     "subtitleEmbedded": "{{label}}（内封）",
@@ -645,5 +673,98 @@
     "loadingStart": "正在连接 Bangumi…",
     "loadingHint": "首次获取需要一些时间，之后打开会直接显示",
     "calendarName": "放送表"
+  },
+  "errors": {
+    "dirsSame": "下载目录与媒体库目录不能相同",
+    "dirsNested": "下载目录与媒体库目录不能互相包含",
+    "resolutionFallback": "清晰度降级顺序不能重复，也不能包含「不限」",
+    "subtitleFallback": "字幕降级顺序不能重复",
+    "range": "需在 {{min}} 到 {{max}} 之间",
+    "siteInvalid": "资源站「{{name}}」的地址无效",
+    "siteDuplicate": "资源站「{{name}}」重复添加",
+    "proxyFormat": "代理地址格式无效，例如 http://127.0.0.1:7890",
+    "proxyScheme": "仅支持 http、https、socks5 代理",
+    "imageHttps": "图片地址需使用 https",
+    "urlFormat": "地址格式无效，例如 https://api.example.com",
+    "dirEmpty": "请选择目录",
+    "dirRelative": "请使用完整路径",
+    "dirParent": "路径不能包含 \"..\"",
+    "dirMissing": "目录不存在",
+    "dirNotWritable": "目录无法写入：{{detail}}",
+    "dirOutsideRoot": "只能选择 {{root}} 之内的目录",
+    "settingsFormat": "设置格式无效",
+    "settingsSection": "未知的设置分区",
+    "settingsKey": "未知的设置项",
+    "settingsValue": "设置值无效：{{detail}}",
+    "siteLinkRequired": "请输入资源站的链接，例如 https://站点域名/",
+    "siteUndetected": "没有识别出这个站的 RSS 格式。可在站内搜索一部番，把搜索结果页的 RSS 链接粘贴进来",
+    "siteUnreachable": "无法连接这个站点，请检查链接或代理设置",
+    "statusInvalid": "状态无效",
+    "keywordLength": "搜索关键字需为 1 到 100 个字符",
+    "resolutionInvalid": "清晰度无效",
+    "subtitleInvalid": "字幕语言无效",
+    "noSites": "还没有添加资源站：请到设置里粘贴资源站链接添加",
+    "confirmEpisode": "请先确认该资源的本季集号",
+    "episodeUnknown": "无法识别该资源的集数，不能用于替换",
+    "resetOnlySingle": "只有订阅下载的单集任务可以重置",
+    "engineDownRemove": "下载内核未运行，暂时无法删除该任务",
+    "updateSelfBuilt": "自行构建的镜像不检查更新，升级请拉取新源码后重新构建",
+    "updaterMissing": "没有配置更新器，请用 docker compose pull && docker compose up -d 手动更新",
+    "updaterFailed": "拉取镜像或重建容器失败，请查看 aninest-updater 容器的日志",
+    "updaterNoImage": "更新器没有找到新镜像，请稍后再试",
+    "updaterBusy": "更新已在进行中",
+    "updaterToken": "更新器拒绝了请求：UPDATER_TOKEN 不一致",
+    "updaterUnreachable": "连不上更新器，请确认 aninest-updater 容器在运行",
+    "authAlreadySet": "访问密码已设置，请登录",
+    "authManagedByEnv": "访问密码由环境变量 ANINEST_PASSWORD 设置，请修改环境变量后重启",
+    "authWrongPassword": "密码不正确",
+    "authTooShort": "密码至少 {{min}} 位",
+    "authLocked": "登录失败次数过多，请 15 分钟后再试",
+    "authSetupRequired": "请先设置访问密码",
+    "authRequired": "请先登录",
+    "importInvalid": "不是 AniNest 导出的文件",
+    "importTooNew": "导出文件来自更新的版本，请先升级 AniNest"
+  },
+  "auth": {
+    "loadFailed": "连不上 AniNest 服务，请稍后重试。",
+    "setupTitle": "设置访问密码",
+    "setupDesc": "首次使用网页版，请先设置访问密码。之后在任何设备打开都需要输入它，防止局域网里的其他人管理你的媒体和下载。",
+    "setupHint": "至少 {{min}} 位，可在设置页修改",
+    "setupSubmit": "设置并进入",
+    "loginTitle": "登录 AniNest",
+    "loginDesc": "请输入访问密码。",
+    "loginSubmit": "登录",
+    "password": "访问密码",
+    "confirm": "再次输入",
+    "mismatch": "两次输入的密码不一致"
+  },
+  "onboarding": {
+    "progress": "引导进度",
+    "skip": "跳过引导",
+    "next": "下一步",
+    "finish": "开始追番",
+    "dirs": {
+      "title": "选择存放位置",
+      "desc": "番剧下载完成后整理到媒体库目录。下载目录与媒体库放在同一块磁盘上，整理时不占双份空间。"
+    },
+    "sites": {
+      "title": "添加资源站",
+      "desc": "AniNest 不内置任何资源站。粘贴你常用的资源站链接，自动识别格式后添加；也可以稍后在设置里添加。"
+    },
+    "network": {
+      "title": "网络检测",
+      "desc": "番剧资料来自 Bangumi（bgm.tv）。检测能否直连，连不上时推荐可用的备用源。",
+      "official": "Bangumi 官方",
+      "results": "检测结果",
+      "testing": "正在检测…",
+      "latency": "{{ms}} 毫秒",
+      "failed": "无法连接",
+      "directOk": "可以直连 Bangumi，不需要备用源。",
+      "recommend": "无法直连 Bangumi，推荐使用备用源「{{name}}」。",
+      "mirrorOn": "已在使用备用源「{{name}}」。",
+      "allFailed": "全部无法连接：请检查网络，或在设置 › 高级 › 网络里填写代理后重试。",
+      "useMirror": "使用「{{name}}」",
+      "retest": "重新检测"
+    }
   }
 }
