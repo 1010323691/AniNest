@@ -16,7 +16,7 @@
 
 1. 内嵌 **libtorrent-rasterbar 2.0.16**（qBittorrent 使用的同一个 BitTorrent 内核，BSD-3-Clause），不引入 qBittorrent 本体（GPL、依赖 Qt）。
 2. 通过自写的 **cxx** 桥接暴露最小 API（`src-tauri/native/lt/bridge.{h,cpp}` + `src-tauri/src/downloader/lt/ffi.rs`）：会话创建、添加种子（.torrent 字节或磁力）、查询状态与文件、暂停/恢复/删除、设置、事件泵、断点保存。C++ 只与 `lt::session` 交互，文件读写全部在 Rust 侧完成，避免各平台路径编码差异。
-3. 会话参数参考 qBittorrent 默认值：多 tracker 层级同时汇报、连接数上限 500、DHT/LSD/UPnP/NAT-PMP 开启；同时下载数取自设置，做种数与总活跃数不限。与 qBittorrent 不同，慢速任务也占同时下载名额（否则慢种子不受限制、设置形同虚设），超出名额的任务在下载页显示为「排队中」；做种不设上限，避免没人下载的做种任务占满名额、让后完成的任务停止上传。
+3. 会话参数参考 qBittorrent 默认值：多 tracker 层级同时汇报、连接数上限 500、DHT/LSD/UPnP/NAT-PMP 开启；同时下载数取自设置，做种数与总活跃数不限。与 qBittorrent 不同，慢速任务也占同时下载名额（否则慢种子不受限制、设置形同虚设），超出名额的任务在下载页显示为「排队中」。为免坏种长期占着名额，应用层另做「等待资源」：占着名额下载满 5 分钟、下载不足 1 MiB 的任务移出自动队列（不占名额，照常连 tracker / DHT 找资源，排在后面的任务立即开始），下载页显示为「等待资源」；之后 1 分钟内下载达到 2 MiB 即回到队列最前，暂停、完成或出错时清除。它与停滞换源各自计时、互不影响；做种不设上限，避免没人下载的做种任务占满名额、让后完成的任务停止上传。
 4. 断点续传：任务添加、取得元数据、下载完成、暂停时以及每 60 秒保存有变化的 resume data 到 `<数据目录>/runtime/torrents/<hash>.fastresume`，退出时暂停会话并等待全部写盘（最多 10 秒），启动时恢复。任务标签存于同目录 `tags.json`。
 5. 构建：
    - 源码不入库，由 `scripts/fetch-deps.sh` 获取：libtorrent 固定标签与提交哈希，Boost 1.89 只取头文件并校验 SHA-256。

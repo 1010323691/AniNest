@@ -152,6 +152,8 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
         + rotate_dead_sources(state, &downloads, settings, elapsed).await?
         + switch_undispatchable(state, &downloads, settings).await?;
 
+    // 长时间没有进度的任务让出名额（等待资源），后面排队的任务立即开始；有速度后回到队列
+    let parked = downloads.update_parking(&torrents, elapsed).await?;
     apply_extra_slots(engine, &downloads).await?;
 
     let mut organized = 0;
@@ -185,7 +187,7 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     }
 
     let active = torrents.iter().any(|t| t.dl_speed > 0 || t.up_speed > 0 || t.progress < 1.0);
-    if sent > 0 || switched > 0 || raced > 0 || cleaned > 0 || seed_stopped > 0 || !completed.is_empty() || active {
+    if sent > 0 || switched > 0 || parked > 0 || raced > 0 || cleaned > 0 || seed_stopped > 0 || !completed.is_empty() || active {
         app.emit(EVENT_DOWNLOADS_CHANGED);
     }
     if organized > 0 {
@@ -282,9 +284,10 @@ fn sweep_empty_task_dirs(download_dir: &std::path::Path) {
 
 /// 换源产生的额外来源不占用常规下载名额：同时下载的组里最早的来源受同时下载数限制，其余移出内核自动队列直接下载
 /// （所有任务都在并行下载时，实际同时下载数最多为设定的两倍）。组解散后剩下的来源回到自动队列。
+/// 等待资源的任务同样移出自动队列（不占名额、继续找资源），恢复后回到队列最前。
 /// 每轮按任务状态对齐而非只在换源时做一次：用户暂停后继续、重启后都会恢复成自动管理
 async fn apply_extra_slots(engine: &dyn DownloadEngine, downloads: &Downloads<'_>) -> crate::core::AppResult<()> {
-    let extra = downloads.extra_hashes().await?;
+    let extra = downloads.unmanaged_hashes().await?;
     // 只调整正在下载（含内核队列中等待）的任务：暂停、出错、已完成的保持原样
     for t in engine.torrents().await?.iter().filter(|t| t.state == TorrentState::Downloading && !t.finished) {
         let want = extra.iter().any(|h| h.eq_ignore_ascii_case(&t.hash));

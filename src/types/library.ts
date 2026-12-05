@@ -31,6 +31,8 @@ export interface DownloadTask {
   raceWith: number | null;
   /** 超出同时下载数，在下载内核中排队等待（state 仍为 downloading） */
   queued: boolean;
+  /** 等待资源：长时间几乎没有进度，已让出同时下载名额，后台继续找资源，有速度后自动回到队列 */
+  parked: boolean;
   createdAt: string;
   completedAt: string | null;
   animeTitle: string | null;

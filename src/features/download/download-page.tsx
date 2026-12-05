@@ -199,11 +199,12 @@ const entryTitle = (task: DownloadTask, t: TFunction) =>
   task.animeTitle ? `${task.animeTitle}${task.episode != null ? ` · ${t("anime.episodeN", { n: task.episode })}` : ""}` : task.title;
 
 /** 单个来源在组内的状态：内核排队中、尚未提交给内核的都算等待 */
-function sourceState(task: DownloadTask): "downloading" | "queued" | "paused" | "error" | "done" {
+function sourceState(task: DownloadTask): "downloading" | "parked" | "queued" | "paused" | "error" | "done" {
   if (isDone(task)) return "done";
   if (task.state === "error") return "error";
   if (task.state === "paused") return "paused";
   if (task.state === "queued" || task.queued) return "queued";
+  if (task.parked) return "parked";
   return "downloading";
 }
 
@@ -217,9 +218,11 @@ function GroupRow({ primary, sources }: { primary: DownloadTask; sources: Downlo
   const title = entryTitle(primary, t);
   const states = sources.map(sourceState);
   const running = states.includes("downloading");
-  const paused = !running && states.some((s) => s === "paused");
+  // 来源都在等待资源时也能暂停
+  const parked = !running && states.includes("parked");
+  const paused = !running && !parked && states.some((s) => s === "paused");
   const best = Math.max(...sources.map((s) => s.progress));
-  const speed = sources.reduce((n, s) => n + (sourceState(s) === "downloading" ? s.dlSpeed : 0), 0);
+  const speed = sources.reduce((n, s) => n + (["downloading", "parked"].includes(sourceState(s)) ? s.dlSpeed : 0), 0);
   const stats = [`${Math.floor(best * 100)}%`, speed > 0 ? formatSpeed(speed) : null, t("download.sourceCount", { count: sources.length })].filter(Boolean);
 
   return (
@@ -228,7 +231,9 @@ function GroupRow({ primary, sources }: { primary: DownloadTask; sources: Downlo
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline justify-between gap-4">
           <p className="truncate text-[14px] font-medium">{title}</p>
-          <span className="shrink-0 text-xs text-fg-muted">{running ? t("download.state.parallel") : paused ? t("download.state.paused") : t("download.state.queued")}</span>
+          <span className="shrink-0 text-xs text-fg-muted" title={parked ? t("download.parkedHint") : undefined}>
+            {running ? t("download.state.parallel") : parked ? t("download.state.parked") : paused ? t("download.state.paused") : t("download.state.queued")}
+          </span>
         </div>
         <p className="mt-0.5 truncate text-xs text-fg-subtle">{t("download.parallelHint")}</p>
         <Progress value={best} tone={running ? "accent" : "muted"} className="mt-2.5" />
@@ -242,7 +247,7 @@ function GroupRow({ primary, sources }: { primary: DownloadTask; sources: Downlo
       {/* 与普通条目相同的四个槽位，按钮位置不随状态变化 */}
       <div className="flex shrink-0 items-center gap-1 self-center">
         <span aria-hidden className="size-9" />
-        {running ? (
+        {running || parked ? (
           <IconAction label={t("download.pause")} onClick={() => act.mutate(() => ipc.pauseDownload(primary.id))}>
             <Pause />
           </IconAction>
@@ -266,7 +271,7 @@ function SourceLine({ task, index, onKeep }: { task: DownloadTask; index: number
   const stats = [
     `${Math.floor(task.progress * 100)}%`,
     task.size ? `${formatBytes(task.downloaded)} / ${formatBytes(task.size)}` : null,
-    state === "downloading" ? formatSpeed(task.dlSpeed) : null,
+    state === "downloading" || (state === "parked" && task.dlSpeed > 0) ? formatSpeed(task.dlSpeed) : null,
     state === "downloading" && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
   ].filter(Boolean);
   return (
@@ -277,7 +282,9 @@ function SourceLine({ task, index, onKeep }: { task: DownloadTask; index: number
             <span className="mr-1.5 font-medium text-fg-muted">{t("download.sourceN", { n: index })}</span>
             {task.title}
           </p>
-          <span className={cn("shrink-0", state === "error" ? "text-danger" : "text-fg-muted")}>{t(`download.sourceState.${state}`)}</span>
+          <span className={cn("shrink-0", state === "error" ? "text-danger" : "text-fg-muted")} title={state === "parked" ? t("download.parkedHint") : undefined}>
+            {t(`download.sourceState.${state}`)}
+          </span>
         </div>
         {task.error && (
           <p className={cn("mt-0.5 truncate text-[11px]", state === "error" ? "text-danger" : "text-warning")} title={task.error}>
@@ -312,15 +319,19 @@ function TaskRow({ task }: { task: DownloadTask }) {
   const failed = task.state === "error" && !task.superseded;
   // 已提交给内核、但超出同时下载数在排队等待
   const waiting = task.state === "downloading" && task.queued;
+  // 长时间没有进度，已让出名额给后面的任务，后台继续找资源
+  const parked = task.state === "downloading" && !waiting && task.parked && !task.racing;
   const stateLabel = task.superseded
     ? t("download.state.superseded")
     : task.racing && !isDone(task)
       ? t("download.state.racing")
       : waiting
         ? t("download.state.queued")
-        : t(`download.state.${task.state}`);
-  const hint = task.racing ? t("download.racingHint") : null;
-  const tone = failed ? "danger" : task.superseded ? "muted" : isDone(task) ? "success" : task.state === "paused" || task.state === "queued" || waiting ? "muted" : "accent";
+        : parked
+          ? t("download.state.parked")
+          : t(`download.state.${task.state}`);
+  const hint = task.racing ? t("download.racingHint") : parked ? t("download.parkedHint") : null;
+  const tone = failed ? "danger" : task.superseded ? "muted" : isDone(task) ? "success" : task.state === "paused" || task.state === "queued" || waiting || parked ? "muted" : "accent";
   const stats = [
     `${Math.floor(task.progress * 100)}%`,
     task.size ? `${formatBytes(task.downloaded)} / ${formatBytes(task.size)}` : null,
