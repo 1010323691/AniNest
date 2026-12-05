@@ -2,6 +2,7 @@ import { NavLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import { CalendarDays, Compass, Download, Library, PanelLeftClose, PanelLeftOpen, Settings, type LucideIcon } from "lucide-react";
 import { LogoMark } from "@/components/logo";
+import wordmark from "@/assets/wordmark.png";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useUiStore } from "@/stores/ui";
 import { cn } from "@/lib/utils";
@@ -62,7 +63,7 @@ export function Sidebar() {
       <div data-tauri-drag-region className={cn("flex h-16 shrink-0 items-center gap-2.5 px-5", collapsed && "justify-center px-0")}>
         <LogoMark className="pointer-events-none size-8 shrink-0" />
         {!collapsed && (
-          <span className="pointer-events-none text-[16px] font-semibold tracking-tight">{t("app.name")}</span>
+          <img src={wordmark} alt={t("app.name")} draggable={false} className="pointer-events-none h-6 w-auto" />
         )}
       </div>
 
