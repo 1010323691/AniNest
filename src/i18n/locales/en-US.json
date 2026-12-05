@@ -199,7 +199,7 @@
         "diskLow": "Low disk space",
         "diskLowHint": "New downloads can't start because the disk is full (at most every 6 hours)",
         "episodeMissing": "Missing episodes",
-        "episodeMissingHint": "Episodes with no release 10 days after their estimated weekly air date (last 40 days only)",
+        "episodeMissingHint": "Same as the \"missing\" badge on subscriptions: episodes aired over two days ago with no matching release; each episode is reported once",
         "updateAvailable": "Update available",
         "updateAvailableHint": "Once per version"
       },
