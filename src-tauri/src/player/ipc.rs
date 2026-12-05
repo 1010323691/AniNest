@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
+use super::tracks::{Kind, MpvTrack};
 use crate::core::{AppError, AppResult};
 
 pub fn ipc_path(runtime_dir: &std::path::Path, id: u32) -> String {
@@ -35,19 +36,32 @@ pub enum MpvEvent {
     Shutdown,
     /// `script-message` 发来的消息（如 Tab 键绑定的「跳过」）
     ClientMessage(String),
+    /// 开始加载一个文件
+    StartFile,
+    /// 文件已打开，轨道齐了
+    FileLoaded,
+    TrackList(Vec<MpvTrack>),
+    /// 当前选中的字幕 / 音轨变了；`None` 表示没有选中（关闭字幕）
+    CurrentTrack(Kind, Option<MpvTrack>),
 }
 
 pub fn parse_event(line: &str) -> Option<MpvEvent> {
     let v: Value = serde_json::from_str(line).ok()?;
     match v.get("event")?.as_str()? {
         "property-change" => {
-            let data = v.get("data")?.as_f64()?;
+            let data = v.get("data");
             match v.get("name")?.as_str()? {
-                "time-pos" => Some(MpvEvent::TimePos(data)),
-                "duration" => Some(MpvEvent::Duration(data)),
+                "time-pos" => Some(MpvEvent::TimePos(data?.as_f64()?)),
+                "duration" => Some(MpvEvent::Duration(data?.as_f64()?)),
+                "track-list" => Some(MpvEvent::TrackList(serde_json::from_value(data?.clone()).ok()?)),
+                // 没有选中轨道时属性不可用，事件里没有 data
+                "current-tracks/sub" => Some(MpvEvent::CurrentTrack(Kind::Sub, data.and_then(|d| serde_json::from_value(d.clone()).ok()))),
+                "current-tracks/audio" => Some(MpvEvent::CurrentTrack(Kind::Audio, data.and_then(|d| serde_json::from_value(d.clone()).ok()))),
                 _ => None,
             }
         }
+        "start-file" => Some(MpvEvent::StartFile),
+        "file-loaded" => Some(MpvEvent::FileLoaded),
         "end-file" => Some(MpvEvent::EndFile {
             eof: v.get("reason").and_then(Value::as_str) == Some("eof"),
         }),
@@ -95,6 +109,9 @@ where
     let conn = MpvConn { tx };
     let _ = conn.command(json!(["observe_property", 1, "time-pos"]));
     let _ = conn.command(json!(["observe_property", 2, "duration"]));
+    let _ = conn.command(json!(["observe_property", 3, "track-list"]));
+    let _ = conn.command(json!(["observe_property", 4, "current-tracks/sub"]));
+    let _ = conn.command(json!(["observe_property", 5, "current-tracks/audio"]));
     conn
 }
 
@@ -140,6 +157,18 @@ mod tests {
         );
         assert_eq!(parse_event(r#"{"event":"property-change","name":"time-pos","data":null}"#), None);
         assert_eq!(parse_event(r#"{"data":null,"error":"success","request_id":0}"#), None);
+        assert_eq!(parse_event(r#"{"event":"start-file","playlist_entry_id":2}"#), Some(MpvEvent::StartFile));
+        assert_eq!(
+            parse_event(r#"{"event":"property-change","id":4,"name":"current-tracks/sub"}"#),
+            Some(MpvEvent::CurrentTrack(Kind::Sub, None)),
+            "关闭字幕时没有 data"
+        );
+        let Some(MpvEvent::TrackList(list)) = parse_event(
+            r#"{"event":"property-change","id":3,"name":"track-list","data":[{"id":1,"type":"video","selected":true},{"id":2,"type":"sub","title":"简日双语","external":false,"codec":"ass"}]}"#,
+        ) else {
+            panic!("track-list");
+        };
+        assert_eq!((list.len(), list[1].title.as_deref()), (2, Some("简日双语")));
     }
 
     #[tokio::test]
@@ -151,6 +180,9 @@ mod tests {
         let mut lines = BufReader::new(sr).lines();
         assert!(lines.next_line().await.expect("io").expect("line").contains("observe_property"));
         assert!(lines.next_line().await.expect("io").expect("line").contains("duration"));
+        for _ in 0..3 {
+            assert!(lines.next_line().await.expect("io").expect("line").contains("observe_property"));
+        }
         conn.command(json!(["loadfile", "/a.mkv"])).expect("send");
         assert!(lines.next_line().await.expect("io").expect("line").contains("loadfile"));
         sw.write_all(b"{\"event\":\"end-file\",\"reason\":\"eof\"}\n").await.expect("write");

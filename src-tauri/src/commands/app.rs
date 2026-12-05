@@ -46,6 +46,8 @@ pub enum Location {
     Logs,
     Download,
     Library,
+    /// mpv 截图（`s` 键）保存目录
+    Screenshots,
 }
 
 #[cfg(feature = "desktop")]
@@ -55,6 +57,7 @@ pub async fn location_path(state: &Host, location: Location) -> PathBuf {
         Location::Logs => state.paths.logs.clone(),
         Location::Download => state.settings.read().await.storage.download_dir.clone(),
         Location::Library => state.settings.read().await.storage.library_dir.clone(),
+        Location::Screenshots => crate::player::default_screenshot_dir().unwrap_or_else(|| state.paths.root.join("screenshots")),
     }
 }
 

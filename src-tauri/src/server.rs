@@ -3,6 +3,7 @@
 //! - `POST /api/invoke/{命令}`：与桌面版 IPC 相同的命令，参数为 JSON 对象
 //! - `GET /api/events`：后台事件（SSE），界面据此刷新
 //! - `GET /api/media/{id}`：媒体库文件，支持 Range，供网页播放器与外部播放器（VLC、mpv、Infuse）使用
+//! - `GET /api/media/{id}/subtitles/{track}`、`/api/media/{id}/fonts/{name}`、`/api/fonts/fallback`：网页版字幕（见 [`crate::web_subtitles`]）
 //! - 其他路径：网页界面静态文件（`ANINEST_WEB_DIR`，默认 `./dist`）
 //!
 //! 环境变量：`ANINEST_BIND`（默认 `0.0.0.0:8686`）、`ANINEST_PASSWORD`（设置后浏览器需输入密码）。
@@ -27,6 +28,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::core::host::{Host, Platform};
 use crate::core::{AppError, AppResult};
 use crate::library::service::Library;
+use crate::web_subtitles;
 
 pub const BIND_ENV: &str = "ANINEST_BIND";
 pub const PASSWORD_ENV: &str = "ANINEST_PASSWORD";
@@ -69,6 +71,33 @@ async fn invoke(State(app): State<App>, Path(cmd): Path<String>, axum::Json(args
         "check_update" => Ok(axum::Json(serde_json::to_value(crate::server_update::check(&app.host).await?)?)),
         "install_update" => crate::server_update::install().await.map(|()| axum::Json(Value::Null)),
         "install_status" => Ok(axum::Json(serde_json::to_value(crate::server_update::install_status())?)),
+        "list_subtitles" => {
+            let video = media_path(&app, media_id(&args)?).await?;
+            Ok(axum::Json(serde_json::to_value(web_subtitles::list(&video).await?)?))
+        }
+        "subtitle_fonts" => {
+            let id = media_id(&args)?;
+            let video = media_path(&app, id).await?;
+            let attachments = web_subtitles::attachments(&app.host.paths.cache, id, &video)
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(error = %e, "抽取字体附件失败");
+                    Vec::new()
+                })
+                .into_iter()
+                .map(|n| {
+                    format!(
+                        "/api/media/{id}/fonts/{}",
+                        percent_encoding::utf8_percent_encode(&n, percent_encoding::NON_ALPHANUMERIC)
+                    )
+                })
+                .collect();
+            let fallback = web_subtitles::fallback_font().map(|(name, _)| web_subtitles::FontRef {
+                name,
+                url: "/api/fonts/fallback".into(),
+            });
+            Ok(axum::Json(serde_json::to_value(web_subtitles::SubtitleFonts { fallback, attachments })?))
+        }
         _ => crate::commands::dispatch(&app.host, &cmd, args).await.map(axum::Json),
     }
 }
@@ -110,19 +139,51 @@ async fn events(State(app): State<App>) -> Sse<impl futures_util::Stream<Item = 
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
-/// 只按媒体库记录的 ID 提供文件，不接受任意路径
-async fn media(State(app): State<App>, Path(id): Path<i64>, req: Request) -> Result<Response, AppError> {
+fn media_id(args: &Value) -> AppResult<i64> {
+    args.get("id").and_then(Value::as_i64).ok_or_else(|| AppError::validation("id", "缺少媒体 ID"))
+}
+
+/// 媒体库记录对应的文件路径（文件须存在）
+async fn media_path(app: &App, id: i64) -> AppResult<PathBuf> {
     let file = Library { db: &app.host.db }.file(id).await?;
     let path = PathBuf::from(&file.path);
     if !path.is_file() {
         return Err(AppError::NotFound);
     }
+    Ok(path)
+}
+
+async fn serve_file(path: &std::path::Path, req: Request) -> Response {
     // ServeFile 的错误类型是 Infallible：文件读取失败已体现为 404 / 500 响应
-    let res = match ServeFile::new(&path).oneshot(req).await {
-        Ok(res) => res,
+    match ServeFile::new(path).oneshot(req).await {
+        Ok(res) => res.map(Body::new),
         Err(never) => match never {},
-    };
-    Ok(res.map(Body::new))
+    }
+}
+
+/// 只按媒体库记录的 ID 提供文件，不接受任意路径
+async fn media(State(app): State<App>, Path(id): Path<i64>, req: Request) -> Result<Response, AppError> {
+    let path = media_path(&app, id).await?;
+    Ok(serve_file(&path, req).await)
+}
+
+/// 一条字幕（外挂或内封），统一为 UTF-8 的 ASS 或 WebVTT
+async fn subtitle(State(app): State<App>, Path((id, track)): Path<(i64, String)>) -> Result<Response, AppError> {
+    let video = media_path(&app, id).await?;
+    let (text, format) = web_subtitles::load(&app.host.paths.cache, id, &video, &track).await?;
+    Ok(([(header::CONTENT_TYPE, format.content_type()), (header::CACHE_CONTROL, "no-cache")], text).into_response())
+}
+
+/// MKV 附带的字体（先经 `subtitle_fonts` 抽取）
+async fn attachment_font(State(app): State<App>, Path((id, name)): Path<(i64, String)>, req: Request) -> Result<Response, AppError> {
+    let video = media_path(&app, id).await?;
+    let path = web_subtitles::attachment_path(&app.host.paths.cache, id, &video, &name).ok_or(AppError::NotFound)?;
+    Ok(serve_file(&path, req).await)
+}
+
+async fn fallback_font(req: Request) -> Result<Response, AppError> {
+    let (_, path) = web_subtitles::fallback_font().ok_or(AppError::NotFound)?;
+    Ok(serve_file(&path, req).await)
 }
 
 /// 设置了访问密码时要求 HTTP Basic 认证（用户名任意）
@@ -156,6 +217,9 @@ fn router(app: App, web_dir: PathBuf) -> Router {
         .route("/api/invoke/{cmd}", post(invoke))
         .route("/api/events", get(events))
         .route("/api/media/{id}", get(media))
+        .route("/api/media/{id}/subtitles/{track}", get(subtitle))
+        .route("/api/media/{id}/fonts/{name}", get(attachment_font))
+        .route("/api/fonts/fallback", get(fallback_font))
         // 前端路由刷新时回到 index.html
         .fallback_service(ServeDir::new(web_dir).fallback(ServeFile::new(index)))
         .layer(middleware::from_fn(same_origin))

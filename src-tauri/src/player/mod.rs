@@ -4,6 +4,7 @@
 pub mod ipc;
 pub mod session;
 pub mod skip;
+pub mod tracks;
 
 use std::path::{Path, PathBuf};
 
@@ -44,6 +45,18 @@ pub struct LaunchOptions<'a> {
     pub hardware_decoding: bool,
     pub ipc_path: &'a str,
     pub config_dir: &'a Path,
+    /// 截图（`s` 键）保存目录；不设时 mpv 存到进程的工作目录（Windows 上可能是没有写权限的 Program Files）
+    pub screenshot_dir: Option<&'a Path>,
+    /// 追番设置里首选繁体字幕：字幕语言优先级跟着换
+    pub prefer_traditional: bool,
+}
+
+const SLANG_HANS: &str = "chs,sc,zh-Hans,zh-CN,zh,chi,cht,tc,zh-Hant";
+const SLANG_HANT: &str = "cht,tc,zh-Hant,zh-TW,zh-HK,zh,chi,chs,sc,zh-Hans";
+
+/// 截图默认目录：系统「图片」目录下的 AniNest
+pub fn default_screenshot_dir() -> Option<PathBuf> {
+    dirs::picture_dir().or_else(dirs::home_dir).map(|d| d.join("AniNest"))
 }
 
 /// mpv 启动参数（独立配置目录，不读取用户已有的 mpv 配置）。
@@ -59,11 +72,15 @@ pub fn launch_args(o: &LaunchOptions<'_>) -> Vec<String> {
         "--osc=yes".into(),
         format!("--hwdec={}", if o.hardware_decoding { "auto-safe" } else { "no" }),
         "--sub-auto=fuzzy".into(),
-        "--slang=chs,sc,zh-Hans,zh-CN,zh,chi,cht,tc,zh-Hant".into(),
+        format!("--slang={}", if o.prefer_traditional { SLANG_HANT } else { SLANG_HANS }),
         "--alang=jpn,ja,jp".into(),
         format!("--force-media-title={}", o.title),
         "--autofit-larger=90%x90%".into(),
     ];
+    if let Some(dir) = o.screenshot_dir {
+        args.push(format!("--screenshot-directory={}", dir.display()));
+        args.push("--screenshot-template=%F-%wH.%wM.%wS".into());
+    }
     if let Some(s) = o.start.filter(|s| *s > 1.0) {
         args.push(format!("--start={s:.1}"));
     }
@@ -85,8 +102,12 @@ mod tests {
             hardware_decoding: false,
             ipc_path: "/tmp/x.sock",
             config_dir: Path::new("/cfg"),
+            screenshot_dir: Some(Path::new("/pics/AniNest")),
+            prefer_traditional: true,
         });
         assert!(args.contains(&"--start=123.5".to_owned()));
+        assert!(args.contains(&"--screenshot-directory=/pics/AniNest".to_owned()));
+        assert!(args.iter().any(|a| a.starts_with("--slang=cht,")), "首选繁体时繁体字幕优先");
         assert!(args.contains(&"--hwdec=no".to_owned()));
         assert_eq!(args[args.len() - 2], "--", "文件路径前必须有 -- 防止被解析为参数");
         assert_eq!(args.last().map(String::as_str), Some("/lib/番剧/Season 01/Episode 01.mkv"));

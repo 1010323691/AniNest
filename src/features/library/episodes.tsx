@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, FolderCog, Play, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, CheckCheck, Download, FolderCog, Play, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { usePlay, usePlayerState } from "@/hooks/usePlayer";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { ipc } from "@/services/ipc";
+import { isTauri } from "@/services/runtime";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
@@ -86,14 +87,34 @@ export function PlaybackActions({ pb, managing, onManage }: { pb: LibraryPlaybac
         <FolderCog />
         {managing ? t("library.doneManaging") : t("library.manageFiles")}
       </Button>
-      {pb.unavailable && (
-        <Tooltip side="bottom" content={<span className="block max-w-80">{t("player.unavailable")}</span>}>
-          <span role="status" tabIndex={0} className="flex h-11 cursor-help items-center gap-1.5 rounded-md bg-warning/10 px-3 text-[13px] text-warning">
-            <AlertTriangle className="size-4" />
-            {t("player.unavailableShort")}
-          </span>
-        </Tooltip>
+      {pb.unavailable && <PlayerMissing />}
+    </>
+  );
+}
+
+/** 找不到 mpv（macOS 没有随应用分发）：说明、打开 mpv 官网安装页、装好后重新检测 */
+function PlayerMissing() {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
+  return (
+    <>
+      <Tooltip side="bottom" content={<span className="block max-w-80">{t(isMac ? "player.unavailableMac" : "player.unavailable")}</span>}>
+        <span role="status" tabIndex={0} className="flex h-11 cursor-help items-center gap-1.5 rounded-md bg-warning/10 px-3 text-[13px] text-warning">
+          <AlertTriangle className="size-4" />
+          {t("player.unavailableShort")}
+        </span>
+      </Tooltip>
+      {isTauri && isMac && (
+        <Button size="lg" variant="outline" onClick={() => void ipc.openMpvDownload().catch((e: AppError) => toast.error(t("common.errorTitle"), e.message))}>
+          <Download />
+          {t("player.getMpv")}
+        </Button>
       )}
+      <Button size="lg" variant="ghost" onClick={() => void qc.invalidateQueries({ queryKey: ["player"] })}>
+        <RefreshCw />
+        {t("player.recheck")}
+      </Button>
     </>
   );
 }
@@ -213,12 +234,37 @@ export function OtherFiles({ title, files, pb }: { title: string; files: MediaFi
   );
 }
 
-/** 管理文件：查看文件名、大小，删除单集 */
+/** 标记已看 / 未看后刷新媒体库 */
+function useSetWatched() {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  return useMutation<void, AppError, { ids: number[]; watched: boolean }>({
+    mutationFn: ({ ids, watched }) => ipc.setWatched(ids, watched),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["library-files"] });
+      void qc.invalidateQueries({ queryKey: queryKeys.library });
+    },
+    onError: (e) => toast.error(t("common.errorTitle"), e.message),
+  });
+}
+
+/** 管理文件：查看文件名、大小，标记已看 / 未看，删除单集 */
 export function FileList({ files }: { files: MediaFile[] }) {
   const { t } = useTranslation();
+  const mark = useSetWatched();
+  const present = files.filter((f) => !f.missing);
+  const allWatched = present.length > 0 && present.every((f) => f.finished);
   return (
     <section>
-      <h2 className="mb-3 text-[15px] font-semibold">{t("library.manageFiles")}</h2>
+      <div className="mb-3 flex items-center justify-between gap-4">
+        <h2 className="text-[15px] font-semibold">{t("library.manageFiles")}</h2>
+        {present.length > 0 && (
+          <Button variant="ghost" size="sm" disabled={mark.isPending} onClick={() => mark.mutate({ ids: present.map((f) => f.id), watched: !allWatched })}>
+            {allWatched ? <RotateCcw /> : <CheckCheck />}
+            {allWatched ? t("library.markAllUnwatched") : t("library.markAllWatched")}
+          </Button>
+        )}
+      </div>
       <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface-2 shadow-card">
         {files.map((f) => (
           <FileRow key={f.id} file={f} />
@@ -231,6 +277,7 @@ export function FileList({ files }: { files: MediaFile[] }) {
 function FileRow({ file: f }: { file: MediaFile }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
+  const mark = useSetWatched();
   const remove = useMutation<void, AppError>({
     mutationFn: () => ipc.deleteMediaFile(f.id),
     onSuccess: () => {
@@ -248,6 +295,21 @@ function FileRow({ file: f }: { file: MediaFile }) {
         {f.missing ? t("library.fileMissing") : fileName(f)}
       </p>
       <span className="shrink-0 text-xs text-fg-subtle tabular-nums">{formatBytes(f.size)}</span>
+      {!f.missing && (
+        <Tooltip content={f.finished ? t("library.markUnwatched") : t("library.markWatched")} side="top">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={f.finished ? t("library.markUnwatched") : t("library.markWatched")}
+            aria-pressed={!!f.finished}
+            disabled={mark.isPending}
+            className={f.finished ? "text-success" : undefined}
+            onClick={() => mark.mutate({ ids: [f.id], watched: !f.finished })}
+          >
+            <Check />
+          </Button>
+        </Tooltip>
+      )}
       <ConfirmDialog
         danger
         title={t("library.deleteTitle")}

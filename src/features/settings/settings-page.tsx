@@ -481,6 +481,15 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           <SettingRow label={t("settings.player.hardwareDecoding")} hint={t("settings.player.hardwareDecodingHint")} htmlFor="hwdec">
             <Switch id="hwdec" checked={s.player.hardwareDecoding} onCheckedChange={(v) => void patch("player", { hardwareDecoding: v })} />
           </SettingRow>
+          {/* 截图（播放器里按 s）存到系统「图片」目录下的 AniNest；网页版用浏览器播放，没有这一项 */}
+          {isTauri && (
+            <SettingRow label={t("settings.player.screenshots")} hint={t("settings.player.screenshotsHint")}>
+              <Button size="sm" variant="outline" onClick={() => void openLocation("screenshots")}>
+                <FolderCog />
+                {t("settings.player.openScreenshots")}
+              </Button>
+            </SettingRow>
+          )}
         </SettingsSection>
 
         <SettingsSection title={t("settings.advanced.network")}>

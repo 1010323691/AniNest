@@ -11,6 +11,7 @@ import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import type { AppError } from "@/types/app";
 import type { LibraryEntry } from "@/types/library";
+import { MatchDialog } from "./match-dialog";
 import { EpisodeTile, FileList, OtherFiles, PlaybackActions, fileDetail, useLibraryPlayback, useManaging } from "./episodes";
 
 /**
@@ -70,6 +71,7 @@ function LocalAnime({ title }: { title: string }) {
               </div>
               <div className="mt-6 flex flex-wrap items-center gap-2">
                 <PlaybackActions pb={pb} managing={managing} onManage={toggleManaging} />
+                <MatchDialog title={title} />
               </div>
             </div>
           </section>

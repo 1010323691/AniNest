@@ -121,6 +121,13 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
                 .map_err(|e| AppError::Platform(format!("无法打开网页：{e}")))?;
             Ok(Value::Null)
         }
+        // macOS 没有随应用分发 mpv：播放器不可用时打开 mpv 官网的安装页
+        "open_mpv_download" => {
+            app.opener()
+                .open_url("https://mpv.io/installation/", None::<&str>)
+                .map_err(|e| AppError::Platform(format!("无法打开网页：{e}")))?;
+            Ok(Value::Null)
+        }
         "pick_directory" => Ok(serde_json::to_value(pick_directory(&app, arg(&args, "title")?, arg(&args, "initial")?).await?)?),
         "save_text_file" => Ok(serde_json::to_value(
             save_text_file(&app, arg(&args, "title")?, arg(&args, "fileName")?, arg(&args, "contents")?).await?,

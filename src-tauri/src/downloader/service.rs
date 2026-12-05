@@ -583,12 +583,8 @@ impl Downloads<'_> {
             let p = old.clone();
             let lib = library_dir.clone();
             match tokio::task::spawn_blocking(move || discard(&p, &lib)).await {
-                Ok(Ok(())) => {
-                    sqlx::query("DELETE FROM media_file WHERE path = ?")
-                        .bind(old.to_string_lossy().as_ref())
-                        .execute(self.db)
-                        .await?;
-                }
+                // 有观看记录的旧版本保留记录，新版本入库时接上（换版本不丢「已看」）
+                Ok(Ok(())) => Library { db: self.db }.forget_path(&old).await?,
                 _ => tracing::warn!(file = %old.display(), "旧版本文件未能移入回收站"),
             }
         }

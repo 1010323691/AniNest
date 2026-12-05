@@ -11,7 +11,8 @@ use tokio::sync::{Mutex, mpsc};
 
 use super::ipc::{self, MpvEvent};
 use super::skip::{SkipAction, SkipKind, Skipper};
-use super::{LaunchOptions, launch_args, locate};
+use super::tracks::{self, Choice, Kind, MpvTrack};
+use super::{LaunchOptions, default_screenshot_dir, launch_args, locate};
 use crate::core::host::Host;
 use crate::core::{AppError, AppResult};
 use crate::downloader::runner::EVENT_LIBRARY_CHANGED;
@@ -20,6 +21,9 @@ use crate::library::service::{Library, MediaFile};
 pub const EVENT_PLAYER_CHANGED: &str = "player-changed";
 /// Tab 键发出的「跳过片头片尾」消息（写在播放器专用配置目录的 input.conf 里）
 const SKIP_MESSAGE: &str = "aninest-skip";
+/// `>` / `<` 键：同一部番的下一集 / 上一集（播放器里只加载了一个文件，mpv 自带的播放列表切换不起作用）
+const NEXT_MESSAGE: &str = "aninest-next";
+const PREV_MESSAGE: &str = "aninest-prev";
 const SAVE_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,7 +89,13 @@ impl Player {
             return Err(AppError::Platform("文件不存在，可能已被移动或删除".into()));
         }
         let binary = locate(app.resource_dir()).ok_or_else(|| AppError::Platform("未找到播放器组件".into()))?;
-        let settings = state.settings.read().await.player.clone();
+        let (settings, prefer_traditional) = {
+            let all = state.settings.read().await;
+            (
+                all.player.clone(),
+                all.subscription.subtitle_language == crate::config::SubtitleLanguage::ZhHant,
+            )
+        };
         // 看完时进度清零；看完后重看中途关闭会留下进度，同样从那里继续
         let start = settings.resume_playback.then_some(file.position).flatten().filter(|p| *p > 5.0);
 
@@ -94,7 +104,11 @@ impl Player {
         let ipc_path = ipc::ipc_path(&state.paths.runtime, id);
         let config_dir = state.paths.runtime.join("mpv");
         std::fs::create_dir_all(&config_dir)?;
-        std::fs::write(config_dir.join("input.conf"), format!("TAB script-message {SKIP_MESSAGE}\n"))?;
+        std::fs::write(
+            config_dir.join("input.conf"),
+            format!("TAB script-message {SKIP_MESSAGE}\n> script-message {NEXT_MESSAGE}\n< script-message {PREV_MESSAGE}\n"),
+        )?;
+        let screenshot_dir = default_screenshot_dir().filter(|d| std::fs::create_dir_all(d).is_ok());
         #[cfg(not(windows))]
         let _ = std::fs::remove_file(&ipc_path);
 
@@ -107,6 +121,8 @@ impl Player {
             hardware_decoding: settings.hardware_decoding,
             ipc_path: &ipc_path,
             config_dir: &config_dir,
+            screenshot_dir: screenshot_dir.as_deref(),
+            prefer_traditional,
         }))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -119,7 +135,7 @@ impl Player {
         let current = Arc::new(AtomicI64::new(media_id));
         let events = {
             let (app, current) = (app.clone(), current.clone());
-            tokio::spawn(async move { run_events(app, conn, erx, current, settings.auto_play_next, settings.auto_skip).await })
+            tokio::spawn(async move { run_events(app, conn, erx, current, settings).await })
         };
         *self.active.lock().await = Some(Active {
             child,
@@ -141,7 +157,75 @@ fn skip_label(kind: SkipKind, done: bool) -> &'static str {
     }
 }
 
-async fn run_events(app: Host, conn: ipc::MpvConn, mut events: mpsc::UnboundedReceiver<MpvEvent>, current: Arc<AtomicI64>, auto_next: bool, auto_skip: bool) {
+/// 切到同一部番的另一集：设好续播位置（`start` 是全局选项，不重设会沿用上一个文件的）后加载
+fn load_episode(conn: &ipc::MpvConn, f: &MediaFile, resume: bool) -> bool {
+    let start = resume
+        .then_some(f.position)
+        .flatten()
+        .filter(|p| *p > 5.0)
+        .map_or_else(|| "none".to_owned(), |p| format!("{p:.1}"));
+    let _ = conn.command(json!(["set_property", "start", start]));
+    if conn.command(json!(["loadfile", f.path])).is_err() {
+        return false;
+    }
+    let _ = conn.command(json!(["set_property", "force-media-title", display_title(f)]));
+    true
+}
+
+fn video_stem(f: &MediaFile) -> String {
+    std::path::Path::new(&f.path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// 当前文件的字幕 / 音轨记忆状态：文件打开且轨道列表到齐后套用一次，之后用户的切换才记下来
+#[derive(Default)]
+struct TrackMemory {
+    key: String,
+    stem: String,
+    list: Option<Vec<MpvTrack>>,
+    loaded: bool,
+    applied: bool,
+}
+
+impl TrackMemory {
+    fn for_file(f: &MediaFile) -> Self {
+        Self {
+            key: tracks::series_key(f),
+            stem: video_stem(f),
+            ..Self::default()
+        }
+    }
+
+    async fn apply_if_ready(&mut self, db: &sqlx::SqlitePool, conn: &ipc::MpvConn) {
+        let Some(list) = self.list.as_ref().filter(|_| self.loaded && !self.applied) else {
+            return;
+        };
+        self.applied = true;
+        let Ok((sub, audio)) = tracks::load(db, &self.key).await else { return };
+        for (kind, choice) in [(Kind::Sub, sub), (Kind::Audio, audio)] {
+            let Some(choice) = choice else { continue };
+            let Some(target) = tracks::pick(list, kind, &choice, &self.stem) else {
+                continue;
+            };
+            let kind_name = if kind == Kind::Sub { "sub" } else { "audio" };
+            let current = list.iter().find(|t| t.kind == kind_name && t.selected).map(|t| t.id);
+            if current != target {
+                let value = target.map_or_else(|| json!("no"), |id| json!(id));
+                let _ = conn.command(json!(["set_property", kind.property(), value]));
+            }
+        }
+    }
+}
+
+async fn run_events(
+    app: Host,
+    conn: ipc::MpvConn,
+    mut events: mpsc::UnboundedReceiver<MpvEvent>,
+    current: Arc<AtomicI64>,
+    settings: crate::config::PlayerSettings,
+) {
     let lib = Library { db: &app.db };
     let (mut pos, mut dur) = (0.0f64, None::<f64>);
     let mut last_save = Instant::now();
@@ -149,6 +233,12 @@ async fn run_events(app: Host, conn: ipc::MpvConn, mut events: mpsc::UnboundedRe
     let (skip_tx, mut skip_rx) = mpsc::unbounded_channel::<(i64, crate::providers::aniskip::SkipTimes)>();
     let mut skip_queried = None::<i64>;
     let mut skipper = Skipper::default();
+    // 手动切集后：旧文件随后的 end-file（reason=stop）不当作播放结束；新文件的时长到来之前的进度属于旧文件，不记
+    let (mut skip_end, mut stale_time) = (false, false);
+    let mut memory = match lib.file(current.load(Ordering::Relaxed)).await {
+        Ok(f) => TrackMemory::for_file(&f),
+        Err(_) => TrackMemory::default(),
+    };
 
     loop {
         let ev = tokio::select! {
@@ -162,13 +252,14 @@ async fn run_events(app: Host, conn: ipc::MpvConn, mut events: mpsc::UnboundedRe
         };
         let id = current.load(Ordering::Relaxed);
         match ev {
+            MpvEvent::TimePos(_) if stale_time => {}
             MpvEvent::TimePos(p) => {
                 pos = p;
                 if last_save.elapsed() >= SAVE_EVERY {
                     last_save = Instant::now();
                     let _ = lib.save_progress(id, pos, dur, false).await;
                 }
-                match skipper.on_time(p, auto_skip) {
+                match skipper.on_time(p, settings.auto_skip) {
                     Some(SkipAction::Hint(kind)) => {
                         let _ = conn.command(json!(["show-text", skip_label(kind, false), 5000]));
                     }
@@ -185,9 +276,33 @@ async fn run_events(app: Host, conn: ipc::MpvConn, mut events: mpsc::UnboundedRe
                     let _ = conn.command(json!(["show-text", skip_label(kind, true), 2000]));
                 }
             }
+            MpvEvent::ClientMessage(m) if m == NEXT_MESSAGE || m == PREV_MESSAGE => {
+                let forward = m == NEXT_MESSAGE;
+                match lib.adjacent_episode(id, forward).await {
+                    Ok(Some(target)) => {
+                        if pos > 0.0 {
+                            let _ = lib.save_progress(id, pos, dur, false).await;
+                        }
+                        if load_episode(&conn, &target, settings.resume_playback) {
+                            current.store(target.id, Ordering::Relaxed);
+                            (pos, dur) = (0.0, None);
+                            (skip_end, stale_time) = (true, true);
+                            memory = TrackMemory::for_file(&target);
+                            app.emit(EVENT_PLAYER_CHANGED);
+                            app.emit(EVENT_LIBRARY_CHANGED);
+                            tracing::info!(media_id = target.id, forward, "手动切集");
+                        }
+                    }
+                    _ => {
+                        let text = if forward { "已经是最后一集" } else { "已经是第一集" };
+                        let _ = conn.command(json!(["show-text", text, 2000]));
+                    }
+                }
+            }
             MpvEvent::ClientMessage(_) => {}
             MpvEvent::Duration(d) => {
                 dur = Some(d);
+                stale_time = false;
                 if skip_queried != Some(id) {
                     skip_queried = Some(id);
                     skipper = Skipper::default();
@@ -199,16 +314,39 @@ async fn run_events(app: Host, conn: ipc::MpvConn, mut events: mpsc::UnboundedRe
                     });
                 }
             }
+            MpvEvent::StartFile => {
+                memory.list = None;
+                memory.loaded = false;
+                memory.applied = false;
+            }
+            MpvEvent::FileLoaded => {
+                memory.loaded = true;
+                memory.apply_if_ready(&app.db, &conn).await;
+            }
+            MpvEvent::TrackList(list) => {
+                memory.list = Some(list);
+                memory.apply_if_ready(&app.db, &conn).await;
+            }
+            MpvEvent::CurrentTrack(kind, track) => {
+                // 只在套用过记忆之后记录：加载时 mpv 自动选的默认轨道不覆盖用户上次的选择
+                if memory.applied && !memory.key.is_empty() && !(kind == Kind::Audio && track.is_none()) {
+                    let _ = tracks::save(&app.db, &memory.key, kind, &Choice::of(track.as_ref(), &memory.stem)).await;
+                }
+            }
+            MpvEvent::EndFile { eof: false } if skip_end => skip_end = false,
             MpvEvent::EndFile { eof } => {
                 let _ = lib.save_progress(id, pos, dur, eof).await;
                 // mpv 以 idle 模式运行，播完后等这里决定：有下一集就加载，否则让它退出
-                if eof && auto_next {
+                if eof && settings.auto_play_next {
                     if let Ok(Some(next)) = lib.next_episode(id).await {
-                        if conn.command(json!(["loadfile", next.path])).is_ok() {
+                        // 连播的下一集从头开始（看过一半的除外，且遵循续播设置）
+                        if load_episode(&conn, &next, settings.resume_playback) {
                             current.store(next.id, Ordering::Relaxed);
                             (pos, dur) = (0.0, None);
-                            let _ = conn.command(json!(["set_property", "force-media-title", display_title(&next)]));
+                            stale_time = true;
+                            memory = TrackMemory::for_file(&next);
                             app.emit(EVENT_PLAYER_CHANGED);
+                            app.emit(EVENT_LIBRARY_CHANGED);
                             tracing::info!(media_id = next.id, "自动播放下一集");
                             continue;
                         }
