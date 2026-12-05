@@ -62,6 +62,7 @@ private:
   // 端口状态：监听失败原因、UPnP/NAT-PMP 映射到的外部端口、是否收到过外部主动连接
   mutable std::atomic<bool> has_incoming_{false};
   mutable std::atomic<int> mapped_port_{0};
+  mutable std::atomic<int> local_port_{0};
   mutable std::mutex net_mutex_;
   mutable std::string listen_error_;
   mutable std::string mapping_error_;
