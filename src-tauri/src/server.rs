@@ -10,7 +10,7 @@
 //! - `GET /api/health`：健康检查（数据库与下载内核），不需要登录
 //! - 其他路径：网页界面静态文件（`ANINEST_WEB_DIR`，默认 `./dist`）
 //!
-//! 环境变量：`ANINEST_BIND`（默认 `0.0.0.0:8686`）、`ANINEST_PASSWORD`（固定访问密码；不设置时首次打开网页要求设置）、
+//! 环境变量：`ANINEST_BIND`（默认 `0.0.0.0:8686`）、
 //! `ANINEST_AUTH=off`（关闭访问控制，仅在反向代理已负责鉴权时使用）。
 
 use std::convert::Infallible;
@@ -26,7 +26,6 @@ use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use base64::Engine;
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tower::ServiceExt;
@@ -35,7 +34,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::core::host::{Host, Platform};
 use crate::core::{AppError, AppResult};
 use crate::library::service::Library;
-use crate::web_auth::{Auth, COOKIE, Mode, PASSWORD_ENV, SESSION_SECS};
+use crate::web_auth::{Auth, COOKIE, Mode, SESSION_SECS};
 use crate::web_subtitles;
 
 pub const BIND_ENV: &str = "ANINEST_BIND";
@@ -219,16 +218,6 @@ fn cookie<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str>
         .map(|(_, v)| v)
 }
 
-fn basic_password(headers: &axum::http::HeaderMap) -> Option<String> {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Basic "))
-        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b.trim()).ok())
-        .and_then(|raw| String::from_utf8(raw).ok())
-        .and_then(|cred| cred.split_once(':').map(|(_, pw)| pw.to_owned()))
-}
-
 fn unauthorized(key: &'static str, message: &str) -> Response {
     AppError::Localized {
         code: "unauthorized",
@@ -256,7 +245,7 @@ fn is_public(path: &str) -> bool {
     !path.starts_with("/api/") || path == "/api/health" || (path.starts_with("/api/auth/") && path != "/api/auth/password")
 }
 
-/// 访问控制：会话 Cookie；媒体文件也接受签名链接；兼容旧的 HTTP Basic（脚本、旧播放器链接），同样按 IP 限速
+/// 访问控制：会话 Cookie；媒体文件也接受签名链接（外部播放器）
 async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
     if is_public(&path) {
@@ -266,7 +255,7 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
     match mode {
         Mode::Off => return next.run(req).await,
         Mode::Setup => return unauthorized("authSetupRequired", "请先设置访问密码"),
-        Mode::Env | Mode::Stored => {}
+        Mode::Stored => {}
     }
     if let Some(token) = cookie(req.headers(), COOKIE) {
         if app.auth.check_session(token).await {
@@ -280,17 +269,6 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
                 return next.run(req).await;
             }
         }
-    }
-    if let Some(pw) = basic_password(req.headers()) {
-        let ip = client_ip(&req);
-        if let Some(secs) = app.auth.locked(ip) {
-            return too_many(secs);
-        }
-        if app.auth.verify_password(&pw).await {
-            app.auth.record_success(ip);
-            return next.run(req).await;
-        }
-        app.auth.record_failure(ip);
     }
     unauthorized("authRequired", "请先登录")
 }
@@ -341,7 +319,7 @@ async fn auth_status(State(app): State<App>, req: Request) -> axum::Json<Value> 
     let authenticated = match mode {
         Mode::Off => true,
         Mode::Setup => false,
-        Mode::Env | Mode::Stored => match cookie(req.headers(), COOKIE) {
+        Mode::Stored => match cookie(req.headers(), COOKIE) {
             Some(t) => app.auth.check_session(t).await,
             None => false,
         },
@@ -361,7 +339,7 @@ async fn auth_login(State(app): State<App>, req: Request) -> Result<Response, Ap
     if let Some(secs) = app.auth.locked(ip) {
         return Ok(too_many(secs));
     }
-    if !matches!(app.auth.mode().await, Mode::Env | Mode::Stored) || !app.auth.verify_password(&str_field(&body, "password")).await {
+    if !matches!(app.auth.mode().await, Mode::Stored) || !app.auth.verify_password(&str_field(&body, "password")).await {
         app.auth.record_failure(ip);
         tracing::warn!(%ip, "网页登录失败");
         return Ok(unauthorized("authWrongPassword", "密码不正确"));
@@ -471,8 +449,8 @@ pub async fn run() -> AppResult<()> {
     let auth = Arc::new(Auth::load(host.db.clone()).await?);
     match auth.mode().await {
         Mode::Off => tracing::warn!("ANINEST_AUTH=off：已关闭访问控制，请确认反向代理已负责鉴权"),
-        Mode::Setup => tracing::warn!("尚未设置访问密码：首次打开网页时需先设置（或用环境变量 {PASSWORD_ENV} 指定）"),
-        Mode::Env | Mode::Stored => {}
+        Mode::Setup => tracing::warn!("尚未设置访问密码：首次打开网页时需先设置"),
+        Mode::Stored => {}
     }
     if std::env::var(crate::server_update::UPDATER_TOKEN_ENV).is_ok_and(|t| t == "aninest-updater") {
         tracing::warn!("更新器口令仍是默认值 aninest-updater：请在 .env 里把 UPDATER_TOKEN 改成随机字符串");

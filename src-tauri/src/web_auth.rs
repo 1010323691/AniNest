@@ -1,7 +1,8 @@
-//! 网页版访问控制：访问密码（哈希存库或 `ANINEST_PASSWORD`）、会话 Cookie、登录失败限速、媒体链接签名。
+//! 网页版访问控制：访问密码（在网页上设置，哈希存库）、会话 Cookie、登录失败限速、媒体链接签名。
 //!
 //! - 没有设置任何密码时进入「待设置」状态：除登录相关接口与健康检查外，接口都返回 401，网页引导用户先设置密码
 //! - `ANINEST_AUTH=off`：关闭访问控制（已由反向代理等负责鉴权时使用）
+//! - 旧版的 `ANINEST_PASSWORD` 已停用：还没有网页密码时启动会把它导入一次，之后忽略
 //! - 会话与媒体链接是无状态签名（HMAC-SHA256，密钥随机生成并存库），修改密码后全部失效
 
 use std::collections::HashMap;
@@ -11,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use sqlx::SqlitePool;
 
 use crate::core::{AppError, AppResult};
 
-pub const PASSWORD_ENV: &str = "ANINEST_PASSWORD";
+/// 已停用的旧环境变量：只在首次启动时导入为网页密码
+pub const LEGACY_PASSWORD_ENV: &str = "ANINEST_PASSWORD";
 pub const AUTH_ENV: &str = "ANINEST_AUTH";
 pub const COOKIE: &str = "aninest_session";
 /// 会话有效期
@@ -38,8 +40,6 @@ type HmacSha256 = Hmac<Sha256>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
-    /// 密码来自环境变量，网页上不能修改
-    Env,
     /// 密码在网页上设置（哈希存库）
     Stored,
     /// 还没有设置密码
@@ -59,7 +59,6 @@ struct StoredPassword {
 
 enum Source {
     Off,
-    Env(String),
     Db(Option<StoredPassword>),
 }
 
@@ -155,10 +154,23 @@ impl Auth {
         let off = std::env::var(AUTH_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off"));
         let source = if off {
             Source::Off
-        } else if let Some(pw) = std::env::var(PASSWORD_ENV).ok().filter(|p| !p.is_empty()) {
-            Source::Env(pw)
         } else {
-            Source::Db(get(&db, KEY_PASSWORD).await?.and_then(|raw| serde_json::from_str(&raw).ok()))
+            let stored: Option<StoredPassword> = get(&db, KEY_PASSWORD).await?.and_then(|raw| serde_json::from_str(&raw).ok());
+            Source::Db(match (stored, std::env::var(LEGACY_PASSWORD_ENV).ok().filter(|p| !p.is_empty())) {
+                // 旧密码不足新的最短长度也照样导入：不能因此退回「谁先打开谁设置密码」
+                (None, Some(pw)) => {
+                    let s = hash_password(&pw, 1)?;
+                    put(&db, KEY_PASSWORD, &serde_json::to_string(&s)?).await?;
+                    tracing::warn!("{LEGACY_PASSWORD_ENV} 已停用：已导入为网页访问密码，之后请在设置页修改，并从 .env / compose 里删除该变量");
+                    Some(s)
+                }
+                (stored, legacy) => {
+                    if legacy.is_some() {
+                        tracing::warn!("{LEGACY_PASSWORD_ENV} 已停用并被忽略，访问密码请在网页设置页修改");
+                    }
+                    stored
+                }
+            })
         };
         Ok(Self {
             db,
@@ -171,7 +183,6 @@ impl Auth {
     pub async fn mode(&self) -> Mode {
         match &*self.source.read().await {
             Source::Off => Mode::Off,
-            Source::Env(_) => Mode::Env,
             Source::Db(Some(_)) => Mode::Stored,
             Source::Db(None) => Mode::Setup,
         }
@@ -181,7 +192,6 @@ impl Auth {
     async fn generation(&self) -> String {
         match &*self.source.read().await {
             Source::Off => "off".into(),
-            Source::Env(pw) => hex(&Sha256::new().chain_update(&self.secret).chain_update(pw.as_bytes()).finalize()[..8]),
             Source::Db(Some(s)) => s.generation.to_string(),
             Source::Db(None) => "setup".into(),
         }
@@ -199,7 +209,6 @@ impl Auth {
     pub async fn verify_password(&self, password: &str) -> bool {
         match &*self.source.read().await {
             Source::Off => true,
-            Source::Env(pw) => constant_time_eq(password.as_bytes(), pw.as_bytes()),
             Source::Db(Some(s)) => verify_stored(s, password),
             Source::Db(None) => false,
         }
@@ -244,15 +253,12 @@ impl Auth {
         Ok(())
     }
 
-    /// 修改网页上设置的密码；环境变量设置的密码只能改环境变量
+    /// 修改访问密码
     pub async fn change(&self, current: &str, next: &str) -> AppResult<()> {
         check_strength(next)?;
         let mut source = self.source.write().await;
         let Source::Db(Some(old)) = &*source else {
-            return Err(AppError::conflict_t(
-                "authManagedByEnv",
-                "访问密码由环境变量 ANINEST_PASSWORD 设置，请修改环境变量后重启",
-            ));
+            return Err(AppError::conflict_t("authNotSet", "尚未设置访问密码"));
         };
         if !verify_stored(old, current) {
             return Err(AppError::validation_t("current", "authWrongPassword", &[], "当前密码不正确"));
@@ -387,7 +393,7 @@ mod tests {
 
         // 重新读取后密码仍在
         let reloaded = Auth::load(auth.db.clone()).await.unwrap();
-        if std::env::var(PASSWORD_ENV).is_err() && std::env::var(AUTH_ENV).is_err() {
+        if std::env::var(AUTH_ENV).is_err() {
             assert_eq!(reloaded.mode().await, Mode::Stored);
             assert!(reloaded.verify_password("secret-2").await);
         }

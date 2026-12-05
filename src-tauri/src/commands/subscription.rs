@@ -49,46 +49,34 @@ pub async fn subscribe(state: &Host, anime_id: i64) -> AppResult<SubscriptionVie
     Ok(view)
 }
 
-/// 取消追番：移除这部番的下载任务，最后删除订阅。
-/// - `delete_files` 为假（默认）：保留媒体库里的文件。未下完的任务连同残留数据删除；已下完并成功入库的任务删除下载目录里的副本
-///   （媒体库里是硬链接或复制出的独立文件）；下完但没能入库的保留下载目录里的文件。
-/// - `delete_files` 为真：同时删除已下载的文件与媒体库里的番剧目录。
-///
+/// 取消追番：移除这部番的下载任务并删除已下载的文件，媒体库里的番剧目录直接删除，最后删除订阅。
 /// 任一下载任务删不掉（例如下载内核未运行）时整体中止，订阅保留，可以稍后重试。
-pub async fn unsubscribe(state: &Host, id: i64, delete_files: Option<bool>) -> AppResult<()> {
-    let delete_files = delete_files.unwrap_or(false);
+pub async fn unsubscribe(state: &Host, id: i64) -> AppResult<()> {
     // 先等正在进行的入库结束，避免等大文件复制时占用刷新锁
     let _downloads_guard = state.download_cleanup_lock.lock().await;
     // 持刷新锁：清理期间不会有刷新为这部番再选出新资源
     let _guard = state.refresh_lock.lock().await;
     let svc = SubscriptionService { db: &state.db };
     let anime_id = svc.get(id).await?.anime_id;
-    // (任务, 已交给内核, 已下完但没能入库：取消追番保留文件时这份数据是唯一一份)
-    let tasks: Vec<(i64, bool, bool)> = sqlx::query_as(
-        "SELECT id, attempts > 0 AND info_hash IS NOT NULL, completed_at IS NOT NULL AND NOT (organized = 1 AND organize_error IS NULL)
-         FROM download_task WHERE subscription_id = ? OR anime_id = ?",
-    )
-    .bind(id)
-    .bind(anime_id)
-    .fetch_all(&state.db)
-    .await?;
-    // 先整体检查：已交给下载内核的任务要靠内核删除，内核没在运行时什么都不动，避免删到一半
-    if tasks.iter().any(|(_, in_engine, _)| *in_engine) && !matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. }) {
+    let tasks: Vec<(i64, bool)> =
+        sqlx::query_as("SELECT id, attempts > 0 AND info_hash IS NOT NULL FROM download_task WHERE subscription_id = ? OR anime_id = ?")
+            .bind(id)
+            .bind(anime_id)
+            .fetch_all(&state.db)
+            .await?;
+    // 先整体检查：已交给下载内核的任务要靠内核删除文件，内核没在运行时什么都不动，避免删到一半
+    if tasks.iter().any(|(_, in_engine)| *in_engine) && !matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. }) {
         return Err(crate::core::AppError::Conflict(
-            "下载内核未运行，暂时无法移除这部番的下载任务，请稍后再取消追番".into(),
+            "下载内核未运行，暂时无法删除这部番已下载的文件，请稍后再取消追番".into(),
         ));
     }
-    for (task, _, only_copy) in tasks {
-        remove_task(state, task, delete_files || !only_copy).await?;
+    for (task, _) in tasks {
+        remove_task(state, task, true).await?;
     }
-    let removed = if delete_files {
-        let library_dir = state.settings.read().await.storage.library_dir.clone();
-        Library { db: &state.db }.delete_anime(anime_id, &library_dir).await?
-    } else {
-        0
-    };
+    let library_dir = state.settings.read().await.storage.library_dir.clone();
+    let removed = Library { db: &state.db }.delete_anime(anime_id, &library_dir).await?;
     svc.unsubscribe(id).await?;
-    tracing::info!(id, anime_id, delete_files, removed, "已取消追番");
+    tracing::info!(id, anime_id, removed, "已取消追番并清理文件");
     state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
     state.emit(EVENT_DOWNLOADS_CHANGED);
     state.emit(EVENT_LIBRARY_CHANGED);
@@ -369,7 +357,7 @@ mod tests {
         let cleanup = host.download_cleanup_lock.lock().await;
         let task = tokio::spawn({
             let host = host.clone();
-            async move { unsubscribe(&host, 1, Some(true)).await }
+            async move { unsubscribe(&host, 1).await }
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!task.is_finished(), "整理未结束时取消追番不应完成");
@@ -390,7 +378,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unsubscribe_keeps_library_files_by_default() {
+    async fn unsubscribe_removes_library_files() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let host = host(tmp.path()).await;
         let file = tmp.path().join("lib").join("番").join("01.mkv");
@@ -406,14 +394,15 @@ mod tests {
             .await
             .expect("media");
 
-        unsubscribe(&host, 1, None).await.expect("unsubscribe");
+        host.settings.write().await.storage.library_dir = tmp.path().join("lib");
+        unsubscribe(&host, 1).await.expect("unsubscribe");
         let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription")
             .fetch_one(&host.db)
             .await
             .expect("count");
         let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_file").fetch_one(&host.db).await.expect("count");
-        assert_eq!((subs, files), (0, 1));
-        assert!(file.exists(), "默认保留媒体库文件");
+        assert_eq!((subs, files), (0, 0));
+        assert!(!file.exists(), "取消追番时清理媒体库文件");
     }
 
     #[tokio::test]

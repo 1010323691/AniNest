@@ -88,9 +88,9 @@ export function useSubscribe() {
 export function useUnsubscribe() {
   const { t } = useTranslation();
   const invalidate = useInvalidateSubscriptionData();
-  return useMutation<void, AppError, { sub: Subscription; deleteFiles: boolean }>({
-    mutationFn: ({ sub, deleteFiles }) => ipc.unsubscribe(sub.id, deleteFiles),
-    onSuccess: (_, { sub }) => {
+  return useMutation<void, AppError, Subscription>({
+    mutationFn: (sub) => ipc.unsubscribe(sub.id),
+    onSuccess: (_, sub) => {
       invalidate(sub.animeId, null);
       toast.info(t("follow.unfollowed", { name: displayName(sub.anime) }));
     },

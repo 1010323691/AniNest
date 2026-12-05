@@ -110,7 +110,7 @@ Anime/
 
 ```bash
 git clone <仓库地址> && cd AniNest/deploy
-cp .env.example .env    # 按需修改端口、访问密码、媒体目录
+cp .env.example .env    # 按需修改端口、媒体目录
 docker compose up -d
 ```
 

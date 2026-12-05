@@ -98,9 +98,6 @@ const defaults: Settings = {
     system: { enabled: true },
     telegram: { enabled: false, botToken: "", chatId: "", apiUrl: "" },
     bark: { enabled: false, serverUrl: "https://api.day.app", deviceKey: "" },
-    ntfy: { enabled: false, serverUrl: "https://ntfy.sh", topic: "", token: "" },
-    serverChan: { enabled: false, sendKey: "" },
-    webhook: { enabled: false, url: "" },
   },
 };
 
@@ -137,7 +134,7 @@ export function installMockIpc() {
         settings = structuredClone(defaults);
         return settings;
       case "get_app_info":
-        return { name: "AniNest", version: "0.1.0-dev", platform: "browser", mode: "desktop", dataDir: "(mock)", logDir: "(mock)", passwordProtected: false, onboarding: false };
+        return { name: "AniNest", version: "0.1.0-dev", platform: "browser", mode: "desktop", dataDir: "(mock)", logDir: "(mock)", onboarding: false };
       case "get_list_progress":
         return null;
       case "get_calendar":

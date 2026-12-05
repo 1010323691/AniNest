@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertDialog } from "radix-ui";
 import { Archive, ArchiveRestore, ChevronLeft, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
@@ -191,7 +191,7 @@ function SubscriptionActions({ anime }: { anime: AnimeDetail }) {
       )}
       <UnfollowDialog
         name={displayName(anime)}
-        onConfirm={(deleteFiles) => unsubscribe.mutate({ sub, deleteFiles })}
+        onConfirm={() => unsubscribe.mutate(sub)}
         trigger={
           <Button size="lg" variant="ghost" className="text-fg-subtle hover:text-danger">
             <Trash2 />
@@ -203,31 +203,26 @@ function SubscriptionActions({ anime }: { anime: AnimeDetail }) {
   );
 }
 
-/** 取消追番：默认保留已下载的文件，勾选后才一并删除 */
-function UnfollowDialog({ name, trigger, onConfirm }: { name: string; trigger: ReactNode; onConfirm: (deleteFiles: boolean) => void }) {
+/** 取消追番：同时删除下载任务、已下载的文件和媒体库里的番剧目录 */
+function UnfollowDialog({ name, trigger, onConfirm }: { name: string; trigger: ReactNode; onConfirm: () => void }) {
   const { t } = useTranslation();
-  const [deleteFiles, setDeleteFiles] = useState(false);
   return (
-    <AlertDialog.Root onOpenChange={(o) => o && setDeleteFiles(false)}>
+    <AlertDialog.Root>
       <AlertDialog.Trigger asChild>{trigger}</AlertDialog.Trigger>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/50" />
         <AlertDialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(440px,90vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop">
           <AlertDialog.Title className="text-base font-semibold">{t("follow.unfollowConfirmTitle", { name })}</AlertDialog.Title>
           <AlertDialog.Description className="mt-2 text-[13px] text-fg-muted">
-            {deleteFiles ? t("follow.unfollowDeleteDesc") : t("follow.unfollowKeepDesc")}
+            {t("follow.unfollowDeleteDesc")}
           </AlertDialog.Description>
-          <label className="mt-4 flex cursor-pointer items-center gap-2.5 text-[13px]">
-            <input type="checkbox" checked={deleteFiles} onChange={(e) => setDeleteFiles(e.target.checked)} className="size-4 accent-[var(--danger)]" />
-            {t("follow.unfollowDeleteFiles")}
-          </label>
           <div className="mt-6 flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
               <Button variant="ghost">{t("common.cancel")}</Button>
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
-              <Button variant="danger" onClick={() => onConfirm(deleteFiles)}>
-                {deleteFiles ? t("follow.unfollowConfirm") : t("follow.unfollow")}
+              <Button variant="danger" onClick={onConfirm}>
+                {t("follow.unfollowConfirm")}
               </Button>
             </AlertDialog.Action>
           </div>

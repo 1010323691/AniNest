@@ -128,8 +128,8 @@ export const ipc = {
 
   listSubscriptions: () => call<Subscription[]>("list_subscriptions"),
   subscribe: (animeId: number) => call<Subscription>("subscribe", { animeId }),
-  /** deleteFiles 为假时保留媒体库里的文件 */
-  unsubscribe: (id: number, deleteFiles: boolean) => call<void>("unsubscribe", { id, deleteFiles }),
+  /** 同时删除已下载的文件与媒体库里的番剧目录 */
+  unsubscribe: (id: number) => call<void>("unsubscribe", { id }),
   exportSubscriptions: () => call<unknown>("export_subscriptions"),
   /** 保存文本文件：桌面版弹出「另存为」（取消时返回 false），网页版交给浏览器下载 */
   saveTextFile: async (title: string, fileName: string, contents: string): Promise<boolean> => {

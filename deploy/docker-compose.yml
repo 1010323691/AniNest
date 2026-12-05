@@ -10,8 +10,6 @@ services:
     user: "${PUID:-1000}:${PGID:-100}"
     environment:
       TZ: ${TZ:-Asia/Shanghai}
-      # 留空时首次打开网页要求设置密码
-      ANINEST_PASSWORD: ${PASSWORD:-}
       # BT 监听端口：容器内外用同一个端口，tracker 与其他 peer 才能按这个端口连进来
       ANINEST_BT_PORT: ${BT_PORT:-6881}
       # 检查更新时查这个镜像标签在 GHCR 上的最新版本

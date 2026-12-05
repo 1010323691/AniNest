@@ -112,7 +112,7 @@ Works on UGREEN, Synology, QNAP and other NAS devices, or any computer with Dock
 
 ```bash
 git clone https://github.com/1010323691/AniNest.git && cd AniNest/deploy
-cp .env.example .env    # adjust ports, access password and media folder as needed
+cp .env.example .env    # adjust ports and media folder as needed
 docker compose up -d
 ```
 

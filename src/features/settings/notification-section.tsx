@@ -32,13 +32,6 @@ const FIELDS: { [C in Exclude<NotificationChannel, "system">]: Field<C>[] } = {
     { key: "serverUrl", placeholder: "https://api.day.app" },
     { key: "deviceKey", secret: true },
   ],
-  ntfy: [
-    { key: "serverUrl", placeholder: "https://ntfy.sh" },
-    { key: "topic", placeholder: "aninest" },
-    { key: "token", secret: true },
-  ],
-  serverChan: [{ key: "sendKey", placeholder: "SCT… / sctp…", secret: true }],
-  webhook: [{ key: "url", placeholder: "https://", secret: true }],
 };
 
 function TestButton({ channel }: { channel: NotificationChannel }) {
@@ -101,7 +94,7 @@ export function NotificationSection({ s, patch, fieldError }: { s: Settings; pat
                 <div className="flex flex-col gap-3 border-t border-border bg-surface/40 px-5 py-3">
                   {(FIELDS[channel] as Field<typeof channel>[]).map((f) => (
                     <label key={f.key} className="flex flex-col gap-1.5">
-                      <span className="text-[13px] text-fg-muted">{t(`settings.notification.fields.${channel}.${f.key}` as "settings.notification.fields.webhook.url")}</span>
+                      <span className="text-[13px] text-fg-muted">{t(`settings.notification.fields.${channel}.${f.key}` as "settings.notification.fields.bark.serverUrl")}</span>
                       <CommitInput
                         id={`notify-${channel}-${f.key}`}
                         type={f.secret ? "password" : "text"}

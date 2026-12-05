@@ -47,15 +47,9 @@ pub fn redacted(settings: &Settings) -> Settings {
 }
 
 /// 通知渠道里的凭据字段：（存储用的键，字段）
-fn notification_secrets(s: &mut Settings) -> [(&'static str, &mut String); 5] {
+fn notification_secrets(s: &mut Settings) -> [(&'static str, &mut String); 2] {
     let n = &mut s.notification;
-    [
-        ("telegramBotToken", &mut n.telegram.bot_token),
-        ("barkDeviceKey", &mut n.bark.device_key),
-        ("ntfyToken", &mut n.ntfy.token),
-        ("serverChanSendKey", &mut n.server_chan.send_key),
-        ("webhookUrl", &mut n.webhook.url),
-    ]
+    [("telegramBotToken", &mut n.telegram.bot_token), ("barkDeviceKey", &mut n.bark.device_key)]
 }
 
 /// 界面提交的通知凭据仍是掩码时，换回当前真实值
@@ -225,17 +219,14 @@ mod tests {
     fn notification_secrets_are_masked_moved_and_restored() {
         let mut s = Settings::default();
         s.notification.telegram.bot_token = "123:abc".into();
-        s.notification.webhook.url = "https://hook.example.com/t0ken".into();
         let shown = redacted(&s);
         assert_eq!(shown.notification.telegram.bot_token, MASK);
-        assert_eq!(shown.notification.webhook.url, MASK);
         assert_eq!(shown.notification.bark.device_key, "", "空值不加掩码");
 
         let mut submitted = shown.clone();
         submitted.notification.bark.device_key = "newkey".into();
         unmask_notification(&mut submitted, &s);
         assert_eq!(submitted.notification.telegram.bot_token, "123:abc");
-        assert_eq!(submitted.notification.webhook.url, "https://hook.example.com/t0ken");
         assert_eq!(submitted.notification.bark.device_key, "newkey");
 
         let mut stored = submitted.clone();

@@ -1,5 +1,5 @@
 //! 通知：业务代码只管 [`emit`] 一个 [`Event`]，由后台的通知循环按设置过滤、去重，推送到启用的渠道
-//! （桌面系统通知、Telegram、Bark、ntfy、Server酱、通用 Webhook，见 [`channels`]）。
+//! （桌面系统通知、Telegram、Bark，见 [`channels`]）。
 //!
 //! - `emit` 不阻塞、不报错：通知循环没启动（测试、启动早期）时直接丢弃
 //! - 推送失败只记日志，不影响下载与整理；设置页的「测试」按钮走 [`test`]，把错误原样告诉用户
@@ -58,7 +58,7 @@ pub enum Event {
 /// 推送给各渠道的成品消息
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
-    /// 事件类型（Webhook 载荷里的 `event`）
+    /// 事件类型
     pub kind: &'static str,
     pub title: String,
     pub body: String,
@@ -304,13 +304,10 @@ pub enum Channel {
     System,
     Telegram,
     Bark,
-    Ntfy,
-    ServerChan,
-    Webhook,
 }
 
 impl Channel {
-    pub const ALL: [Self; 6] = [Self::System, Self::Telegram, Self::Bark, Self::Ntfy, Self::ServerChan, Self::Webhook];
+    pub const ALL: [Self; 3] = [Self::System, Self::Telegram, Self::Bark];
 
     fn enabled(self, n: &NotificationSettings) -> bool {
         match self {
@@ -318,9 +315,6 @@ impl Channel {
             Self::System => n.system.enabled && cfg!(feature = "desktop"),
             Self::Telegram => n.telegram.enabled,
             Self::Bark => n.bark.enabled,
-            Self::Ntfy => n.ntfy.enabled,
-            Self::ServerChan => n.server_chan.enabled,
-            Self::Webhook => n.webhook.enabled,
         }
     }
 
@@ -337,10 +331,6 @@ impl Channel {
             Self::Telegram if n.telegram.chat_id.is_empty() => Some("请填写 Telegram Chat ID"),
             Self::Bark if n.bark.device_key.is_empty() => Some("请填写 Bark 设备密钥"),
             Self::Bark if n.bark.server_url.is_empty() => Some("请填写 Bark 服务器地址"),
-            Self::Ntfy if n.ntfy.topic.is_empty() => Some("请填写 ntfy 主题"),
-            Self::Ntfy if n.ntfy.server_url.is_empty() => Some("请填写 ntfy 服务器地址"),
-            Self::ServerChan if n.server_chan.send_key.is_empty() => Some("请填写 Server酱 SendKey"),
-            Self::Webhook if n.webhook.url.is_empty() => Some("请填写 Webhook 地址"),
             _ => None,
         }
     }
@@ -363,9 +353,6 @@ fn field_name(c: Channel) -> &'static str {
         Channel::System => "system",
         Channel::Telegram => "telegram",
         Channel::Bark => "bark",
-        Channel::Ntfy => "ntfy",
-        Channel::ServerChan => "serverChan",
-        Channel::Webhook => "webhook",
     }
 }
 
@@ -429,6 +416,6 @@ mod tests {
         assert!(Channel::Telegram.configured(&n));
         assert!(!Channel::Telegram.enabled(&n), "默认关闭");
         assert!(Channel::Bark.missing(&n).is_some());
-        assert_eq!(serde_json::to_value(Channel::ServerChan).unwrap(), "serverChan");
+        assert_eq!(serde_json::to_value(Channel::Telegram).unwrap(), "telegram");
     }
 }
