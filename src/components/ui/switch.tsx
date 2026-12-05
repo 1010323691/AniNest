@@ -7,6 +7,8 @@ export function Switch({ className, ...props }: SwitchPrimitive.SwitchProps) {
       className={cn(
         "peer inline-flex h-[22px] w-10 shrink-0 cursor-pointer items-center rounded-full border border-transparent transition-colors duration-150",
         "bg-border-strong data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-50",
+        // 悬停：关闭态底色加深、开启态换主色悬停色，滑块略放大提示可拨动
+        "enabled:hover:bg-fg-subtle enabled:data-[state=checked]:hover:bg-accent-hover [&:enabled:hover>span]:scale-105",
         className,
       )}
       {...props}
