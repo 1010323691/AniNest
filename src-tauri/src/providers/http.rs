@@ -40,6 +40,8 @@ pub struct Http {
     db: SqlitePool,
     /// 正在请求中的缓存键：同一个键同时只发一次
     inflight: StdMutex<HashMap<String, Arc<Flight>>>,
+    /// 网络设置版本：每次改代理或备用源加一，旧设置下发出的请求结果据此作废
+    generation: AtomicU64,
 }
 
 /// 一个缓存键上的请求排队：同一时刻只有一个请求在发
@@ -59,6 +61,7 @@ impl Http {
             bangumi_mirror: RwLock::new(network.mirror_hosts()),
             db,
             inflight: StdMutex::new(HashMap::new()),
+            generation: AtomicU64::new(0),
         })
     }
 
@@ -80,7 +83,15 @@ impl Http {
         if let Ok(mut guard) = self.bangumi_mirror.write() {
             *guard = network.mirror_hosts();
         }
+        // 旧设置下还在跑的请求不再让新请求排队等它、沿用它的失败：新请求各自重新发
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.inflight.lock().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(())
+    }
+
+    /// 当前网络设置版本（见 [`Self::reconfigure`]）
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
     }
 
     /// 当前启用的 Bangumi 备用数据源
@@ -261,6 +272,11 @@ impl Http {
         result
     }
 
+    /// 只读本地缓存（不论新旧），不发请求、也不参与同键请求排队
+    pub async fn cached_row(&self, key: &str) -> Option<(String, i64)> {
+        self.read_cache(key).await.ok().flatten()
+    }
+
     async fn read_cache(&self, key: &str) -> AppResult<Option<(String, i64)>> {
         Ok(sqlx::query_as("SELECT body, fetched_at FROM http_cache WHERE key = ?")
             .bind(key)
@@ -273,10 +289,11 @@ impl Http {
         map.entry(key.to_owned()).or_default().clone()
     }
 
-    /// 最后一个离开的清掉这个键的记录（表里一份、自己一份）
+    /// 最后一个离开的清掉这个键的记录（表里一份、自己一份）；
+    /// 表里已换成改设置后新建的记录时不动它
     fn leave_flight(&self, key: &str, flight: Arc<Flight>) {
         let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
-        if Arc::strong_count(&flight) <= 2 {
+        if map.get(key).is_some_and(|f| Arc::ptr_eq(f, &flight)) && Arc::strong_count(&flight) <= 2 {
             map.remove(key);
         }
     }
@@ -515,6 +532,35 @@ mod tests {
         // 之后新来的调用照常请求
         assert!(http.cached_entry("k", ttl, false, fetch).await.is_err());
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn reconfigure_lets_new_requests_skip_a_stuck_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("t.db")).await.unwrap();
+        let http = Http::new(&Default::default(), db).unwrap();
+        let ttl = Duration::from_secs(60);
+        let (started, release) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
+        let stuck = || async {
+            started.notify_one();
+            release.notified().await;
+            Err::<String, _>(AppError::Network("旧代理下超时".into()))
+        };
+        let fresh = || async { Ok("new".to_owned()) };
+        let before = http.generation();
+        let (old, new) = tokio::join!(http.cached_entry("k", ttl, false, stuck), async {
+            started.notified().await;
+            http.reconfigure(&Default::default()).unwrap();
+            let new = tokio::time::timeout(Duration::from_secs(1), http.cached_entry("k", ttl, false, fresh)).await;
+            // 新请求结束后旧请求才失败，且不能把新请求的排队记录删掉
+            let _late = http.join_flight("k");
+            release.notify_one();
+            new
+        });
+        assert!(old.is_err());
+        assert_eq!(new.expect("改设置后不再等旧请求").unwrap().0, "new");
+        assert_eq!(http.generation(), before + 1);
+        assert!(http.inflight.lock().unwrap().contains_key("k"), "旧请求离开时不删掉新记录");
     }
 
     #[tokio::test]

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::http::Http;
-use crate::core::{AppError, AppResult};
+use crate::core::AppResult;
 
 const RELEASES_URL: &str = "https://api.github.com/repos/1010323691/AniNest/releases?per_page=30";
 const ZH_TITLES: &[&str] = &["更新内容"];
@@ -137,8 +137,7 @@ fn parse(json: &str) -> AppResult<Vec<ReleaseNotes>> {
 /// 读 Release 列表。`fresh` 为真时联网刷新（失败回退缓存）；为假时缓存里已有 `need` 这一版就不联网。
 async fn releases(http: &Http, need: &str, fresh: bool) -> AppResult<Vec<ReleaseNotes>> {
     if !fresh {
-        let none = || async { Err(AppError::Network("无缓存".into())) };
-        if let Ok((body, _)) = http.cached_entry(RELEASES_URL, Duration::ZERO, true, none).await {
+        if let Some((body, _)) = http.cached_row(RELEASES_URL).await {
             if let Ok(list) = parse(&body) {
                 if list.iter().any(|r| cmp(&r.version, need).is_eq()) {
                     return Ok(list);

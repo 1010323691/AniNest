@@ -278,8 +278,7 @@ impl BangumiData {
         let today = Utc::now().date_naive();
         let mut bodies = Vec::new();
         for m in Self::months(today, extra) {
-            let none = || async { Err(AppError::Network("无缓存".into())) };
-            if let Ok((body, _)) = self.http.cached_entry(&Self::key(m), Duration::ZERO, true, none).await {
+            if let Some((body, _)) = self.http.cached_row(&Self::key(m)).await {
                 bodies.push(body);
             }
         }
@@ -299,8 +298,10 @@ impl BangumiData {
             }
             let ttl = if Self::recent(today, m) { RECENT_TTL } else { PAST_TTL };
             let result = if offline {
-                let none = || async { Err(AppError::Network("本轮不再请求".into())) };
-                self.http.cached_entry(&Self::key(m), ttl, true, none).await
+                self.http
+                    .cached_row(&Self::key(m))
+                    .await
+                    .ok_or_else(|| AppError::Network("本轮不再请求".into()))
             } else {
                 self.http.cached_entry(&Self::key(m), ttl, false, || self.fetch(m)).await
             };

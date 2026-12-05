@@ -705,6 +705,13 @@ impl Bangumi {
     /// 4xx 说明请求本身有问题，不换源。返回内容里的图片地址统一为官方域名。
     async fn request(&self, path: &str, body: Option<&serde_json::Value>) -> AppResult<String> {
         let official = format!("{}{path}", self.official_api);
+        // 请求期间改了代理或备用源：旧设置下的结果不再改写官方连通状态
+        let generation = self.http.generation();
+        let mark_official = |reachable| {
+            if self.http.generation() == generation {
+                self.mark_official(reachable);
+            }
+        };
         let try_official = || async {
             self.throttle().await;
             match body {
@@ -719,12 +726,12 @@ impl Bangumi {
             loop {
                 match try_official().await {
                     Ok(text) => {
-                        self.mark_official(true);
+                        mark_official(true);
                         return Ok(text);
                     }
                     Err(f) if f.kind == FailKind::Unreachable => {
                         tracing::warn!(path, error = %f.error, "官方 Bangumi 接口连不上，且未设置备用数据源");
-                        self.mark_official(false);
+                        mark_official(false);
                         return Err(official_unreachable_error());
                     }
                     Err(f) if f.kind == FailKind::Request || attempt == 2 => return Err(f.error),
@@ -751,7 +758,7 @@ impl Bangumi {
             }
             let result = try_official().await;
             if result.is_ok() {
-                self.mark_official(true);
+                mark_official(true);
             }
             return result.map_err(|f| f.error);
         }
@@ -761,7 +768,7 @@ impl Bangumi {
             Err(f) => {
                 tracing::warn!(path, error = %f.error, "官方 Bangumi 接口不可用，改用备用数据源");
                 if f.kind == FailKind::Unreachable {
-                    self.mark_official(false);
+                    mark_official(false);
                 }
                 via_mirror().await
             }
@@ -798,9 +805,7 @@ impl Bangumi {
 
     /// 只取本地缓存（不论新旧），没有就返回 `None`，不发请求
     async fn cache_only(&self, path: &str) -> Option<(String, i64)> {
-        let url = format!("{API}{path}");
-        let none = || async { Err(AppError::Network("无缓存".into())) };
-        self.http.cached_entry(&url, Duration::ZERO, true, none).await.ok()
+        self.http.cached_row(&format!("{API}{path}")).await
     }
 
     async fn get(&self, path: &str, ttl: Duration) -> AppResult<String> {
