@@ -153,7 +153,9 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
         + switch_undispatchable(state, &downloads, settings).await?;
 
     // 长时间没有进度的任务让出名额（等待资源），后面排队的任务立即开始；有速度后回到队列
-    let parked = downloads.update_parking(&torrents, elapsed).await?;
+    let parked = downloads
+        .update_parking(&torrents, settings.download.max_active_downloads as usize, elapsed)
+        .await?;
     apply_extra_slots(engine, &downloads).await?;
 
     let mut organized = 0;

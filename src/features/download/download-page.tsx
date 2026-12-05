@@ -336,7 +336,7 @@ function TaskRow({ task }: { task: DownloadTask }) {
     `${Math.floor(task.progress * 100)}%`,
     task.size ? `${formatBytes(task.downloaded)} / ${formatBytes(task.size)}` : null,
     task.state === "downloading" && !waiting && task.dlSpeed > 0 ? formatSpeed(task.dlSpeed) : null,
-    task.state === "downloading" && !waiting && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
+    task.state === "downloading" && !waiting && !parked && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
     task.state === "seeding" && task.upSpeed > 0 ? `↑ ${formatSpeed(task.upSpeed)}` : null,
     ...peerStats(task, t),
   ].filter(Boolean);

@@ -114,9 +114,9 @@ pub struct DownloadTask {
 /// 等待资源：占着名额下载满 5 分钟、下载不足 1 MiB（平均约 3.4 KiB/s）即让出名额
 pub const PARK_AFTER_SECS: i64 = 5 * 60;
 pub const PARK_MAX_GAIN: i64 = 1 << 20;
-/// 等待资源的任务 1 分钟内下载达到 2 MiB（平均约 34 KiB/s）即回到队列
+/// 等待资源的任务 1 分钟内下载达到 1 MiB（平均约 17 KiB/s）、且有空闲名额时回到队列
 pub const UNPARK_WINDOW_SECS: i64 = 60;
-pub const UNPARK_MIN_GAIN: i64 = 2 << 20;
+pub const UNPARK_MIN_GAIN: i64 = 1 << 20;
 
 /// 「等待资源」判定的状态：是否已让出名额，与当前计时窗口（已计秒数、窗口开始时的已下载字节）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,8 +128,9 @@ pub struct Idle {
 
 impl Idle {
     /// 按内核状态推进一轮。只在真正传输时计时：校验中、内核排队中、已下完时重新开始；
-    /// 窗口刚开始（启动后、状态变化后）从本轮的已下载字节起算，不计本轮时间
-    pub fn step(self, t: &TorrentInfo, is_extra: bool, elapsed: i64) -> Self {
+    /// 窗口刚开始（启动后、状态变化后）或已下载字节变少（跳过文件、校验失败）时从本轮的字节起算，不计本轮时间。
+    /// `slot_free`：同时下载数还有空位；没有空位时等待资源的任务有速度也不回队列，免得把正在下载的任务挤去排队
+    pub fn step(self, t: &TorrentInfo, is_extra: bool, slot_free: bool, elapsed: i64) -> Self {
         let restart = |parked| Self {
             parked,
             secs: 0,
@@ -144,11 +145,13 @@ impl Idle {
         if !counting {
             return idle(self.parked);
         }
-        let Some(mark) = self.mark else { return restart(self.parked) };
+        let Some(mark) = self.mark.filter(|m| *m <= t.downloaded) else {
+            return restart(self.parked);
+        };
         let secs = self.secs + elapsed;
-        let gain = t.downloaded.saturating_sub(mark);
+        let gain = t.downloaded - mark;
         if self.parked {
-            if gain >= UNPARK_MIN_GAIN {
+            if gain >= UNPARK_MIN_GAIN && slot_free {
                 return restart(false);
             }
             if secs >= UNPARK_WINDOW_SECS {
@@ -717,17 +720,30 @@ impl Downloads<'_> {
     /// 推进「等待资源」判定（`elapsed` 为距上次的秒数），返回状态有变化的任务数。
     /// 占着名额在下载的任务连续 [`PARK_AFTER_SECS`] 内下载不足 [`PARK_MAX_GAIN`] 即让出名额：移出内核自动队列，
     /// 照常连接 tracker / DHT 找资源，排在后面的任务立即开始；等待中 [`UNPARK_WINDOW_SECS`] 内下载达到 [`UNPARK_MIN_GAIN`]
-    /// 即回到队列最前（名额已满时内核让最后开始的任务排队）。暂停、完成、出错时清除；换源追加的来源本就不占名额，不参与。
+    /// 且同时下载数（`slots`）有空位时回到队列最前，不挤掉正在下载的任务；没有空位时照常在后台下载。
+    /// 暂停、完成、出错时清除（连同计时）；换源追加的来源本就不占名额，不参与。
     /// 只改记录，内核里的调整由 [`Downloads::unmanaged_hashes`] 每轮对齐。
-    pub async fn update_parking(&self, torrents: &[TorrentInfo], elapsed: i64) -> AppResult<usize> {
-        let mut changed = sqlx::query(
-            "UPDATE download_task SET parked = 0, idle_secs = 0, idle_mark = NULL
-             WHERE parked = 1 AND (state <> 'downloading' OR completed_at IS NOT NULL OR superseded = 1)",
-        )
+    pub async fn update_parking(&self, torrents: &[TorrentInfo], slots: usize, elapsed: i64) -> AppResult<usize> {
+        const LEFT: &str = "(state <> 'downloading' OR completed_at IS NOT NULL OR superseded = 1)";
+        let mut changed = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE download_task SET parked = 0, idle_secs = 0, idle_mark = NULL WHERE parked = 1 AND {LEFT}"
+        )))
         .execute(self.db)
         .await?
         .rows_affected() as usize;
+        // 中途出错、暂停的任务计时作废，重试或继续后从头计
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE download_task SET idle_secs = 0, idle_mark = NULL WHERE (idle_secs <> 0 OR idle_mark IS NOT NULL) AND {LEFT}"
+        )))
+        .execute(self.db)
+        .await?;
         let extra = self.extra_hashes().await?;
+        // 占着名额的任务：受自动队列管理、未排队、未下完（校验中也占）
+        let holding = torrents
+            .iter()
+            .filter(|t| t.managed && !t.queued && !t.finished && matches!(t.state, TorrentState::Downloading | TorrentState::Checking))
+            .count();
+        let mut free = slots.saturating_sub(holding);
         let rows: Vec<(i64, String, bool, i64, Option<i64>)> = sqlx::query_as(
             "SELECT id, info_hash, parked, idle_secs, idle_mark FROM download_task
              WHERE state = 'downloading' AND completed_at IS NULL AND superseded = 0 AND info_hash IS NOT NULL",
@@ -740,12 +756,15 @@ impl Downloads<'_> {
             };
             let before = Idle { parked, secs, mark };
             let is_extra = extra.iter().any(|h| h.eq_ignore_ascii_case(&hash));
-            let after = before.step(t, is_extra, elapsed);
+            let after = before.step(t, is_extra, free > 0, elapsed);
             if after == before {
                 continue;
             }
             if after.parked != before.parked {
                 changed += 1;
+                if !after.parked {
+                    free = free.saturating_sub(1);
+                }
                 tracing::info!(
                     id,
                     parked = after.parked,
@@ -1636,7 +1655,7 @@ mod tests {
             mark: None,
         };
         // 第一轮只记起点
-        idle = idle.step(&t, false, 2);
+        idle = idle.step(&t, false, true, 2);
         assert_eq!(
             idle,
             Idle {
@@ -1645,11 +1664,11 @@ mod tests {
                 mark: Some(0)
             }
         );
-        idle = idle.step(&t, false, PARK_AFTER_SECS - 1);
+        idle = idle.step(&t, false, true, PARK_AFTER_SECS - 1);
         assert!(!idle.parked);
         // 窗口满、几乎没有进度：让出名额，重新开始计时
         t.downloaded = PARK_MAX_GAIN - 1;
-        idle = idle.step(&t, false, 1);
+        idle = idle.step(&t, false, true, 1);
         assert_eq!(
             idle,
             Idle {
@@ -1660,11 +1679,24 @@ mod tests {
         );
         // 已让出名额后不受内核队列管理，照样计时；1 分钟内速度不够，继续等待
         t.managed = false;
-        idle = idle.step(&t, false, UNPARK_WINDOW_SECS);
+        idle = idle.step(&t, false, true, UNPARK_WINDOW_SECS);
         assert!(idle.parked);
-        // 有速度后立即回到队列
+        // 有速度但名额已满：继续在后台下载，不挤掉正在下载的任务
         t.downloaded += UNPARK_MIN_GAIN;
-        idle = idle.step(&t, false, 2);
+        assert!(idle.step(&t, false, false, 2).parked);
+        // 已下载字节变少（跳过文件、校验失败）：从当前字节重新计
+        let mut shrunk = t.clone();
+        shrunk.downloaded = 0;
+        assert_eq!(
+            idle.step(&shrunk, false, true, 2),
+            Idle {
+                parked: true,
+                secs: 0,
+                mark: Some(0)
+            }
+        );
+        // 有速度且有空位：立即回到队列
+        idle = idle.step(&t, false, true, 2);
         assert_eq!(
             idle,
             Idle {
@@ -1686,7 +1718,7 @@ mod tests {
         // 窗口满且有进度：不让出，重新开始
         t.downloaded = PARK_MAX_GAIN;
         assert_eq!(
-            start.step(&t, false, PARK_AFTER_SECS),
+            start.step(&t, false, true, PARK_AFTER_SECS),
             Idle {
                 parked: false,
                 secs: 0,
@@ -1697,7 +1729,7 @@ mod tests {
         let mut queued = t.clone();
         queued.queued = true;
         assert_eq!(
-            start.step(&queued, false, PARK_AFTER_SECS),
+            start.step(&queued, false, true, PARK_AFTER_SECS),
             Idle {
                 parked: false,
                 secs: 0,
@@ -1706,9 +1738,9 @@ mod tests {
             "排队中不计时"
         );
         let checking = torrent("", TorrentState::Checking, 0.0);
-        assert_eq!(start.step(&checking, false, PARK_AFTER_SECS).secs, 0, "校验中不计时");
+        assert_eq!(start.step(&checking, false, true, PARK_AFTER_SECS).secs, 0, "校验中不计时");
         assert_eq!(
-            start.step(&t, true, PARK_AFTER_SECS),
+            start.step(&t, true, true, PARK_AFTER_SECS),
             Idle {
                 parked: false,
                 secs: 0,
@@ -1721,9 +1753,9 @@ mod tests {
             secs: 10,
             mark: Some(0),
         };
-        assert!(parked.step(&checking, false, 2).parked, "校验中保持等待资源");
+        assert!(parked.step(&checking, false, true, 2).parked, "校验中保持等待资源");
         let done = torrent("", TorrentState::Downloading, 1.0);
-        assert!(!parked.step(&done, false, 2).parked, "下完后清除");
+        assert!(!parked.step(&done, false, true, 2).parked, "下完后清除");
     }
 
     #[tokio::test]
@@ -1745,9 +1777,9 @@ mod tests {
         let mut alive = torrent("aninest-3", TorrentState::Downloading, 0.0);
         alive.hash = "333".into();
         d.sync(&[dead.clone(), alive.clone()]).await.expect("sync");
-        assert_eq!(d.update_parking(&[dead.clone(), alive.clone()], 2).await.expect("start"), 0);
+        assert_eq!(d.update_parking(&[dead.clone(), alive.clone()], 3, 2).await.expect("start"), 0);
         alive.downloaded = 50 << 20;
-        let changed = d.update_parking(&[dead.clone(), alive.clone()], PARK_AFTER_SECS).await.expect("park");
+        let changed = d.update_parking(&[dead.clone(), alive.clone()], 3, PARK_AFTER_SECS).await.expect("park");
         assert_eq!(changed, 1);
         assert_eq!(d.unmanaged_hashes().await.expect("hashes"), ["111"]);
         let list = d.list().await.expect("list");
@@ -1759,15 +1791,15 @@ mod tests {
         // 有速度后回到队列
         dead.managed = false;
         dead.downloaded = UNPARK_MIN_GAIN;
-        assert_eq!(d.update_parking(&[dead.clone(), alive.clone()], 2).await.expect("unpark"), 1);
+        assert_eq!(d.update_parking(&[dead.clone(), alive.clone()], 3, 2).await.expect("unpark"), 1);
         assert!(d.unmanaged_hashes().await.expect("hashes").is_empty());
         // 暂停时清除
-        d.update_parking(&[dead.clone(), alive.clone()], 2).await.expect("restart");
+        d.update_parking(&[dead.clone(), alive.clone()], 3, 2).await.expect("restart");
         sqlx::query("UPDATE download_task SET parked = 1, state = 'paused' WHERE release_id = 1")
             .execute(&db)
             .await
             .expect("u");
-        assert_eq!(d.update_parking(&[alive], 2).await.expect("clear"), 1);
+        assert_eq!(d.update_parking(&[alive], 3, 2).await.expect("clear"), 1);
         assert!(d.list().await.expect("list").iter().all(|t| !t.parked), "暂停后不再是等待资源");
     }
 
