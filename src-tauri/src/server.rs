@@ -35,8 +35,8 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::core::host::{Host, Platform};
 use crate::core::{AppError, AppResult};
 use crate::library::service::Library;
-use crate::web_subtitles;
 use crate::web_auth::{Auth, COOKIE, Mode, PASSWORD_ENV, SESSION_SECS};
+use crate::web_subtitles;
 
 pub const BIND_ENV: &str = "ANINEST_BIND";
 pub const WEB_DIR_ENV: &str = "ANINEST_WEB_DIR";

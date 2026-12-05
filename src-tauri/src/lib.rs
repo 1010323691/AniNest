@@ -19,8 +19,9 @@ pub mod server;
 mod server_update;
 mod subscription;
 #[cfg(feature = "server")]
-mod web_subtitles;
 mod web_auth;
+#[cfg(feature = "server")]
+mod web_subtitles;
 
 use std::sync::Arc;
 
