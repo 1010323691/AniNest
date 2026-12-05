@@ -19,6 +19,8 @@ pub struct AppState {
     pub log: LogHandle,
     /// 关闭窗口时是否留在托盘；窗口事件在主线程读取，避免阻塞锁
     pub minimize_to_tray: AtomicBool,
+    /// 首次运行、尚未完成引导：界面显示引导向导
+    pub onboarding: AtomicBool,
     pub http: Arc<Http>,
     pub bangumi: Bangumi,
     pub custom_rss: CustomRss,

@@ -10,6 +10,7 @@ services:
     user: "${PUID:-1000}:${PGID:-100}"
     environment:
       TZ: ${TZ:-Asia/Shanghai}
+      # 留空时首次打开网页要求设置密码
       ANINEST_PASSWORD: ${PASSWORD:-}
       # BT 监听端口：容器内外用同一个端口，tracker 与其他 peer 才能按这个端口连进来
       ANINEST_BT_PORT: ${BT_PORT:-6881}
@@ -17,6 +18,7 @@ services:
       ANINEST_IMAGE: ${IMAGE:-ghcr.io/1010323691/aninest:latest}
       # 网页上「立即更新」时调用的更新器（下面的 updater）；删掉这两行则只提示手动更新命令
       ANINEST_UPDATER_URL: http://aninest-updater:8080
+      # 请在 .env 里把 UPDATER_TOKEN 改成随机字符串（两处取同一个值）
       ANINEST_UPDATER_TOKEN: ${UPDATER_TOKEN:-aninest-updater}
     ports:
       - "${WEB_PORT:-8686}:8686"

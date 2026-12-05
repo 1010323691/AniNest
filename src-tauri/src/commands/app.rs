@@ -18,6 +18,8 @@ pub struct AppInfo {
     pub log_dir: PathBuf,
     /// 服务端版设置了访问密码：复制给外部播放器的链接需要另填凭据
     pub password_protected: bool,
+    /// 首次运行：显示引导向导
+    pub onboarding: bool,
 }
 
 pub async fn get_app_info(state: &Host) -> AppResult<AppInfo> {
@@ -29,6 +31,7 @@ pub async fn get_app_info(state: &Host) -> AppResult<AppInfo> {
         data_dir: state.paths.root.clone(),
         log_dir: state.paths.logs.clone(),
         password_protected: !cfg!(feature = "desktop") && std::env::var("ANINEST_PASSWORD").is_ok_and(|p| !p.is_empty()),
+        onboarding: state.onboarding.load(std::sync::atomic::Ordering::Relaxed),
     })
 }
 
@@ -69,8 +72,52 @@ pub struct DirListing {
     pub dirs: Vec<String>,
 }
 
+/// 网页版可浏览的根目录：`ANINEST_BROWSE_ROOT`，其次 `ANINEST_MEDIA_DIR`（Docker 镜像里为 /data），都没有时为用户主目录。
+/// 桌面版用系统对话框，不限制。
+pub fn browse_root() -> Option<PathBuf> {
+    if cfg!(feature = "desktop") {
+        return None;
+    }
+    let root = ["ANINEST_BROWSE_ROOT", "ANINEST_MEDIA_DIR"]
+        .iter()
+        .find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from))
+        .or_else(dirs::home_dir)?;
+    // 媒体根目录可能还没建：先建好，越界时才有地方可回
+    let _ = std::fs::create_dir_all(&root);
+    Some(std::fs::canonicalize(&root).unwrap_or(root))
+}
+
+/// 路径（或它最近的已存在上级）在根目录之内
+pub fn within_root(root: &std::path::Path, path: &std::path::Path) -> bool {
+    let mut dir = path.to_path_buf();
+    loop {
+        if let Ok(real) = std::fs::canonicalize(&dir) {
+            return real.starts_with(root);
+        }
+        match dir.parent() {
+            Some(p) => dir = p.to_path_buf(),
+            None => return false,
+        }
+    }
+}
+
+/// 网页版：导入、浏览的目录必须在可浏览的根目录内
+pub fn ensure_browsable(field: &str, path: &std::path::Path) -> AppResult<()> {
+    match browse_root() {
+        Some(root) if !within_root(&root, path) => Err(crate::core::AppError::validation_t(
+            field,
+            "dirOutsideRoot",
+            &[("root", root.display().to_string())],
+            format!("只能选择 {} 之内的目录", root.display()),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// 网页版选择目录：列出服务器上某目录的子目录（不含隐藏目录）。没有图形界面时代替系统对话框。
+/// 只能浏览 [`browse_root`] 之内的目录，越界时回到根目录。
 pub async fn list_dirs(state: &Host, path: Option<PathBuf>) -> AppResult<DirListing> {
+    let root = browse_root();
     let path = match path.filter(|p| p.is_absolute()) {
         Some(p) => p,
         None => state
@@ -92,6 +139,13 @@ pub async fn list_dirs(state: &Host, path: Option<PathBuf>) -> AppResult<DirList
                 None => break,
             }
         }
+        if let Some(root) = &root {
+            dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+            if !dir.starts_with(root) {
+                dir = root.clone();
+            }
+        }
+        let at_root = root.as_ref().is_some_and(|r| *r == dir);
         let mut dirs: Vec<String> = std::fs::read_dir(&dir)?
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
@@ -100,7 +154,7 @@ pub async fn list_dirs(state: &Host, path: Option<PathBuf>) -> AppResult<DirList
             .collect();
         dirs.sort();
         Ok(DirListing {
-            parent: dir.parent().map(PathBuf::from),
+            parent: if at_root { None } else { dir.parent().map(PathBuf::from) },
             path: dir,
             dirs,
         })
@@ -108,4 +162,22 @@ pub async fn list_dirs(state: &Host, path: Option<PathBuf>) -> AppResult<DirList
     .await
     .map_err(|e| crate::core::AppError::Platform(e.to_string()))??;
     Ok(listing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::within_root;
+
+    #[test]
+    fn checks_paths_within_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap().join("media");
+        std::fs::create_dir_all(root.join("Anime")).unwrap();
+        assert!(within_root(&root, &root.join("Anime")));
+        // 还不存在的子目录按已存在的上级判断
+        assert!(within_root(&root, &root.join("Anime/new/deeper")));
+        assert!(!within_root(&root, &root.join("../")));
+        assert!(!within_root(&root, tmp.path()));
+        assert!(!within_root(&root, std::path::Path::new("/")));
+    }
 }

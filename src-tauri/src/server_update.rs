@@ -90,7 +90,7 @@ struct UpdateSummary {
 }
 
 /// 后台更新请求的最终错误（5 秒后才失败的也记在这里），网页在更新中轮询 [`install_status`] 取它
-static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static LAST_ERROR: std::sync::Mutex<Option<serde_json::Value>> = std::sync::Mutex::new(None);
 
 /// 数字版本号比较：`0.10.0` 大于 `0.9.3`；预发布后缀（`-beta` 等）不算新版本
 fn is_newer(candidate: &str, current: &str) -> bool {
@@ -170,7 +170,7 @@ pub async fn check(host: &Host) -> AppResult<Option<UpdateInfo>> {
         return Ok(None);
     };
     let Some((repo, tag)) = parse_image(&image) else {
-        return Err(AppError::Conflict("自行构建的镜像不检查更新，升级请拉取新源码后重新构建".into()));
+        return Err(AppError::conflict_t("updateSelfBuilt", "自行构建的镜像不检查更新，升级请拉取新源码后重新构建"));
     };
     let Some(version) = remote_version(host, &repo, &tag).await? else {
         return Ok(None);
@@ -194,7 +194,8 @@ pub async fn check(host: &Host) -> AppResult<Option<UpdateInfo>> {
 /// 让更新器拉取新镜像并重建本容器。更新器会先停掉本容器，所以请求通常等不到响应：
 /// 几秒内没有报错就当作已开始更新，界面等服务恢复后自动刷新。
 pub async fn install() -> AppResult<()> {
-    let (url, token) = updater().ok_or_else(|| AppError::Conflict("没有配置更新器，请用 docker compose pull && docker compose up -d 手动更新".into()))?;
+    let (url, token) =
+        updater().ok_or_else(|| AppError::conflict_t("updaterMissing", "没有配置更新器，请用 docker compose pull && docker compose up -d 手动更新"))?;
     tracing::info!("请求更新器拉取新镜像并重建容器");
     // 更新器在 compose 内网，不走设置里的代理
     let client = reqwest::Client::builder()
@@ -219,21 +220,33 @@ pub async fn install() -> AppResult<()> {
                     .and_then(|r| r.summary)
                     .is_some_and(|s| s.failed + s.skipped > 0);
                 Err(if failed {
-                    AppError::Platform("拉取镜像或重建容器失败，请查看 aninest-updater 容器的日志".into())
+                    AppError::Localized {
+                        code: "platform",
+                        key: "updaterFailed",
+                        message: "拉取镜像或重建容器失败，请查看 aninest-updater 容器的日志".into(),
+                    }
                 } else {
-                    AppError::Conflict("更新器没有找到新镜像，请稍后再试".into())
+                    AppError::conflict_t("updaterNoImage", "更新器没有找到新镜像，请稍后再试")
                 })
             }
-            Ok(resp) if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => Err(AppError::Conflict("更新已在进行中".into())),
-            Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => Err(AppError::Platform("更新器拒绝了请求：UPDATER_TOKEN 不一致".into())),
+            Ok(resp) if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => Err(AppError::conflict_t("updaterBusy", "更新已在进行中")),
+            Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => Err(AppError::Localized {
+                code: "platform",
+                key: "updaterToken",
+                message: "更新器拒绝了请求：UPDATER_TOKEN 不一致".into(),
+            }),
             Ok(resp) => Err(AppError::Platform(format!("更新器返回错误（{}）", resp.status()))),
-            Err(e) if e.is_connect() => Err(AppError::Platform("连不上更新器，请确认 aninest-updater 容器在运行".into())),
+            Err(e) if e.is_connect() => Err(AppError::Localized {
+                code: "platform",
+                key: "updaterUnreachable",
+                message: "连不上更新器，请确认 aninest-updater 容器在运行".into(),
+            }),
             Err(e) => Err(AppError::Platform(format!("请求更新器失败：{e}"))),
         };
         if let Err(e) = &result {
             tracing::warn!(error = %e, "更新未完成");
             if let Ok(mut last) = LAST_ERROR.lock() {
-                *last = Some(e.to_string());
+                *last = serde_json::to_value(e).ok();
             }
         }
         let _ = tx.send(result);
@@ -245,8 +258,8 @@ pub async fn install() -> AppResult<()> {
     }
 }
 
-/// 上一次「立即更新」后来失败的原因；仍在进行或已成功（容器重建后此进程已不在）时为 None
-pub fn install_status() -> Option<String> {
+/// 上一次「立即更新」后来失败的原因（序列化的 [`AppError`]，界面按语言翻译）；仍在进行或已成功（容器重建后此进程已不在）时为 None
+pub fn install_status() -> Option<serde_json::Value> {
     LAST_ERROR.lock().ok().and_then(|e| e.clone())
 }
 

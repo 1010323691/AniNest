@@ -48,6 +48,12 @@ impl Platform for Desktop {
             .show()
             .map_err(|e| AppError::Platform(format!("系统通知失败：{e}")))
     }
+
+    fn set_language(&self, language: crate::config::Language) {
+        if let Err(e) = tray::set_language(&self.0, language) {
+            tracing::warn!(error = %e, "切换托盘菜单语言失败");
+        }
+    }
 }
 
 /// 以系统实际的开机启动状态为准（用户可能在系统设置中修改过）。
@@ -99,6 +105,34 @@ async fn save_text_file(app: &AppHandle, title: String, file_name: String, conte
     Ok(Some(path))
 }
 
+/// 系统「另存为」对话框；用户取消时返回 `None`
+async fn pick_save_path(app: &AppHandle, title: String, default_name: String) -> AppResult<Option<PathBuf>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().set_title(title).set_file_name(default_name);
+    if let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.map_err(|_| AppError::Cancelled)?;
+    picked
+        .map(|p| p.into_path().map_err(|e| AppError::Platform(format!("无效的路径：{e}"))))
+        .transpose()
+}
+
+/// 系统「打开文件」对话框（导入用，只看 JSON）
+async fn pick_open_path(app: &AppHandle, title: String) -> AppResult<Option<PathBuf>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().set_title(title).add_filter("JSON", &["json"]).pick_file(move |picked| {
+        let _ = tx.send(picked);
+    });
+    let picked = rx.await.map_err(|_| AppError::Cancelled)?;
+    picked
+        .map(|p| p.into_path().map_err(|e| AppError::Platform(format!("无效的路径：{e}"))))
+        .transpose()
+}
+
 fn arg<T: serde::de::DeserializeOwned>(args: &Value, key: &str) -> AppResult<T> {
     Ok(serde_json::from_value(args.get(key).cloned().unwrap_or(Value::Null))?)
 }
@@ -132,6 +166,29 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
         "save_text_file" => Ok(serde_json::to_value(
             save_text_file(&app, arg(&args, "title")?, arg(&args, "fileName")?, arg(&args, "contents")?).await?,
         )?),
+        // 导出数据 / 诊断信息：内容只在后端生成，前端只能选「哪一种」，不能写入任意内容；返回保存的路径，取消时为 null
+        "save_export" => {
+            let kind: String = arg(&args, "kind")?;
+            let content = match kind.as_str() {
+                "data" => serde_json::to_string_pretty(&crate::commands::data::export_data(&host).await?)?,
+                "diagnostics" => crate::commands::data::get_diagnostics(&host).await?,
+                _ => return Err(AppError::NotFound),
+            };
+            let Some(path) = pick_save_path(&app, arg(&args, "title")?, arg(&args, "fileName")?).await? else {
+                return Ok(Value::Null);
+            };
+            tokio::fs::write(&path, content).await?;
+            Ok(serde_json::to_value(path)?)
+        }
+        "open_import" => {
+            let Some(path) = pick_open_path(&app, arg(&args, "title")?).await? else {
+                return Ok(Value::Null);
+            };
+            let raw = tokio::fs::read(&path).await?;
+            let data: Value =
+                serde_json::from_slice(&raw).map_err(|e| AppError::validation_t("data", "importInvalid", &[], format!("不是 AniNest 导出的文件：{e}")))?;
+            Ok(serde_json::to_value(crate::commands::data::import_data(&host, data).await?)?)
+        }
         "check_update" => Ok(serde_json::to_value(updater::check(&app, &host).await?)?),
         "install_update" => {
             updater::install(&app, &host).await?;
@@ -168,10 +225,11 @@ pub fn run() {
                 }
             };
             sync_autostart(app.handle(), &state);
+            let language = state.settings.blocking_read().general.language;
             let host = Host::new(state, Box::new(Desktop(app.handle().clone())), app.path().resource_dir().ok());
             crate::start_background(&host);
             app.manage(host);
-            tray::install(app.handle())?;
+            tray::install(app.handle(), language)?;
             #[cfg(windows)]
             if let Some(hwnd) = window::main_window(app.handle()).and_then(|w| w.hwnd().ok()) {
                 super::icon::apply_to_window(hwnd.0);

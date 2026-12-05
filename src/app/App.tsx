@@ -6,6 +6,8 @@ import { DirectoryPickerHost } from "@/components/directory-picker";
 import { WebPlayer } from "@/features/library/web-player";
 import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
 import { UpdateDialog } from "@/features/updater/update-dialog";
+import { AuthGate } from "@/features/auth/auth-gate";
+import { OnboardingDialog } from "@/features/onboarding/onboarding-dialog";
 import { isWeb } from "@/services/runtime";
 import { useApplyPreferences } from "@/hooks/useApplyPreferences";
 import { useServerUpgradeReload } from "@/hooks/useServerUpgradeReload";
@@ -22,17 +24,32 @@ function Preferences() {
   return null;
 }
 
+function Main() {
+  return (
+    <>
+      <Preferences />
+      <RouterProvider router={router} />
+      <OnboardingDialog />
+      <WhatsNewDialog />
+      <UpdateDialog />
+      {isWeb && <DirectoryPickerHost />}
+      {isWeb && <WebPlayer />}
+    </>
+  );
+}
+
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={300}>
-        <Preferences />
-        <RouterProvider router={router} />
-        <WhatsNewDialog />
-        <UpdateDialog />
+        {isWeb ? (
+          <AuthGate>
+            <Main />
+          </AuthGate>
+        ) : (
+          <Main />
+        )}
         <Toaster />
-        {isWeb && <DirectoryPickerHost />}
-        {isWeb && <WebPlayer />}
       </TooltipProvider>
     </QueryClientProvider>
   );

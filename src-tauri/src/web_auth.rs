@@ -1,0 +1,412 @@
+//! 网页版访问控制：访问密码（哈希存库或 `ANINEST_PASSWORD`）、会话 Cookie、登录失败限速、媒体链接签名。
+//!
+//! - 没有设置任何密码时进入「待设置」状态：除登录相关接口与健康检查外，接口都返回 401，网页引导用户先设置密码
+//! - `ANINEST_AUTH=off`：关闭访问控制（已由反向代理等负责鉴权时使用）
+//! - 会话与媒体链接是无状态签名（HMAC-SHA256，密钥随机生成并存库），修改密码后全部失效
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use hmac::{Hmac, KeyInit, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+
+use crate::core::{AppError, AppResult};
+
+pub const PASSWORD_ENV: &str = "ANINEST_PASSWORD";
+pub const AUTH_ENV: &str = "ANINEST_AUTH";
+pub const COOKIE: &str = "aninest_session";
+/// 会话有效期
+pub const SESSION_SECS: i64 = 30 * 24 * 3600;
+/// 外部播放器链接有效期
+pub const MEDIA_LINK_SECS: i64 = 7 * 24 * 3600;
+pub const MIN_PASSWORD_LEN: usize = 6;
+const PBKDF2_ROUNDS: u32 = 120_000;
+/// 一个 IP 在窗口内允许的失败次数，超过后锁定
+const MAX_FAILURES: u32 = 5;
+const FAILURE_WINDOW: Duration = Duration::from_secs(15 * 60);
+const LOCKOUT: Duration = Duration::from_secs(15 * 60);
+
+const KEY_SECRET: &str = "web.secret";
+const KEY_PASSWORD: &str = "web.password";
+
+type HmacSha256 = Hmac<Sha256>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    /// 密码来自环境变量，网页上不能修改
+    Env,
+    /// 密码在网页上设置（哈希存库）
+    Stored,
+    /// 还没有设置密码
+    Setup,
+    /// 访问控制已关闭
+    Off,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct StoredPassword {
+    salt: String,
+    hash: String,
+    rounds: u32,
+    /// 每次修改加一，旧会话与旧媒体链接随之失效
+    generation: u64,
+}
+
+enum Source {
+    Off,
+    Env(String),
+    Db(Option<StoredPassword>),
+}
+
+pub struct Auth {
+    db: SqlitePool,
+    secret: Vec<u8>,
+    source: tokio::sync::RwLock<Source>,
+    failures: Mutex<HashMap<IpAddr, Failures>>,
+}
+
+#[derive(Clone, Copy)]
+struct Failures {
+    count: u32,
+    since: Instant,
+    locked_until: Option<Instant>,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn random_bytes(n: usize) -> AppResult<Vec<u8>> {
+    let mut buf = vec![0u8; n];
+    getrandom::fill(&mut buf).map_err(|e| AppError::Platform(format!("无法生成随机数：{e}")))?;
+    Ok(buf)
+}
+
+/// PBKDF2-HMAC-SHA256，输出 32 字节（单块）
+fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+    let mac = HmacSha256::new_from_slice(password).expect("HMAC 接受任意长度的密钥");
+    let mut u = {
+        let mut m = mac.clone();
+        m.update(salt);
+        m.update(&1u32.to_be_bytes());
+        m.finalize().into_bytes()
+    };
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&u);
+    for _ in 1..rounds {
+        let mut m = mac.clone();
+        m.update(&u);
+        u = m.finalize().into_bytes();
+        for (o, x) in out.iter_mut().zip(u.iter()) {
+            *o ^= x;
+        }
+    }
+    out
+}
+
+fn hash_password(password: &str, generation: u64) -> AppResult<StoredPassword> {
+    let salt = random_bytes(16)?;
+    Ok(StoredPassword {
+        hash: hex(&pbkdf2(password.as_bytes(), &salt, PBKDF2_ROUNDS)),
+        salt: hex(&salt),
+        rounds: PBKDF2_ROUNDS,
+        generation,
+    })
+}
+
+fn verify_stored(stored: &StoredPassword, password: &str) -> bool {
+    let (Some(salt), Some(hash)) = (unhex(&stored.salt), unhex(&stored.hash)) else {
+        return false;
+    };
+    constant_time_eq(&pbkdf2(password.as_bytes(), &salt, stored.rounds.max(1)), &hash)
+}
+
+fn now_secs() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+impl Auth {
+    /// 读取（或首次生成）签名密钥与访问密码
+    pub async fn load(db: SqlitePool) -> AppResult<Self> {
+        let secret = match get(&db, KEY_SECRET).await?.and_then(|s| unhex(&s)).filter(|s| s.len() >= 32) {
+            Some(s) => s,
+            None => {
+                let s = random_bytes(32)?;
+                put(&db, KEY_SECRET, &hex(&s)).await?;
+                s
+            }
+        };
+        let off = std::env::var(AUTH_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("off"));
+        let source = if off {
+            Source::Off
+        } else if let Some(pw) = std::env::var(PASSWORD_ENV).ok().filter(|p| !p.is_empty()) {
+            Source::Env(pw)
+        } else {
+            Source::Db(get(&db, KEY_PASSWORD).await?.and_then(|raw| serde_json::from_str(&raw).ok()))
+        };
+        Ok(Self {
+            db,
+            secret,
+            source: tokio::sync::RwLock::new(source),
+            failures: Mutex::new(HashMap::new()),
+        })
+    }
+
+    pub async fn mode(&self) -> Mode {
+        match &*self.source.read().await {
+            Source::Off => Mode::Off,
+            Source::Env(_) => Mode::Env,
+            Source::Db(Some(_)) => Mode::Stored,
+            Source::Db(None) => Mode::Setup,
+        }
+    }
+
+    /// 签名里带上的「密码版本」：修改密码后旧签名失效
+    async fn generation(&self) -> String {
+        match &*self.source.read().await {
+            Source::Off => "off".into(),
+            Source::Env(pw) => hex(&Sha256::new().chain_update(&self.secret).chain_update(pw.as_bytes()).finalize()[..8]),
+            Source::Db(Some(s)) => s.generation.to_string(),
+            Source::Db(None) => "setup".into(),
+        }
+    }
+
+    fn sign(&self, parts: &[&str]) -> String {
+        let mut mac = HmacSha256::new_from_slice(&self.secret).expect("HMAC 接受任意长度的密钥");
+        for p in parts {
+            mac.update(p.as_bytes());
+            mac.update(b"|");
+        }
+        hex(&mac.finalize().into_bytes()[..20])
+    }
+
+    pub async fn verify_password(&self, password: &str) -> bool {
+        match &*self.source.read().await {
+            Source::Off => true,
+            Source::Env(pw) => constant_time_eq(password.as_bytes(), pw.as_bytes()),
+            Source::Db(Some(s)) => verify_stored(s, password),
+            Source::Db(None) => false,
+        }
+    }
+
+    /// 新会话令牌：`过期时间.签名`
+    pub async fn issue_session(&self) -> String {
+        let exp = (now_secs() + SESSION_SECS).to_string();
+        let sig = self.sign(&["session", &exp, &self.generation().await]);
+        format!("{exp}.{sig}")
+    }
+
+    pub async fn check_session(&self, token: &str) -> bool {
+        let Some((exp, sig)) = token.split_once('.') else { return false };
+        let Ok(exp_n) = exp.parse::<i64>() else { return false };
+        exp_n > now_secs() && constant_time_eq(sig.as_bytes(), self.sign(&["session", exp, &self.generation().await]).as_bytes())
+    }
+
+    /// 外部播放器用的媒体链接令牌
+    pub async fn media_token(&self, id: i64) -> String {
+        let exp = (now_secs() + MEDIA_LINK_SECS).to_string();
+        let sig = self.sign(&["media", &id.to_string(), &exp, &self.generation().await]);
+        format!("{exp}.{sig}")
+    }
+
+    pub async fn check_media_token(&self, id: i64, token: &str) -> bool {
+        let Some((exp, sig)) = token.split_once('.') else { return false };
+        let Ok(exp_n) = exp.parse::<i64>() else { return false };
+        exp_n > now_secs() && constant_time_eq(sig.as_bytes(), self.sign(&["media", &id.to_string(), exp, &self.generation().await]).as_bytes())
+    }
+
+    /// 首次设置密码（只在待设置状态可用）
+    pub async fn setup(&self, password: &str) -> AppResult<()> {
+        check_strength(password)?;
+        let mut source = self.source.write().await;
+        if !matches!(&*source, Source::Db(None)) {
+            return Err(AppError::conflict_t("authAlreadySet", "访问密码已设置，请登录"));
+        }
+        let stored = hash_password(password, 1)?;
+        put(&self.db, KEY_PASSWORD, &serde_json::to_string(&stored)?).await?;
+        *source = Source::Db(Some(stored));
+        Ok(())
+    }
+
+    /// 修改网页上设置的密码；环境变量设置的密码只能改环境变量
+    pub async fn change(&self, current: &str, next: &str) -> AppResult<()> {
+        check_strength(next)?;
+        let mut source = self.source.write().await;
+        let Source::Db(Some(old)) = &*source else {
+            return Err(AppError::conflict_t(
+                "authManagedByEnv",
+                "访问密码由环境变量 ANINEST_PASSWORD 设置，请修改环境变量后重启",
+            ));
+        };
+        if !verify_stored(old, current) {
+            return Err(AppError::validation_t("current", "authWrongPassword", &[], "当前密码不正确"));
+        }
+        let stored = hash_password(next, old.generation + 1)?;
+        put(&self.db, KEY_PASSWORD, &serde_json::to_string(&stored)?).await?;
+        *source = Source::Db(Some(stored));
+        Ok(())
+    }
+
+    /// 该 IP 被锁定时返回剩余秒数
+    pub fn locked(&self, ip: IpAddr) -> Option<u64> {
+        let map = self.failures.lock().ok()?;
+        let until = map.get(&ip)?.locked_until?;
+        let left = until.checked_duration_since(Instant::now())?;
+        Some(left.as_secs().max(1))
+    }
+
+    pub fn record_failure(&self, ip: IpAddr) {
+        let Ok(mut map) = self.failures.lock() else { return };
+        let now = Instant::now();
+        // 定期清理过期记录，防止被大量 IP 撑大
+        if map.len() > 1024 {
+            map.retain(|_, f| now.duration_since(f.since) < FAILURE_WINDOW || f.locked_until.is_some_and(|u| u > now));
+        }
+        let f = map.entry(ip).or_insert(Failures {
+            count: 0,
+            since: now,
+            locked_until: None,
+        });
+        if now.duration_since(f.since) > FAILURE_WINDOW || f.locked_until.is_some_and(|u| u <= now) {
+            *f = Failures {
+                count: 0,
+                since: now,
+                locked_until: None,
+            };
+        }
+        f.count += 1;
+        if f.count >= MAX_FAILURES {
+            f.locked_until = Some(now + LOCKOUT);
+            tracing::warn!(%ip, "登录失败次数过多，暂时锁定");
+        }
+    }
+
+    pub fn record_success(&self, ip: IpAddr) {
+        if let Ok(mut map) = self.failures.lock() {
+            map.remove(&ip);
+        }
+    }
+}
+
+fn check_strength(password: &str) -> AppResult<()> {
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(AppError::validation_t(
+            "password",
+            "authTooShort",
+            &[("min", MIN_PASSWORD_LEN.to_string())],
+            format!("密码至少 {MIN_PASSWORD_LEN} 位"),
+        ));
+    }
+    Ok(())
+}
+
+async fn get(db: &SqlitePool, key: &str) -> AppResult<Option<String>> {
+    Ok(sqlx::query_as::<_, (String,)>("SELECT value FROM app_settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await?
+        .map(|(v,)| v))
+}
+
+async fn put(db: &SqlitePool, key: &str, value: &str) -> AppResult<()> {
+    sqlx::query("INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .bind(key)
+        .bind(value)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn auth() -> (tempfile::TempDir, Auth) {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("a.db")).await.unwrap();
+        let auth = Auth {
+            secret: random_bytes(32).unwrap(),
+            db,
+            source: tokio::sync::RwLock::new(Source::Db(None)),
+            failures: Mutex::new(HashMap::new()),
+        };
+        (tmp, auth)
+    }
+
+    #[test]
+    fn pbkdf2_matches_rfc7914_vector() {
+        // RFC 7914 §11：PBKDF2-HMAC-SHA256 (P="passwd", S="salt", c=1) 的前 32 字节
+        assert_eq!(
+            hex(&pbkdf2(b"passwd", b"salt", 1)),
+            "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+        );
+    }
+
+    #[tokio::test]
+    async fn setup_login_change_and_tokens() {
+        let (_tmp, auth) = auth().await;
+        assert_eq!(auth.mode().await, Mode::Setup);
+        assert!(!auth.verify_password("").await);
+        assert!(auth.setup("123").await.is_err());
+        auth.setup("secret-1").await.unwrap();
+        assert_eq!(auth.mode().await, Mode::Stored);
+        assert!(auth.setup("again-1").await.is_err());
+        assert!(auth.verify_password("secret-1").await);
+        assert!(!auth.verify_password("secret-2").await);
+
+        let session = auth.issue_session().await;
+        assert!(auth.check_session(&session).await);
+        assert!(!auth.check_session("1.abc").await);
+        assert!(!auth.check_session(&session.replace('.', "0.")).await);
+        let media = auth.media_token(5).await;
+        assert!(auth.check_media_token(5, &media).await);
+        assert!(!auth.check_media_token(6, &media).await);
+
+        assert!(auth.change("wrong", "secret-2").await.is_err());
+        auth.change("secret-1", "secret-2").await.unwrap();
+        assert!(auth.verify_password("secret-2").await);
+        // 改密码后旧会话与旧链接失效
+        assert!(!auth.check_session(&session).await);
+        assert!(!auth.check_media_token(5, &media).await);
+
+        // 重新读取后密码仍在
+        let reloaded = Auth::load(auth.db.clone()).await.unwrap();
+        if std::env::var(PASSWORD_ENV).is_err() && std::env::var(AUTH_ENV).is_err() {
+            assert_eq!(reloaded.mode().await, Mode::Stored);
+            assert!(reloaded.verify_password("secret-2").await);
+        }
+    }
+
+    #[test]
+    fn locks_after_repeated_failures() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let (_tmp, auth) = rt.block_on(auth());
+        let ip: IpAddr = "10.0.0.2".parse().unwrap();
+        let other: IpAddr = "10.0.0.3".parse().unwrap();
+        for _ in 0..MAX_FAILURES - 1 {
+            auth.record_failure(ip);
+        }
+        assert!(auth.locked(ip).is_none());
+        auth.record_failure(ip);
+        assert!(auth.locked(ip).is_some());
+        assert!(auth.locked(other).is_none());
+        auth.record_success(ip);
+        assert!(auth.locked(ip).is_none());
+    }
+}

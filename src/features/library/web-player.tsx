@@ -6,7 +6,6 @@ import { create } from "zustand";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { ipc } from "@/services/ipc";
-import { queryKeys } from "@/services/queryClient";
 import { mediaUrl } from "@/services/runtime";
 import { useSettings } from "@/hooks/useSettings";
 import type { MediaFile, SkipTimes } from "@/types/library";
@@ -64,8 +63,8 @@ export function WebPlayer() {
   const subs = useSubtitleTracks(file, settings?.subscription.subtitleLanguage ?? "zh-Hans");
   const subTrack = subs.tracks.find((t) => t.id === subs.selected) ?? null;
   const assState = useAssRenderer(video, file, subTrack);
-  // 设了访问密码时，外部播放器打开链接要输入凭据：复制后提示一下
-  const passwordProtected = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity }).data?.passwordProtected ?? false;
+  // 外部播放器用带签名、有时效的链接，不需要输入密码；打开时先取好，复制时不用再等网络（剪贴板要求在点击时同步写入）
+  const link = useQuery({ queryKey: ["media-link", file?.id], queryFn: () => ipc.mediaLink(file?.id ?? 0), enabled: !!file, staleTime: 60 * 60 * 1000 }).data;
   // 片头片尾：播放器读到时长后查询；每个区间只自动跳一次，往回拖进去想看时不再跳
   const [skip, setSkip] = useState<SkipTimes | null>(null);
   const [region, setRegion] = useState<SkipKind | null>(null);
@@ -151,7 +150,7 @@ export function WebPlayer() {
     setRegion(null);
   };
   const copy = () => {
-    const url = mediaUrl(file.id);
+    const url = link ? `${window.location.origin}${link}` : mediaUrl(file.id);
     // 局域网 http 访问不是安全上下文，没有 navigator.clipboard：退回到选中文本再复制
     if (navigator.clipboard) {
       void navigator.clipboard.writeText(url).then(() => setCopied(true), () => setCopied(copyByCommand(url)));
@@ -259,9 +258,9 @@ export function WebPlayer() {
             {t(notice === "op" ? "player.skippedOp" : "player.skippedEd")}
           </div>
         )}
-        {copied && passwordProtected && (
+        {copied && link && (
           <div role="status" className="absolute inset-x-0 top-4 mx-auto w-[min(32rem,90vw)] rounded-md bg-black/70 px-3 py-1.5 text-center text-[13px] text-white">
-            {t("player.linkNeedsPassword")}
+            {t("player.linkExpires")}
           </div>
         )}
         {failed && (

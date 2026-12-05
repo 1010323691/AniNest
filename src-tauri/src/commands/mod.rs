@@ -1,6 +1,7 @@
 //! 界面可调用的全部命令。桌面版经 Tauri IPC、服务端版经 HTTP 调用同一个 [`dispatch`]。
 
 pub mod app;
+pub mod data;
 pub mod discovery;
 pub mod downloads;
 pub mod library;
@@ -40,6 +41,11 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_release_notes" => app::get_release_notes, since: Option<String>;
         "list_dirs" => app::list_dirs, path: Option<std::path::PathBuf>;
         "get_settings" => settings::get_settings;
+        "export_data" => data::export_data;
+        "import_data" => data::import_data, data: Value;
+        "get_diagnostics" => data::get_diagnostics;
+        "test_network" => data::test_network;
+        "complete_onboarding" => data::complete_onboarding;
         "update_settings" => settings::update_settings, patch: Value;
         "reset_settings" => settings::reset_settings;
         "detect_site" => settings::detect_site, input: String;

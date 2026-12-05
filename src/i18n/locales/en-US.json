@@ -176,7 +176,8 @@
       "resolutionFallback": "Resolution fallback order",
       "subtitleFallback": "Subtitle fallback order",
       "fallbackUnknown": "Untagged (raw, Japanese, etc.)",
-      "fallbackHint": "When an episode has no preferred release, use these right away in the order clicked; switches back once a preferred release appears (requires auto upgrade). Leave empty to download preferred only"
+      "fallbackHint": "When an episode has no preferred release, use these right away in the order clicked; switches back once a preferred release appears (requires auto upgrade). Leave empty to download preferred only",
+      "logLevelHint": "DEBUG / TRACE switch back to INFO automatically after 24 hours"
     },
     "rangeError": "Enter a whole number from {{min}} to {{max}}",
     "sites": {
@@ -189,6 +190,32 @@
       "remove": "Remove",
       "kindSearch": "Keyword search",
       "kindPage": "Series page"
+    },
+    "data": {
+      "title": "Data & diagnostics",
+      "backup": "Backup & migration",
+      "backupHint": "Export settings, your watch list and progress, then import them on another device (desktop or NAS)",
+      "export": "Export",
+      "import": "Import",
+      "imported": "Import complete",
+      "importReport": "Added {{added}} shows, skipped {{skipped}}, restored progress for {{playback}} episodes",
+      "saved": "Saved",
+      "diagnostics": "Diagnostics",
+      "diagnosticsHint": "Version, status, redacted settings and recent logs. Attach it when filing an issue",
+      "diagnosticsExport": "Export diagnostics"
+    },
+    "security": {
+      "title": "Access password",
+      "password": "Access password",
+      "envManaged": "Set by the ANINEST_PASSWORD environment variable. Change it there and restart the container",
+      "change": "Change password",
+      "changeHint": "Other devices will need to sign in again, and copied external player links stop working",
+      "current": "Current password",
+      "new": "New password",
+      "save": "Save",
+      "changed": "Password changed",
+      "logout": "Sign out",
+      "logoutHint": "Sign out of this browser"
     },
     "notification": {
       "test": "Test",
@@ -453,7 +480,8 @@
     "webRestartHint": "The server will be briefly unavailable during the update and this page reloads afterwards. Settings, library and downloads are kept.",
     "manualHint": "Run the command below in the folder with docker-compose.yml, or update the image in your NAS's Docker manager:",
     "webTimeout": "The update did not finish. Check the logs of the aninest-updater container.",
-    "gotIt": "Got it"
+    "gotIt": "Got it",
+    "skip": "Skip this version"
   },
   "tray": {
     "title": "Keep running in the background?",
@@ -606,7 +634,6 @@
     "unavailable": "mpv player not found. The Windows installer includes it; on macOS, download mpv.app from mpv.io, move it to Applications, then try again.",
     "unavailableShort": "Player unavailable",
     "copyLink": "Copy link",
-    "linkNeedsPassword": "External players will ask you to sign in: any user name, with the access password (or use http://user:password@host/…)",
     "linkCopied": "Copied",
     "webUnsupported": "Your browser can’t play this file’s format (common with HEVC or MKV). Copy the link and open it in VLC, mpv or Infuse.",
     "progressAt": "At {{pos}} / {{dur}}",
@@ -616,6 +643,7 @@
     "skipEd": "Skip outro",
     "skippedOp": "Intro skipped",
     "skippedEd": "Outro skipped",
+    "linkExpires": "The link works for 7 days without a password in external players, until the access password changes",
     "subtitles": "Subtitles",
     "subtitlesOff": "Subtitles off",
     "subtitleEmbedded": "{{label}} (embedded)",
@@ -645,5 +673,98 @@
     "loadingStart": "Connecting to Bangumi…",
     "loadingHint": "The first fetch takes a while; next time it opens instantly",
     "calendarName": "the airing schedule"
+  },
+  "errors": {
+    "dirsSame": "The download folder and library folder can't be the same",
+    "dirsNested": "The download folder and library folder can't contain each other",
+    "resolutionFallback": "Resolution fallbacks can't repeat or include \"Any\"",
+    "subtitleFallback": "Subtitle fallbacks can't repeat",
+    "range": "Must be between {{min}} and {{max}}",
+    "siteInvalid": "The address of source \"{{name}}\" is invalid",
+    "siteDuplicate": "Source \"{{name}}\" was already added",
+    "proxyFormat": "Invalid proxy address, e.g. http://127.0.0.1:7890",
+    "proxyScheme": "Only http, https and socks5 proxies are supported",
+    "imageHttps": "The image address must use https",
+    "urlFormat": "Invalid address, e.g. https://api.example.com",
+    "dirEmpty": "Please choose a folder",
+    "dirRelative": "Please use a full path",
+    "dirParent": "The path can't contain \"..\"",
+    "dirMissing": "The folder doesn't exist",
+    "dirNotWritable": "The folder isn't writable: {{detail}}",
+    "dirOutsideRoot": "Only folders inside {{root}} can be chosen",
+    "settingsFormat": "Invalid settings format",
+    "settingsSection": "Unknown settings section",
+    "settingsKey": "Unknown setting",
+    "settingsValue": "Invalid setting value: {{detail}}",
+    "siteLinkRequired": "Enter a link to the source site, e.g. https://example.org/",
+    "siteUndetected": "Couldn't detect this site's RSS format. Search for a show on the site and paste the RSS link of the results page",
+    "siteUnreachable": "Couldn't reach this site. Check the link or your proxy settings",
+    "statusInvalid": "Invalid status",
+    "keywordLength": "The search keyword must be 1 to 100 characters",
+    "resolutionInvalid": "Invalid resolution",
+    "subtitleInvalid": "Invalid subtitle language",
+    "noSites": "No sources yet: paste a source site link in Settings to add one",
+    "confirmEpisode": "Please confirm this release's episode number first",
+    "episodeUnknown": "Couldn't detect the episode of this release, so it can't be used as a replacement",
+    "resetOnlySingle": "Only single-episode subscription downloads can be reset",
+    "engineDownRemove": "The download engine isn't running, so this task can't be removed right now",
+    "updateSelfBuilt": "Self-built images don't check for updates. Pull the new source and rebuild to upgrade",
+    "updaterMissing": "No updater configured. Update manually with docker compose pull && docker compose up -d",
+    "updaterFailed": "Pulling the image or recreating the container failed. Check the aninest-updater container logs",
+    "updaterNoImage": "The updater didn't find a new image. Try again later",
+    "updaterBusy": "An update is already in progress",
+    "updaterToken": "The updater rejected the request: UPDATER_TOKEN doesn't match",
+    "updaterUnreachable": "Can't reach the updater. Make sure the aninest-updater container is running",
+    "authAlreadySet": "An access password is already set. Please sign in",
+    "authManagedByEnv": "The access password is set by the ANINEST_PASSWORD environment variable. Change it there and restart",
+    "authWrongPassword": "Incorrect password",
+    "authTooShort": "The password needs at least {{min}} characters",
+    "authLocked": "Too many failed attempts. Try again in 15 minutes",
+    "authSetupRequired": "Please set an access password first",
+    "authRequired": "Please sign in",
+    "importInvalid": "This isn't an AniNest export file",
+    "importTooNew": "This export comes from a newer version. Please update AniNest first"
+  },
+  "auth": {
+    "loadFailed": "Can't reach the AniNest server. Please try again later.",
+    "setupTitle": "Set an access password",
+    "setupDesc": "Before using the web app, set an access password. Every device will need it, so others on your network can't manage your media and downloads.",
+    "setupHint": "At least {{min}} characters; you can change it in Settings",
+    "setupSubmit": "Set and continue",
+    "loginTitle": "Sign in to AniNest",
+    "loginDesc": "Enter the access password.",
+    "loginSubmit": "Sign in",
+    "password": "Access password",
+    "confirm": "Confirm password",
+    "mismatch": "The passwords don't match"
+  },
+  "onboarding": {
+    "progress": "Setup progress",
+    "skip": "Skip setup",
+    "next": "Next",
+    "finish": "Start watching",
+    "dirs": {
+      "title": "Choose where to store anime",
+      "desc": "Finished downloads are organized into the library folder. Keep the download and library folders on the same disk so organizing doesn't use double the space."
+    },
+    "sites": {
+      "title": "Add a source site",
+      "desc": "AniNest doesn't include any source sites. Paste a link to a site you use and its format is detected automatically. You can also add sites later in Settings."
+    },
+    "network": {
+      "title": "Network check",
+      "desc": "Anime info comes from Bangumi (bgm.tv). This checks whether it's reachable and suggests a mirror if not.",
+      "official": "Bangumi (official)",
+      "results": "Results",
+      "testing": "Checking…",
+      "latency": "{{ms}} ms",
+      "failed": "Unreachable",
+      "directOk": "Bangumi is reachable directly. No mirror needed.",
+      "recommend": "Bangumi isn't reachable directly. The mirror \"{{name}}\" is recommended.",
+      "mirrorOn": "Using the mirror \"{{name}}\".",
+      "allFailed": "Nothing is reachable. Check your network, or set a proxy in Settings › Advanced › Network and retry.",
+      "useMirror": "Use \"{{name}}\"",
+      "retest": "Check again"
+    }
   }
 }

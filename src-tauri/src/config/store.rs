@@ -173,21 +173,26 @@ fn field_valid(s: &Settings, field: &str) -> bool {
 /// 只允许修改已有分区与字段，未知键视为错误。
 pub fn apply_patch(current: &Settings, patch: &Value) -> AppResult<Settings> {
     let mut base = serde_json::to_value(current)?;
-    let patch = patch.as_object().ok_or_else(|| AppError::validation("settings", "设置格式无效"))?;
+    let patch = patch
+        .as_object()
+        .ok_or_else(|| AppError::validation_t("settings", "settingsFormat", &[], "设置格式无效"))?;
     for (section, fields) in patch {
         let target: &mut Map<String, Value> = base
             .get_mut(section)
             .and_then(Value::as_object_mut)
-            .ok_or_else(|| AppError::validation(section.clone(), "未知的设置分区"))?;
-        let fields = fields.as_object().ok_or_else(|| AppError::validation(section.clone(), "设置格式无效"))?;
+            .ok_or_else(|| AppError::validation_t(section.clone(), "settingsSection", &[], "未知的设置分区"))?;
+        let fields = fields
+            .as_object()
+            .ok_or_else(|| AppError::validation_t(section.clone(), "settingsFormat", &[], "设置格式无效"))?;
         for (key, value) in fields {
             if !target.contains_key(key) {
-                return Err(AppError::validation(format!("{section}.{key}"), "未知的设置项"));
+                return Err(AppError::validation_t(format!("{section}.{key}"), "settingsKey", &[], "未知的设置项"));
             }
             target.insert(key.clone(), value.clone());
         }
     }
-    serde_json::from_value::<Settings>(base).map_err(|e| AppError::validation("settings", format!("设置值无效：{e}")))
+    serde_json::from_value::<Settings>(base)
+        .map_err(|e| AppError::validation_t("settings", "settingsValue", &[("detail", e.to_string())], format!("设置值无效：{e}")))
 }
 
 #[cfg(test)]

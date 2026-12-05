@@ -21,13 +21,24 @@ function watchWebUpdate(current: string, isActive: () => boolean, fail: (message
       const { version } = await ipc.getAppInfo();
       if (version !== current) return window.location.reload();
       const error = await ipc.installStatus();
-      if (error) return fail(error);
+      if (error) return fail(error.message);
     } catch {
       // 服务正在重启
     }
     window.setTimeout(() => void tick(), WEB_POLL_INTERVAL);
   };
   window.setTimeout(() => void tick(), WEB_POLL_INTERVAL);
+}
+
+/** 用户选择「跳过此版本」的版本号：自动检查不再提示它（手动检查照常），出了更新的版本再提示 */
+const SKIP_KEY = "aninest.update.skipped";
+
+function readSkipped(): string | null {
+  try {
+    return localStorage.getItem(SKIP_KEY);
+  } catch {
+    return null;
+  }
 }
 
 export type UpdatePhase = "idle" | "checking" | "downloading" | "installing" | "error";
@@ -40,11 +51,15 @@ interface UpdateState {
   error: string | null;
   /** 本次运行中用户点过「稍后」的版本：自动检查不再为它弹窗，手动检查照常 */
   dismissed: string | null;
+  /** 持久化的「跳过此版本」 */
+  skipped: string | null;
   /** 检查新版本；manual 为用户主动点的，返回结果交给调用方提示 */
   check: (manual: boolean) => Promise<UpdateInfo | null>;
   install: () => Promise<void>;
   setProgress: (p: UpdateProgress) => void;
   close: () => void;
+  /** 跳过当前提示的版本并关闭弹窗 */
+  skip: () => void;
 }
 
 export const useUpdateStore = create<UpdateState>((set, get) => ({
@@ -54,6 +69,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   progress: null,
   error: null,
   dismissed: null,
+  skipped: readSkipped(),
 
   check: async (manual) => {
     // 正在下载或安装时不打断
@@ -61,7 +77,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     set({ phase: "checking", error: null });
     try {
       const info = await ipc.checkUpdate();
-      const show = !!info && (manual || info.version !== get().dismissed);
+      const show = !!info && (manual || (info.version !== get().dismissed && info.version !== get().skipped));
       set({ info, phase: "idle", open: show || (get().open && !!info) });
       return info;
     } catch (e) {
@@ -100,5 +116,16 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     const { phase, info } = get();
     if (phase === "downloading" || phase === "installing") return;
     set({ open: false, dismissed: info?.version ?? null, phase: "idle", error: null });
+  },
+
+  skip: () => {
+    const { phase, info } = get();
+    if (phase === "downloading" || phase === "installing" || !info) return;
+    try {
+      localStorage.setItem(SKIP_KEY, info.version);
+    } catch {
+      // 隐私模式等不能写入时只在本次运行内生效
+    }
+    set({ open: false, skipped: info.version, dismissed: info.version, phase: "idle", error: null });
   },
 }));

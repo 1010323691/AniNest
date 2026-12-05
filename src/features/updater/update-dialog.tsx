@@ -28,7 +28,7 @@ const MANUAL_COMMAND = "docker compose pull && docker compose up -d";
  */
 export function UpdateDialog() {
   const { t, i18n } = useTranslation();
-  const { info, open, phase, progress, error, check, install, setProgress, close } = useUpdateStore();
+  const { info, open, phase, progress, error, check, install, setProgress, close, skip } = useUpdateStore();
 
   useEffect(() => {
     const first = window.setTimeout(() => void check(false), FIRST_CHECK_DELAY);
@@ -110,6 +110,9 @@ export function UpdateDialog() {
             )}
             {!busy && !manual && <p className="mb-3 text-[12px] leading-relaxed text-fg-subtle">{t(isWeb ? "updater.webRestartHint" : "updater.restartHint")}</p>}
             <div className="flex justify-end gap-2">
+              <Button variant="ghost" className="mr-auto text-fg-subtle" disabled={busy} onClick={skip}>
+                {t("updater.skip")}
+              </Button>
               <Button variant={manual ? "primary" : "ghost"} disabled={busy} onClick={close}>
                 {manual ? t("updater.gotIt") : t("updater.later")}
               </Button>

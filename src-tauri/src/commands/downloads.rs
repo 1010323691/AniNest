@@ -154,7 +154,7 @@ pub async fn reset_download_episode(state: &Host, id: i64) -> AppResult<()> {
     let downloads = Downloads { db: &state.db };
     let task = downloads.get(id).await?;
     let (true, Some(sub_id), Some(episode)) = (task.resettable, task.subscription_id, task.release_episode.or(task.episode)) else {
-        return Err(AppError::Conflict("只有订阅下载的单集任务可以重置".into()));
+        return Err(AppError::conflict_t("resetOnlySingle", "只有订阅下载的单集任务可以重置"));
     };
     // 先移除并行来源再移除主任务，否则主任务删除后其他来源会转正继续下载
     let mut ids: Vec<i64> = downloads.group_of(id).await?.iter().rev().map(|t| t.id).collect();
@@ -199,7 +199,7 @@ pub async fn remove_task(state: &AppState, id: i64, delete_files: bool) -> AppRe
     if task.attempts > 0 {
         if let Some(hash) = &task.info_hash {
             if !matches!(state.engine.status().await, EngineStatus::Running { .. }) {
-                return Err(AppError::Conflict("下载内核未运行，暂时无法删除该任务".into()));
+                return Err(AppError::conflict_t("engineDownRemove", "下载内核未运行，暂时无法删除该任务"));
             }
             match state.engine.remove(hash, delete_files).await {
                 Ok(()) => {}

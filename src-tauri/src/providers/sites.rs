@@ -165,7 +165,7 @@ fn parse_input(input: &str) -> AppResult<url::Url> {
                     None => false,
                 }
         })
-        .ok_or_else(|| AppError::validation("site", "请输入资源站的链接，例如 https://站点域名/"))
+        .ok_or_else(|| AppError::validation_t("site", "siteLinkRequired", &[], "请输入资源站的链接，例如 https://站点域名/"))
 }
 
 fn origin(u: &url::Url) -> String {
@@ -333,9 +333,15 @@ impl SiteSearch {
                 let (items, keyword) = self.sample(&site).await?;
                 Ok(DetectedSite { site, items, keyword })
             }
-            None if network_only => Err(AppError::Network("无法连接这个站点，请检查链接或代理设置".into())),
-            None => Err(AppError::validation(
+            None if network_only => Err(AppError::Localized {
+                code: "network",
+                key: "siteUnreachable",
+                message: "无法连接这个站点，请检查链接或代理设置".into(),
+            }),
+            None => Err(AppError::validation_t(
                 "site",
+                "siteUndetected",
+                &[],
                 "没有识别出这个站的 RSS 格式。可在站内搜索一部番，把搜索结果页的 RSS 链接粘贴进来",
             )),
         }

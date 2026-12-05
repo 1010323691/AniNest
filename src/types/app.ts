@@ -8,6 +8,31 @@ export interface AppInfo {
   logDir: string;
   /** 服务端版设置了访问密码：复制给外部播放器的链接需要另填凭据 */
   passwordProtected: boolean;
+  /** 首次运行：显示引导向导 */
+  onboarding: boolean;
+}
+
+/** 网页版访问控制状态 */
+export interface AuthStatus {
+  /** env：环境变量固定密码；stored：网页上设置的密码；setup：还没设置；off：已关闭访问控制 */
+  mode: "env" | "stored" | "setup" | "off";
+  authenticated: boolean;
+  minLength: number;
+}
+
+/** 网络检测：官方 Bangumi（off）与预设备用源 */
+export interface NetworkProbe {
+  mirror: "off" | "bgmLat" | "anibt";
+  ok: boolean;
+  latencyMs: number;
+  error: string | null;
+}
+
+export interface ImportReport {
+  settings: boolean;
+  subscriptionsAdded: number;
+  subscriptionsSkipped: number;
+  playbackRestored: number;
 }
 
 /** 检查到的新版本（桌面版自动更新） */
@@ -39,7 +64,10 @@ export type Location = "data" | "logs" | "download" | "library" | "screenshots";
 
 /** Rust 端 `AppError` 的序列化形态。 */
 export interface AppError {
-  code: "database" | "io" | "serde" | "validation" | "platform" | "network" | "notFound" | "conflict" | "cancelled" | "unknown";
+  code: "database" | "io" | "serde" | "validation" | "platform" | "network" | "notFound" | "conflict" | "cancelled" | "unauthorized" | "tooManyRequests" | "unknown";
   message: string;
   field: string | null;
+  /** 可翻译的文案键（`errors.<key>`）与插值参数；有翻译时 `message` 已替换为当前语言 */
+  key?: string | null;
+  params?: Record<string, string>;
 }

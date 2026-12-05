@@ -25,6 +25,8 @@ pub trait Platform: Send + Sync {
     fn system_notify(&self, _title: &str, _body: &str) -> super::AppResult<()> {
         Err(super::AppError::Platform("服务端版没有系统通知，请使用其他推送渠道".into()))
     }
+    /// 界面语言变化（桌面版据此重建托盘菜单）
+    fn set_language(&self, _language: crate::config::Language) {}
 }
 
 struct Inner {
