@@ -50,7 +50,12 @@ impl Numbering {
         };
         if let Some(season) = parsed.season {
             if self.season.is_some_and(|s| s != season) {
-                return [None, None];
+                // 「第三季 … S01E49」：标题写明本季，SxxEyy 却按全系列连续编号，只接受偏移换算
+                return if named_season.is_some() && named_season == self.season {
+                    [None, shift()]
+                } else {
+                    [None, None]
+                };
             }
             // 分割放送的第二部分常按第一季接续编号（S01E14 即第 2 部分第 1 集）：本季编号放不下时按偏移换算
             return if fits(raw) { [Some(raw), None] } else { [None, shift()] };
@@ -88,6 +93,8 @@ mod tests {
             ("Show [13–14]", [None, range(1, 2)]),
             ("Show S02E13", [range(13, 13), None]),
             ("Show S01E13", [None, None]),
+            ("Show 第二季 S01E13", [None, range(1, 1)]),
+            ("Show 第二季 S01E05", [None, None]),
         ] {
             assert_eq!(numbering.interpretations(&parse_title(title)), expected, "{title}");
         }

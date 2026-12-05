@@ -984,16 +984,26 @@ impl Bangumi {
         let mut visited = HashSet::from([id]);
         for depth in 0..=MAX_HOPS {
             let relations = self.relations(current).await?;
-            let next = neighbors(&relations, "续集");
-            if next.len() > 1 || child.is_some_and(|child| next.as_slice() != [child]) {
-                return Ok(None);
+            // 向上追溯到的前作须只有这一个续集，链才可信；条目自身有几个续作（剧场版、第二季等）与它的偏移无关
+            if depth > 0 {
+                let next = neighbors(&relations, "续集");
+                if next.len() > 1 || child.is_some_and(|child| next.as_slice() != [child]) {
+                    return Ok(None);
+                }
             }
-            match neighbors(&relations, "前传").as_slice() {
+            // 只有 TV / WEB 正篇占集号：标成「前传」的剧场版、OVA 不算（Bangumi 上常见）；没标平台的照旧交给 full_tv 判断
+            let mut seasons = Vec::new();
+            for previous in neighbors(&relations, "前传") {
+                let subject = self.subject(previous).await?;
+                if subject.platform.as_deref().is_none_or(str::is_empty) || is_series_season(&subject) {
+                    seasons.push((previous, subject));
+                }
+            }
+            match seasons.as_slice() {
                 [] => return Ok(Some(offset)),
-                [previous] if depth < MAX_HOPS && visited.insert(*previous) => {
-                    let subject = self.subject(*previous).await?;
+                [(previous, subject)] if depth < MAX_HOPS && visited.insert(*previous) => {
                     let episodes = self.episode_pages(*previous, 1).await?;
-                    let Some((eps, start, end)) = full_tv(&subject, &episodes) else {
+                    let Some((eps, start, end)) = full_tv(subject, &episodes) else {
                         return Ok(None);
                     };
                     if end >= today || end >= before || start >= before {
@@ -1391,6 +1401,39 @@ pub(crate) mod tests {
         assert_eq!(bangumi.chain_offset(262897).await.unwrap(), Some(12));
         assert_eq!(bangumi.chain_offset(405785).await.unwrap(), Some(25));
         assert_eq!(bangumi.chain_offset(3774).await.unwrap(), None);
+        // 首季有多个续作（第二季、剧场版）也没有前传：偏移为 0
+        cache(
+            &db,
+            "/v0/subjects/207195/subjects",
+            json!([{"id":262897,"type":2,"relation":"续集"}, {"id":999,"type":2,"relation":"续集"}]),
+        )
+        .await;
+        assert_eq!(bangumi.chain_offset(207195).await.unwrap(), Some(0));
+        // 标成「前传」的剧场版不占 TV 集号，推算时跳过
+        cache(
+            &db,
+            "/v0/subjects/888",
+            json!({"id": 888, "name": "Movie", "date": "2025-06-01", "eps": 1, "platform": "剧场版"}),
+        )
+        .await;
+        cache(
+            &db,
+            "/v0/subjects/207195/subjects",
+            json!([{"id":262897,"type":2,"relation":"续集"}, {"id":888,"type":2,"relation":"前传"}]),
+        )
+        .await;
+        assert_eq!(bangumi.chain_offset(207195).await.unwrap(), Some(0));
+        assert_eq!(bangumi.chain_offset(262897).await.unwrap(), Some(12));
+        // 没标平台的前传不能直接跳过，交给 full_tv 判断（判不了就推不出）
+        cache(&db, "/v0/subjects/777", json!({"id": 777, "name": "Old", "date": "2015-01-01", "eps": 12})).await;
+        chapters(&db, 777, 12, 0, "2015-01-01").await;
+        cache(
+            &db,
+            "/v0/subjects/207195/subjects",
+            json!([{"id":262897,"type":2,"relation":"续集"}, {"id":777,"type":2,"relation":"前传"}]),
+        )
+        .await;
+        assert_eq!(bangumi.chain_offset(207195).await.unwrap(), None);
 
         cache(
             &db,
