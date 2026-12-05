@@ -90,6 +90,8 @@ export interface Settings {
     autoUpgrade: boolean;
     /** 全局排除词：对所有订阅生效（逗号或空格分隔，/…/ 为正则） */
     excludeWords: string;
+    /** 选种方式：自动挑最优种，或追番时指定字幕组与版本 */
+    selectionMode: SelectionMode;
   };
   player: {
     autoPlayNext: boolean;
@@ -140,3 +142,6 @@ export interface NotificationSettings {
 }
 
 export type SettingsPatch = { [K in keyof Settings]?: Partial<Settings[K]> };
+
+/** auto：自动挑最优种、下载不动跨组换种；pinnedGroup：追番时选定字幕组与版本，只用该组 */
+export type SelectionMode = "auto" | "pinnedGroup";

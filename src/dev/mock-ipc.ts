@@ -5,7 +5,7 @@ import type { CorrectionPreview } from "@/types/library";
  */
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { Settings } from "@/types/settings";
-import type { AnimeSummary, Release, Subscription } from "@/types/anime";
+import type { AnimeSummary, GroupSummary, Release, Subscription } from "@/types/anime";
 
 // 开发预览直接请求 Bangumi 公开 API（允许跨域），只做最小字段映射。
 type Raw = Record<string, any>;
@@ -80,6 +80,18 @@ const mockCorrections: CorrectionPreview[] = [
     target: { animeId: 515759, title: "葬送的芙莉莲 第二季", episode: 10, path: "/Anime/葬送的芙莉莲 (2023)/Season 02/葬送的芙莉莲 - S02E10.mkv" }, status: "matched" },
 ];
 const subs = new Map<number, Subscription>();
+/** 追番前的草稿：两秒半后「搜索完成」 */
+const drafts = new Map<number, { animeId: number; readyAt: number }>();
+const v = (key: string, episodes: number[], hasBatch = false) => {
+  const [resolution, subtitle, subFormat] = key.split("|");
+  return { key, resolution: resolution || null, subtitle: subtitle || null, subFormat: (subFormat || null) as Release["subFormat"], episodes, latestEpisode: episodes.at(-1) ?? null, hasBatch, releaseCount: episodes.length };
+};
+const range = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+const mockGroups: GroupSummary[] = [
+  { name: "ANi", tier: "b", latestEpisode: 9, lastPublishedAt: "2026-12-03T05:56:00Z", resolutions: ["1080p"], subtitles: ["zh-Hant"], releaseCount: 9, versions: [v("1080p|zh-Hant|embedded", range(1, 9))] },
+  { name: "喵萌奶茶屋", tier: "a", latestEpisode: 8, lastPublishedAt: "2026-11-30T14:45:00Z", resolutions: ["1080p", "720p"], subtitles: ["zh-Hans", "zh-Hant"], releaseCount: 22, versions: [v("1080p|zh-Hans|internal", range(1, 8)), v("1080p|zh-Hant|internal", range(1, 8)), v("720p|zh-Hans|embedded", [1, 2, 3, 5, 6])] },
+  { name: "LoliHouse", tier: "a", latestEpisode: 8, lastPublishedAt: "2026-11-30T16:00:00Z", resolutions: ["1080p"], subtitles: ["zh-Hans+Hant"], releaseCount: 9, versions: [v("1080p|zh-Hans+Hant|internal", range(1, 8), true)] },
+];
 let nextSubId = 1;
 
 const defaults: Settings = {
@@ -89,7 +101,7 @@ const defaults: Settings = {
   subscription: { preferredResolution: "1080p", subtitleLanguage: "zh-Hans", refreshIntervalMinutes: 30, source: "all", sites: [
     { id: "page.example.invalid", name: "示例番剧页站", kind: "bangumiPage", url: "https://page.example.invalid", originalName: false },
     { id: "search.example.invalid", name: "示例搜索站", kind: "search", url: "https://search.example.invalid/rss.xml?keyword={keyword}", originalName: false },
-  ], waitMinutes: 60, allowUnknownSubtitle: false, resolutionFallback: [], subtitleFallback: [], switchWindowMinutes: 10, switchMinProgress: 20, autoUpgrade: true, excludeWords: "" },
+  ], waitMinutes: 60, allowUnknownSubtitle: false, resolutionFallback: [], subtitleFallback: [], switchWindowMinutes: 10, switchMinProgress: 20, autoUpgrade: true, excludeWords: "", selectionMode: "auto" },
   player: { autoPlayNext: true, resumePlayback: true, hardwareDecoding: true, autoSkip: false },
   network: { proxyUrl: "", bangumiMirror: "off", bangumiApiUrl: "", bangumiImageUrl: "", bangumiWeb: false },
   diagnostics: { logLevel: "info" },
@@ -107,6 +119,18 @@ export function installMockIpc() {
   mockIPC((ipcCmd, ipcArgs) => {
     // 桌面版所有命令都经由 `api` 转发
     const { cmd, args } = (ipcCmd === "api" ? ipcArgs : { cmd: ipcCmd, args: ipcArgs }) as { cmd: string; args: Record<string, unknown> };
+    const createSub = (animeId: number, extra: Partial<Subscription> = {}) =>
+      bgm(`/v0/subjects/${animeId}`).then((s) => {
+          const sub: Subscription = {
+            id: nextSubId++, animeId, status: "active", feedUrl: null, customFeedUrl: null, keyword: s.name_cn || s.name,
+            groupName: null, resolution: null, subtitle: null, includeWords: "", excludeWords: "", createdAt: new Date().toISOString(),
+            lastCheckedAt: null, lastError: null, lastNotice: null, episodeOffset: null, autoOffset: 0, offsetSource: "chain", anime: summary(s), releaseCount: 0, selectedEpisodes: [],
+            startEpisode: null, skippedEpisodes: "", includeAny: false, archivedAt: null, pinnedVersion: null, downloadedEpisodes: [], watchedCount: 0, airedEpisodes: null, missingEpisodes: [],
+          };
+          Object.assign(sub, extra);
+          subs.set(sub.id, sub);
+          return sub;
+        });
     switch (cmd) {
       case "get_settings":
         return settings;
@@ -171,19 +195,8 @@ export function installMockIpc() {
       }
       case "list_subscriptions":
         return [...subs.values()];
-      case "subscribe": {
-        const { animeId } = args as { animeId: number };
-        return bgm(`/v0/subjects/${animeId}`).then((s) => {
-          const sub: Subscription = {
-            id: nextSubId++, animeId, status: "active", feedUrl: null, customFeedUrl: null, keyword: s.name_cn || s.name,
-            groupName: null, resolution: null, subtitle: null, includeWords: "", excludeWords: "", createdAt: new Date().toISOString(),
-            lastCheckedAt: null, lastError: null, lastNotice: null, episodeOffset: null, autoOffset: 0, offsetSource: "chain", anime: summary(s), releaseCount: 0, selectedEpisodes: [],
-            startEpisode: null, skippedEpisodes: "", includeAny: false, archivedAt: null, downloadedEpisodes: [], watchedCount: 0, airedEpisodes: null, missingEpisodes: [],
-          };
-          subs.set(sub.id, sub);
-          return sub;
-        });
-      }
+      case "subscribe":
+        return createSub((args as { animeId: number }).animeId);
       case "unsubscribe":
         subs.delete((args as { id: number }).id);
         return null;
@@ -202,11 +215,37 @@ export function installMockIpc() {
       case "list_releases":
         return mockReleases;
       case "list_release_groups":
-        return [
-          { name: "喵萌奶茶屋", tier: "a", latestEpisode: 8, lastPublishedAt: "2026-11-30T14:45:00Z", resolutions: ["1080p"], subtitles: ["zh-Hans", "zh-Hant"], releaseCount: 16 },
-          { name: "LoliHouse", tier: "a", latestEpisode: 8, lastPublishedAt: "2026-11-30T16:00:00Z", resolutions: ["1080p"], subtitles: ["zh-Hans+Hant"], releaseCount: 8 },
-          { name: "ANi", tier: "b", latestEpisode: 9, lastPublishedAt: "2026-12-03T05:56:00Z", resolutions: ["1080p"], subtitles: ["zh-Hant"], releaseCount: 9 },
-        ];
+        return mockGroups;
+      case "prepare_subscribe": {
+        const { animeId } = args as { animeId: number };
+        const existing = [...subs.values()].find((x) => x.animeId === animeId);
+        if (existing) return { draftId: existing.id, followed: true };
+        const draftId = nextSubId++;
+        drafts.set(draftId, { animeId, readyAt: Date.now() + 2500 });
+        return { draftId, followed: false };
+      }
+      case "draft_status": {
+        const d = drafts.get((args as { draftId: number }).draftId);
+        if (!d) throw { code: "notFound", message: "草稿不存在", field: null };
+        const checked = Date.now() >= d.readyAt;
+        return { checked, error: null, notice: null, groups: checked ? mockGroups : [] };
+      }
+      case "cancel_subscribe":
+        drafts.delete((args as { draftId: number }).draftId);
+        return null;
+      case "confirm_subscribe": {
+        const { draftId, group, version } = args as { draftId: number; group: string | null; version: string | null };
+        const d = drafts.get(draftId);
+        if (!d) throw { code: "notFound", message: "草稿不存在", field: null };
+        drafts.delete(draftId);
+        return createSub(d.animeId, { groupName: group, pinnedVersion: group ? version : null });
+      }
+      case "switch_group": {
+        const { id, group, version } = args as { id: number; group: string | null; version: string | null };
+        const next = { ...subs.get(id)!, groupName: group, pinnedVersion: group ? version : null, resolution: null, subtitle: null };
+        subs.set(id, next);
+        return next;
+      }
       case "choose_release": {
         // 与后端一致：选中并锁定，同集其他已选版本改为忽略
         const { releaseId, episode } = args as { releaseId: number; episode: number | null };

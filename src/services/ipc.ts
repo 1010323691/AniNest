@@ -4,7 +4,7 @@ import { isTauri } from "@/services/runtime";
 import type { AppError, AppInfo, AuthStatus, ImportReport as DataImportReport, Location, NetworkProbe, ReleaseNotes, UpdateInfo } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
-import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
+import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DraftStatus, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
 
@@ -128,6 +128,14 @@ export const ipc = {
 
   listSubscriptions: () => call<Subscription[]>("list_subscriptions"),
   subscribe: (animeId: number) => call<Subscription>("subscribe", { animeId }),
+  /** 指定字幕组模式：先建草稿并后台搜索资源，确认后才算追番 */
+  prepareSubscribe: (animeId: number) => call<{ draftId: number; followed: boolean }>("prepare_subscribe", { animeId }),
+  draftStatus: (draftId: number) => call<DraftStatus>("draft_status", { draftId }),
+  /** group 为 null 表示按自动选种追番 */
+  confirmSubscribe: (draftId: number, group: string | null, version: string | null) => call<Subscription>("confirm_subscribe", { draftId, group, version }),
+  cancelSubscribe: (draftId: number) => call<void>("cancel_subscribe", { draftId }),
+  /** 中途换字幕组：已下载完成的集保留，其余集按新字幕组重新选；group 为 null 回到自动选种 */
+  switchGroup: (id: number, group: string | null, version: string | null) => call<Subscription>("switch_group", { id, group, version }),
   /** 同时删除已下载的文件与媒体库里的番剧目录 */
   unsubscribe: (id: number) => call<void>("unsubscribe", { id }),
   exportSubscriptions: () => call<unknown>("export_subscriptions"),

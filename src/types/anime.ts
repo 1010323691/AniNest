@@ -97,6 +97,8 @@ export interface Subscription {
   includeAny: boolean;
   /** 归档时刻；归档的订阅同时暂停 */
   archivedAt: string | null;
+  /** 指定的版本「清晰度|字幕|字幕形式」，与 groupName 一起生效；null 为不限定 */
+  pinnedVersion: string | null;
   anime: AnimeSummary;
   releaseCount: number;
   selectedEpisodes: number[];
@@ -158,6 +160,29 @@ export interface GroupSummary {
   resolutions: string[];
   subtitles: string[];
   releaseCount: number;
+  /** 按清晰度、字幕语言、字幕形式区分的版本 */
+  versions: GroupVersion[];
+}
+
+/** 字幕组下的一个版本（未标注的项为 null） */
+export interface GroupVersion {
+  key: string;
+  resolution: string | null;
+  subtitle: string | null;
+  subFormat: Release["subFormat"];
+  /** 已有的集号（合集展开） */
+  episodes: number[];
+  latestEpisode: number | null;
+  hasBatch: boolean;
+  releaseCount: number;
+}
+
+/** 追番前搜索资源的进度（指定字幕组模式） */
+export interface DraftStatus {
+  checked: boolean;
+  error: string | null;
+  notice: string | null;
+  groups: GroupSummary[];
 }
 
 export interface SubscriptionPatch {

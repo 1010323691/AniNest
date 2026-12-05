@@ -103,7 +103,11 @@
       "source": "资源来源",
       "sourceHint": "选择全部资源站时会同时搜索各站并去除重复资源",
       "excludeWords": "全局排除词",
-      "excludeWordsHint": "对所有追番生效，如 合集, 外挂；写成 /…/ 为正则"
+      "excludeWordsHint": "对所有追番生效，如 合集, 外挂；写成 /…/ 为正则",
+      "selectionMode": "选种方式",
+      "selectionAuto": "自动选种",
+      "selectionPinned": "指定字幕组",
+      "selectionModeHint": "指定字幕组时，追番前先选字幕组和版本，之后只下载该组"
     },
     "player": {
       "autoPlayNext": "自动播放下一集",
@@ -749,5 +753,28 @@
       "useMirror": "使用「{{name}}」",
       "retest": "重新检测"
     }
+  },
+  "pickGroup": {
+    "title": "选择字幕组：{{name}}",
+    "desc": "选定字幕组与版本后才会追番，之后只下载这个版本",
+    "switchTitle": "更换字幕组",
+    "switchDesc": "已下载完成的集会保留，其余的集改用新选的字幕组（未完成的下载会被移除）",
+    "searching": "正在各资源站搜索这部番…",
+    "empty": "暂时没有找到可用的字幕组",
+    "episodes": "第 {{list}} 集",
+    "noEpisodes": "集号待确认",
+    "batch": "含合集",
+    "releases": "{{n}} 个资源",
+    "unknownResolution": "清晰度未标注",
+    "confirm": "确认追番",
+    "confirmSwitch": "确认更换",
+    "useAuto": "改用自动选种追番",
+    "switchAuto": "改回自动选种",
+    "cancel": "取消",
+    "retry": "重新搜索",
+    "switched": "已更换字幕组",
+    "current": "当前：{{label}}",
+    "currentAuto": "当前：自动选种",
+    "change": "更换字幕组"
   }
 }

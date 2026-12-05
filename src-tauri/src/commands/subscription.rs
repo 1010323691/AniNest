@@ -5,6 +5,7 @@ use crate::downloader::runner::{EVENT_DOWNLOADS_CHANGED, EVENT_LIBRARY_CHANGED};
 use crate::library::service::Library;
 use crate::scheduler::{self, EVENT_SUBSCRIPTIONS_CHANGED};
 use crate::subscription::groups::GroupSummary;
+use crate::subscription::rules::VersionPin;
 use crate::subscription::service::{
     MISSING_GRACE, RefreshOutcome, ReleaseView, SubscriptionPatch, SubscriptionService, SubscriptionView, aired_count, missing_episodes,
 };
@@ -48,6 +49,117 @@ pub async fn subscribe(state: &Host, anime_id: i64) -> AppResult<SubscriptionVie
             tracing::warn!(id, error = %e, "首次刷新失败");
         }
     });
+    Ok(view)
+}
+
+/// 指定字幕组模式下点追番：先建草稿订阅并在后台搜一次资源，供用户挑选字幕组与版本；确认后才转为正式订阅。
+/// 已正式追番时 `followed` 为真，界面直接关闭弹窗。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedSubscribe {
+    pub draft_id: i64,
+    pub followed: bool,
+}
+
+pub async fn prepare_subscribe(state: &Host, anime_id: i64) -> AppResult<PreparedSubscribe> {
+    let svc = SubscriptionService { db: &state.db };
+    let (id, draft) = svc.subscribe_draft(&state.bangumi, anime_id).await?;
+    if draft && svc.get(id).await?.last_checked_at.is_none() {
+        let host = state.clone();
+        Host::spawn(async move {
+            if let Err(e) = scheduler::refresh_one(&host, id).await {
+                tracing::warn!(id, error = %e, "追番前搜索资源失败");
+            }
+        });
+    }
+    Ok(PreparedSubscribe {
+        draft_id: id,
+        followed: !draft,
+    })
+}
+
+/// 草稿的搜索进度与字幕组列表
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftStatus {
+    /// 已完成一次搜索
+    pub checked: bool,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+    pub groups: Vec<GroupSummary>,
+}
+
+pub async fn draft_status(state: &Host, draft_id: i64) -> AppResult<DraftStatus> {
+    let svc = SubscriptionService { db: &state.db };
+    let sub = svc.get(draft_id).await?;
+    Ok(DraftStatus {
+        checked: sub.last_checked_at.is_some(),
+        error: sub.last_error,
+        notice: sub.last_notice,
+        groups: svc.groups(draft_id).await?,
+    })
+}
+
+fn parse_version(group: &Option<String>, version: Option<String>) -> AppResult<Option<VersionPin>> {
+    SubscriptionService::check_group(group.as_deref())?;
+    match version.filter(|_| group.as_deref().is_some_and(|g| !g.trim().is_empty())) {
+        None => Ok(None),
+        Some(v) => VersionPin::parse(&v)
+            .map(Some)
+            .ok_or_else(|| crate::core::AppError::validation("version", "版本无效")),
+    }
+}
+
+/// 确认追番：草稿转正，按选定的字幕组与版本（都为空则按自动选种）选源并开始下载
+pub async fn confirm_subscribe(state: &Host, draft_id: i64, group: Option<String>, version: Option<String>) -> AppResult<SubscriptionView> {
+    let version = parse_version(&group, version)?;
+    let svc = SubscriptionService { db: &state.db };
+    let _guard = state.refresh_lock.lock().await;
+    svc.confirm_draft(draft_id, group.as_deref(), version.as_ref()).await?;
+    let settings = state.settings.read().await.clone();
+    if svc.reevaluate(draft_id, &settings).await? > 0 {
+        state.download_notify.notify_one();
+    }
+    drop(_guard);
+    let anime_id = svc.get(draft_id).await?.anime_id;
+    let mut view = svc.find_by_anime(anime_id).await?.ok_or(crate::core::AppError::NotFound)?;
+    annotate(state, &mut view, chrono::Utc::now());
+    state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
+    state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(view)
+}
+
+/// 放弃追番（关闭选组弹窗）：删除草稿
+pub async fn cancel_subscribe(state: &Host, draft_id: i64) -> AppResult<()> {
+    let _guard = state.refresh_lock.lock().await;
+    SubscriptionService { db: &state.db }.discard_draft(draft_id).await
+}
+
+/// 中途更换字幕组：已下载完成的集保留，未完成的集（排队、下载中、等待资源）移除后按新字幕组重新选。
+/// 有任务在下载内核里而内核没运行时整体不动，稍后重试。
+pub async fn switch_group(state: &Host, id: i64, group: Option<String>, version: Option<String>) -> AppResult<SubscriptionView> {
+    let version = parse_version(&group, version)?;
+    let _downloads_guard = state.download_cleanup_lock.lock().await;
+    let _guard = state.refresh_lock.lock().await;
+    let svc = SubscriptionService { db: &state.db };
+    let tasks = svc.unfinished_tasks(id).await?;
+    if tasks.iter().any(|(_, in_engine, _)| *in_engine) && !matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. }) {
+        return Err(crate::core::AppError::Conflict("下载内核未运行，暂时无法更换字幕组，请稍后再试".into()));
+    }
+    let mut released = Vec::new();
+    for (task, _, release) in tasks {
+        remove_task(state, task, true).await?;
+        released.extend(release);
+    }
+    let settings = state.settings.read().await.clone();
+    if svc.switch_group(id, group.as_deref(), version.as_ref(), &released, &settings).await? > 0 {
+        state.download_notify.notify_one();
+    }
+    let anime_id = svc.get(id).await?.anime_id;
+    let mut view = svc.find_by_anime(anime_id).await?.ok_or(crate::core::AppError::NotFound)?;
+    annotate(state, &mut view, chrono::Utc::now());
+    state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
+    state.emit(EVENT_DOWNLOADS_CHANGED);
     Ok(view)
 }
 
@@ -185,6 +297,9 @@ pub struct ExportedSubscription {
     pub start_episode: Option<i64>,
     #[serde(default)]
     pub skipped_episodes: String,
+    /// 指定的版本（与 group_name 一起生效）
+    #[serde(default)]
+    pub pinned_version: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -230,6 +345,7 @@ pub async fn export_subscriptions(state: &Host) -> AppResult<SubscriptionExport>
                 episode_offset: s.episode_offset,
                 start_episode: s.start_episode,
                 skipped_episodes: s.skipped_episodes,
+                pinned_version: s.pinned_version,
             }
         })
         .collect();
@@ -273,7 +389,7 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
             status: Some(if paused { "paused" } else { "active" }.into()),
             keyword: item.keyword.filter(|k| !k.trim().is_empty()),
             custom_feed_url: item.custom_feed_url,
-            group_name: item.group_name,
+            group_name: item.group_name.clone(),
             resolution: item.resolution,
             subtitle: item.subtitle,
             include_words: Some(item.include_words),
@@ -284,8 +400,14 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
             include_any: Some(item.include_any),
             archived: Some(item.archived),
         };
-        match svc.update_with_delta(view.subscription.id, patch).await {
-            Ok(_) => report.added += 1,
+        let pin = item.pinned_version.as_deref().and_then(VersionPin::parse);
+        let group = item.group_name.clone();
+        let result = match svc.update_with_delta(view.subscription.id, patch).await {
+            Ok(_) if pin.is_some() => svc.pin_version(view.subscription.id, group.as_deref(), pin.as_ref()).await,
+            other => other.map(|_| ()),
+        };
+        match result {
+            Ok(()) => report.added += 1,
             Err(e) => {
                 // 设置无效时不留下半套设置的订阅
                 svc.unsubscribe(view.subscription.id).await?;
