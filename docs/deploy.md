@@ -66,7 +66,8 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 - 「打开目录」「开机启动」「关闭时留在托盘」只在桌面版出现。
 - 选择目录时浏览的是服务器（容器内）的目录。
-- 浏览器能播放 H.264 / AAC 的 MP4 与多数 MKV；HEVC、内封 ASS 字幕等浏览器不支持的情况，点「复制播放链接」用外部播放器打开（链接支持拖动进度）。
+- 浏览器能播放 H.264 / AAC 的 MP4 与多数 MKV；HEVC 等浏览器不支持的编码，点「复制播放链接」用外部播放器打开（链接支持拖动进度）。
+- 字幕：外挂 `.ass/.srt/.vtt` 与 MKV 内封文字字幕都能在网页播放器顶栏选择；ASS 用 JASSUB（libass）渲染，MKV 附带的字体会一并加载。内封字幕与字体由镜像内的 ffmpeg 抽取，首次打开一集需要读一遍文件（大文件在 NAS 上可能要十几秒），之后走缓存（`/config/cache/subtitles`）。非 Docker 部署需自行安装 ffmpeg（或用 `ANINEST_FFMPEG` 指定路径），中文后备字体可用 `ANINEST_SUB_FONT=<字体家族名>=<字体文件路径>` 指定。
 - 设置了 `PASSWORD` 时，外部播放器的链接写成 `http://任意用户名:密码@主机:8686/api/media/<ID>`。
 - 删除媒体文件、洗版换下的旧文件移到媒体库下的 `.aninest-trash/<时间>/`，30 天后自动清除，期间可以手动恢复。
 - 经反向代理访问时需保留原始 `Host` 请求头（Nginx：`proxy_set_header Host $http_host;`）：服务端拒绝 `Origin` 与 `Host` 不一致的写请求，防止其他网页借浏览器操作 AniNest。

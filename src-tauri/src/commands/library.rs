@@ -52,3 +52,26 @@ pub async fn audit_season_corrections(state: &Host) -> AppResult<Vec<CorrectionP
     let library_dir = state.settings.read().await.storage.library_dir.clone();
     correction::audit(&state.db, &library_dir, &state.bangumi).await
 }
+
+/// 手动标记一组文件已看 / 未看
+pub async fn set_watched(state: &Host, ids: Vec<i64>, watched: bool) -> AppResult<()> {
+    Library { db: &state.db }.set_watched(&ids, watched).await?;
+    state.emit(EVENT_LIBRARY_CHANGED);
+    Ok(())
+}
+
+/// 同一部番的上一集 / 下一集（网页版连播、切集；桌面版由 mpv 会话自己找）
+pub async fn adjacent_media(state: &Host, id: i64, forward: bool) -> AppResult<Option<MediaFile>> {
+    Library { db: &state.db }.adjacent_episode(id, forward).await
+}
+
+/// 把未识别的本地番剧手动匹配到 Bangumi 条目；只改归属，不移动文件。返回改动的文件数
+pub async fn match_library_title(state: &Host, title: String, anime_id: i64) -> AppResult<u64> {
+    let detail = state.bangumi.detail(anime_id).await?;
+    crate::subscription::service::SubscriptionService { db: &state.db }
+        .upsert_anime(&detail.base)
+        .await?;
+    let n = Library { db: &state.db }.match_title(&title, anime_id).await?;
+    state.emit(EVENT_LIBRARY_CHANGED);
+    Ok(n)
+}

@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { isTauri } from "@/services/runtime";
 import type { AppError, AppInfo, Location, ReleaseNotes, UpdateInfo } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
-import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes } from "@/types/library";
+import type { CorrectionPreview, DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
@@ -118,6 +118,18 @@ export const ipc = {
   savePlayback: (id: number, position: number, duration: number | null, finished: boolean) =>
     call<void>("save_playback", { id, position, duration, finished }),
   deleteMediaFile: (id: number) => call<void>("delete_media_file", { id }),
+  /** 手动标记已看 / 未看（未看会清除播放进度） */
+  setWatched: (ids: number[], watched: boolean) => call<void>("set_watched", { ids, watched }),
+  /** 同一部番的上一集 / 下一集 */
+  adjacentMedia: (id: number, forward: boolean) => call<MediaFile | null>("adjacent_media", { id, forward }),
+  /** 把未识别的本地番剧匹配到 Bangumi 条目（只改归属，不移动文件） */
+  matchLibraryTitle: (title: string, animeId: number) => call<number>("match_library_title", { title, animeId }),
+  /** 网页版：一个文件可用的字幕（外挂 + 内封文字字幕） */
+  listSubtitles: (id: number) => call<SubtitleTrack[]>("list_subtitles", { id }),
+  /** 网页版：ASS 字幕要用的字体（MKV 附带字体与服务器上的中文后备字体） */
+  subtitleFonts: (id: number) => call<SubtitleFonts>("subtitle_fonts", { id }),
+  /** 桌面版：macOS 找不到 mpv 时打开 mpv 官网安装页 */
+  openMpvDownload: () => call<void>("open_mpv_download"),
 
   playMedia: (id: number) => call<void>("play_media", { id }),
   stopPlayer: () => call<void>("stop_player"),

@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, ChevronsRight, Link2, Maximize, X } from "lucide-react";
+import { Check, ChevronsRight, Link2, Maximize, SkipBack, SkipForward, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { mediaUrl } from "@/services/runtime";
 import { useSettings } from "@/hooks/useSettings";
 import type { MediaFile, SkipTimes } from "@/types/library";
+import { SUB_OFF, rememberSubtitle, subtitleUrl, useAssRenderer, useSubtitleTracks } from "./web-subtitles";
 
 const SAVE_EVERY = 5;
 type SkipKind = "op" | "ed";
@@ -54,7 +56,14 @@ export function WebPlayer() {
   const lastSaved = useRef(0);
   const [failed, setFailed] = useState(false);
   const [copied, setCopied] = useState(false);
-  const autoSkip = useSettings().data?.player.autoSkip ?? false;
+  const settings = useSettings().data;
+  const autoSkip = settings?.player.autoSkip ?? false;
+  // 与桌面版一致：遵循「自动播放下一集」「从上次位置继续播放」设置
+  const autoPlayNext = settings?.player.autoPlayNext ?? true;
+  const resume = settings?.player.resumePlayback ?? true;
+  const subs = useSubtitleTracks(file, settings?.subscription.subtitleLanguage ?? "zh-Hans");
+  const subTrack = subs.tracks.find((t) => t.id === subs.selected) ?? null;
+  const assState = useAssRenderer(video, file, subTrack);
   // 设了访问密码时，外部播放器打开链接要输入凭据：复制后提示一下
   const passwordProtected = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity }).data?.passwordProtected ?? false;
   // 片头片尾：播放器读到时长后查询；每个区间只自动跳一次，往回拖进去想看时不再跳
@@ -100,6 +109,32 @@ export function WebPlayer() {
     lastSaved.current = v.currentTime;
     return ipc.savePlayback(file.id, finished ? 0 : v.currentTime, Number.isFinite(v.duration) ? v.duration : null, finished);
   };
+  /** 换到同一部番的上一集 / 下一集；没有时返回 false */
+  const go = async (forward: boolean): Promise<boolean> => {
+    const target = await ipc.adjacentMedia(file.id, forward).catch(() => null);
+    if (!target) return false;
+    useWebPlayer.setState({ file: target });
+    void qc.invalidateQueries({ queryKey: ["library-files"] });
+    return true;
+  };
+  const switchTo = (forward: boolean) => {
+    void save(false)
+      .catch(() => {})
+      .then(() => go(forward));
+  };
+  const ended = () => {
+    void save(true)
+      .catch(() => {})
+      .then(async () => {
+        if (autoPlayNext && (await go(true))) return;
+        void qc.invalidateQueries({ queryKey: ["library"] });
+        void qc.invalidateQueries({ queryKey: ["library-files"] });
+      });
+  };
+  const chooseSubtitle = (id: string) => {
+    subs.setSelected(id);
+    rememberSubtitle(file, subs.tracks.find((t) => t.id === id) ?? null);
+  };
   const close = () => {
     // 等最后一次进度保存完再刷新：媒体库排序与「继续」的集数都取决于它
     const saved = save(false).catch(() => {});
@@ -132,6 +167,28 @@ export function WebPlayer() {
           {file.title}
           {file.episode != null && <span className="ml-2 text-white/60">{t("anime.episodeN", { n: file.episode })}</span>}
         </p>
+        {subs.tracks.length > 0 && (
+          <Select
+            aria-label={t("player.subtitles")}
+            value={subs.selected}
+            onChange={chooseSubtitle}
+            className="h-8 max-w-56 min-w-28 border-white/20 bg-white/5 text-white hover:bg-white/10"
+            options={[
+              { value: SUB_OFF, label: t("player.subtitlesOff") },
+              ...subs.tracks.map((s) => ({ value: s.id, label: s.embedded ? t("player.subtitleEmbedded", { label: s.label }) : s.label })),
+            ]}
+          />
+        )}
+        {file.episode != null && (
+          <>
+            <button aria-label={t("player.prevEpisode")} title={t("player.prevEpisode")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={() => switchTo(false)}>
+              <SkipBack className="size-5" />
+            </button>
+            <button aria-label={t("player.nextEpisode")} title={t("player.nextEpisode")} className="flex size-9 items-center justify-center rounded-md hover:bg-white/10" onClick={() => switchTo(true)}>
+              <SkipForward className="size-5" />
+            </button>
+          </>
+        )}
         <Button variant="ghost" size="sm" className="w-36 justify-center text-white hover:bg-white/10" onClick={copy}>
           {copied ? <Check /> : <Link2 />}
           {copied ? t("player.linkCopied") : t("player.copyLink")}
@@ -156,8 +213,9 @@ export function WebPlayer() {
           autoPlay
           className="size-full"
           onLoadedMetadata={(e) => {
+            // 看完后重看中途关闭也会留下进度：与桌面版一致，有进度就从那里继续
             const start = file.position ?? 0;
-            if (start > 5 && !file.finished) e.currentTarget.currentTime = start;
+            if (resume && start > 5) e.currentTarget.currentTime = start;
             const id = file.id;
             const duration = e.currentTarget.duration;
             if (Number.isFinite(duration)) {
@@ -180,9 +238,16 @@ export function WebPlayer() {
             }
           }}
           onPause={() => void save(false)}
-          onEnded={() => void save(true)}
+          onEnded={ended}
           onError={() => setFailed(true)}
-        />
+        >
+          {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={subtitleUrl(file.id, subTrack.id)} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
+        </video>
+        {assState !== "idle" && !failed && (
+          <div role="status" className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 rounded-md bg-black/70 px-3 py-1.5 text-[13px] text-white">
+            {t(assState === "loading" ? "player.subtitleLoading" : "player.subtitleFailed")}
+          </div>
+        )}
         {region && !failed && (
           <Button variant="secondary" className="absolute right-6 bottom-20 bg-black/70 text-white hover:bg-black/85" onClick={() => skipTo(region)}>
             <ChevronsRight />

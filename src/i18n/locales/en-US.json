@@ -112,7 +112,10 @@
       "autoSkip": "Skip intros and outros automatically",
       "autoSkipHint": "Timestamps come from community data and aren't available for every show; when off, a skip button appears instead",
       "hardwareDecoding": "Hardware decoding",
-      "hardwareDecodingHint": "Lowers CPU usage; turn off if you see glitches"
+      "hardwareDecodingHint": "Lowers CPU usage; turn off if you see glitches",
+      "screenshots": "Screenshots",
+      "screenshotsHint": "Press s while playing to save a screenshot to Pictures/AniNest; press > / < for next / previous episode",
+      "openScreenshots": "Open screenshots folder"
     },
     "advanced": {
       "title": "Advanced",
@@ -558,7 +561,7 @@
     "fileMissing": "File missing",
     "delete": "Delete",
     "deleteTitle": "Delete this episode?",
-    "deleteDesc": "The file is moved to the Recycle Bin. Where there is none (web version, network drives), it goes to the library's .aninest-trash folder and is kept for 30 days, so you can still restore it.",
+    "deleteDesc": "The file is moved to the Recycle Bin. Where there is none (web version, network drives), it goes to the library's .aninest-trash folder and is kept for 30 days, so you can still restore it. Watch history is kept.",
     "deleted": "Deleted, can be restored from the trash",
     "all": "All titles",
     "searchPlaceholder": "Search library",
@@ -567,7 +570,31 @@
     "watchedCount": "Watched {{watched}}/{{total}}",
     "manageFiles": "Manage files",
     "doneManaging": "Done",
-    "otherFiles": "Other files"
+    "otherFiles": "Other files",
+    "markWatched": "Mark as watched",
+    "markUnwatched": "Mark as unwatched (clears progress)",
+    "markAllWatched": "Mark all watched",
+    "markAllUnwatched": "Mark all unwatched",
+    "newEpisodes": "New episodes",
+    "continueWatching": "Continue watching",
+    "filter": "Filter",
+    "filterAll": "All",
+    "filterUnfinished": "Unfinished",
+    "filterFinished": "Finished",
+    "filterUnmatched": "Unmatched",
+    "sort": "Sort",
+    "sortPlayed": "Recently played",
+    "sortAdded": "Recently added",
+    "sortTitle": "Title",
+    "sortSize": "Size",
+    "noFiltered": "No anime match this filter",
+    "newBadge": "{{count}} new",
+    "match": "Match anime",
+    "matchTitle": "Match to a Bangumi entry",
+    "matchDesc": "These files will be filed under the chosen anime and play from its page. Files are not moved or renamed.",
+    "matchPlaceholder": "Search anime",
+    "matchEmpty": "Nothing found, try another name",
+    "matchDone": "Matched {{count}} files to \"{{title}}\""
   },
   "player": {
     "play": "Play",
@@ -588,7 +615,17 @@
     "skipOp": "Skip intro",
     "skipEd": "Skip outro",
     "skippedOp": "Intro skipped",
-    "skippedEd": "Outro skipped"
+    "skippedEd": "Outro skipped",
+    "subtitles": "Subtitles",
+    "subtitlesOff": "Subtitles off",
+    "subtitleEmbedded": "{{label}} (embedded)",
+    "prevEpisode": "Previous episode",
+    "nextEpisode": "Next episode",
+    "subtitleLoading": "Loading subtitles…",
+    "subtitleFailed": "Couldn't load subtitles",
+    "unavailableMac": "mpv was not found. The macOS app doesn't bundle mpv: click \"Get mpv\" to download mpv.app and drag it into Applications, or run brew install --cask mpv, then click \"Check again\".",
+    "getMpv": "Get mpv",
+    "recheck": "Check again"
   },
   "sources": {
     "all": "All sources"

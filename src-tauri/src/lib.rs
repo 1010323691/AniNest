@@ -18,6 +18,8 @@ pub mod server;
 #[cfg(feature = "server")]
 mod server_update;
 mod subscription;
+#[cfg(feature = "server")]
+mod web_subtitles;
 
 use std::sync::Arc;
 

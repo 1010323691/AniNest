@@ -88,6 +88,10 @@ export interface LibraryEntry {
   totalSize: number;
   lastAdded: string;
   lastPlayed: string | null;
+  /** 还没看完的集（文件仍在） */
+  unwatched: number;
+  /** 上次观看之后新入库、还没播放过的集；从没看过的番为 0 */
+  newEpisodes: number;
 }
 
 export interface MediaFile {
@@ -105,6 +109,23 @@ export interface MediaFile {
   finished: boolean | null;
   /** 最近一次播放的时间，没播过为空 */
   playedAt: string | null;
+}
+
+/** 网页版可用的字幕：外挂（x*）或内封（e*）；ass 用 JASSUB 渲染，vtt 用原生 <track> */
+export interface SubtitleTrack {
+  id: string;
+  label: string;
+  lang: string | null;
+  format: "ass" | "vtt";
+  embedded: boolean;
+  default: boolean;
+}
+
+export interface SubtitleFonts {
+  /** 服务器上的中文后备字体 */
+  fallback: { name: string; url: string } | null;
+  /** MKV 附带字体的地址 */
+  attachments: string[];
 }
 
 /** 一集的片头、片尾区间（秒）；查不到时为空 */

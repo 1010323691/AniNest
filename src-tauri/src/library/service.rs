@@ -42,6 +42,10 @@ pub struct LibraryEntry {
     pub total_size: i64,
     pub last_added: String,
     pub last_played: Option<String>,
+    /// 还没看完的集（文件仍在）
+    pub unwatched: i64,
+    /// 上次观看之后新入库、还没播放过的集；从没看过的番为 0
+    pub new_episodes: i64,
 }
 
 #[derive(Debug, Default, Clone, Copy, Serialize)]
@@ -76,7 +80,7 @@ impl Library<'_> {
         // 同一路径换成新版本时归属新任务：旧任务删除后文件仍属于这个订阅（集数偏移才能找到它）
         sqlx::query(
             "INSERT INTO media_file (anime_id, title, episode, path, size, source, task_id) VALUES (?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(path) DO UPDATE SET size = excluded.size, missing = 0, anime_id = COALESCE(excluded.anime_id, media_file.anime_id),
+             ON CONFLICT(path) DO UPDATE SET size = excluded.size, missing = 0, deleted = 0, anime_id = COALESCE(excluded.anime_id, media_file.anime_id),
              episode = COALESCE(excluded.episode, media_file.episode),
              task_id = COALESCE(excluded.task_id, media_file.task_id),
              source = CASE WHEN excluded.task_id IS NOT NULL THEN excluded.source ELSE media_file.source END",
@@ -90,18 +94,57 @@ impl Library<'_> {
         .bind(task_id)
         .execute(self.db)
         .await?;
+        self.inherit_history(path).await
+    }
+
+    /// 同一集删除后重新入库（重新下载、换版本）：把已删除文件留下的观看记录接到新文件上
+    async fn inherit_history(&self, path: &Path) -> AppResult<()> {
+        let row: Option<(i64, Option<i64>, String, Option<i64>)> = sqlx::query_as("SELECT id, anime_id, title, episode FROM media_file WHERE path = ?")
+            .bind(path.to_string_lossy().as_ref())
+            .fetch_optional(self.db)
+            .await?;
+        let Some((id, anime_id, title, Some(episode))) = row else { return Ok(()) };
+        let mut tx = self.db.begin().await?;
+        let old: Vec<(i64,)> = sqlx::query_as(
+            "SELECT id FROM media_file WHERE deleted = 1 AND id <> ? AND episode = ? AND anime_id IS ? AND (anime_id IS NOT NULL OR title = ?) ORDER BY id DESC",
+        )
+        .bind(id)
+        .bind(episode)
+        .bind(anime_id)
+        .bind(&title)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (n, (old,)) in old.iter().enumerate() {
+            if n == 0 {
+                sqlx::query("UPDATE OR IGNORE playback_history SET media_file_id = ? WHERE media_file_id = ?")
+                    .bind(id)
+                    .bind(old)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            sqlx::query("DELETE FROM media_file WHERE id = ?").bind(old).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
     pub async fn entries(&self) -> AppResult<Vec<LibraryEntry>> {
         Ok(sqlx::query_as::<_, LibraryEntry>(
-            "SELECT m.anime_id, COALESCE(NULLIF(a.name_cn, ''), a.name, m.title) AS title, a.cover,
-                    COUNT(*) AS episodes, SUM(CASE WHEN h.finished = 1 THEN 1 ELSE 0 END) AS watched,
-                    SUM(m.size) AS total_size, MAX(m.added_at) AS last_added, MAX(h.updated_at) AS last_played
-             FROM media_file m LEFT JOIN anime a ON a.id = m.anime_id LEFT JOIN playback_history h ON h.media_file_id = m.id
-             WHERE m.missing = 0
-             GROUP BY COALESCE(CAST(m.anime_id AS TEXT), 't:' || m.title)
-             ORDER BY MAX(h.updated_at) IS NULL, MAX(h.updated_at) DESC, MAX(m.added_at) DESC",
+            // 已删除但看过的集（deleted）仍计入集数与已看数，删掉看完的集后进度不倒退
+            "WITH f AS (
+                SELECT m.*, h.finished, h.updated_at AS played, COALESCE(CAST(m.anime_id AS TEXT), 't:' || m.title) AS k
+                FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id
+                WHERE m.missing = 0 OR (m.deleted = 1 AND h.finished = 1)
+             ), lp AS (SELECT k, MAX(played) AS last_played FROM f GROUP BY k)
+             SELECT f.anime_id, COALESCE(NULLIF(a.name_cn, ''), a.name, f.title) AS title, a.cover,
+                    COUNT(*) AS episodes, SUM(CASE WHEN f.finished = 1 THEN 1 ELSE 0 END) AS watched,
+                    SUM(CASE WHEN f.missing = 0 THEN f.size ELSE 0 END) AS total_size, MAX(f.added_at) AS last_added, lp.last_played,
+                    SUM(CASE WHEN f.missing = 0 AND COALESCE(f.finished, 0) = 0 THEN 1 ELSE 0 END) AS unwatched,
+                    SUM(CASE WHEN f.missing = 0 AND f.played IS NULL AND lp.last_played IS NOT NULL AND f.added_at > lp.last_played THEN 1 ELSE 0 END) AS new_episodes
+             FROM f JOIN lp ON lp.k = f.k LEFT JOIN anime a ON a.id = f.anime_id
+             GROUP BY f.k
+             HAVING SUM(CASE WHEN f.missing = 0 THEN 1 ELSE 0 END) > 0
+             ORDER BY lp.last_played IS NULL, lp.last_played DESC, MAX(f.added_at) DESC",
         )
         .fetch_all(self.db)
         .await?)
@@ -109,8 +152,8 @@ impl Library<'_> {
 
     pub async fn files_of(&self, anime_id: Option<i64>, title: &str) -> AppResult<Vec<MediaFile>> {
         let q = match anime_id {
-            Some(_) => format!("{MEDIA_SELECT} WHERE m.anime_id = ? ORDER BY m.episode IS NULL, m.episode, m.path"),
-            None => format!("{MEDIA_SELECT} WHERE m.anime_id IS NULL AND m.title = ? ORDER BY m.episode IS NULL, m.episode, m.path"),
+            Some(_) => format!("{MEDIA_SELECT} WHERE m.anime_id = ? AND m.deleted = 0 ORDER BY m.episode IS NULL, m.episode, m.path"),
+            None => format!("{MEDIA_SELECT} WHERE m.anime_id IS NULL AND m.title = ? AND m.deleted = 0 ORDER BY m.episode IS NULL, m.episode, m.path"),
         };
         let query = sqlx::query_as::<_, MediaFile>(sqlx::AssertSqlSafe(q));
         let query = match anime_id {
@@ -146,19 +189,88 @@ impl Library<'_> {
         Ok(())
     }
 
+    /// 手动标记已看 / 未看。标记未看清除这一集的播放记录（含进度）；标记已看保留原来的播放时间
+    pub async fn set_watched(&self, ids: &[i64], watched: bool) -> AppResult<()> {
+        let mut tx = self.db.begin().await?;
+        for id in ids {
+            if watched {
+                sqlx::query(
+                    "INSERT INTO playback_history (media_file_id, position, finished, updated_at) VALUES (?, 0, 1, CURRENT_TIMESTAMP)
+                     ON CONFLICT(media_file_id) DO UPDATE SET position = 0, finished = 1",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query("DELETE FROM playback_history WHERE media_file_id = ?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// 同一部番的下一集（集数更大且文件存在）。
     pub async fn next_episode(&self, media_id: i64) -> AppResult<Option<MediaFile>> {
+        self.adjacent_episode(media_id, true).await
+    }
+
+    /// 同一部番的上一集 / 下一集（文件存在）；同一条目下可能有多季，按（季, 集）排序，季数取自文件位置
+    pub async fn adjacent_episode(&self, media_id: i64, forward: bool) -> AppResult<Option<MediaFile>> {
         let cur = self.file(media_id).await?;
-        let Some(ep) = cur.episode else { return Ok(None) };
-        // 同一条目下可能有多季：按（季, 集）找下一集，季数取自文件位置
+        if cur.episode.is_none() {
+            return Ok(None);
+        }
         let key = |f: &MediaFile| (season_of(Path::new(&f.path)), f.episode.unwrap_or(0));
         let here = key(&cur);
         let files = self.files_of(cur.anime_id, &cur.title).await?;
-        Ok(files
-            .into_iter()
-            .filter(|f| !f.missing && f.id != cur.id && f.episode.is_some() && key(f) > here)
-            .filter(|f| key(f).0 != here.0 || f.episode.is_some_and(|e| e > ep))
-            .min_by_key(|f| (key(f), f.id)))
+        let candidates = files.into_iter().filter(|f| !f.missing && f.id != cur.id && f.episode.is_some());
+        Ok(if forward {
+            candidates.filter(|f| key(f) > here).min_by_key(|f| (key(f), f.id))
+        } else {
+            candidates.filter(|f| key(f) < here).max_by_key(|f| (key(f), -f.id))
+        })
+    }
+
+    /// 把未识别的本地番剧（按标题分组）归到一个番剧条目下；条目须已在 `anime` 表中。返回改动的文件数
+    pub async fn match_title(&self, title: &str, anime_id: i64) -> AppResult<u64> {
+        let res = sqlx::query("UPDATE media_file SET anime_id = ? WHERE anime_id IS NULL AND title = ?")
+            .bind(anime_id)
+            .bind(title)
+            .execute(self.db)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    /// 文件已从磁盘移走后移除登记：有观看记录的保留为「已删除」，同一集重新入库时接上记录（见 [`Self::register`]）
+    pub async fn forget(&self, id: i64) -> AppResult<()> {
+        let watched: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM playback_history WHERE media_file_id = ?")
+            .bind(id)
+            .fetch_optional(self.db)
+            .await?;
+        if watched.is_some() {
+            sqlx::query("UPDATE media_file SET deleted = 1, missing = 1 WHERE id = ?")
+                .bind(id)
+                .execute(self.db)
+                .await?;
+        } else {
+            sqlx::query("DELETE FROM media_file WHERE id = ?").bind(id).execute(self.db).await?;
+        }
+        Ok(())
+    }
+
+    /// 同 [`Self::forget`]，按路径
+    pub async fn forget_path(&self, path: &Path) -> AppResult<()> {
+        let row: Option<(i64,)> = sqlx::query_as("SELECT id FROM media_file WHERE path = ?")
+            .bind(path.to_string_lossy().as_ref())
+            .fetch_optional(self.db)
+            .await?;
+        match row {
+            Some((id,)) => self.forget(id).await,
+            None => Ok(()),
+        }
     }
 
     /// 扫描目录并登记新文件；同时检查已登记文件是否仍存在。
@@ -171,7 +283,8 @@ impl Library<'_> {
             .map_err(|e| AppError::Platform(e.to_string()))?;
         let mut report = ScanReport::default();
         for (path, size, rel) in found {
-            let known: Option<(i64,)> = sqlx::query_as("SELECT id FROM media_file WHERE path = ?")
+            // 已删除（保留观看记录）的文件又出现时（从回收站还原）照常登记，恢复成正常文件
+            let known: Option<(i64,)> = sqlx::query_as("SELECT id FROM media_file WHERE path = ? AND deleted = 0")
                 .bind(path.to_string_lossy().as_ref())
                 .fetch_optional(self.db)
                 .await?;
@@ -197,7 +310,9 @@ impl Library<'_> {
 
     /// 标记已不存在或大小为 0 的文件，返回缺失数。
     pub async fn check_integrity(&self) -> AppResult<usize> {
-        let rows: Vec<(i64, String, bool)> = sqlx::query_as("SELECT id, path, missing FROM media_file").fetch_all(self.db).await?;
+        let rows: Vec<(i64, String, bool)> = sqlx::query_as("SELECT id, path, missing FROM media_file WHERE deleted = 0")
+            .fetch_all(self.db)
+            .await?;
         // 磁盘探测放到阻塞线程（大型网络盘上可能很慢），只写回状态有变化的记录
         let probed = tokio::task::spawn_blocking(move || {
             rows.into_iter()
@@ -222,7 +337,6 @@ impl Library<'_> {
         Ok(missing)
     }
 
-    /// 删除媒体文件：移入系统回收站（可恢复），并移除记录。
     /// 删除媒体文件：与洗版换下的旧文件一样经 [`discard`] 丢弃（回收站不可用时移到媒体库的回收目录）
     pub async fn delete_file(&self, id: i64, library_dir: &Path) -> AppResult<()> {
         let f = self.file(id).await?;
@@ -234,8 +348,7 @@ impl Library<'_> {
                 .map_err(|e| AppError::Platform(e.to_string()))?
                 .map_err(|e| AppError::Platform(format!("无法删除文件：{e}")))?;
         }
-        sqlx::query("DELETE FROM media_file WHERE id = ?").bind(id).execute(self.db).await?;
-        Ok(())
+        self.forget(id).await
     }
 
     /// 取消追番时清理这部番：媒体库目录里属于它的番剧目录直接删除（不进回收站）；
@@ -878,6 +991,109 @@ mod tests {
         let order: Vec<String> = l.entries().await.expect("entries").into_iter().map(|e| e.title).collect();
         // 播放过的按最近播放在前，没播过的（即使最新入库）排在后面
         assert_eq!(order, ["在看", "旧番", "新番"]);
+    }
+
+    #[tokio::test]
+    async fn deleting_watched_file_keeps_history() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (1, 'n', '番')")
+            .execute(&db)
+            .await
+            .expect("anime");
+        let l = Library { db: &db };
+        let lib_dir = tmp.path().join("lib");
+        std::fs::create_dir_all(&lib_dir).expect("mkdir");
+        let mut ids = Vec::new();
+        for ep in 1..=3 {
+            let p = lib_dir.join(format!("{ep}.mkv"));
+            std::fs::write(&p, b"x").expect("w");
+            l.register(Some(1), "番", Some(ep), &p, 1, "download", None).await.expect("reg");
+            ids.push(l.files_of(Some(1), "").await.expect("files").last().expect("f").id);
+        }
+        l.set_watched(&ids[..2], true).await.expect("mark");
+        let e = &l.entries().await.expect("entries")[0];
+        assert_eq!((e.episodes, e.watched, e.unwatched), (3, 2, 1));
+
+        // 删掉看完的第 1 集：集数与已看数不倒退，列表里不再出现
+        l.delete_file(ids[0], &lib_dir).await.expect("delete");
+        let e = &l.entries().await.expect("entries")[0];
+        assert_eq!((e.episodes, e.watched, e.unwatched), (3, 2, 1));
+        assert_eq!(l.files_of(Some(1), "").await.expect("files").len(), 2);
+        // 没看过的直接删除记录
+        l.delete_file(ids[2], &lib_dir).await.expect("delete");
+        assert_eq!(l.entries().await.expect("entries")[0].episodes, 2);
+
+        // 同一集换个路径重新入库：接上「已看」
+        let again = lib_dir.join("1-v2.mkv");
+        std::fs::write(&again, b"x").expect("w");
+        l.register(Some(1), "番", Some(1), &again, 1, "download", None).await.expect("reg");
+        let files = l.files_of(Some(1), "").await.expect("files");
+        let ep1 = files.iter().find(|f| f.episode == Some(1)).expect("ep1");
+        assert_eq!(ep1.finished, Some(true));
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_file WHERE deleted = 1")
+            .fetch_one(&db)
+            .await
+            .expect("count");
+        assert_eq!(rows, 0, "接上记录后旧的已删除记录清掉");
+
+        // 标记未看清除记录
+        l.set_watched(&[ep1.id], false).await.expect("unmark");
+        assert_eq!(l.file(ep1.id).await.expect("file").finished, None);
+    }
+
+    #[tokio::test]
+    async fn entries_count_new_episodes_since_last_watch() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        let l = Library { db: &db };
+        for ep in 1..=3 {
+            let p = tmp.path().join(format!("{ep}.mkv"));
+            std::fs::write(&p, b"x").expect("w");
+            l.register(None, "番", Some(ep), &p, 1, "scan", None).await.expect("reg");
+        }
+        assert_eq!(l.entries().await.expect("entries")[0].new_episodes, 0, "没看过的番不算新集");
+        let files = l.files_of(None, "番").await.expect("files");
+        sqlx::query("UPDATE media_file SET added_at = '2026-11-01 00:00:00' WHERE episode < 3")
+            .execute(&db)
+            .await
+            .expect("u");
+        sqlx::query("UPDATE media_file SET added_at = '2026-11-10 00:00:00' WHERE episode = 3")
+            .execute(&db)
+            .await
+            .expect("u");
+        l.save_progress(files[1].id, 1400.0, Some(1400.0), true).await.expect("save");
+        sqlx::query("UPDATE playback_history SET updated_at = '2026-11-05 00:00:00'")
+            .execute(&db)
+            .await
+            .expect("u");
+        let e = &l.entries().await.expect("entries")[0];
+        assert_eq!((e.new_episodes, e.unwatched), (1, 2), "上次观看后入库的第 3 集是新集");
+    }
+
+    #[tokio::test]
+    async fn previous_episode_and_manual_match() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        let l = Library { db: &db };
+        for ep in [1, 2, 4] {
+            let p = tmp.path().join(format!("Episode {ep:02}.mkv"));
+            std::fs::write(&p, b"x").expect("w");
+            l.register(None, "番", Some(ep), &p, 1, "scan", None).await.expect("reg");
+        }
+        let files = l.files_of(None, "番").await.expect("files");
+        let prev = |id| l.adjacent_episode(id, false);
+        assert_eq!(prev(files[2].id).await.expect("prev").map(|f| f.episode), Some(Some(2)));
+        assert_eq!(prev(files[0].id).await.expect("prev").map(|f| f.id), None, "第一集没有上一集");
+
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (7, 'n', '正式名')")
+            .execute(&db)
+            .await
+            .expect("anime");
+        assert_eq!(l.match_title("番", 7).await.expect("match"), 3);
+        assert!(l.files_of(None, "番").await.expect("files").is_empty());
+        assert_eq!(l.files_of(Some(7), "").await.expect("files").len(), 3);
+        assert_eq!(l.entries().await.expect("entries")[0].title, "正式名");
     }
 
     #[tokio::test]

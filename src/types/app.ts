@@ -35,7 +35,7 @@ export interface UpdateProgress {
   total: number | null;
 }
 
-export type Location = "data" | "logs" | "download" | "library";
+export type Location = "data" | "logs" | "download" | "library" | "screenshots";
 
 /** Rust 端 `AppError` 的序列化形态。 */
 export interface AppError {
