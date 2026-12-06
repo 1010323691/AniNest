@@ -56,7 +56,7 @@ See [Library organization](library.en.md).
 
 ## Playback
 
-- **Desktop**: plays in a standalone mpv window with hardware decoding, resume playback and auto-play next episode; remembers subtitle and audio track choices per show; `s` takes a screenshot, `>` / `<` switches episodes. The Windows installer bundles mpv; on macOS install it separately.
+- **Desktop**: plays in a standalone mpv window with hardware decoding, resume playback and auto-play next episode; remembers subtitle and audio track choices per show; `s` takes a screenshot, `>` / `<` switches episodes. The Windows and macOS (15 or later) installers bundle mpv.
 - **Web**: plays directly in the browser, with external and MKV embedded subtitles (ASS styled subtitles rendered with libass) and autoplay; for codecs the browser doesn't support (often HEVC), you can copy a signed playback link and open it in VLC, mpv or Infuse.
 - **Skip intros and outros**: timestamps come from the community database [AniSkip](https://api.aniskip.com). When found, a skip button appears at the intro and outro, or turn on automatic skipping in "Settings → Advanced → Playback"; some shows have no data, in which case nothing is shown.
 - "Settings → Advanced → Playback" also lets you turn off auto-play next episode, resume playback and hardware decoding (desktop only).

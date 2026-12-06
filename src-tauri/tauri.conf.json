@@ -45,6 +45,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis", "app", "dmg"],
+    "macOS": { "signingIdentity": "-" },
     "publisher": "AniNest Contributors",
     "copyright": "Copyright © 2026 AniNest Contributors. Licensed under GPL-3.0.",
     "category": "Video",

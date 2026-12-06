@@ -649,7 +649,7 @@
     "nextEpisode": "下一集",
     "subtitleLoading": "正在加载字幕…",
     "subtitleFailed": "字幕加载失败",
-    "unavailableMac": "未找到播放器 mpv。macOS 版没有自带 mpv：点「获取 mpv」到官网下载 mpv.app 拖进「应用程序」，或在终端运行 brew install --cask mpv，装好后点「重新检测」。",
+    "unavailableMac": "未找到播放器 mpv。随包 mpv 需要 macOS 15 及以上，更低版本请点「获取 mpv」到官网下载 mpv.app 拖进「应用程序」，或在终端运行 brew install --cask mpv，装好后点「重新检测」。",
     "getMpv": "获取 mpv",
     "recheck": "重新检测",
     "episodes": "选集",

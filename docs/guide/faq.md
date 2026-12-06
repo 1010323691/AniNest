@@ -37,7 +37,7 @@
 ## 点播放提示未找到播放器
 
 - **Windows**：安装包自带 mpv。如果用的是不带 mpv 的构建，按 [Windows 桌面版 → 播放器](windows.md#播放器mpv) 安装 mpv 并设置 `ANINEST_MPV_BIN`，然后**从托盘彻底退出**再打开。
-- **macOS**：从 [mpv 官网](https://mpv.io/) 下载 mpv.app 拖进「应用程序」，或执行 `brew install --cask mpv`，然后点「重新检测」。
+- **macOS**：安装包自带 mpv，需要 macOS 15 及以上。更低版本的系统从 [mpv 官网](https://mpv.io/) 下载 mpv.app 拖进「应用程序」，或执行 `brew install --cask mpv`，然后点「重新检测」。
 
 ## 播放黑屏、花屏或卡顿
 

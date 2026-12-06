@@ -14,7 +14,7 @@
 
 安装包附带 `.sha256` 校验文件。
 
-**macOS 注意**：安装包未签名，首次打开被拦截时，在应用上右键选「打开」。macOS 版不自带播放器，需要另装 mpv：从 [mpv 官网](https://mpv.io/) 下载 mpv.app 拖进「应用程序」，或执行 `brew install --cask mpv`。
+**macOS 注意**：安装包未签名，首次打开被拦截时，在应用上右键选「打开」。安装包自带 mpv（需要 macOS 15 及以上）；更低版本的系统需要另装 mpv：从 [mpv 官网](https://mpv.io/) 下载 mpv.app 拖进「应用程序」，或执行 `brew install --cask mpv`。
 
 **NAS / Docker**：适用于绿联、群晖、威联通等 NAS，或任意装了 Docker 的电脑。
 

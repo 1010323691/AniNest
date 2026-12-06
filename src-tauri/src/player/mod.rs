@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 
 pub const BIN_ENV: &str = "ANINEST_MPV_BIN";
 
-/// 查找 mpv：环境变量 → 随应用分发的资源目录 → PATH。
+/// 查找 mpv：环境变量 → 随应用分发的资源目录 → PATH → macOS 常见安装位置。
 pub fn locate(resource_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(BIN_ENV).map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(p);
     }
     let name = if cfg!(windows) { "mpv.exe" } else { "mpv" };
-    if let Some(p) = resource_dir.map(|d| d.join("mpv").join(name)).filter(|p| p.is_file()) {
+    if let Some(p) = resource_dir.and_then(bundled).filter(|p| p.is_file()) {
         return Some(p);
     }
     if let Some(p) = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())) {
@@ -37,6 +37,17 @@ pub fn locate(resource_dir: Option<&Path>) -> Option<PathBuf> {
         .find(|p| p.is_file());
     }
     None
+}
+
+/// 随应用分发的 mpv：Windows 为 `mpv/mpv.exe`（scripts/fetch-mpv.ps1）；
+/// macOS 为 `mpv/mpv.app`（scripts/fetch-mpv-macos.sh，官方构建要求 macOS 15+，更低版本的系统上跳过）
+fn bundled(resource_dir: &Path) -> Option<PathBuf> {
+    let dir = resource_dir.join("mpv");
+    if cfg!(target_os = "macos") {
+        enhance::macos_at_least(15).then(|| dir.join("mpv.app/Contents/MacOS/mpv"))
+    } else {
+        Some(dir.join(if cfg!(windows) { "mpv.exe" } else { "mpv" }))
+    }
 }
 
 pub struct LaunchOptions<'a> {
