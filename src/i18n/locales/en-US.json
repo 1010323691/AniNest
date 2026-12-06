@@ -716,6 +716,7 @@
   },
   "errors": {
     "bangumiUnreachable": "Can't reach the official Bangumi source. Use a proxy or VPN, or switch to a mirror in Settings",
+    "bangumiSearchDown": "Bangumi's official search API is having problems. Search is unavailable for now, please try again later",
     "dirsSame": "The download folder and library folder can't be the same",
     "dirsNested": "The download folder and library folder can't contain each other",
     "resolutionFallback": "Resolution fallbacks can't repeat or include \"Any\"",
