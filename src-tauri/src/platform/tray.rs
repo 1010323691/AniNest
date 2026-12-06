@@ -52,6 +52,12 @@ pub fn install(app: &AppHandle, language: Language) -> AppResult<()> {
                 show_main(tray.app_handle());
             }
         });
+    // macOS 菜单栏用单色模板图（黑色线稿 + 透明底，18pt @2x），系统按浅色/深色菜单栏自动着色，与其他菜单栏图标一致
+    #[cfg(target_os = "macos")]
+    {
+        builder = builder.icon(tauri::include_image!("icons/tray-template.png")).icon_as_template(true);
+    }
+    #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }
