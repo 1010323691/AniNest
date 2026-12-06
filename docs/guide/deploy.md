@@ -71,7 +71,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 - 「打开目录」「开机启动」「关闭时留在托盘」只在桌面版出现。
 - 选择目录时浏览的是服务器（容器内）的目录。
 - 浏览器能播放 H.264 / AAC 的 MP4 与多数 MKV；HEVC 等浏览器不支持的编码，点「复制播放链接」用外部播放器打开（链接支持拖动进度）。
-- 字幕：外挂 `.ass/.srt/.vtt` 与 MKV 内封文字字幕都能在网页播放器顶栏选择；ASS 用 JASSUB（libass）渲染，MKV 附带的字体会一并加载。内封字幕与字体由程序直接解析 MKV 取出，不需要 ffmpeg；首次打开一集要扫描一遍文件（只读字幕数据，视频数据跳过），之后走缓存（`/config/cache/subtitles`）。中文后备字体可用 `ANINEST_SUB_FONT=<字体家族名>=<字体文件路径>` 指定。
+- 字幕：外挂 `.ass/.srt/.vtt` 与 MKV 内封文字字幕都能在网页播放器顶栏选择；ASS 用 JASSUB（libass）渲染，MKV 附带的字体会一并加载。内封字幕与字体由程序直接解析 MKV 取出，不需要 ffmpeg；首次打开一集要扫描一遍文件（视频数据大部分跳过，实际读入约为文件的二成），之后走缓存（`/config/cache/subtitles`）。中文后备字体可用 `ANINEST_SUB_FONT=<字体家族名>=<字体文件路径>` 指定。
 - 网页登录后用会话 Cookie（30 天），可在设置页退出登录或修改密码。「复制播放链接」给出带签名的链接，外部播放器无需密码，7 天内有效，修改密码后全部失效。
 - 访问密码只在网页上设置：首次打开网页时设置（存哈希），之后在设置页修改；登录失败 5 次锁定该 IP 15 分钟。旧版 `.env` 里的 `PASSWORD`（`ANINEST_PASSWORD`）已停用：沿用旧的 compose 只更新镜像时，第一次启动如还没有网页密码，会把它导入为网页密码（之后请从 `.env` 和 compose 里删掉）；新版 compose 不再传这个变量，换用新 compose 前请先用旧密码登录一次（导入完成），否则首次打开网页时要立即设置新密码。
 - 忘记密码：停止容器后执行 `sqlite3 config/database/aninest.db "DELETE FROM app_settings WHERE key = 'web.password'"`，再启动并重新设置。

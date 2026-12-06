@@ -42,7 +42,7 @@ ADR 0004 里关于 mpv 会话的部分（JSON IPC、独立配置目录、进度�
 
 改为 `src-tauri/src/mkv.rs` 自己解析 Matroska：
 
-- 只读轨道信息、附件和字幕轨的数据块；视频、音频块只读块头就跳过，放在 NAS 上的文件也只传输很少的数据。一次扫描取出全部文字字幕轨写进缓存。
+- 只读轨道信息、附件和字幕轨的数据块；视频、音频块只读块头就跳过。读缓冲取 4 KB：跳过一个块后下一次读取会重新填满缓冲，缓冲越大被跳过的数据实际读进来的越多（64 KB 时常见压制几乎整片读入，4 KB 时约二成，测试 `scan_skips_most_video_data` 钉住这一点）。一次扫描取出全部文字字幕轨写进缓存。
 - 支持 SimpleBlock / BlockGroup、未知大小的簇、zlib 与去头压缩（ContentCompression）、放在文件末尾靠 SeekHead 定位的附件；文件截断（下载中）时返回已读到的部分。
 - 视频文件不可信：读进内存的元素都有大小上限，附件文件名照旧过滤；测试里逐字节篡改样例文件，确认不会 panic（release 配置是 `panic = "abort"`）。
 - 选型时审过现成的库：`matroska-demuxer` 读不了附件，且会读入全部视频帧数据；`matroska`（tuffy）对文件内容用 `assert!`，畸形文件会让程序直接退出；`symphonia-format-mkv` 不处理压缩且要带上整个音频框架；`oxideav-mkv` 版本过早、体积大。`matroska-demuxer` 留作测试里的对照实现。

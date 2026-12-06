@@ -154,8 +154,11 @@ impl Header {
     }
 }
 
-/// 带缓冲的读取：跳过元素用 `seek_relative`，目标在缓冲区内时不丢弃缓冲、不发起新的读取。
-/// 直接 `seek` 会让 BufReader 丢掉缓冲，跳过每个几百字节的音频块都要重新读 64 KB
+/// 读缓冲大小。跳过一个块后，下一次读取会重新填满缓冲：缓冲越大，被跳过的视频数据实际读进来的越多。
+/// 番剧压制的视频块多在 10–60 KB，用 4 KB 时实际读入的约为文件的二成以下，用 64 KB 则几乎整片读入
+const READ_BUFFER: usize = 4 << 10;
+
+/// 带缓冲的读取：跳过元素用 `seek_relative`，目标在缓冲区内时不丢弃缓冲、不发起新的读取
 struct Reader<R> {
     inner: BufReader<R>,
     pos: u64,
@@ -163,7 +166,7 @@ struct Reader<R> {
 
 impl<R: Read + Seek> Reader<R> {
     fn new(inner: R) -> io::Result<Self> {
-        let mut inner = BufReader::with_capacity(64 << 10, inner);
+        let mut inner = BufReader::with_capacity(READ_BUFFER, inner);
         let pos = inner.stream_position()?;
         Ok(Self { inner, pos })
     }
@@ -598,24 +601,26 @@ pub fn read_attachment(path: &Path, att: &Attachment) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-/// 扫描所有簇，取出指定字幕轨的全部字幕。文件截断或损坏时返回已读到的部分
+/// 扫描所有簇，取出指定字幕轨的全部字幕。文件截断（下载中）或结构损坏时返回已读到的部分；
+/// 其他读取错误（网络盘断开等）返回错误，免得残缺的结果被当成完整的写进缓存
 pub fn read_subtitles(path: &Path, info: &Info, tracks: &[u64]) -> io::Result<HashMap<u64, Vec<Cue>>> {
     let file = File::open(path)?;
     let mut r = Reader::new(file)?;
-    Ok(read_subtitles_reader(&mut r, info, tracks))
+    read_subtitles_reader(&mut r, info, tracks)
 }
 
-fn read_subtitles_reader<R: Read + Seek>(r: &mut Reader<R>, info: &Info, tracks: &[u64]) -> HashMap<u64, Vec<Cue>> {
+fn read_subtitles_reader<R: Read + Seek>(r: &mut Reader<R>, info: &Info, tracks: &[u64]) -> io::Result<HashMap<u64, Vec<Cue>>> {
     let wanted: HashMap<u64, &SubtitleTrack> = info.subtitles.iter().filter(|t| tracks.contains(&t.number)).map(|t| (t.number, t)).collect();
     let mut out: HashMap<u64, Vec<Cue>> = wanted.keys().map(|n| (*n, Vec::new())).collect();
     if wanted.is_empty() {
-        return out;
+        return Ok(out);
     }
     let mut sizes: HashMap<u64, usize> = HashMap::new();
-    if let Err(e) = scan_clusters(r, info, &wanted, &mut out, &mut sizes)
-        && e.kind() != io::ErrorKind::UnexpectedEof
-    {
-        tracing::debug!(error = %e, "扫描 Matroska 簇时出错，使用已读到的字幕");
+    match scan_clusters(r, info, &wanted, &mut out, &mut sizes) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => tracing::debug!(error = %e, "Matroska 结构损坏，使用已读到的字幕"),
+        Err(e) => return Err(e),
     }
     for cues in out.values_mut() {
         // 交错封装时顺序基本就是时间顺序；排一次，再给没写时长的字幕补上
@@ -627,7 +632,7 @@ fn read_subtitles_reader<R: Read + Seek>(r: &mut Reader<R>, info: &Info, tracks:
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn scan_clusters<R: Read + Seek>(
@@ -976,7 +981,7 @@ pub(crate) mod tests {
         assert_eq!(&data[off..off + font.len as usize], b"FONTDATA");
 
         let mut r = Reader::new(Cursor::new(data)).expect("reader");
-        let cues = read_subtitles_reader(&mut r, &info, &[2, 3]);
+        let cues = read_subtitles_reader(&mut r, &info, &[2, 3]).expect("read");
         let ass: Vec<(i64, Option<i64>, String)> = cues[&2]
             .iter()
             .map(|c| (c.start_ns, c.duration_ns, String::from_utf8_lossy(&c.data).into_owned()))
@@ -1050,6 +1055,78 @@ pub(crate) mod tests {
         println!("{n} 条字幕一致，用时 {:?}", started.elapsed());
     }
 
+    /// 统计实际从底层读了多少字节
+    struct Counting<R> {
+        inner: R,
+        read: std::rc::Rc<std::cell::Cell<u64>>,
+    }
+
+    impl<R: Read> Read for Counting<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.inner.read(buf)?;
+            self.read.set(self.read.get() + n as u64);
+            Ok(n)
+        }
+    }
+
+    impl<R: Seek> Seek for Counting<R> {
+        fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+            self.inner.seek(pos)
+        }
+    }
+
+    #[test]
+    fn scan_skips_most_video_data() {
+        // 50 个簇，每簇 24 个 20 KB 视频块、48 个 400 字节音频块、1 条字幕（与常见番剧压制的块大小相当）
+        let tracks = el(
+            TRACKS,
+            &cat(&[
+                el(
+                    TRACK_ENTRY,
+                    &cat(&[uint(TRACK_NUMBER, 1), uint(TRACK_TYPE, 1), text(CODEC_ID, "V_MPEG4/ISO/AVC")]),
+                ),
+                el(TRACK_ENTRY, &cat(&[uint(TRACK_NUMBER, 2), uint(TRACK_TYPE, 2), text(CODEC_ID, "A_AAC")])),
+                el(
+                    TRACK_ENTRY,
+                    &cat(&[
+                        uint(TRACK_NUMBER, 3),
+                        uint(TRACK_TYPE, 0x11),
+                        text(CODEC_ID, "S_TEXT/ASS"),
+                        el(CODEC_PRIVATE, ASS_HEADER.as_bytes()),
+                    ]),
+                ),
+            ]),
+        );
+        let mut clusters = Vec::new();
+        for c in 0..50u64 {
+            let mut body = uint(CLUSTER_TIMESTAMP, c * 1000);
+            for i in 0..24i16 {
+                body.extend(el(SIMPLE_BLOCK, &block(1, i * 41, &[0u8; 20 << 10])));
+                body.extend(el(SIMPLE_BLOCK, &block(2, i * 41, &[0u8; 400])));
+                body.extend(el(SIMPLE_BLOCK, &block(2, i * 41 + 20, &[0u8; 400])));
+            }
+            body.extend(el(
+                BLOCK_GROUP,
+                &cat(&[el(BLOCK, &block(3, 0, b"0,0,Default,,0,0,0,,x")), uint(BLOCK_DURATION, 500)]),
+            ));
+            clusters.extend(el(CLUSTER, &body));
+        }
+        let header = el(EBML_HEADER, &text(0x4282, "matroska"));
+        let data = cat(&[header, el(SEGMENT, &cat(&[tracks, clusters]))]);
+        let total = data.len() as u64;
+        let read = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut r = Reader::new(Counting {
+            inner: Cursor::new(data),
+            read: read.clone(),
+        })
+        .expect("reader");
+        let info = probe_reader(&mut r).expect("probe").expect("mkv");
+        let cues = read_subtitles_reader(&mut r, &info, &[3]).expect("read");
+        assert_eq!(cues[&3].len(), 50);
+        let ratio = read.get() as f64 / total as f64;
+        assert!(ratio < 0.35, "实际读入 {:.0}% 的文件", ratio * 100.0);
+    }
+
     #[test]
     fn header_stripping_is_restored() {
         let c = Compression::HeaderStripping(b"0,0,".to_vec());
@@ -1073,7 +1150,7 @@ pub(crate) mod tests {
         // 截在第二个簇中间：第一个簇的字幕还在
         let cut = data.len() - 40;
         let mut r = Reader::new(Cursor::new(data[..cut].to_vec())).expect("reader");
-        let cues = read_subtitles_reader(&mut r, &info, &[2]);
+        let cues = read_subtitles_reader(&mut r, &info, &[2]).expect("read");
         assert_eq!(cues[&2].len(), 1);
     }
 
