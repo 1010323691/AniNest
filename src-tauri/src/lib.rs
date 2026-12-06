@@ -6,6 +6,8 @@ mod core;
 mod database;
 mod downloader;
 mod library;
+#[cfg(feature = "media")]
+mod media_http;
 mod models;
 pub(crate) mod notify;
 #[cfg(feature = "desktop")]
@@ -20,7 +22,7 @@ mod server_update;
 mod subscription;
 #[cfg(feature = "server")]
 mod web_auth;
-#[cfg(feature = "server")]
+#[cfg(feature = "media")]
 mod web_subtitles;
 
 use std::sync::Arc;

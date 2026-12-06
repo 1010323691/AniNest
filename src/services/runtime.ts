@@ -2,8 +2,21 @@
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 export const isWeb = !isTauri;
 
-/** 网页版媒体文件地址（支持 Range，可直接交给 VLC、mpv、Infuse 等外部播放器） */
-export const mediaUrl = (id: number) => `${window.location.origin}/api/media/${id}`;
+let localMediaBase: string | null = null;
+
+/** 桌面版：启动时记下本机媒体服务的地址（`get_media_base`），播放页从这里读取媒体与字幕 */
+export function setMediaBase(base: string | null) {
+  localMediaBase = base;
+}
+
+/** 媒体与字幕接口的地址前缀：网页版是网页自身的地址，桌面版是只监听本机的媒体服务（路径里带随机令牌） */
+export const mediaBase = () => localMediaBase ?? window.location.origin;
+
+/** 后端给出的 `/api/...` 相对路径（字幕、字体）转成完整地址。不能用 new URL：桌面版的前缀带路径，会被绝对路径覆盖 */
+export const mediaHref = (path: string) => (/^https?:/i.test(path) ? path : `${mediaBase()}${path}`);
+
+/** 媒体文件地址（支持 Range；网页版还可直接交给 VLC、mpv、Infuse 等外部播放器） */
+export const mediaUrl = (id: number) => mediaHref(`/api/media/${id}`);
 
 type Handler = () => void;
 const handlers = new Map<string, Set<Handler>>();

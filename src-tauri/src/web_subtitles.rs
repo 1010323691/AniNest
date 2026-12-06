@@ -1,10 +1,11 @@
-//! 网页版字幕（服务端版）：浏览器既读不到视频旁的外挂字幕，也渲染不了 MKV 内封字幕。
+//! 播放页字幕（服务端版与桌面版共用）：浏览器 / WebView既读不到视频旁的外挂字幕，也渲染不了 MKV 内封字幕。
 //!
 //! - 外挂字幕：视频同名前缀的 `.ass/.ssa/.srt/.vtt`（与 mpv 的 `--sub-auto` 一致）
 //! - 内封文字字幕与字体附件：用 ffmpeg / ffprobe 抽取（找不到时只提供外挂字幕），结果缓存到 `cache/subtitles`
 //! - ASS 原样交给网页端的 JASSUB（libass）渲染；SRT/VTT 转成 WebVTT 交给原生 `<track>`
 //!
-//! 找 ffmpeg：环境变量 `ANINEST_FFMPEG`（ffmpeg 可执行文件路径，ffprobe 取同目录）→ PATH。
+//! 找 ffmpeg：环境变量 `ANINEST_FFMPEG`（ffmpeg 可执行文件路径，ffprobe 取同目录）→ 随应用分发的
+//! `ffmpeg/`（Windows 桌面版，scripts/fetch-ffmpeg.ps1）→ PATH → macOS 上 Homebrew 的安装位置。
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -74,6 +75,18 @@ pub struct SubtitleFonts {
     pub attachments: Vec<String>,
 }
 
+/// 随应用分发的 ffmpeg 所在目录（桌面版启动时设置）
+static BUNDLED_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// 桌面版：记下资源目录里的 `ffmpeg/`，没有这个目录时不记
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+pub fn use_bundled_tools(resource_dir: &Path) {
+    let dir = resource_dir.join("ffmpeg");
+    if dir.is_dir() {
+        let _ = BUNDLED_DIR.set(dir);
+    }
+}
+
 pub struct Tools {
     ffmpeg: PathBuf,
     ffprobe: PathBuf,
@@ -86,11 +99,20 @@ impl Tools {
             let ffprobe = ffmpeg.with_file_name(exe("ffprobe"));
             return ffprobe.is_file().then_some(Self { ffmpeg, ffprobe });
         }
-        let path = std::env::var_os("PATH")?;
-        let find = |name: &str| std::env::split_paths(&path).map(|d| d.join(exe(name))).find(|p| p.is_file());
-        Some(Self {
-            ffmpeg: find("ffmpeg")?,
-            ffprobe: find("ffprobe")?,
+        // 从访达启动的 macOS 应用拿不到终端的 PATH：补上 Homebrew 的常见位置
+        let mut dirs: Vec<PathBuf> = BUNDLED_DIR.get().cloned().into_iter().collect();
+        dirs.extend(
+            std::env::var_os("PATH")
+                .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+                .unwrap_or_default(),
+        );
+        if cfg!(target_os = "macos") {
+            dirs.extend([PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]);
+        }
+        // ffmpeg 与 ffprobe 取同一个目录里的，免得版本不一致
+        dirs.into_iter().find_map(|d| {
+            let (ffmpeg, ffprobe) = (d.join(exe("ffmpeg")), d.join(exe("ffprobe")));
+            (ffmpeg.is_file() && ffprobe.is_file()).then_some(Self { ffmpeg, ffprobe })
         })
     }
 }
@@ -181,6 +203,9 @@ fn parse_probe(json: &str) -> Vec<Track> {
 
 async fn run(cmd: &mut Command) -> AppResult<std::process::Output> {
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
+    // Windows 桌面版是 GUI 程序：不加这个标志，每次调用 ffmpeg / ffprobe 都会闪出控制台窗口
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     tokio::time::timeout(EXTRACT_TIMEOUT, cmd.output())
         .await
         .map_err(|_| AppError::Platform("字幕抽取超时".into()))?
@@ -369,6 +394,10 @@ pub fn fallback_font() -> Option<(String, PathBuf)> {
         ("Noto Sans CJK SC", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
         ("Noto Sans CJK SC", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
         ("PingFang SC", "/System/Library/Fonts/PingFang.ttc"),
+        // 较新的 macOS 把苹方挪进了系统资源目录（路径随版本变），用固定位置的冬青黑体 / 黑体-简。
+        // 名称须与字体文件里的家族名（name ID 1）一致，libass 按它匹配：冬青黑体的是「Hiragino Sans GB W3」
+        ("Hiragino Sans GB W3", "/System/Library/Fonts/Hiragino Sans GB.ttc"),
+        ("Heiti SC", "/System/Library/Fonts/STHeiti Medium.ttc"),
         ("Microsoft YaHei", "C:\\Windows\\Fonts\\msyh.ttc"),
     ];
     CANDIDATES.iter().map(|(n, p)| ((*n).to_owned(), PathBuf::from(p))).find(|(_, p)| p.is_file())

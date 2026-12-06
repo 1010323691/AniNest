@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Tooltip } from "@/components/ui/tooltip";
 import { usePlay, usePlayerState } from "@/hooks/usePlayer";
+import { useSettings } from "@/hooks/useSettings";
+import { isMac, needsMpv } from "./player-route";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { ipc } from "@/services/ipc";
 import { isTauri } from "@/services/runtime";
@@ -42,14 +44,17 @@ export function useLibraryPlayback(animeId: number | null, title: string, enable
   });
   const player = usePlayerState();
   const play = usePlay();
+  const playerSettings = useSettings().data?.player;
   const list = files.data ?? [];
   const playable = list.filter((f) => !f.missing);
+  // 只有要用 mpv 播放的文件（开了超分 / 插帧，或 macOS 上的 MKV）才受「找不到 mpv」影响
+  const mpvMissing = !!player.data && !player.data.mpvAvailable && playable.some((f) => needsMpv(f, playerSettings));
   return {
     files,
     list,
     next: resumeTarget(playable),
     available: !!player.data?.available,
-    unavailable: !!player.data && !player.data.available,
+    unavailable: mpvMissing,
     canPlay: !!player.data?.available && !play.isPending,
     playingId: player.data?.playingMediaId ?? null,
     play: (f: MediaFile) => play.mutate(f),
@@ -108,14 +113,13 @@ export function SectionHead({ title, action }: { title: string; action?: ReactNo
 }
 
 /**
- * 找不到 mpv（macOS 没有随应用分发）：这是一种状态而不是操作，用操作区下方的一条提示说明，
+ * 要用 mpv 播放的文件却找不到 mpv（macOS 15 以下没有随应用分发）：这是一种状态而不是操作，用操作区下方的一条提示说明，
  * 附「获取 mpv」与「重新检测」；能正常播放时不显示
  */
 export function PlayerNotice({ pb }: { pb: LibraryPlayback }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   if (!pb.list.length || !pb.unavailable) return null;
-  const isMac = typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent);
   return (
     <div role="status" className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-warning/10 px-4 py-2.5 text-[13px] text-warning">
       <AlertTriangle className="size-4 shrink-0" />

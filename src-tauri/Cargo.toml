@@ -27,8 +27,11 @@ desktop = [
     "dep:tauri-plugin-notification",
     "dep:keyring",
     "dep:tray-icon",
+    "media",
 ]
-server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:futures-util", "dep:encoding_rs", "dep:hmac", "dep:getrandom"]
+server = ["media", "dep:futures-util", "dep:hmac"]
+# 播放页的媒体与字幕 HTTP 路由（服务端版的网页服务、桌面版的本机媒体服务共用）
+media = ["dep:axum", "dep:tower", "dep:tower-http", "dep:encoding_rs", "dep:getrandom"]
 
 [[bin]]
 name = "aninest"

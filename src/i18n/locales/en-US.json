@@ -284,7 +284,9 @@
       "postprocess": "In-between frame cleanup",
       "postprocessHint": "Keeps static hardsubs and logos from being dragged, restores still detail when downscaled; may drop frames at 1080p on integrated GPUs",
       "note": "Changes apply the next time the player opens. Interpolation takes 2–6 s to recover after seeking.",
-      "bothNote": "Upscaling and interpolation together need more GPU power: integrated GPUs usually handle both at 720p; at 1080p turn on only one. Changes apply the next time the player opens."
+      "bothNote": "Upscaling and interpolation together need more GPU power: integrated GPUs usually handle both at 720p; at 1080p turn on only one. Changes apply the next time the player opens.",
+      "mpvNote": "With upscaling or interpolation on, videos play in a separate mpv window; the built-in player doesn’t support them.",
+      "mpvNoteMac": "With upscaling or interpolation on, videos play in a separate mpv window; the built-in player doesn’t support them. MKV files always play in mpv on macOS, since its WebView can’t play MKV."
     }
   },
   "anime": {
@@ -681,7 +683,9 @@
     "unmute": "Unmute",
     "volume": "Volume",
     "exitFullscreen": "Exit fullscreen",
-    "prevRanges": "Earlier ranges"
+    "prevRanges": "Earlier ranges",
+    "mpvHandoff": "The player can’t decode this file, so it was opened in mpv",
+    "desktopUnsupported": "The player can’t decode this file’s format (common with HEVC), and mpv was not found. Install mpv and try again."
   },
   "sources": {
     "all": "All sources"

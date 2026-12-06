@@ -115,11 +115,14 @@ Vulkan 加载器的版本和校验值固定在 `scripts/fetch-mpv.ps1` 开头，
 npm ci
 bash scripts/fetch-deps.sh
 powershell -ExecutionPolicy Bypass -File scripts/fetch-mpv.ps1
-npx tauri build --bundles nsis --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.mpv.conf.json
+powershell -ExecutionPolicy Bypass -File scripts/fetch-ffmpeg.ps1
+npx tauri build --bundles nsis --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.ffmpeg.conf.json --config src-tauri/tauri.mpv.conf.json
 ```
 
+- `fetch-ffmpeg.ps1` 放好播放页抽取 MKV 内封字幕用的 ffmpeg / ffprobe（版本固定在 `scripts/ffmpeg-windows.json`，LGPL 共享库构建），`tauri.ffmpeg.conf.json` 把它打进安装包。不带它时播放页只能显示外挂字幕。
+
 - `fetch-mpv.ps1` 不带参数时使用 `scripts/mpv-windows.json` 的版本，每次都会清空重下；加 `-IfChanged` 则版本没变时跳过。
-- 不附带 mpv 时，构建命令去掉第二个 `--config`。
+- 不附带 mpv 时，构建命令去掉最后一个 `--config`。
 - `tauri.release.conf.json` 必须带上：它会先生成 `THIRD_PARTY_LICENSES.txt`，再把它和 `LICENSE` 一起放进安装包。
 - 检查是否依赖 VC++ 运行库：在「Developer PowerShell for VS 2022」里运行 `dumpbin /dependents src-tauri\target\release\AniNest.exe`，输出里不应有 `MSVCP`、`VCRUNTIME`。仓库根目录的 `.cargo/config.toml` 开启了静态链接；新加的 C/C++ 依赖如果绕过 `cc` 自行编译，可能会把它们重新带进来，一键脚本会检查到并报错。
 
