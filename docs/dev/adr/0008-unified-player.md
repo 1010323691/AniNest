@@ -58,7 +58,7 @@ ADR 0004 里关于 mpv 会话的部分（JSON IPC、独立配置目录、进度�
 - 只搬运帧、不解码，CPU 占用可以忽略。Jellyfin 对 Safari 也是这么做的（容器不兼容时只转封装成 HLS），区别是它用 ffmpeg，这里沿用 `mkv.rs` 自己解析。
 - 分片按 Cues 里的视频关键帧切（目标 4 秒起，到下一个关键帧为止）。第 n 片就是文件里第 n 个分界关键帧的数据块到下一个分界关键帧之间的所有数据块，每一帧恰好落在一片里；拖动时只生成要看的那片，不用先扫整个文件。分界块的精确位置在用到时扫一遍所在的簇头找出来（不依赖 CueRelativePosition，簇不从关键帧开始也行）。
 - MKV 只存显示时间。解码时间取本片显示时间排序后的序列，显示时间偏移可为负（trun 版本 1，CMAF 的做法），不必知道编码器的帧重排深度。音频每帧时长按编码算（AAC 1024、FLAC 读帧头、Opus 读 TOC），拆开 Xiph / EBML / 固定大小三种 lacing。
-- 支持：视频 H.264（avc1）、HEVC（hvc1，参数集要在 CodecPrivate 里；`hev1` WebKit 不认）、AV1；音频 AAC、FLAC、Opus。用默认音轨；它转不了时只换同语言的音轨，不会换成评论音轨或其他语言的配音（那种情况交给 mpv）。其他（DTS、TrueHD、AC-3 / E-AC-3、MP3、VP9，没有 Cues 的下载中文件）接口回 415，播放页报错误码 4，桌面版照旧自动转到 mpv。
+- 支持：视频 H.264（avc1）、HEVC（hvc1，参数集要在 CodecPrivate 里；`hev1` WebKit 不认）、AV1；音频 AAC、FLAC、Opus。用默认音轨；它转不了时只换同语言的音轨，不会换成评论音轨或其他语言的配音；主音轨没标语言时也不换（这些情况交给 mpv）。其他（DTS、TrueHD、AC-3 / E-AC-3、MP3、VP9，没有 Cues 的下载中文件）接口回 415，播放页报错误码 4，桌面版照旧自动转到 mpv。
 - 判断用不用 HLS 在前端（`player-route.ts` 的 `remuxMkv`）：浏览器原生支持 HLS、不认 MKV，且不是 Chromium。所以网页版在 Safari / iPhone 上也走这条路；Windows（WebView2）与 Chrome 仍直接读原文件。
 - 验证：ffmpeg 生成的 H.264 / Hi10P / HEVC 10bit × AAC / FLAC / Opus 样片，转出的流逐帧解码哈希与原文件一致，包数一致；在 WKWebView 里跨分片连续播放无丢帧，拖动后的画面与原片同一时刻一致；簇不从关键帧开始的文件每片都以关键帧开头。
 

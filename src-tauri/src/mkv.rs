@@ -1156,7 +1156,7 @@ fn split_lacing(flags: u8, raw: &[u8]) -> io::Result<Vec<&[u8]>> {
         // 固定大小：平均分
         2 => {
             let rest = raw.len() - p;
-            if rest % count != 0 {
+            if rest == 0 || rest % count != 0 {
                 return Err(bad());
             }
             return Ok(raw[p..].chunks(rest / count).collect());
@@ -1847,6 +1847,7 @@ pub(crate) mod tests {
         assert_eq!(split_lacing(0x06, &raw).expect("ebml"), vec![&[9u8, 9][..], &[8, 8, 8][..], &[7][..]]);
         assert!(split_lacing(0x02, &[3, 255, 255]).is_err(), "大小超出数据");
         assert!(split_lacing(0x04, &[1, 1, 2, 3]).is_err(), "不能平均分");
+        assert!(split_lacing(0x04, &[0]).is_err(), "只有帧数、没有数据");
     }
 
     #[test]

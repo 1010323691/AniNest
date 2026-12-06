@@ -112,14 +112,14 @@ fn build_plan(path: &Path) -> Result<Plan> {
     let video_entry = video_entry(&video)?;
 
     // 音轨：优先默认音轨（没有标默认的取第一条）。它转不了时只换同语言的音轨，
-    // 不换成评论音轨、配音等别的语言，那种情况交给 mpv 播主音轨
+    // 不换成评论音轨、配音等别的语言，那种情况交给 mpv 播主音轨；主音轨没标语言时无从判断，也不换
     let mut audios: Vec<&MediaTrack> = info.media.iter().filter(|t| t.kind == MediaKind::Audio && t.enabled).collect();
     audios.sort_by_key(|t| !t.default);
-    let main_language = audios.first().map(|t| t.language.clone());
+    let main_language = audios.first().and_then(|t| t.language.clone());
     let mut audio = None;
     let mut reasons = Vec::new();
     for (i, t) in audios.iter().enumerate() {
-        if i > 0 && Some(&t.language) != main_language.as_ref() {
+        if i > 0 && (main_language.is_none() || t.language != main_language) {
             continue;
         }
         match audio_entry(t) {
