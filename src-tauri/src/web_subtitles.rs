@@ -203,6 +203,9 @@ fn parse_probe(json: &str) -> Vec<Track> {
 
 async fn run(cmd: &mut Command) -> AppResult<std::process::Output> {
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
+    // Windows 桌面版是 GUI 程序：不加这个标志，每次调用 ffmpeg / ffprobe 都会闪出控制台窗口
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     tokio::time::timeout(EXTRACT_TIMEOUT, cmd.output())
         .await
         .map_err(|_| AppError::Platform("字幕抽取超时".into()))?
