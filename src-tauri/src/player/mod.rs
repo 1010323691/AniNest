@@ -44,10 +44,36 @@ pub fn locate(resource_dir: Option<&Path>) -> Option<PathBuf> {
 fn bundled(resource_dir: &Path) -> Option<PathBuf> {
     let dir = resource_dir.join("mpv");
     if cfg!(target_os = "macos") {
-        enhance::macos_at_least(15).then(|| dir.join("mpv.app/Contents/MacOS/mpv"))
+        if !enhance::macos_at_least(15) {
+            return None;
+        }
+        let app = dir.join("mpv.app");
+        #[cfg(target_os = "macos")]
+        clear_quarantine(&app);
+        Some(app.join("Contents/MacOS/mpv"))
     } else {
         Some(dir.join(if cfg!(windows) { "mpv.exe" } else { "mpv" }))
     }
+}
+
+/// 从网上下载的安装包里每个文件都带隔离属性。用户放行的是 AniNest.app，包内的 mpv.app 仍会被 Gatekeeper
+/// 单独拦下（报「无法验证」或卡住不启动），所以在用到它之前清掉它的隔离属性；每个进程只做一次，失败时
+/// （如应用被系统随机转移到只读位置运行）照常返回路径，由系统提示用户
+#[cfg(target_os = "macos")]
+fn clear_quarantine(app: &Path) {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        if !app.is_dir() {
+            return;
+        }
+        match std::process::Command::new("/usr/bin/xattr").args(["-dr", "com.apple.quarantine"]).arg(app).output() {
+            Ok(out) if !out.status.success() => {
+                tracing::warn!(stderr = %String::from_utf8_lossy(&out.stderr).trim(), "清除随包 mpv 的隔离属性失败")
+            }
+            Err(e) => tracing::warn!(error = %e, "清除随包 mpv 的隔离属性失败"),
+            Ok(_) => {}
+        }
+    });
 }
 
 pub struct LaunchOptions<'a> {
