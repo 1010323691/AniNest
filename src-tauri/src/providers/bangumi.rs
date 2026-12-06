@@ -19,6 +19,8 @@ use crate::core::{AppError, AppResult};
 use crate::models::anime::{AnimeDetail, AnimeSummary, CalendarDay, Episode, Page};
 
 const API: &str = "https://api.bgm.tv";
+/// 新版站点接口（p1）：v0 搜索接口出故障时改用它的搜索
+const NEXT_API: &str = "https://next.bgm.tv";
 /// 官方图片域名：缓存与数据库里统一存这个，显示时再按需换成备用源
 const IMAGE_HOST: &str = "https://lain.bgm.tv";
 /// 官方接口连不上后，这段时间内先走备用源，不再每次等官方超时
@@ -213,6 +215,10 @@ pub struct Bangumi {
     official_down_at: StdMutex<Option<Instant>>,
     /// 官方接口地址；测试里换成本机地址
     official_api: String,
+    /// 新版站点接口地址（p1 搜索）；测试里换成本机地址
+    official_next: String,
+    /// v0 搜索接口最近一次出错的时刻
+    search_v0_down_at: StdMutex<Option<Instant>>,
 }
 
 /// 没有备用源时官方接口连不上：界面据错误键弹窗提示科学上网或切换备用源
@@ -240,6 +246,66 @@ fn canonical_body(body: String, image_host: Option<&str>) -> String {
         Some(host) if host != bare(IMAGE_HOST) => body.replace(&format!("//{host}/"), &format!("//{}/", bare(IMAGE_HOST))),
         _ => body,
     }
+}
+
+/// p1 搜索结果的一项：字段名与 v0 不同，放送日期与话数只在 `info`（「12话 / 2009年10月2日 / …」）里
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct P1Subject {
+    id: i64,
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "nameCN")]
+    name_cn: String,
+    #[serde(default)]
+    info: String,
+    images: Option<serde_json::Value>,
+    rating: Option<serde_json::Value>,
+    platform: Option<P1Platform>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct P1Platform {
+    #[serde(default, rename = "typeCN")]
+    type_cn: String,
+}
+
+#[derive(Deserialize)]
+struct P1Page {
+    data: Vec<P1Subject>,
+    total: i64,
+}
+
+/// 把 p1 搜索结果换成 v0 搜索结果的格式（平台用中文名，与 v0 一致，如「TV」「WEB」「剧场版」）
+fn p1_search_to_v0(text: &str, offset: i64) -> AppResult<String> {
+    static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d{4})年(\d{1,2})月(\d{1,2})日$").unwrap());
+    static EPS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\d+)话$").unwrap());
+    let page: P1Page = serde_json::from_str(text)?;
+    let data: Vec<_> = page
+        .data
+        .into_iter()
+        .map(|s| {
+            let parts = s.info.split(" / ").map(str::trim);
+            let date = parts.clone().find_map(|p| {
+                let c = DATE.captures(p)?;
+                let n = |i: usize| c[i].parse::<u32>().ok();
+                NaiveDate::from_ymd_opt(n(1)? as i32, n(2)?, n(3)?).map(|d| d.format("%Y-%m-%d").to_string())
+            });
+            let eps = parts.clone().find_map(|p| EPS.captures(p)?[1].parse::<i64>().ok());
+            json!({
+                "id": s.id,
+                "name": s.name,
+                "name_cn": s.name_cn,
+                "images": s.images,
+                "rating": s.rating,
+                "platform": s.platform.map(|p| p.type_cn).filter(|p| !p.is_empty()),
+                "date": date,
+                "eps": eps,
+            })
+        })
+        .collect();
+    Ok(json!({ "data": data, "total": page.total, "offset": offset }).to_string())
 }
 
 #[derive(Deserialize, Default)]
@@ -271,6 +337,8 @@ struct RawTag {
 /// 搜索每页条数；隐藏 WEB 时一次最多取几页
 const SEARCH_PAGE: i64 = 30;
 const SEARCH_MAX_PAGES: usize = 3;
+/// v0 搜索接口出错后，这段时间内搜索直接走 p1，不再每次等 v0 超时或报错
+const SEARCH_V0_RETRY_AFTER: Duration = Duration::from_secs(30 * 60);
 
 /// 标签至少要有这么多人打才参与判断：个别用户误打的「剧场版」等标签不能把正篇当成特别篇
 const MIN_TAG_VOTES: u32 = 3;
@@ -673,6 +741,8 @@ impl Bangumi {
             next_progress_id: AtomicU64::new(0),
             official_down_at: StdMutex::new(None),
             official_api: API.to_owned(),
+            official_next: NEXT_API.to_owned(),
+            search_v0_down_at: StdMutex::new(None),
         }
     }
 
@@ -712,7 +782,12 @@ impl Bangumi {
     /// 连不上或超时就换备用源，并在之后一段时间先走备用源；服务端暂时出错只这一次换源；
     /// 4xx 说明请求本身有问题，不换源。返回内容里的图片地址统一为官方域名。
     async fn request(&self, path: &str, body: Option<&serde_json::Value>) -> AppResult<String> {
-        let official = format!("{}{path}", self.official_api);
+        self.request_on(&self.official_api, path, body).await
+    }
+
+    /// 同 [`Self::request`]，官方地址取 `official_base`（备用源仍是同一个，路径不变）
+    async fn request_on(&self, official_base: &str, path: &str, body: Option<&serde_json::Value>) -> AppResult<String> {
+        let official = format!("{official_base}{path}");
         // 请求期间改了代理或备用源：旧设置下的结果不再改写官方连通状态
         let generation = self.http.generation();
         let mark_official = |reachable| {
@@ -962,7 +1037,7 @@ impl Bangumi {
         for _ in 0..SEARCH_MAX_PAGES {
             let path = format!("/v0/search/subjects?limit={SEARCH_PAGE}&offset={next}");
             let key = format!("{API}{path}#{body}");
-            let text = self.http.cached(&key, Duration::from_secs(3600), || self.request(&path, Some(&body))).await?;
+            let text = self.http.cached(&key, Duration::from_secs(3600), || self.search_page(next, &body)).await?;
             let page: RawPage<RawSubject> = serde_json::from_str(&text)?;
             total = page.total;
             next += page.data.len() as i64;
@@ -982,6 +1057,29 @@ impl Bangumi {
             offset: start,
             next_offset: (next < total && next > start).then_some(next),
         })
+    }
+
+    /// 取一页原始搜索结果（v0 格式）。v0 搜索接口出故障（Bangumi 那边超时或 500）时改用 p1 搜索，
+    /// 结果换成 v0 格式，缓存与翻页照旧；出过错的 v0 之后一段时间不再先试
+    async fn search_page(&self, offset: i64, body: &serde_json::Value) -> AppResult<String> {
+        let v0_down = self
+            .search_v0_down_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|t| t.elapsed() < SEARCH_V0_RETRY_AFTER);
+        if !v0_down {
+            let path = format!("/v0/search/subjects?limit={SEARCH_PAGE}&offset={offset}");
+            match self.request(&path, Some(body)).await {
+                Ok(text) => return Ok(text),
+                Err(e) => {
+                    tracing::warn!(error = %e, "Bangumi v0 搜索接口出错，改用 p1 搜索");
+                    *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                }
+            }
+        }
+        let path = format!("/p1/search/subjects?limit={SEARCH_PAGE}&offset={offset}");
+        let text = self.request_on(&self.official_next, &path, Some(body)).await?;
+        p1_search_to_v0(&text, offset)
     }
 
     pub async fn detail(&self, id: i64) -> AppResult<AnimeDetail> {
@@ -1835,6 +1933,55 @@ pub(crate) mod tests {
             }
         });
         (format!("http://{addr}"), seen)
+    }
+
+    #[test]
+    fn p1_search_results_take_v0_shape() {
+        let p1 = json!({"total": 2, "data": [
+            {"id": 2567, "name": "生徒会の一存", "nameCN": "学生会的一己之见", "type": 2,
+             "info": "12话 / 2009年10月2日 / 佐藤卓哉", "rating": {"rank": 1170, "score": 7.39, "count": [1, 2]},
+             "platform": {"id": 1, "type": "TV", "typeCN": "TV"},
+             "images": {"large": "https://lain.bgm.tv/pic/cover/l/dd/a0/2567_090zo.jpg"}},
+            {"id": 458994, "name": "x", "nameCN": "", "info": "*", "platform": {"type": "web", "typeCN": "WEB"}}
+        ]});
+        let text = p1_search_to_v0(&p1.to_string(), 30).unwrap();
+        let page: RawPage<RawSubject> = serde_json::from_str(&text).unwrap();
+        assert_eq!((page.total, page.offset), (2, 30));
+        let a = page.data[0].summary();
+        assert_eq!(
+            (a.id, a.name_cn.as_str(), a.air_date.as_deref(), a.eps),
+            (2567, "学生会的一己之见", Some("2009-10-02"), Some(12))
+        );
+        assert_eq!((a.platform.as_deref(), a.score, a.rank), (Some("TV"), Some(7.39), Some(1170)));
+        assert!(a.cover.is_some());
+        let b = page.data[1].summary();
+        assert_eq!((b.platform.as_deref(), b.air_date, b.eps), (Some("WEB"), None, None));
+    }
+
+    #[tokio::test]
+    async fn search_falls_back_to_p1_when_v0_search_fails() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db).unwrap()));
+        let (v0, v0_seen) = stub_server_with("500 Internal Server Error", r#"{"title":"Internal Server Error"}"#).await;
+        let (next, next_seen) = stub_server(
+            r#"{"total":1,"data":[{"id":2567,"name":"生徒会の一存","nameCN":"学生会的一己之见","info":"12话 / 2009年10月2日","platform":{"typeCN":"TV"}}]}"#,
+        )
+        .await;
+        bangumi.official_api = v0;
+        bangumi.official_next = next;
+
+        let page = bangumi.search("学生会", 0, false).await.unwrap();
+        assert_eq!(page.items.iter().map(|a| a.id).collect::<Vec<_>>(), [2567]);
+        assert_eq!(page.items[0].air_date.as_deref(), Some("2009-10-02"));
+        assert_eq!(next_seen.lock().unwrap().as_slice(), ["/p1/search/subjects?limit=30&offset=0"]);
+        let v0_calls = v0_seen.lock().unwrap().len();
+        assert!(v0_calls > 0);
+
+        // v0 出过错：之后的搜索直接走 p1，不再等 v0
+        bangumi.search("会长", 0, false).await.unwrap();
+        assert_eq!(v0_seen.lock().unwrap().len(), v0_calls);
+        assert_eq!(next_seen.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]
