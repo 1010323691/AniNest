@@ -101,14 +101,15 @@ pub fn runtime_ready(data_root: &Path) -> bool {
 
 /// 这台机器能否插帧：Windows，或 macOS 15 及以上的 Apple 芯片（CoreML 模型与组件里的 mpv 都要求 macOS 15）
 pub fn supported() -> bool {
-    if cfg!(windows) {
-        return true;
+    #[cfg(windows)]
+    {
+        true
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
         mac::os_major().is_some_and(|v| v >= 15)
     }
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
     {
         false
     }
