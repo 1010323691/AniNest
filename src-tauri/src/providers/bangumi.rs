@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use super::http::{FailKind, Http};
+use super::http::{FailKind, Failure, Http};
 use crate::core::{AppError, AppResult};
 use crate::models::anime::{AnimeDetail, AnimeSummary, CalendarDay, Episode, Page};
 
@@ -221,6 +221,14 @@ fn official_unreachable_error() -> AppError {
         code: "network",
         key: "bangumiUnreachable",
         message: "无法访问 Bangumi 官方数据源，请科学上网，或在设置中切换备用数据源".into(),
+    }
+}
+
+/// 接口偶尔以 200 返回报错网页（如官方数据库连不上时的「Chobits Said」页），当作服务端暂时出错，不写进缓存
+fn ensure_json(text: String) -> AppResult<String> {
+    match serde_json::from_str::<serde::de::IgnoredAny>(&text) {
+        Ok(_) => Ok(text),
+        Err(_) => Err(AppError::Network("服务器暂时不可用（返回内容不是有效数据）".into())),
     }
 }
 
@@ -714,10 +722,11 @@ impl Bangumi {
         };
         let try_official = || async {
             self.throttle().await;
-            match body {
+            let text = match body {
                 Some(b) => self.http.try_post_json_text(&official, b).await,
                 None => self.http.try_get_text(&official).await,
-            }
+            }?;
+            ensure_json(text).map_err(|error| Failure { kind: FailKind::Server, error })
         };
         let Some(mirror) = self.http.bangumi_mirror() else {
             // 最多 3 次，按指数退避；只有服务端暂时出错（429、5xx）才重试
@@ -749,7 +758,7 @@ impl Bangumi {
                 Some(b) => self.http.post_json_text(&url, b).await,
                 None => self.http.get_text(&url).await,
             }?;
-            Ok(canonical_body(text, mirror.image.as_deref()))
+            Ok(canonical_body(ensure_json(text)?, mirror.image.as_deref()))
         };
         if self.official_down() {
             match via_mirror().await {
@@ -800,6 +809,7 @@ impl Bangumi {
     async fn get_entry(&self, path: &str, ttl: Duration, refresh: bool) -> AppResult<(String, i64)> {
         // 缓存键始终用官方地址：换不换备用源都命中同一份缓存
         let url = format!("{API}{path}");
+        self.http.forget_invalid_json(&url).await;
         self.http.cached_entry(&url, ttl, !refresh, || self.request(path, None)).await
     }
 
@@ -1916,6 +1926,29 @@ pub(crate) mod tests {
         assert!(matches!(bangumi.request("/v0/subjects/1", None).await, Err(AppError::Network(_))));
         assert_eq!(seen.lock().unwrap().len(), 3, "5xx 照常重试，共 3 次");
         assert!(!bangumi.official_unreachable(), "5xx 不算连不上");
+    }
+
+    #[tokio::test]
+    async fn html_error_page_with_200_is_not_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        let (page, seen) = stub_server("</table></table>\n<p><b>Chobits Said</b>: Can not connect to MySQL server</p>").await;
+        bangumi.official_api = page;
+        // 有好缓存时：报错网页不覆盖它，按请求失败回退到旧缓存
+        cache(&db, "/calendar", json!([{"weekday": {"id": 1}, "items": []}])).await;
+        sqlx::query("UPDATE http_cache SET fetched_at = 0").execute(&db).await.unwrap();
+        let cal = bangumi.calendar(Fetch::Refresh).await.unwrap();
+        assert_eq!(cal.data.len(), 1);
+        assert_eq!(seen.lock().unwrap().len(), 3, "当作服务端暂时出错，照常重试");
+        // 旧版缓存下来的报错网页：丢弃后重新请求，而不是一直解析失败
+        sqlx::query("UPDATE http_cache SET body = '<p>Chobits Said</p>', fetched_at = strftime('%s','now')")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(matches!(bangumi.calendar(Fetch::Cached).await, Err(AppError::Network(_))));
+        let left: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM http_cache").fetch_one(&db).await.unwrap();
+        assert_eq!(left.0, 0);
     }
 
     /// 联网：两个预设备用源返回的条目与官方一致。`cargo test --lib -- --ignored live_mirror`

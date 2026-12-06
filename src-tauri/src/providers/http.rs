@@ -221,6 +221,23 @@ impl Http {
         {
             tracing::warn!(error = %e, "清理旧版番剧列表缓存失败");
         }
+        // 旧版把接口以 200 返回的报错网页也缓存了下来，之后一直读到它、解析失败
+        let sql = "DELETE FROM http_cache WHERE key LIKE 'https://api.bgm.tv/%' AND substr(ltrim(body, ' ' || char(9, 10, 13)), 1, 1) NOT IN ('{', '[')";
+        if let Err(e) = sqlx::query(sql).execute(&self.db).await {
+            tracing::warn!(error = %e, "清理无效的 Bangumi 缓存失败");
+        }
+    }
+
+    /// 缓存内容不是 JSON（旧版缓存下来的报错网页）就删掉，下次按没有缓存重新请求
+    pub async fn forget_invalid_json(&self, key: &str) {
+        let Ok(Some((body, _))) = self.read_cache(key).await else { return };
+        if serde_json::from_str::<serde::de::IgnoredAny>(&body).is_ok() {
+            return;
+        }
+        tracing::warn!(key, "缓存内容无效，已丢弃");
+        if let Err(e) = sqlx::query("DELETE FROM http_cache WHERE key = ?").bind(key).execute(&self.db).await {
+            tracing::warn!(key, error = %e, "删除无效缓存失败");
+        }
     }
 
     /// 带缓存的 GET：TTL 内直接返回本地副本；网络失败时回退到过期缓存。
