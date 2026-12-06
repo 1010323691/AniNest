@@ -712,6 +712,7 @@
   },
   "errors": {
     "bangumiUnreachable": "无法访问 Bangumi 官方数据源，请科学上网，或在设置中切换备用数据源",
+    "bangumiSearchDown": "Bangumi 官方搜索接口异常，暂时搜不到番剧，请稍后再试",
     "dirsSame": "下载目录与媒体库目录不能相同",
     "dirsNested": "下载目录与媒体库目录不能互相包含",
     "resolutionFallback": "清晰度降级顺序不能重复，也不能包含「不限」",

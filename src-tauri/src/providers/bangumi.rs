@@ -230,6 +230,15 @@ fn official_unreachable_error() -> AppError {
     }
 }
 
+/// v0 与 p1 搜索都失败（官方本身连得上）：界面明确提示是 Bangumi 官方搜索接口异常
+fn search_down_error() -> AppError {
+    AppError::Localized {
+        code: "network",
+        key: "bangumiSearchDown",
+        message: "Bangumi 官方搜索接口异常，暂时搜不到番剧，请稍后再试".into(),
+    }
+}
+
 /// 接口偶尔以 200 返回报错网页（如官方数据库连不上时的「Chobits Said」页），当作服务端暂时出错，不写进缓存
 fn ensure_json(text: String) -> AppResult<String> {
     match serde_json::from_str::<serde::de::IgnoredAny>(&text) {
@@ -1092,12 +1101,15 @@ impl Bangumi {
                 Ok(text)
             }
             (Ok(text), None) => Ok(text),
-            // 两边都不行：报 v0 的错（如官方连不上的提示）
+            // 两边都不行：官方本身连不上照旧提示科学上网或切换备用源，否则明确告知官方搜索接口异常
             (Err(e), v0) => {
                 tracing::warn!(error = %e, "Bangumi p1 搜索也失败");
                 // p1 也不行了：下次搜索重新先试 v0
                 *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                Err(v0.unwrap_or(e))
+                match v0 {
+                    Some(e @ AppError::Localized { key: "bangumiUnreachable", .. }) => Err(e),
+                    _ => Err(search_down_error()),
+                }
             }
         }
     }
@@ -2021,8 +2033,9 @@ pub(crate) mod tests {
         bangumi.official_api = v0;
         bangumi.official_next = next;
 
-        // v0 与 p1 都失败：报错，不开熔断，备用源从未收到 /p1
-        assert!(bangumi.search("学生会", 0, false).await.is_err());
+        // v0 与 p1 都失败：明确报官方搜索接口异常，不开熔断，备用源从未收到 /p1
+        let err = bangumi.search("学生会", 0, false).await.unwrap_err();
+        assert!(matches!(err, AppError::Localized { key: "bangumiSearchDown", .. }), "{err}");
         assert_eq!(next_seen.lock().unwrap().len(), 1);
         assert!(mirror_seen.lock().unwrap().iter().all(|p| p.starts_with("/v0/")));
         assert!(bangumi.search_v0_down_at.lock().unwrap().is_none());
