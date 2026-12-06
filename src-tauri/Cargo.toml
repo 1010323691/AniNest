@@ -1,6 +1,6 @@
 [package]
 name = "aninest"
-version = "0.5.0"
+version = "0.6.0"
 description = "AniNest 番栖 — 一键追番，自在观看。"
 authors = ["AniNest Contributors"]
 license = "GPL-3.0-only"
