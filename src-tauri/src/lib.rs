@@ -5,6 +5,10 @@ mod config;
 mod core;
 mod database;
 mod downloader;
+#[cfg(feature = "media")]
+mod fmp4;
+#[cfg(feature = "media")]
+mod hls;
 mod library;
 #[cfg(feature = "media")]
 mod media_http;

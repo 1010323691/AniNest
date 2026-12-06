@@ -292,8 +292,7 @@
       "postprocessHint": "静止的硬字幕、台标不被拖动，降分辨率时补回静止区细节；1080p 在核显上可能掉帧，掉帧时关闭",
       "note": "改动在下次打开播放器时生效。拖动进度后插帧需要 2～6 秒恢复。",
       "bothNote": "超分和插帧同时开启对显卡要求更高：核显上 720p 片源一般能同时开，1080p 片源建议只开一个。改动在下次打开播放器时生效。",
-      "mpvNote": "开启超分或插帧后改用独立的 mpv 窗口播放，播放页不支持这两项。",
-      "mpvNoteMac": "开启超分或插帧后改用独立的 mpv 窗口播放，播放页不支持这两项。另外 macOS 的 WebView 播不了 MKV，MKV 文件始终用 mpv 播放。"
+      "mpvNote": "开启超分或插帧后改用独立的 mpv 窗口播放，播放页不支持这两项。"
     }
   },
   "anime": {
@@ -705,7 +704,7 @@
     "unavailable": "未找到播放器 mpv。Windows 安装包已自带；macOS 请到 mpv.io 下载 mpv.app 拖进「应用程序」文件夹后重试。",
     "copyLink": "复制播放链接",
     "linkCopied": "已复制",
-    "webUnsupported": "浏览器无法播放这个文件的编码（常见于 HEVC）。可复制播放链接，用 VLC、mpv 或 Infuse 打开。",
+    "webUnsupported": "浏览器无法播放这个文件的编码（常见于 HEVC，或 MKV 里的 DTS、TrueHD 音轨）。可复制播放链接，用 VLC、mpv 或 Infuse 打开。",
     "progressAt": "看到 {{pos}} / {{dur}}",
     "remaining": "剩余 {{time}}",
     "fullscreen": "全屏",

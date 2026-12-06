@@ -16,7 +16,7 @@ import { SUB_OFF, rememberSubtitle, subtitleUrl, useAssRenderer, useSubtitleTrac
 import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
 import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
-import { needsMpv } from "./player-route";
+import { needsMpv, videoSrc } from "./player-route";
 
 const SAVE_EVERY = 5;
 type SkipKind = "op" | "ed";
@@ -274,7 +274,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       (e: AppError) => toast.error(t("player.failed"), e.message),
     );
   };
-  /** 换集：要用 mpv 的文件（如 macOS 上的 MKV）直接交给 mpv，其余留在播放页 */
+  /** 换集：要用 mpv 的文件（如开了超分插帧、macOS 上的 AVI）直接交给 mpv，其余留在播放页 */
   const open = (target: MediaFile) => {
     if (needsMpv(target, settings?.player)) return toMpv(target, false);
     useWebPlayer.setState({ file: target });
@@ -387,7 +387,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           <video
             ref={video}
             key={file.id}
-            src={mediaUrl(file.id)}
+            src={videoSrc(file)}
             autoPlay
             playsInline
             className="size-full"
@@ -430,7 +430,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
             }}
             onEnded={ended}
             onError={(e) => {
-              // 3：解码失败，4：编码或封装不支持（如没装 HEVC 扩展的 Windows）
+              // 3：解码失败，4：编码或封装不支持（如没装 HEVC 扩展的 Windows、转封装不支持的 MKV）
               const code = e.currentTarget.error?.code;
               if (isTauri && (code === 3 || code === 4)) void fallbackToMpv();
               else setFailed(true);
