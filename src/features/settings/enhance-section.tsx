@@ -8,7 +8,6 @@ import { Switch } from "@/components/ui/switch";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { formatBytes } from "@/lib/format";
-import { isMac } from "@/features/library/player-route";
 import { ipc, type EnhanceStatus } from "@/services/ipc";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
@@ -94,7 +93,7 @@ export function EnhanceSection({ s, patch }: { s: Settings; patch: Patch }) {
       <p className="px-5 py-3 text-xs leading-relaxed text-fg-subtle">
         {p.upscale && p.interpolation && !unsupported ? t("settings.enhance.bothNote") : t("settings.enhance.note")}
         <br />
-        {t(isMac ? "settings.enhance.mpvNoteMac" : "settings.enhance.mpvNote")}
+        {t("settings.enhance.mpvNote")}
       </p>
     </SettingsSection>
   );

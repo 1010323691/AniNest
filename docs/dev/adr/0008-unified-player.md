@@ -1,6 +1,6 @@
 # ADR 0008：三端统一用播放页，桌面版按条件改用 mpv
 
-- 状态：已接受（2026-12-06），部分取代 [ADR 0004](0004-player.md)；2026-12-07 修订：内封字幕改为程序自己解析 MKV，不再使用 ffmpeg（见文末「修订」）
+- 状态：已接受（2026-12-06），部分取代 [ADR 0004](0004-player.md)；2026-12-07 修订：内封字幕改为程序自己解析 MKV，不再使用 ffmpeg；macOS 的 MKV 改为转封装成 HLS 在播放页播（见文末两节「修订」）
 
 ## 背景
 
@@ -15,7 +15,8 @@
 | 情况 | Windows | macOS | 原因 |
 |---|---|---|---|
 | 开了超分或插帧 | mpv | mpv | FSR 着色器和 RIFE 插帧都只能在 mpv 里运行，`<video>` 拿不到解码后、渲染前的帧 |
-| MKV 等非 MP4 / MOV 封装 | 播放页 | mpv | WKWebView（Safari 内核）不支持 MKV；WebView2（Chromium）能播 H.264 MKV |
+| MKV | 播放页 | 播放页（转封装成 HLS） | WKWebView（Safari 内核）不认 MKV 封装，由程序实时转封装成 HLS；WebView2（Chromium）直接播 |
+| 其他非 MP4 / MOV 封装（AVI、TS 等） | 播放页 | mpv | WKWebView 不支持 |
 | 播放页报解码失败或编码不支持 | mpv（自动转） | mpv（自动转） | 如没装 HEVC 扩展的 Windows；先保存进度，mpv 从同一位置接着播 |
 
 实现：
@@ -49,3 +50,16 @@ ADR 0004 里关于 mpv 会话的部分（JSON IPC、独立配置目录、进度�
 - 与 ffmpeg 抽出的结果逐字节比对过（ASS 一致，SRT 转成 WebVTT 后内容一致）。MP4 内的 `mov_text` 字幕不再支持（番剧里几乎没有）。
 
 内封字幕缓存的文件名从按 ffmpeg 流序号的 `e<n>` 改为按 TrackNumber 的 `t<n>`，旧缓存不会被误用。
+
+## 修订（2026-12-07）：macOS 的 MKV 转封装成 HLS，在播放页播
+
+原先 macOS 上的 MKV 一律交给 mpv，因为 WKWebView 不认 MKV 封装（编码本身大多能解：实测 H.264（含 Hi10P）、HEVC 10bit、AV1 与 AAC、FLAC、Opus 放进 MP4 都能播）。改为由 `src-tauri/src/hls.rs` 把 MKV 实时转封装成 HLS（fMP4 分片），WKWebView 原生播 HLS：
+
+- 只搬运帧、不解码，CPU 占用可以忽略。Jellyfin 对 Safari 也是这么做的（容器不兼容时只转封装成 HLS），区别是它用 ffmpeg，这里沿用 `mkv.rs` 自己解析。
+- 分片按 Cues 里的视频关键帧切（目标 4 秒起，到下一个关键帧为止）。第 n 片就是文件里第 n 个分界关键帧的数据块到下一个分界关键帧之间的所有数据块，每一帧恰好落在一片里；拖动时只生成要看的那片，不用先扫整个文件。分界块的精确位置在用到时扫一遍所在的簇头找出来（不依赖 CueRelativePosition，簇不从关键帧开始也行）。
+- MKV 只存显示时间。解码时间取本片显示时间排序后的序列，显示时间偏移可为负（trun 版本 1，CMAF 的做法），不必知道编码器的帧重排深度。音频每帧时长按编码算（AAC 1024、FLAC 读帧头、Opus 读 TOC），拆开 Xiph / EBML / 固定大小三种 lacing。
+- 支持：视频 H.264（avc1）、HEVC（hvc1，参数集要在 CodecPrivate 里；`hev1` WebKit 不认）、AV1；音频 AAC、FLAC、Opus。用默认音轨；它转不了时只换同语言的音轨，不会换成评论音轨或其他语言的配音；主音轨没标语言时也不换（这些情况交给 mpv）。其他（DTS、TrueHD、AC-3 / E-AC-3、MP3、VP9，没有 Cues 的下载中文件）接口回 415，播放页报错误码 4，桌面版照旧自动转到 mpv。
+- 判断用不用 HLS 在前端（`player-route.ts` 的 `remuxMkv`）：浏览器原生支持 HLS、不认 MKV，且不是 Chromium。所以网页版在 Safari / iPhone 上也走这条路；Windows（WebView2）与 Chrome 仍直接读原文件。
+- 验证：ffmpeg 生成的 H.264 / Hi10P / HEVC 10bit × AAC / FLAC / Opus 样片，转出的流逐帧解码哈希与原文件一致，包数一致；在 WKWebView 里跨分片连续播放无丢帧，拖动后的画面与原片同一时刻一致；簇不从关键帧开始的文件每片都以关键帧开头。
+
+已知限制：多音轨时只能用选中的那一条（播放页还没有切音轨）；没有 Cues 的文件（下载中、少数封装器）不能转。

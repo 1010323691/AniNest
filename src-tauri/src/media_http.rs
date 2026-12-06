@@ -1,6 +1,7 @@
 //! 播放页用的媒体 HTTP 路由：服务端版挂在网页服务上（经访问控制），桌面版挂在只监听本机的媒体服务上。
 //!
 //! - `GET /api/media/{id}`：媒体库文件，支持 Range
+//! - `GET /api/media/{id}/hls/{index.m3u8 | init.mp4 | n.m4s}`：MKV 实时转封装成的 HLS（见 [`crate::hls`]），给播不了 MKV 的 WebKit 用
 //! - `GET /api/media/{id}/subtitles/{track}`、`/api/media/{id}/fonts/{name}`、`/api/fonts/fallback`：字幕与字体（见 [`crate::web_subtitles`]）
 //!
 //! 桌面版的媒体服务（[`spawn_local`]）：监听 `127.0.0.1` 的随机端口，路径前缀是每次启动随机生成的令牌，
@@ -20,6 +21,7 @@ use tower_http::services::ServeFile;
 
 use crate::core::host::Host;
 use crate::core::{AppError, AppResult};
+use crate::hls;
 use crate::library::service::Library;
 use crate::web_subtitles;
 
@@ -69,6 +71,44 @@ async fn media(State(host): State<Host>, Path(id): Path<i64>, req: Request) -> R
     Ok(serve_file(&path, req).await)
 }
 
+/// 一次 HLS 请求（读 Cues 或一个分片）的时限
+const HLS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// MKV 转封装的 HLS：播放列表、初始化段、媒体段。不支持的文件回 415，播放页据此转到 mpv
+async fn hls_file(State(host): State<Host>, Path((id, name)): Path<(i64, String)>) -> Result<Response, AppError> {
+    let video = media_path(&host, id).await?;
+    let path = crate::library::fsutil::long_path(&video);
+    enum Part {
+        Playlist,
+        Init,
+        Segment(usize),
+    }
+    let part = match name.as_str() {
+        "index.m3u8" => Part::Playlist,
+        "init.mp4" => Part::Init,
+        n => Part::Segment(n.strip_suffix(".m4s").and_then(|n| n.parse().ok()).ok_or(AppError::NotFound)?),
+    };
+    let task = tokio::task::spawn_blocking(move || match part {
+        Part::Playlist => hls::playlist(&path).map(|t| ("application/vnd.apple.mpegurl", t.into_bytes())),
+        Part::Init => hls::init(&path).map(|b| ("video/mp4", b)),
+        Part::Segment(n) => hls::segment(&path, n).map(|b| ("video/iso.segment", b)),
+    });
+    // 网络盘卡住时读取不会返回：请求按时失败，播放页报错，不一直转圈（阻塞线程无法取消）
+    let res = tokio::time::timeout(HLS_TIMEOUT, task)
+        .await
+        .map_err(|_| AppError::Platform("读取媒体文件超时".into()))?
+        .map_err(|e| AppError::Platform(format!("转封装任务异常：{e}")))?;
+    match res {
+        Ok((kind, body)) => Ok(([(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "no-cache")], body).into_response()),
+        Err(hls::Error::Unsupported(reason)) => {
+            tracing::info!(id, %reason, "这个文件不能转封装成 HLS");
+            Ok((axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE, reason).into_response())
+        }
+        Err(hls::Error::NotFound) => Err(AppError::NotFound),
+        Err(hls::Error::Io(e)) => Err(e.into()),
+    }
+}
+
 /// 一条字幕（外挂或内封），统一为 UTF-8 的 ASS 或 WebVTT
 async fn subtitle(State(host): State<Host>, Path((id, track)): Path<(i64, String)>) -> Result<Response, AppError> {
     let video = media_path(&host, id).await?;
@@ -96,6 +136,7 @@ where
 {
     Router::new()
         .route("/api/media/{id}", get(media))
+        .route("/api/media/{id}/hls/{name}", get(hls_file))
         .route("/api/media/{id}/subtitles/{track}", get(subtitle))
         .route("/api/media/{id}/fonts/{name}", get(attachment_font))
         .route("/api/fonts/fallback", get(fallback_font))
