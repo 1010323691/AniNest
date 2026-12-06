@@ -71,10 +71,13 @@ mod tests {
             }
         }
         let dir = runtime_dir(&host.paths.root);
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             assert!(dir.join("python.exe").is_file() && dir.join("vs-plugins/librife.dll").is_file());
             assert!(dir.join("Lib/site-packages/vapoursynth/vsscript.dll").is_file());
-        } else {
+        }
+        #[cfg(target_os = "macos")]
+        {
             use std::os::unix::fs::PermissionsExt;
             let mpv = crate::player::enhance::bundled_mpv(&host.paths.root).expect("组件里的 mpv");
             assert!(std::fs::metadata(&mpv).expect("mpv").permissions().mode() & 0o111 != 0, "mpv 保留可执行位");
