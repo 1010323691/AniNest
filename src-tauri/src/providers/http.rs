@@ -103,6 +103,11 @@ impl Http {
         self.client.read().map(|c| c.clone()).unwrap_or_default()
     }
 
+    /// 下载大文件（插帧运行环境）用：走当前代理设置；客户端默认 30 秒整体超时，调用方要按请求放宽
+    pub fn download_client(&self) -> Client {
+        self.client()
+    }
+
     /// GET 文本，失败时按指数退避重试（网络错误、429、5xx）。
     pub async fn get_text(&self, url: &str) -> AppResult<String> {
         self.request_text(|c| c.get(url)).await

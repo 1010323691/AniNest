@@ -28,7 +28,7 @@ desktop = [
     "dep:keyring",
     "dep:tray-icon",
 ]
-server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:futures-util", "dep:encoding_rs", "dep:sha2", "dep:hmac", "dep:getrandom"]
+server = ["dep:axum", "dep:tower", "dep:tower-http", "dep:futures-util", "dep:encoding_rs", "dep:hmac", "dep:getrandom"]
 
 [[bin]]
 name = "aninest"
@@ -58,8 +58,8 @@ tower = { version = "0.5", features = ["util"], optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
 encoding_rs = { version = "0.8", optional = true }
-# 网页版：访问密码哈希（PBKDF2-HMAC-SHA256）、会话与媒体链接签名
-sha2 = { version = "0.11", optional = true }
+# 网页版：访问密码哈希（PBKDF2-HMAC-SHA256）、会话与媒体链接签名；桌面版：校验插帧运行环境
+sha2 = "0.11"
 hmac = { version = "0.13", optional = true }
 getrandom = { version = "0.3", optional = true }
 serde = { version = "1", features = ["derive"] }
@@ -89,6 +89,8 @@ fast2s = "0.3"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 # 托盘按 DPI 加载 exe 内嵌图标（tray_icon::Icon::from_resource）；版本须与 tauri 依赖的一致，否则类型对不上会编译失败
 tray-icon = { version = "0.24", default-features = false, optional = true }
+# 解压插帧运行环境（只需要解压 deflate）
+zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tempfile = "3"

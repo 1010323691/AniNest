@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { CommitInput, DirectoryField, SettingRow, SettingsSection } from "./components";
 import { NotificationChannelsSection, NotificationEventsSection } from "./notification-section";
 import { DataSection, SecuritySection } from "./data-section";
+import { EnhanceSection } from "./enhance-section";
 import { cn } from "@/lib/utils";
 
 export function SettingsPage() {
@@ -568,6 +569,9 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
             </SettingRow>
           )}
         </SettingsSection>
+
+        {/* 超分与插帧作用于桌面版的 mpv；网页版由浏览器播放 */}
+        {isTauri && <EnhanceSection s={s} patch={patch} />}
 
         <SettingsSection id="settings-network" title={t("settings.advanced.network")}>
           <SettingRow stacked label={t("settings.advanced.proxy")} hint={t("settings.advanced.proxyHint")} error={fieldError("network.proxyUrl")} htmlFor="proxy">

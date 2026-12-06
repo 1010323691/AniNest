@@ -13,6 +13,8 @@
 | FFmpeg | mpv 解码 | LGPL-2.1+ / GPL（取决于构建选项） | https://github.com/FFmpeg/FFmpeg | 随 mpv 构建 |
 | libass | ASS 字幕渲染 | ISC | https://github.com/libass/libass | 随 mpv 构建 |
 | Vulkan 加载器（vulkan-1.dll） | mpv 的 Windows 构建硬依赖；没有显卡 Vulkan 驱动的电脑上也能让 mpv 启动 | Apache-2.0 / MIT | https://github.com/KhronosGroup/Vulkan-Loader | Windows 构建时由 scripts/fetch-mpv.ps1 从 LunarG 运行时组件包取固定版本并校验 SHA-256，许可证全文在 `mpv/licenses/vulkan-runtime-LICENSE.txt` |
+| AMD FSR 1 着色器（AMD_FSR_rgb_RT.glsl） | 设置里的「超分」：画面需要放大时用 FSR 放大并锐化 | MIT | 取自 https://github.com/Kristijan1001/MPVonCrack（HyperMPV）提交 c6d17bee 的 `portable_config/shaders/`，是 AMD FidelityFX FSR 1 的 mpv 改版 | 编进桌面版程序（`src-tauri/src/player/shaders/`），版权声明保留在文件头 |
+| 插帧组件：Python 3.14 embeddable、VapourSynth R82、MiscFilters R2、VapourSynth-RIFE-ncnn-Vulkan（含 ncnn）、RIFE v4.6 模型 | 设置里的「2× 插帧」（仅 Windows） | PSF-2.0、LGPL-2.1、LGPL-2.1、MIT（ncnn 为 BSD-3-Clause）、MIT | 见组件内 `SOURCES.txt` | 不进安装包：由 `scripts/build-vfi-runtime.ps1` 从各上游官方发布按固定 SHA-256 打包成 zip，发布在本项目 GitHub Releases（标签 `vfi-runtime-<版本>`），用户开启插帧时下载并校验；许可证全文在组件的 `licenses/` |
 
 ## 主要开发依赖
 

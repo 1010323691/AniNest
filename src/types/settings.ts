@@ -105,6 +105,15 @@ export interface Settings {
     hardwareDecoding: boolean;
     /** 有片头片尾时间时自动跳过；关闭时只显示跳过按钮或提示 */
     autoSkip: boolean;
+    /** 2× 插帧（RIFE，仅 Windows，需先下载插帧组件） */
+    interpolation: boolean;
+    /** 插帧的处理高度：片源更高时只在这个高度生成中间帧，原始帧保持原画 */
+    interpolationHeight: InterpolationHeight;
+    /** 中间帧后处理（C+）：静止的字幕、台标不被拖动 */
+    interpolationEnhance: boolean;
+    /** 超分：AMD FSR 1 着色器，只在画面需要放大时生效 */
+    upscale: boolean;
+    upscaleSharpness: UpscaleSharpness;
   };
   network: {
     proxyUrl: string;
@@ -151,3 +160,6 @@ export type SettingsPatch = { [K in keyof Settings]?: Partial<Settings[K]> };
 
 /** auto：自动挑最优种、下载不动跨组换种；pinnedGroup：追番时选定字幕组与版本，只用该组 */
 export type SelectionMode = "auto" | "pinnedGroup";
+
+export type InterpolationHeight = "540" | "720" | "1080" | "source";
+export type UpscaleSharpness = "low" | "medium" | "high";

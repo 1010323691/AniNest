@@ -42,6 +42,16 @@ npm run build:win
 
 安装包要能在没装过任何运行库的电脑上直接运行：仓库根目录的 `.cargo/config.toml` 让 MSVC 构建静态链接 C/C++ 运行库，一键打包会检查 `AniNest.exe` 不依赖 `MSVCP140.dll` / `VCRUNTIME140.dll`，发现依赖即报错。发布前再按 [Windows 构建](build-windows.md#5-发布前实机检查) 实装检查一遍。
 
+### 插帧组件（不进安装包）
+
+设置里的「2× 插帧」要一套约 44 MiB 的运行环境（Python embeddable + VapourSynth R82 + RIFE ncnn Vulkan 插件与模型），用户开启时从本仓库 GitHub Releases 下载。只有升级组件时才需要重新发布，平时发版不用管：
+
+1. `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-vfi-runtime.ps1`：从各上游官方发布按固定 SHA-256 下载、组装、自检，产物在 `src-tauri/target/vfi-runtime/`（zip 与 `.sha256`）。
+2. 在 GitHub 新建标签为 `vfi-runtime-<版本>` 的发布（不是 Latest，不影响自动更新），上传 zip。
+3. 把 zip 的 SHA-256 与字节数填进 `src-tauri/src/player/enhance.rs` 的 `RUNTIME_*` 常量；换版本时脚本里的 `$Version`、发布标签、`RUNTIME_VERSION` 一起改。zip 每次打包的哈希都不同，以实际上传的那个为准。
+
+本机测试不用发布：设环境变量 `ANINEST_VFI_RUNTIME_ZIP` 指向本地 zip，应用会直接从它安装（不校验哈希）；安装流程的自动测试见 `src-tauri/src/commands/player.rs`（`cargo test --lib installs_enhance_runtime -- --ignored`）。
+
 ## 自动更新签名
 
 发布版会生成自动更新包并用私钥签名，应用用 `tauri.conf.json` 里 `plugins.updater.pubkey` 的公钥校验，只接受签名正确的更新。没设置私钥时发布构建会失败（Windows 一键打包会在开头就报错）；`tauri dev` 不受影响。
