@@ -339,6 +339,8 @@ const SEARCH_PAGE: i64 = 30;
 const SEARCH_MAX_PAGES: usize = 3;
 /// v0 搜索接口出错后，这段时间内搜索直接走 p1，不再每次等 v0 超时或报错
 const SEARCH_V0_RETRY_AFTER: Duration = Duration::from_secs(30 * 60);
+/// v0 搜索最多等这么久：它故障时常常挂到读超时（30 秒，有备用源还要再等一次），不如早点改走 p1
+const SEARCH_V0_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 标签至少要有这么多人打才参与判断：个别用户误打的「剧场版」等标签不能把正篇当成特别篇
 const MIN_TAG_VOTES: u32 = 3;
@@ -763,6 +765,7 @@ impl Bangumi {
     /// 外部得知的官方连通情况：网络检测的结果，或代理变了（之前的「连不上」不再作数，下次请求重新试官方）
     pub fn set_official_reachable(&self, reachable: bool) {
         self.mark_official(reachable);
+        *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// 试连一次官方接口（放送日历，一次小请求）并据此更新连通状态，返回是否仍连不上。
@@ -1069,9 +1072,13 @@ impl Bangumi {
             .is_some_and(|t| t.elapsed() < SEARCH_V0_RETRY_AFTER);
         if !v0_down {
             let path = format!("/v0/search/subjects?limit={SEARCH_PAGE}&offset={offset}");
-            match self.request(&path, Some(body)).await {
-                Ok(text) => return Ok(text),
-                Err(e) => {
+            match tokio::time::timeout(SEARCH_V0_TIMEOUT, self.request(&path, Some(body))).await {
+                Ok(Ok(text)) => return Ok(text),
+                Err(_) => {
+                    tracing::warn!("Bangumi v0 搜索接口超时，改用 p1 搜索");
+                    *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                }
+                Ok(Err(e)) => {
                     tracing::warn!(error = %e, "Bangumi v0 搜索接口出错，改用 p1 搜索");
                     *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
                 }
