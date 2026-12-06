@@ -32,10 +32,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     node /build/scripts/third-party-licenses.mjs
 
 FROM debian:bookworm-slim
-# ffmpeg：网页版抽取 MKV 内封字幕与字体附件；文泉驿微米黑：ASS 字幕的中文后备字体（见 src-tauri/src/web_subtitles.rs）
+# 文泉驿微米黑：ASS 字幕的中文后备字体（见 src-tauri/src/web_subtitles.rs）。MKV 内封字幕由程序自己解析，不需要 ffmpeg
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata libstdc++6 curl \
-       ffmpeg fonts-wqy-microhei \
+       fonts-wqy-microhei \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=server /usr/local/bin/aninest-server /usr/local/bin/aninest-server
 COPY --from=web /app/dist /app/web

@@ -8,6 +8,8 @@ mod downloader;
 mod library;
 #[cfg(feature = "media")]
 mod media_http;
+#[cfg(feature = "media")]
+mod mkv;
 mod models;
 pub(crate) mod notify;
 #[cfg(feature = "desktop")]

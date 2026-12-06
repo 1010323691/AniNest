@@ -1,12 +1,12 @@
 # ADR 0008：三端统一用播放页，桌面版按条件改用 mpv
 
-- 状态：已接受（2026-12-06），部分取代 [ADR 0004](0004-player.md)
+- 状态：已接受（2026-12-06），部分取代 [ADR 0004](0004-player.md)；2026-12-07 修订：内封字幕改为程序自己解析 MKV，不再使用 ffmpeg（见文末「修订」）
 
 ## 背景
 
 播放页（`src/features/library/web-player*.tsx`：选集、跳过片头片尾、ASS 字幕、宽屏 / 网页全屏 / 小窗）原先只有网页版在用，桌面版一律弹出 mpv 独立窗口（ADR 0004），同一套界面在 Windows 和 macOS 上用不到。
 
-桌面版的 WebView 本身就能播放视频，和网页版缺的只是两样东西：读取媒体文件的 HTTP 接口，以及抽取 MKV 内封字幕用的 ffmpeg。Docker 镜像靠 axum 的 `/api/media/*` 和 apt 安装的 ffmpeg 提供这两样，桌面版照搬即可。
+桌面版的 WebView 本身就能播放视频，和网页版缺的只是读取媒体文件和字幕的 HTTP 接口。Docker 镜像靠 axum 的 `/api/media/*` 提供，桌面版照搬即可。
 
 ## 决策
 
@@ -21,14 +21,13 @@
 实现：
 
 - 媒体与字幕路由抽到 `src-tauri/src/media_http.rs`，服务端版挂在网页服务上（照旧经过访问控制），桌面版另起只监听 `127.0.0.1` 随机端口的媒体服务。路径前缀是每次启动随机生成的令牌，前端通过 `get_media_base` 命令取得地址。
-- Windows 安装包随包分发 ffmpeg / ffprobe（`scripts/fetch-ffmpeg.ps1`，LGPL 共享库构建），用来抽取内封字幕和字体附件。macOS 上的 MKV 都交给 mpv，所以不带 ffmpeg；装了 Homebrew 的 ffmpeg 时也会用上。
+- MKV 内封文字字幕（ASS / SSA / SRT / WebVTT）和字体附件由 `src-tauri/src/mkv.rs` 直接解析容器取出，三端共用，不依赖 ffmpeg。
 - 播放页打开前先关掉 mpv，免得两边同时播放。播放页顶栏在桌面版可以拖动窗口，右侧放窗口按钮。
 
 ADR 0004 里关于 mpv 会话的部分（JSON IPC、独立配置目录、进度保存、连播）不变，仍用于上表中走 mpv 的情况。
 
 ## 后果
 
-- Windows 安装包变大，多出 ffmpeg 共享库。
 - 播放页没有硬件解码开关：由 WebView 自行决定。「高级设置 → 播放」里的硬件解码只对 mpv 生效。
 - 字幕选择各自记忆：播放页记在 localStorage，mpv 记在自己的配置目录。
 
@@ -36,3 +35,17 @@ ADR 0004 里关于 mpv 会话的部分（JSON IPC、独立配置目录、进度�
 
 - macOS：WKWebView 从 `tauri://localhost` 加载 `http://127.0.0.1` 的视频和字幕（WebKit 把回环地址视为安全来源）。如果被拦，改用 Tauri 自定义协议并自行实现 Range 分块。
 - Windows：WebView2 页面（`http://tauri.localhost`）访问回环地址是否触发 Private Network Access 限制；只有音频编码不支持（如 FLAC、AC3）时 `<video>` 会不会报错。
+
+## 修订（2026-12-07）：内封字幕不再用 ffmpeg
+
+最初的实现在 Windows 安装包里带了一套 ffmpeg / ffprobe（BtbN 的 LGPL 共享库构建），Docker 镜像用 apt 装 ffmpeg。安装包因此从约 42 MB 涨到约 96 MB（解压后多出约 168 MB），而用到的只是“从 MKV 里取出字幕轨和字体附件”，不解码也不转码；同一个安装包里的 mpv 还静态链接了另一份 FFmpeg。
+
+改为 `src-tauri/src/mkv.rs` 自己解析 Matroska：
+
+- 只读轨道信息、附件和字幕轨的数据块；视频、音频块只读块头就跳过。读缓冲取 4 KB：跳过一个块后下一次读取会重新填满缓冲，缓冲越大被跳过的数据实际读进来的越多（64 KB 时常见压制几乎整片读入，4 KB 时约二成，测试 `scan_skips_most_video_data` 钉住这一点）。一次扫描取出全部文字字幕轨写进缓存。
+- 支持 SimpleBlock / BlockGroup、未知大小的簇、zlib 与去头压缩（ContentCompression）、放在文件末尾靠 SeekHead 定位的附件；文件截断（下载中）时返回已读到的部分。
+- 视频文件不可信：读进内存的元素都有大小上限，附件文件名照旧过滤；测试里逐字节篡改样例文件，确认不会 panic（release 配置是 `panic = "abort"`）。
+- 选型时审过现成的库：`matroska-demuxer` 读不了附件，且会读入全部视频帧数据；`matroska`（tuffy）对文件内容用 `assert!`，畸形文件会让程序直接退出；`symphonia-format-mkv` 不处理压缩且要带上整个音频框架；`oxideav-mkv` 版本过早、体积大。`matroska-demuxer` 留作测试里的对照实现。
+- 与 ffmpeg 抽出的结果逐字节比对过（ASS 一致，SRT 转成 WebVTT 后内容一致）。MP4 内的 `mov_text` 字幕不再支持（番剧里几乎没有）。
+
+内封字幕缓存的文件名从按 ffmpeg 流序号的 `e<n>` 改为按 TrackNumber 的 `t<n>`，旧缓存不会被误用。
