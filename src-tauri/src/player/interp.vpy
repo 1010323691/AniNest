@@ -1,12 +1,15 @@
-# AniNest 2× 实时插帧：VapourSynth + RIFE ncnn Vulkan（方案 C），可选中间帧后处理（C+）。
+# AniNest 2× 实时插帧：VapourSynth + RIFE，可选中间帧后处理（C+）。Windows 用 RIFE ncnn Vulkan（方案 C），
+# macOS 用 rifeml 插件（CoreML 运行同一个 RIFE v4.6 模型），两个插件输出的帧排列相同。
 # 由 mpv 的 --vf=vapoursynth=file=<本文件> 加载；运行环境（Python + VapourSynth + RIFE 插件与模型）在用户首次开启时下载，
-# 应用通过环境变量 VSSCRIPT_PATH 指向它的 vsscript.dll。路线选型见 docs/dev/design/video-interpolation.md，方案对比与实测数据见 PR #48 的说明。
+# 应用通过环境变量 VSSCRIPT_PATH 指向它的 VSScript 库。路线选型与 Mac 端实测见 docs/dev/design/video-interpolation.md，
+# Windows 方案对比与实测数据见 PR #48 的说明。
 #
 # 参数（环境变量，由应用按设置传入）：
 #   VFI_C_HEIGHT     RIFE 处理高度上限，默认 720；0 = 始终按原分辨率。片源更高时只在这个高度生成中间帧再放大，原始帧保持原画
 #   VFI_C_STATIC_PIX 静止像素保留 "lo,hi,radius,feather[,guard,contrast[,cwin[,strict]]]"（8 bit 单位），0 = 关闭
 #   VFI_C_DETAIL     低运动区细节补偿 "lo,hi,gain"（仅降分辨率处理时生效），0 = 关闭
-#   VFI_C_MODEL / VFI_C_GPU_THREAD / VFI_C_STATIC / VFI_C_SC / VFI_C_GPU_ID / VFI_C_KERNEL：调试用，默认值即实测选定值
+#   VFI_C_PLUGINS    插件目录（macOS 由应用传入；Windows 不传，按运行环境的固定布局推算）
+#   VFI_C_MODEL / VFI_C_GPU_THREAD / VFI_C_STATIC / VFI_C_SC / VFI_C_GPU_ID / VFI_C_KERNEL / VFI_C_UNITS：调试用，默认值即实测选定值
 import os
 import sys
 from fractions import Fraction
@@ -18,8 +21,11 @@ core = vs.core
 core.max_cache_size = 1024
 G = globals()
 
+MAC = sys.platform == 'darwin'
 RUNTIME = os.path.abspath(os.path.join(os.path.dirname(vs.__file__), '..', '..', '..'))
-PLUGINS = os.path.join(RUNTIME, 'vs-plugins')
+PLUGINS = os.environ.get('VFI_C_PLUGINS') or os.path.join(RUNTIME, 'vs-plugins')
+# rifeml（macOS）的 CoreML 模型只接受到 1920×1088 的尺寸，更大的片源先缩到这个范围内再插
+MAC_MAX = (1920, 1080)
 # 片源已经是高帧率（如 50/60 fps）时不再翻倍：收益小、负载翻倍
 MAX_SOURCE_FPS = 35
 
@@ -39,7 +45,7 @@ def opt(env, default, conv=str):
         return default
 
 
-MODEL = opt('VFI_C_MODEL', 'rife-v4.6_ensembleFalse')
+MODEL = opt('VFI_C_MODEL', 'rife-v4.6.mlmodelc' if MAC else 'rife-v4.6_ensembleFalse')
 PROC_H = opt('VFI_C_HEIGHT', 720, int)
 GPU_THREAD = opt('VFI_C_GPU_THREAD', 4, int)
 STATIC_TH = opt('VFI_C_STATIC', 0.001, float)
@@ -50,10 +56,26 @@ if KERNEL not in ('bicubic', 'spline36', 'lanczos', 'bilinear'):
     KERNEL = 'bicubic'
 STATIC_PIX = opt('VFI_C_STATIC_PIX', '0')
 DETAIL = opt('VFI_C_DETAIL', '0')
+UNITS = opt('VFI_C_UNITS', 0, int)  # rifeml：0 = CPU+GPU，1 = CPU+神经网络引擎，2 = 全部
 
-for ns, dll in (('rife', 'librife.dll'), ('misc', 'MiscFilters.dll')):
+for ns, lib in ((('rifeml', 'librifeml.dylib'),) if MAC else (('rife', 'librife.dll'), ('misc', 'MiscFilters.dll'))):
     if not hasattr(core, ns):
-        core.std.LoadPlugin(os.path.join(PLUGINS, dll))
+        core.std.LoadPlugin(os.path.join(PLUGINS, lib))
+
+
+def scene_change(clip, th):
+    """标记切镜：_SceneChangeNext = 与下一帧的亮度差（0～1）超过 th。有 misc.SCDetect（Windows 运行环境）就用它，
+    否则（macOS 运行环境没有 MiscFilters）用 PlaneStats 算同样的差值。"""
+    if hasattr(core, 'misc'):
+        return core.misc.SCDetect(clip, threshold=th)
+    diff = core.std.PlaneStats(clip, clip[1:] + clip[-1:], plane=0)
+
+    def mark(n, f):
+        out = f[0].copy()
+        out.props['_SceneChangeNext'] = int(f[1].props['PlaneStatsDiff'] > th)
+        return out
+
+    return core.std.ModifyFrame(clip, [clip, diff], mark)
 
 
 def fps_fraction(fps):
@@ -157,18 +179,27 @@ def enhance_mid(mid, prev, nxt, small=None, kernel='bicubic', static=None, detai
     return out
 
 
-src = G['video_in']
-fps = fps_fraction(G.get('container_fps'))
-if fps is None:
-    log(f'container_fps={G.get("container_fps")!r} 异常，按 24000/1001 处理')
-    fps = Fraction(24000, 1001)
-src = core.std.AssumeFPS(src, fpsnum=fps.numerator, fpsden=fps.denominator)
+# 时间戳：mpv 按每个输出帧的 _DurationNum/_DurationDen 累加，不看片段帧率。容器没写帧率时（部分 mkv）container_fps 为 0，
+# 脚本加载时也读不到真实帧时长（mpv 此时给的是占位帧），所以最后按原始帧的实际时长重写输出帧时长（各占一半），
+# 帧率只用于日志和片段信息；高帧率片源在帧率未知时逐帧判断，不调用 RIFE。
+raw = G['video_in']
+known = fps_fraction(G.get('container_fps'))
+fps = known or Fraction(24000, 1001)
+if known is None:
+    log(f'container_fps={G.get("container_fps")!r}：帧率未知，按实际帧时长输出，高于 {MAX_SOURCE_FPS} fps 的帧不插')
+src = core.std.AssumeFPS(raw, fpsnum=fps.numerator, fpsden=fps.denominator)
 W, H = src.width, src.height
 fmt = src.format
 
-if fps > MAX_SOURCE_FPS or fmt.color_family != vs.YUV:
+
+def frame_seconds(f):
+    num, den = f.props.get('_DurationNum', 0), f.props.get('_DurationDen', 0)
+    return num / den if num > 0 and den > 0 else 0.0
+
+
+if (known is not None and known > MAX_SOURCE_FPS) or fmt.color_family != vs.YUV:
     log(f'{W}x{H} {fmt.name} {float(fps):.3f} fps：不插帧，原样输出')
-    src.set_output()
+    raw.set_output()
 else:
     # 颜色属性：mpv 交给 VapourSynth 的帧不带 _Matrix，缺失时 720p 及以上按 709、以下按 601
     DEFAULT_MATRIX = 1 if H >= 720 else 6
@@ -191,20 +222,27 @@ else:
     yuv = core.std.ModifyFrame(src, src, fix_props)
     # 切镜检测：属性随 resize 带到 RGB，RIFE sc=True 读取后在切镜处复制前一帧
     if SC_TH > 0:
-        yuv = core.misc.SCDetect(yuv, threshold=SC_TH)
+        yuv = scene_change(yuv, SC_TH)
 
     if PROC_H and PROC_H < H:
         ph = PROC_H - PROC_H % 2
         pw = int(round(W * ph / H / 2)) * 2
     else:
         pw, ph = W, H
+    if MAC and (pw > MAC_MAX[0] or ph > MAC_MAX[1]):
+        k = min(MAC_MAX[0] / pw, MAC_MAX[1] / ph)
+        pw, ph = int(pw * k / 2) * 2, int(ph * k / 2) * 2
     rgb = core.resize.Bicubic(yuv, width=pw, height=ph, format=vs.RGBS)
 
-    rife_args = dict(model_path=os.path.join(PLUGINS, 'models', MODEL), factor_num=2, factor_den=1,
-                     gpu_thread=GPU_THREAD, uhd=False, sc=SC_TH > 0, tta=False)
-    if GPU_ID >= 0:
-        rife_args['gpu_id'] = GPU_ID
-    mid = core.std.SelectEvery(core.rife.RIFE(rgb, **rife_args), cycle=2, offsets=1)  # 第 2i+1 帧 = i 与 i+1 之间
+    if MAC:
+        doubled = core.rifeml.RIFE(rgb, model=os.path.join(PLUGINS, 'models', MODEL), sc=int(SC_TH > 0), units=UNITS)
+    else:
+        rife_args = dict(model_path=os.path.join(PLUGINS, 'models', MODEL), factor_num=2, factor_den=1,
+                         gpu_thread=GPU_THREAD, uhd=False, sc=SC_TH > 0, tta=False)
+        if GPU_ID >= 0:
+            rife_args['gpu_id'] = GPU_ID
+        doubled = core.rife.RIFE(rgb, **rife_args)
+    mid = core.std.SelectEvery(doubled, cycle=2, offsets=1)  # 第 2i+1 帧 = i 与 i+1 之间
 
     try:
         STATIC_CFG = parse_nums(STATIC_PIX, (4, 6, 7, 8))
@@ -235,11 +273,27 @@ else:
     def pick_back(n, f):
         if STATIC_TH > 0 and f[1].props['PlaneStatsDiff'] < STATIC_TH:
             return src
+        # 帧率未知时逐帧判断：高帧率片源（如 60 fps 录屏）中间帧直接用原始帧
+        if known is None and 0 < frame_seconds(f[2]) < 1 / MAX_SOURCE_FPS:
+            return src
         return back_node(f[0].props['_Matrix'], int(f[0].props['_Range']))
 
-    mid_yuv = core.std.FrameEval(back_node(DEFAULT_MATRIX, int(vs.RANGE_LIMITED)), pick_back, prop_src=[yuv, still])
+    mid_yuv = core.std.FrameEval(back_node(DEFAULT_MATRIX, int(vs.RANGE_LIMITED)), pick_back, prop_src=[yuv, still, raw])
     out = core.std.Interleave([src, mid_yuv])  # 原始帧不经过 RGB 往返，直接与中间帧交错
     out = core.std.AssumeFPS(out, fpsnum=(fps * 2).numerator, fpsden=(fps * 2).denominator)
+
+    # 输出第 n 帧的时长 = 原始第 n//2 帧实际时长的一半
+    raw2 = core.std.Interleave([raw, raw], modify_duration=False)
+
+    def half_duration(n, f):
+        o = f[0].copy()
+        num, den = f[1].props.get('_DurationNum', 0), f[1].props.get('_DurationDen', 0)
+        if num > 0 and den > 0:
+            o.props['_DurationNum'] = num
+            o.props['_DurationDen'] = den * 2
+        return o
+
+    out = core.std.ModifyFrame(out, [out, raw2], half_duration)
     log(f'{W}x{H} {fmt.name} {float(fps):.3f} → {float(out.fps):.3f} fps；proc={pw}x{ph} '
         f'static_pix={STATIC_CFG} detail={DETAIL_CFG if SMALL else "n/a"}')
     out.set_output()

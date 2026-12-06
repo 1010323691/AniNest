@@ -200,8 +200,10 @@ export const ipc = {
   removeEnhanceRuntime: () => call<EnhanceStatus>("remove_enhance_runtime"),
 };
 
-/** 插帧组件状态；unsupported：不是 Windows */
+/** 插帧组件状态；unsupported：不是 Windows，也不是 macOS 15+ 的 Apple 芯片 Mac。download / disk：下载与解压后大小（字节） */
 export type EnhanceStatus =
-  | { state: "unsupported" | "missing" | "ready" }
+  | { state: "unsupported" }
+  | { state: "missing"; download: number; disk: number }
+  | { state: "ready"; disk: number }
   | { state: "installing"; downloaded: number; total: number }
   | { state: "failed"; message: string };

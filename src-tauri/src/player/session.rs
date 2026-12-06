@@ -68,7 +68,7 @@ impl Player {
             *guard = None;
         }
         PlayerState {
-            available: locate(app.resource_dir()).is_some(),
+            available: locate(app.resource_dir()).or_else(|| enhance::bundled_mpv(&app.paths.root)).is_some(),
             playing_media_id: guard.as_ref().map(|a| a.media_id.load(Ordering::Relaxed)),
         }
     }
@@ -90,7 +90,6 @@ impl Player {
         if !path.is_file() {
             return Err(AppError::Platform("文件不存在，可能已被移动或删除".into()));
         }
-        let binary = locate(app.resource_dir()).ok_or_else(|| AppError::Platform("未找到播放器组件".into()))?;
         let (settings, prefer_traditional) = {
             let all = state.settings.read().await;
             (
@@ -120,6 +119,13 @@ impl Player {
             enhance::Launch::default()
         });
 
+        // 开插帧时 macOS 改用组件里带 VapourSynth 支持的 mpv；用户没装 mpv 时也用它兜底
+        let binary = enhance
+            .binary
+            .clone()
+            .or_else(|| locate(app.resource_dir()))
+            .or_else(|| enhance::bundled_mpv(&state.paths.root))
+            .ok_or_else(|| AppError::Platform("未找到播放器组件".into()))?;
         let title = display_title(&file);
         let mut cmd = Command::new(&binary);
         cmd.args(launch_args(&LaunchOptions {

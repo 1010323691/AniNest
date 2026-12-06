@@ -271,7 +271,7 @@ export function installMockIpc() {
       case "get_enhance_status":
       case "install_enhance_runtime":
       case "remove_enhance_runtime":
-        return { state: "missing" };
+        return { state: "missing", download: 79_745_652, disk: 182_349_824 };
       case "get_player_state":
         return { available: false, playingMediaId: null };
       case "quit_app":

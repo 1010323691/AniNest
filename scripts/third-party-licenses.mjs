@@ -111,13 +111,19 @@ const ENHANCE_NOTICE = `AMD FidelityFX Super Resolution 1（mpv 着色器 AMD_FS
 
 ${FSR_LICENSE.replace(/^/gm, "    ")}
 
-插帧组件（仅 Windows，不在安装包内，用户开启「2× 插帧」时从本项目 GitHub Releases 下载，校验 SHA-256）
-  由 scripts/build-vfi-runtime.ps1 从各上游官方发布原样打包，许可证全文与对应源码地址见组件目录的 licenses 文件夹和 SOURCES.txt：
+插帧组件（不在安装包内，用户开启「2× 插帧」时从本项目 GitHub Releases 下载，校验 SHA-256）
+  Windows 版由 scripts/build-vfi-runtime.ps1 从各上游官方发布原样打包，许可证全文与对应源码地址见组件目录的 licenses 文件夹和 SOURCES.txt：
     Python 3.14 embeddable                 PSF-2.0                     https://www.python.org/
     VapourSynth R82                        LGPL-2.1                    https://github.com/vapoursynth/vapoursynth
     MiscFilters R2                         LGPL-2.1                    https://github.com/vapoursynth/vs-miscfilters-obsolete
     VapourSynth-RIFE-ncnn-Vulkan（含 ncnn）  MIT（ncnn 为 BSD-3-Clause）  https://github.com/styler00dollar/VapourSynth-RIFE-ncnn-Vulkan
-    RIFE v4.6 模型                         MIT                         https://github.com/hzwer/Practical-RIFE`;
+    RIFE v4.6 模型                         MIT                         https://github.com/hzwer/Practical-RIFE
+  macOS 版（Apple 芯片）由 scripts/build-vfi-runtime-macos.sh 打包，许可证全文与源码地址同样见组件的 licenses 文件夹和 SOURCES.txt：
+    mpv 0.42.0 官方 macOS 构建（含 FFmpeg、libass 等）  GPL-2.0+  https://github.com/mpv-player/mpv
+    CPython 3.12（python-build-standalone）  PSF-2.0                     https://github.com/astral-sh/python-build-standalone
+    VapourSynth R82                        LGPL-2.1                    https://github.com/vapoursynth/vapoursynth
+    RIFE v4.6 模型（转为 CoreML）           MIT                         https://github.com/hzwer/Practical-RIFE
+    rifeml 插件                            本项目                      scripts/vfi-macos/`;
 
 // ---------- 输出 ----------
 // 每份许可证文本只写一次（只是换行或缩进不同的也算同一份），组件列表里按编号引用
