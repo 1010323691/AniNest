@@ -10,8 +10,8 @@ import { ErrorState } from "@/components/feedback/error-state";
 import { FreshnessHint } from "@/components/feedback/freshness-hint";
 import { ListLoading, ListLoadingBar } from "@/components/feedback/list-loading";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
 import { SearchInput } from "@/components/ui/search-input";
+import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { useAiringIds } from "@/hooks/useAiringIds";
 import { useCacheFirst } from "@/hooks/useCacheFirst";
@@ -30,63 +30,84 @@ export function DiscoveryPage() {
     (q: string) => setParams(q ? { q } : {}, { replace: true }),
     [setParams],
   );
+  // 季度与数据放在页面这一层：副标题要写「当前季度 · 共 N 部 · 更新于…」
+  const [selected, setSelected] = useState<SeasonKey>(() => seasonOf(new Date()));
+  const season = useCacheFirst<AnimeSummary[]>(
+    queryKeys.season(selected.year, selected.season),
+    progressKeys.season(selected.year, selected.season),
+    (mode) => ipc.getSeason(selected.year, selected.season, mode),
+  );
+  const label = useSeasonLabel();
+  const count = season.query.data?.data.length;
 
   return (
     <Page
       title={t("pages.discovery.title")}
-      subtitle={keyword ? t("discovery.searchResultFor", { keyword }) : t("pages.discovery.subtitle")}
-      actions={<SearchInput value={keyword} onChange={setKeyword} placeholder={t("discovery.searchPlaceholder")} className="w-72" />}
+      subtitle={
+        keyword ? (
+          t("discovery.searchResultFor", { keyword })
+        ) : (
+          <div className="flex items-center gap-1">
+            <span className="truncate">{[label(selected), count != null ? t("discovery.total", { count }) : null].filter(Boolean).join(" · ")}</span>
+            {season.query.data?.fetchedAt != null && <span aria-hidden>·</span>}
+            <FreshnessHint inline freshness={season.freshness} fetchedAt={season.query.data?.fetchedAt} busy={season.busy} onRefresh={season.refreshNow} />
+          </div>
+        )
+      }
+      actions={<SearchInput value={keyword} onChange={setKeyword} placeholder={t("discovery.searchPlaceholder")} className="w-80" />}
     >
-      {keyword ? <SearchResults keyword={keyword} /> : <SeasonBrowser />}
+      {keyword ? <SearchResults keyword={keyword} /> : <SeasonBrowser selected={selected} onSelect={setSelected} season={season} />}
     </Page>
   );
 }
 
 const seasonNames = ["", "winter", "spring", "summer", "autumn"] as const;
 
-function SeasonBrowser() {
+function useSeasonLabel() {
+  const { t } = useTranslation();
+  return (s: SeasonKey) => t("discovery.seasonLabel", { year: s.year, season: t(`discovery.${seasonNames[s.season]}`) });
+}
+
+function SeasonBrowser({ selected, onSelect, season }: { selected: SeasonKey; onSelect: (s: SeasonKey) => void; season: ReturnType<typeof useCacheFirst<AnimeSummary[]>> }) {
   const { t } = useTranslation();
   const followed = useFollowedIds();
   const airing = useAiringIds();
   const recent = useMemo(() => recentSeasons(4), []);
-  const [selected, setSelected] = useState<SeasonKey>(() => seasonOf(new Date()));
-  const label = (s: SeasonKey) => t("discovery.seasonLabel", { year: s.year, season: t(`discovery.${seasonNames[s.season]}`) });
+  const label = useSeasonLabel();
 
   // 「更早」下拉：往前 5 年
   const older = useMemo(() => recentSeasons(24).slice(4), []);
   const isRecent = recent.some((s) => seasonKey(s) === seasonKey(selected));
 
-  const { query, freshness, busy, progress, refreshNow } = useCacheFirst<AnimeSummary[]>(
-    queryKeys.season(selected.year, selected.season),
-    progressKeys.season(selected.year, selected.season),
-    (mode) => ipc.getSeason(selected.year, selected.season, mode),
-  );
+  const { query, progress } = season;
   // 第一次获取这一季时，后端每取到一页就把已有的部分（按热度排好）放在进度里，先显示出来
   const partial = query.isPending ? (progress?.preview ?? []) : [];
   const items = query.data?.data ?? partial;
 
   return (
     <div className="flex flex-1 flex-col">
-      <div className="mb-6 flex flex-wrap items-center gap-2">
-        {recent.map((s, i) => (
-          <Chip key={seasonKey(s)} active={seasonKey(s) === seasonKey(selected)} onClick={() => setSelected(s)}>
-            {i === 0 ? t("discovery.currentSeason") : label(s)}
-          </Chip>
-        ))}
+      <div className="mb-6 flex flex-wrap items-center gap-3">
+        <Segmented
+          aria-label={t("discovery.season")}
+          value={isRecent ? seasonKey(selected) : ""}
+          onChange={(v) => {
+            const found = recent.find((s) => seasonKey(s) === v);
+            if (found) onSelect(found);
+          }}
+          options={recent.map((s, i) => ({ value: seasonKey(s), label: i === 0 ? t("discovery.currentSeason") : label(s) }))}
+        />
         <Select
           aria-label={t("discovery.olderSeasons")}
-          className="h-8 min-w-32 rounded-full"
+          className="min-w-32"
           value={isRecent ? "" : seasonKey(selected)}
           placeholder={t("discovery.olderSeasons")}
           onChange={(v) => {
             const found = older.find((s) => seasonKey(s) === v);
-            if (found) setSelected(found);
+            if (found) onSelect(found);
           }}
           options={older.map((s) => ({ value: seasonKey(s), label: label(s) }))}
         />
-        <FreshnessHint className="ml-auto" freshness={freshness} fetchedAt={query.data?.fetchedAt} busy={busy} onRefresh={refreshNow} />
       </div>
-
       {query.isError ? (
         <ErrorState title={t("discovery.loadFailed")} message={query.error.message} onRetry={() => void query.refetch()} />
       ) : query.isPending && partial.length === 0 ? (

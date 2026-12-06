@@ -1,13 +1,16 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AlertDialog } from "radix-ui";
-import { Archive, ArchiveRestore, ChevronDown, ChevronLeft, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, CalendarClock, ChevronDown, ChevronLeft, ExternalLink, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Cover, CoverBackdrop } from "@/components/anime/cover";
 import { FollowButton } from "@/components/anime/follow-button";
 import { ErrorState } from "@/components/feedback/error-state";
 import { Button } from "@/components/ui/button";
+import { subtitleLabel } from "@/components/anime/group-version-list";
+import { useNow } from "@/hooks/useNow";
+import { formatBytes } from "@/lib/format";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRefreshSubscription, useUnsubscribe, useUpdateSubscription } from "@/hooks/useSubscriptions";
@@ -91,74 +94,146 @@ function Detail({ anime }: { anime: AnimeDetail }) {
   // 媒体库里已有的集：剧集格子可直接点击播放
   const pb = useLibraryPlayback(anime.id, title);
   const [managing, toggleManaging] = useManaging(pb);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const toggle = <ManageToggle pb={pb} managing={managing} onManage={toggleManaging} />;
-  const meta = [
-    anime.airDate && t("anime.airDate", { date: anime.airDate }),
-    anime.eps && t("anime.eps", { count: anime.eps }),
-    anime.platform,
-    next && t("anime.nextEpisode", { n: next.n, weekday: t(`schedule.weekday.${next.weekday}` as "schedule.weekday.1"), time: next.time }),
-  ].filter(Boolean);
+  const meta = [anime.airDate && t("anime.airDate", { date: anime.airDate.replaceAll("-", ".") }), anime.eps && t("anime.eps", { count: anime.eps }), anime.platform].filter(Boolean);
+  // 标签去掉与标题重复的、「2012年7月」这类开播年月（上面已经写了）
+  const tags = anime.tags.filter((tag) => tag !== title && tag !== anime.name && !/^\d{4}年\d{1,2}月$/.test(tag)).slice(0, 8);
+  const present = pb.list.filter((f) => !f.missing);
+  const watched = pb.list.filter((f) => f.finished).length;
+  const total = anime.eps ?? anime.episodes.length;
+  const size = present.reduce((n, f) => n + (f.size ?? 0), 0);
+  const stats = [pb.list.length > 0 && total > 0 && t("anime.watchedStat", { watched, total }), present.length > 0 && t("anime.downloadedStat", { count: present.length })].filter(Boolean).join(" · ");
+  const editSettings = () => {
+    setSettingsOpen(true);
+    requestAnimationFrame(() => document.getElementById("subscription-settings")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  };
 
   return (
-    <div className="flex animate-fade-in flex-col gap-10">
-      {/* 封面虚化背景 */}
-      {anime.cover && (
-        <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 h-[420px] overflow-hidden">
-          <CoverBackdrop src={anime.cover} />
-          <div className="absolute inset-0 bg-gradient-to-b from-transparent to-bg" />
-        </div>
-      )}
-
-      <section className="relative flex gap-8">
-        <Cover src={anime.cover} alt={title} className="aspect-[2/3] w-52 shrink-0 rounded-xl shadow-pop ring-1 ring-border" />
-        <div className="flex min-w-0 flex-1 flex-col pt-1">
-          <h1 data-selectable className="text-[28px] leading-tight font-semibold tracking-tight">
-            {title}
-          </h1>
-          {anime.nameCn && anime.name !== anime.nameCn && (
-            <p data-selectable className="mt-1.5 text-[14px] text-fg-muted">
-              {anime.name}
-            </p>
-          )}
-          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-[13px] text-fg-muted">
-            {anime.score != null && (
-              <span className="flex items-center gap-1 font-semibold text-fg">
-                <Star className="size-4 fill-amber-400 text-amber-400" />
-                {anime.score.toFixed(1)}
-                {anime.rank != null && <span className="ml-1 font-normal text-fg-subtle">#{anime.rank}</span>}
-              </span>
-            )}
-            {meta.map((m) => (
-              <span key={m}>{m}</span>
-            ))}
+    <div className="flex animate-fade-in flex-col gap-4">
+      <section aria-label={title} className="relative overflow-hidden rounded-2xl bg-surface-2 shadow-card">
+        {/* 封面虚化成卡片底色的一层光晕 */}
+        {anime.cover && (
+          <div aria-hidden className="pointer-events-none absolute inset-0 saturate-150">
+            <CoverBackdrop src={anime.cover} />
           </div>
-          {anime.tags.length > 0 && (
-            <div className="mt-4 flex flex-wrap gap-1.5">
-              {anime.tags.slice(0, 8).map((tag) => (
-                <span key={tag} className="rounded-md bg-surface-3 px-2 py-0.5 text-xs text-fg-muted">
-                  {tag}
+        )}
+        <div className="relative flex flex-wrap gap-7 p-7">
+          <Cover src={anime.cover} alt={title} className="aspect-[2/3] w-[196px] shrink-0 rounded-xl shadow-pop ring-1 ring-border" />
+          <div className="flex min-w-0 flex-[1_1_420px] flex-col gap-3">
+            <div>
+              <h1 data-selectable className="text-[30px] leading-tight font-bold tracking-tight">
+                {title}
+              </h1>
+              {anime.nameCn && anime.name !== anime.nameCn && (
+                <p data-selectable className="mt-1 text-fg-muted">
+                  {anime.name}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-fg-muted">
+              {anime.score != null && (
+                <span className="flex items-baseline gap-1">
+                  <Star className="size-4 self-center fill-amber-400 text-amber-400" />
+                  <b className="text-lg text-fg tabular-nums">{anime.score.toFixed(1)}</b>
+                  {anime.rank != null && <span>{t("anime.rank", { n: anime.rank })}</span>}
                 </span>
+              )}
+              {meta.map((m) => (
+                <span key={m}>{m}</span>
               ))}
             </div>
-          )}
+            {next && <NextUp next={next} />}
+            {tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {tags.map((tag) => (
+                  <span key={tag} className="rounded-md bg-surface-3/80 px-2.5 py-0.5 text-xs text-fg-muted">
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
 
-          {/* 操作区最多两个按钮：一个主按钮（有文件时播放，否则追番），加一个追番状态按钮；其余操作收进它的菜单 */}
-          <div className="mt-6 flex flex-wrap items-center gap-2">
-            <PlayButton pb={pb} />
-            {sub ? <SubscriptionMenu anime={anime} /> : <FollowButton anime={anime} followed={false} size="lg" variant={pb.list.length ? "outline" : "primary"} className={pb.list.length ? "bg-surface/70 backdrop-blur-sm" : undefined} />}
+            {/* 主按钮（有文件时播放，否则追番）、追番状态按钮（其余追番操作收在它的菜单里）、Bangumi 页面 */}
+            <div className="mt-0.5 flex flex-wrap items-center gap-2">
+              <PlayButton pb={pb} />
+              {sub ? <SubscriptionMenu anime={anime} /> : <FollowButton anime={anime} followed={false} size="lg" variant={pb.list.length ? "outline" : "primary"} className={pb.list.length ? "bg-surface/70 backdrop-blur-sm" : undefined} />}
+              <Button size="lg" variant="outline" className="bg-surface/70 backdrop-blur-sm" onClick={() => void ipc.openBangumi(anime.id)}>
+                {t("player.openBangumi")}
+                <ExternalLink className="text-fg-muted" />
+              </Button>
+            </div>
+            <PlayerNotice pb={pb} />
+
+            {anime.summary && <Summary text={anime.summary} />}
           </div>
-          <PlayerNotice pb={pb} />
-
-          {anime.summary && <Summary text={anime.summary} />}
         </div>
       </section>
 
-      {managing ? (
-        <FileList files={pb.list} action={toggle} />
-      ) : (
-        <EpisodeGrid episodes={anime.episodes} found={sub?.selectedEpisodes ?? []} next={next?.n} pb={pb} action={toggle} />
-      )}
-      {sub && <SubscriptionPanel subscription={sub} />}
+      <div className="flex flex-wrap items-start gap-4">
+        <div className="flex min-w-0 flex-[999_1_560px] flex-col gap-4">
+          <section className="rounded-xl bg-surface-2 p-5 shadow-card">
+            {managing ? (
+              <FileList files={pb.list} action={toggle} />
+            ) : (
+              <EpisodeGrid episodes={anime.episodes} found={sub?.selectedEpisodes ?? []} next={next?.n} pb={pb} action={toggle} stats={stats} />
+            )}
+          </section>
+          {sub && <SubscriptionPanel subscription={sub} settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen} />}
+        </div>
+        {(sub || present.length > 0) && (
+          <aside className="flex min-w-0 flex-[1_1_280px] flex-col gap-4">
+            {sub && (
+              <section className="rounded-xl bg-surface-2 px-5 py-4 shadow-card">
+                <div className="flex items-center">
+                  <h2 className="text-base font-bold">{t("subscription.settings")}</h2>
+                  <Button variant="ghost" size="sm" className="ml-auto text-accent" onClick={editSettings}>
+                    {t("anime.edit")}
+                  </Button>
+                </div>
+                <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2.5 text-[13px]">
+                  <dt className="text-fg-muted">{t("anime.group")}</dt>
+                  <dd className="truncate font-medium">{sub.groupName ?? t("anime.auto")}</dd>
+                  <dt className="text-fg-muted">{t("anime.resolution")}</dt>
+                  <dd className="font-medium">{sub.resolution ?? t("anime.followGlobal")}</dd>
+                  <dt className="text-fg-muted">{t("anime.subtitle")}</dt>
+                  <dd className="font-medium">{(sub.subtitle && subtitleLabel(t, sub.subtitle, null)) ?? t("anime.followGlobal")}</dd>
+                </dl>
+              </section>
+            )}
+            <section className="flex flex-col gap-2.5 rounded-xl bg-surface-2 px-5 py-4 shadow-card">
+              <h2 className="text-base font-bold">{t("anime.files")}</h2>
+              {present.length > 0 ? (
+                <p className="text-[13px] text-fg-muted">
+                  <b className="text-[15px] text-fg tabular-nums">{present.length}</b> {t("anime.filesStat", { size: formatBytes(size) })}
+                </p>
+              ) : (
+                <p className="text-[13px] text-fg-subtle">{t("anime.noFiles")}</p>
+              )}
+              {pb.list.length > 0 && <div className="-ml-2">{toggle}</div>}
+            </section>
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 下一集提示：多久之后、第几集、星期几几点 */
+function NextUp({ next }: { next: NonNullable<ReturnType<typeof nextEpisode>> }) {
+  const { t } = useTranslation();
+  const now = useNow();
+  const left = next.at.getTime() - now.getTime();
+  const when = left >= 86_400_000 ? t("anime.inDays", { count: Math.ceil(left / 86_400_000) }) : t("anime.inHours", { count: Math.max(1, Math.ceil(left / 3_600_000)) });
+  return (
+    <div className="flex items-center gap-3 self-start rounded-lg bg-accent-soft py-2.5 pr-3.5 pl-3">
+      <span aria-hidden className="grid size-8 place-items-center rounded-lg bg-accent text-accent-fg">
+        <CalendarClock className="size-4" />
+      </span>
+      <span>
+        <span className="block text-xs font-semibold text-accent">{t("anime.nextIn", { when })}</span>
+        <span className="block font-bold">{t("anime.nextAt", { n: next.n, weekday: t(`schedule.weekday.${next.weekday}` as "schedule.weekday.1"), time: next.time })}</span>
+      </span>
     </div>
   );
 }

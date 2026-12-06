@@ -15,7 +15,7 @@ import type { MediaFile, SkipTimes } from "@/types/library";
 import { SUB_OFF, rememberSubtitle, subtitleUrl, useAssRenderer, useSubtitleTracks } from "./web-subtitles";
 import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
-import { EpisodePanel, MediaInfo, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
+import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
 import { needsMpv } from "./player-route";
 
 const SAVE_EVERY = 5;
@@ -107,6 +107,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const stage = useRef<HTMLDivElement>(null);
   const lastSaved = useRef(0);
   const [failed, setFailed] = useState(false);
+  const [playing, setPlaying] = useState(false);
   const [copied, setCopied] = useState(false);
   const settings = useSettings().data;
   const autoSkip = settings?.player.autoSkip ?? false;
@@ -355,7 +356,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       aria-label={file.title}
       data-layout={layout}
       ref={scroller}
-      className={cn("fixed inset-0 z-50", immersive ? "dark flex flex-col overflow-hidden bg-black" : "overflow-y-auto bg-surface")}
+      className={cn("fixed inset-0 z-50", immersive ? "dark flex flex-col overflow-hidden bg-black" : "overflow-y-auto bg-bg")}
     >
         {/* 顶栏照 B 站：字标、主导航、搜索。网页全屏时与 B 站一样不显示，播放器铺满窗口 */}
         {!immersive && (
@@ -375,7 +376,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           style={{ gridArea: "st" }}
           className={cn(
             "relative min-h-0 bg-black",
-            !immersive && "aspect-video",
+            !immersive && "aspect-video overflow-hidden rounded-xl shadow-card",
           )}
         >
         {mini && <p className="absolute inset-0 flex items-center justify-center text-[13px] text-white/50">{t("player.miniPlaying")}</p>}
@@ -422,7 +423,11 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
                 setRegion(at);
               }
             }}
-            onPause={() => void save(false)}
+            onPlay={() => setPlaying(true)}
+            onPause={() => {
+              setPlaying(false);
+              void save(false);
+            }}
             onEnded={ended}
             onError={(e) => {
               // 3：解码失败，4：编码或封装不支持（如没装 HEVC 扩展的 Windows）
@@ -485,6 +490,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
             episodes={slots}
             currentId={file.id}
             onPlayEpisode={playFile}
+            marks={[skip?.op, skip?.ed].filter((r): r is [number, number] => !!r)}
           />
           {mini && (
             <button aria-label={t("player.closeMini")} title={t("player.closeMini")} className="absolute top-1.5 right-1.5 z-10 flex size-7 items-center justify-center rounded-full bg-black/60 text-white hover:bg-black/80" onClick={() => setMiniOff(true)}>
@@ -496,13 +502,14 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
 
         {!immersive && (
           <>
-            <div style={{ gridArea: "in" }} className="min-w-0">
+            <div style={{ gridArea: "in" }} className="flex min-w-0 flex-col gap-4 pt-4">
+              <NowPlaying file={file} slots={slots} playing={playing} />
               <MediaInfo file={file} detail={detail} slots={slots} />
             </div>
 
             <aside style={{ gridArea: "sd" }} className={cn("flex min-w-0 flex-col gap-[14px] self-start", !wide ? "mt-4" : layout === "theater" && "pt-[14px]")}>
               {/* B 站选集面板固定最高 436px，超出在面板内滚动 */}
-              <EpisodePanel slots={slots} currentId={file.id} onPlay={playFile} className="flex max-h-[436px] flex-col" listClassName="min-h-0 flex-1" />
+              <EpisodePanel slots={slots} currentId={file.id} playing={playing} onPlay={playFile} className="flex max-h-[436px] flex-col" listClassName="min-h-0 flex-1" />
             </aside>
 
             {/* 右下角悬浮导航（与 B 站一致：40px 宽，图标 24px + 12px 文字）：小窗开关、回到顶部 */}

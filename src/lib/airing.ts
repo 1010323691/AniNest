@@ -55,6 +55,8 @@ export interface NextEpisode {
   weekday: number;
   /** 「24:00」 */
   time: string;
+  /** 播出时刻 */
+  at: Date;
 }
 
 /**
@@ -77,7 +79,7 @@ export function nextEpisode(a: Pick<AnimeSummary, "airing"> & { episodes: Episod
     const drift = (((at - startMs) % (7 * DAY_MS)) + 7 * DAY_MS) % (7 * DAY_MS);
     if (Math.min(drift, 7 * DAY_MS - drift) > DAY_MS) return null;
     const date = new Date(at);
-    return { n: e.ep, weekday: lateNightWeekday(date), time: clock(date).label };
+    return { n: e.ep, weekday: lateNightWeekday(date), time: clock(date).label, at: date };
   }
   return null;
 }

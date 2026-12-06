@@ -9,7 +9,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
-import { CommitInput, SettingRow, SettingsSection } from "@/features/settings/components";
+import { CommitInput, NestedSections, SettingRow, SettingsSection } from "@/features/settings/components";
 import { useSettings } from "@/hooks/useSettings";
 import { useUpdateSubscription } from "@/hooks/useSubscriptions";
 import { formatEpisodes, pinLabel, subtitleLabel } from "@/components/anime/group-version-list";
@@ -22,15 +22,18 @@ import type { GroupSummary, Release, Subscription, SubscriptionPatch } from "@/t
 import { cn } from "@/lib/utils";
 import { toast } from "@/stores/toast";
 
-export function SubscriptionPanel({ subscription: sub }: { subscription: Subscription }) {
+export function SubscriptionPanel({ subscription: sub, settingsOpen, onSettingsOpenChange }: { subscription: Subscription; settingsOpen?: boolean; onSettingsOpenChange?: (open: boolean) => void }) {
   const { t, i18n } = useTranslation();
   const releases = useQuery<Release[], AppError>({ queryKey: queryKeys.releases(sub.id), queryFn: () => ipc.listReleases(sub.id) });
 
   return (
-    <section className="flex flex-col gap-6">
+    <section className="flex flex-col gap-5 rounded-xl bg-surface-2 p-5 shadow-card">
       {/* 错误状态与「上次检查」共用同一行，出错时原位替换，详情悬停查看，不插入横幅推挤下方内容 */}
       <div className="flex h-6 items-center justify-between gap-4">
-        <h2 className="text-[15px] font-semibold">{t("subscription.releases")}</h2>
+        <h2 className="flex items-baseline gap-2.5 text-[17px] font-bold">
+          {t("subscription.releases")}
+          {releases.data && <span className="text-[13px] font-normal text-fg-muted">{t("anime.releaseCount", { count: releases.data.length })}</span>}
+        </h2>
         {sub.lastError || sub.lastNotice ? (
           <Tooltip side="left" content={<span className="block max-w-80 break-all">{sub.lastError ?? sub.lastNotice}</span>}>
             <span
@@ -60,7 +63,7 @@ export function SubscriptionPanel({ subscription: sub }: { subscription: Subscri
       <div className="min-h-[185px]">
         <ReleaseList subscriptionId={sub.id} checked={sub.lastCheckedAt != null || sub.status !== "active"} releases={releases.data} loading={releases.isPending} error={releases.isError && !releases.data ? releases.error : null} onRetry={() => void releases.refetch()} />
       </div>
-      <SubscriptionSettings sub={sub} />
+      <SubscriptionSettings sub={sub} open={settingsOpen} onOpenChange={onSettingsOpenChange} />
     </section>
   );
 }
@@ -264,7 +267,7 @@ function EpisodeConfirmation({ release, pending, onChoose }: { release: Release;
 }
 
 /** 单部番剧的订阅细节，属于非必要配置，默认折叠。 */
-function SubscriptionSettings({ sub }: { sub: Subscription }) {
+function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const { t } = useTranslation();
   const update = useUpdateSubscription();
   const settings = useSettings();
@@ -303,7 +306,7 @@ function SubscriptionSettings({ sub }: { sub: Subscription }) {
   };
 
   return (
-    <Collapsible.Root>
+    <Collapsible.Root id="subscription-settings" className="scroll-mt-6" open={open} onOpenChange={onOpenChange}>
       <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none">
         <div>
           <div className="text-[14px] font-medium">{t("subscription.settings")}</div>
@@ -312,6 +315,7 @@ function SubscriptionSettings({ sub }: { sub: Subscription }) {
         <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
       </Collapsible.Trigger>
       <Collapsible.Content className="rounded-b-xl border border-t-0 border-border bg-surface/50 px-4 pt-5 pb-5">
+        <NestedSections.Provider value={true}>
         <SettingsSection title={t("subscription.matching")}>
           {/* 指定了版本时清晰度与字幕由版本限定，这两项不起作用 */}
           {sub.pinnedVersion == null && (
@@ -416,6 +420,7 @@ function SubscriptionSettings({ sub }: { sub: Subscription }) {
             <CommitInput id="sub-feed" className="w-full font-mono" placeholder="https://" invalid={!!err("feedUrl")} value={sub.customFeedUrl ?? ""} onCommit={(v) => save({ customFeedUrl: v })} />
           </SettingRow>
         </SettingsSection>
+        </NestedSections.Provider>
       </Collapsible.Content>
     </Collapsible.Root>
   );

@@ -13,12 +13,15 @@ export function FreshnessHint({
   busy,
   onRefresh,
   className,
+  inline,
 }: {
   freshness: Freshness;
   fetchedAt?: number;
   busy: boolean;
   onRefresh: () => void;
   className?: string;
+  /** 跟在页面副标题后面：文字不占固定宽度，按钮小一号 */
+  inline?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const time = fetchedAt ? formatRelative(new Date(fetchedAt * 1000).toISOString(), i18n.language) : "";
@@ -27,11 +30,11 @@ export function FreshnessHint({
   const label = busy ? t("freshness.refreshDisabled") : t("freshness.refreshNow");
   return (
     <div className={cn("flex shrink-0 items-center gap-1", className)}>
-      <span className="w-64 truncate text-right text-[12px] text-fg-subtle tabular-nums" aria-live="polite">
+      <span className={cn("truncate tabular-nums", inline ? "" : "w-64 text-right text-[12px] text-fg-subtle")} aria-live="polite">
         {text}
       </span>
       <Tooltip content={label} side="bottom">
-        <Button variant="ghost" size="icon" className="size-8" aria-label={label} disabled={busy} onClick={onRefresh}>
+        <Button variant="ghost" size="icon" className={inline ? "size-7" : "size-8"} aria-label={label} disabled={busy} onClick={onRefresh}>
           <RefreshCw className={cn(busy && "animate-spin")} />
         </Button>
       </Tooltip>

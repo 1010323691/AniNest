@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { CheckCircle2, Loader2, RefreshCw, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { chooseDirectory } from "@/components/directory-picker";
-import { DirectoryField, SettingRow, SettingsSection } from "@/features/settings/components";
+import { DirectoryField, NestedSections, SettingRow, SettingsSection } from "@/features/settings/components";
 import { SitesSection } from "@/features/settings/settings-page";
 import { useSettings, useUpdateSettings } from "@/hooks/useSettings";
 import { ipc } from "@/services/ipc";
@@ -69,6 +69,7 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
             <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">{t(`onboarding.${current}.desc`)}</p>
           </div>
 
+          <NestedSections.Provider value={true}>
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-2">
             {current === "dirs" && (
               <SettingsSection title={t("settings.sections.storage")}>
@@ -83,6 +84,7 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
             {current === "sites" && <SitesSection settings={s} patch={patch} collapsible={false} />}
             {current === "network" && <NetworkStep settings={s} patch={patch} />}
           </div>
+          </NestedSections.Provider>
 
           <div className="flex shrink-0 items-center gap-2 px-6 pt-3 pb-5">
             <Button variant="ghost" className="mr-auto text-fg-subtle" onClick={onFinish}>

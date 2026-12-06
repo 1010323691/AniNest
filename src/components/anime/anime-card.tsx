@@ -31,24 +31,24 @@ export function AnimeCard({ anime, followed, meta, airing, slot }: { anime: Anim
   // 已开播：有精确时刻时以首播时刻为准（开播当天播出前还不算）
   const started = anime.airing?.weekly ? weeklyCount(anime.airing.start) > 0 : anime.airDate != null && weeksSince(anime.airDate) != null;
   const finished = anime.eps != null && aired == null && started;
-  const episodes = meta
-    ? null
+  const soon = upcoming(anime.airDate);
+  // 封面下方一行：左边写更新进度（连载中「更新至 a/n 集」、完结「全 N 集」、未开播写开播日），右边写季数或类型；
+  // 上方一条细进度条：完结绿色，已追番主题色，其余灰色
+  const progressText = soon
+    ? t("anime.airsOn", { date: monthDay(anime.airDate!, i18n.language) })
     : anime.eps
       ? aired != null
-        ? { text: t("anime.epsAiring", { aired, count: anime.eps }), live: true }
-        : { text: finished ? t("anime.epsAll", { count: anime.eps }) : t("anime.eps", { count: anime.eps }), live: false }
+        ? t("anime.epsUpTo", { aired, count: anime.eps })
+        : finished
+          ? t("anime.epsAll", { count: anime.eps })
+          : t("anime.eps", { count: anime.eps })
       : soFar
-        ? { text: t("anime.epsSoFar", { aired: soFar }), live: true }
-        : null;
-  const subtitle =
-    meta ??
-    [
-      slot ?? (upcoming(anime.airDate) ? t("anime.airsOn", { date: monthDay(anime.airDate!, i18n.language) }) : anime.airDate?.slice(0, 7).replace("-", ".")),
-      // 非 TV 条目（WEB 短片、OVA 等）标出类型，不显示季数
-      anime.platform && anime.platform.toUpperCase() !== "TV" ? anime.platform : t("anime.seasonNo", { n: titleSeason(anime) }),
-    ]
-      .filter(Boolean)
-      .join(" · ");
+        ? t("anime.epsSoFar", { aired: soFar })
+        : anime.airDate?.slice(0, 7).replace("-", ".");
+  const ratio = meta || soon || !anime.eps ? null : aired != null ? Math.min(1, aired / anime.eps) : finished ? 1 : 0;
+  // 非 TV 条目（WEB 短片、OVA 等）标出类型，不显示季数
+  const kind = anime.platform && anime.platform.toUpperCase() !== "TV" ? anime.platform : t("anime.seasonNo", { n: titleSeason(anime) });
+  const left = meta ?? [slot, progressText].filter(Boolean).join(" · ");
 
   return (
     <Link to={`/anime/${anime.id}`} className="group flex flex-col gap-2.5 rounded-lg outline-offset-4" aria-label={title}>
@@ -62,18 +62,6 @@ export function AnimeCard({ anime, followed, meta, airing, slot }: { anime: Anim
           <span className="absolute top-2 left-2 flex h-5 items-center gap-1 rounded-full bg-white/75 px-2 text-[11px] font-semibold text-neutral-800 tabular-nums shadow-sm ring-1 ring-black/5 backdrop-blur-md backdrop-saturate-150 dark:bg-black/55 dark:text-white dark:ring-white/15">
             <Star className="size-3 fill-amber-400 text-amber-400" />
             {anime.score.toFixed(1)}
-          </span>
-        )}
-        {episodes && (
-          <span
-            className={cn(
-              "absolute right-2 bottom-2 flex h-5 items-center gap-1.5 rounded-full bg-white/75 px-2 text-[11px] font-medium whitespace-nowrap text-neutral-800 tabular-nums shadow-sm ring-1 ring-black/5 backdrop-blur-md backdrop-saturate-150 transition-opacity duration-200 dark:bg-black/55 dark:text-white/95 dark:ring-white/15",
-              // 未追番时悬停会在底部显示追番按钮，角标让位
-              !followed && "group-hover:opacity-0 group-focus-within:opacity-0",
-            )}
-          >
-            {episodes.live && <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-emerald-500 shadow-[0_0_5px_rgb(16_185_129/0.8)] dark:bg-emerald-400" />}
-            {episodes.text}
           </span>
         )}
         {followed && (
@@ -90,8 +78,16 @@ export function AnimeCard({ anime, followed, meta, airing, slot }: { anime: Anim
         )}
       </div>
       <div className="min-w-0 px-0.5">
-        <h3 className="truncate text-[13.5px] leading-snug font-medium" title={title}>{title}</h3>
-        {subtitle && <p className="mt-1 truncate text-xs text-fg-subtle">{subtitle}</p>}
+        <h3 className="truncate text-[13.5px] leading-snug font-medium transition-colors group-hover:text-accent" title={title}>{title}</h3>
+        {ratio != null && (
+          <div aria-hidden className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-surface-3">
+            <div className={cn("h-full rounded-full", ratio >= 1 ? "bg-success" : followed ? "bg-accent" : "bg-fg-subtle/45")} style={{ width: `${ratio * 100}%` }} />
+          </div>
+        )}
+        <div className="mt-1.5 flex items-center justify-between gap-2 text-xs whitespace-nowrap text-fg-subtle">
+          <span className="min-w-0 truncate tabular-nums">{left}</span>
+          {!meta && <span className="shrink-0">{kind}</span>}
+        </div>
       </div>
     </Link>
   );

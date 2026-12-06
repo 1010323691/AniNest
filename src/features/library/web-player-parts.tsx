@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Check, LayoutGrid, List, Play } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Check, ExternalLink, LayoutGrid, List, Play, Star } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import type { AnimeDetail, Episode } from "@/types/anime";
 import type { MediaFile } from "@/types/library";
-import { fileName } from "./episodes";
+import { FollowButton } from "@/components/anime/follow-button";
+import { Button } from "@/components/ui/button";
+import { ipc } from "@/services/ipc";
+import { toast } from "@/stores/toast";
+import type { AppError } from "@/types/app";
+import { fileName, useSetWatched } from "./episodes";
 
 /** page：标准；theater：宽屏；immersive：网页全屏（只在本次有效，不记住） */
 export type PlayerLayout = "page" | "theater" | "immersive";
@@ -41,7 +46,37 @@ export interface EpisodeSlot {
 }
 
 const NEW_WITHIN = 3 * 86400_000;
+/** 与最早一集相隔不到一天入库的算同一批（整季一起下载），不标「新」 */
+const SAME_BATCH = 86400_000;
 const RANGE = 50;
+
+/**
+ * 哪些集要标「新」：3 天内入库、还没播过，并且比最早入库的一集晚一天以上。
+ * 整季一起下载时一集都不标，只有之后陆续更新的集才标，「新」才有区分度。
+ */
+export function freshIds(slots: EpisodeSlot[]): Set<number> {
+  const files = slots.flatMap((s) => (s.file ? [s.file] : []));
+  const added = files.map((f) => Date.parse(f.addedAt)).filter(Number.isFinite);
+  if (!added.length) return new Set();
+  const first = Math.min(...added);
+  const now = Date.now();
+  return new Set(
+    files
+      .filter((f) => {
+        const at = Date.parse(f.addedAt);
+        return !f.playedAt && now - at < NEW_WITHIN && at - first > SAME_BATCH;
+      })
+      .map((f) => f.id),
+  );
+}
+
+function clock(t: number): string {
+  const s = Math.max(0, Math.floor(t));
+  const h = Math.floor(s / 3600);
+  const mm = String(Math.floor(s / 60) % 60).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
 
 export function episodeSlots(files: MediaFile[], detail: AnimeDetail | undefined): EpisodeSlot[] {
   const byEp = new Map<number, MediaFile>();
@@ -69,17 +104,37 @@ function progressOf(f: MediaFile | null): number {
   return Math.min(1, f.position / f.duration);
 }
 
+/** 正在播放那一集的音柱：暂停时静止 */
+function EqBars({ playing }: { playing: boolean }) {
+  return (
+    <span aria-hidden className="flex h-[11px] items-end gap-[2px]">
+      {[0, 0.2, 0.4].map((d) => (
+        <span
+          key={d}
+          className={cn("h-full w-[2px] origin-bottom rounded-full bg-current", playing ? "animate-[eq_0.9s_ease-in-out_infinite] motion-reduce:animate-none" : "scale-y-[0.55]")}
+          style={playing ? { animationDelay: `${d}s` } : undefined}
+        />
+      ))}
+    </span>
+  );
+}
+
 interface EpisodePanelProps {
   slots: EpisodeSlot[];
   currentId: number;
+  /** 当前集是否在播放（音柱是否跳动） */
+  playing: boolean;
   onPlay: (file: MediaFile) => void;
   className?: string;
   /** 面板内选集区域的最大高度（超出滚动） */
   listClassName?: string;
 }
 
-/** 选集面板：网格（5 列方块）/ 列表两种视图，可倒序；超过 50 集按 50 集一页分段 */
-export function EpisodePanel({ slots, currentId, onPlay, className, listClassName }: EpisodePanelProps) {
+/**
+ * 选集面板：网格 / 列表两种视图，可倒序；超过 50 集按 50 集一页分段。
+ * 状态只用一种强调：当前集实心强调色；已看的集变淡、只留描边和小勾；看到一半的集底部显示进度；新入库的集一个小圆点。
+ */
+export function EpisodePanel({ slots, currentId, playing, onPlay, className, listClassName }: EpisodePanelProps) {
   const { t } = useTranslation();
   const [mode, setMode] = useState<"grid" | "list">("grid");
   const [desc, setDesc] = useState(false);
@@ -88,6 +143,7 @@ export function EpisodePanel({ slots, currentId, onPlay, className, listClassNam
     for (let i = 0; i < slots.length; i += RANGE) out.push({ from: i, to: Math.min(slots.length, i + RANGE) });
     return out;
   }, [slots]);
+  const fresh = useMemo(() => freshIds(slots), [slots]);
   const currentIndex = slots.findIndex((s) => s.file?.id === currentId);
   const [range, setRange] = useState(0);
   useEffect(() => {
@@ -97,7 +153,6 @@ export function EpisodePanel({ slots, currentId, onPlay, className, listClassNam
   const visible = page ? slots.slice(page.from, page.to) : [];
   if (desc) visible.reverse();
   const watched = slots.filter((s) => s.file?.finished).length;
-  const now = Date.now();
   // 打开、换集、翻页、切换视图后把当前集滚到选集区中间（只滚选集区，不带动整页）
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -108,78 +163,93 @@ export function EpisodePanel({ slots, currentId, onPlay, className, listClassNam
     c.scrollTop += top - (c.clientHeight - el.offsetHeight) / 2;
   }, [currentId, range, mode, desc, slots.length]);
 
+  const seg = (on: boolean) => cn("flex h-7 w-8 items-center justify-center rounded-md transition-colors [&_svg]:size-[15px]", on ? "bg-surface text-fg shadow-[0_1px_2px_rgb(0_0_0/0.14)]" : "text-fg-subtle hover:text-fg");
+  const status = (s: EpisodeSlot, active: boolean) => {
+    if (!s.file) return t("player.notDownloaded");
+    if (active) return t("player.nowPlaying");
+    if (s.file.finished) return t("player.watched");
+    if (progressOf(s.file) > 0 && s.file.position) return t("player.watchedAt", { time: clock(s.file.position) });
+    return "";
+  };
+
   return (
-    <section className={cn("rounded-lg bg-surface-3", className)} aria-label={t("player.episodes")}>
-      {/* 标题与计数按基线对齐；右侧图标的可见边缘与选集方块右缘对齐（方块右缘距面板 14px，按钮内留白 5px） */}
-      <header className="flex h-[52px] shrink-0 items-center gap-0.5 pt-1 pr-[9px] pl-4">
+    <section className={cn("rounded-xl bg-surface shadow-card", className)} aria-label={t("player.episodes")}>
+      <header className="flex shrink-0 items-center gap-2 px-4 pt-4">
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
-          <h3 className="text-[15px] leading-6 font-semibold text-fg">{t("player.episodes")}</h3>
+          <h3 className="text-base leading-6 font-semibold text-fg">{t("player.episodes")}</h3>
           <span className="text-[13px] text-fg-muted tabular-nums">{t("player.watchedOf", { n: watched, total: slots.length })}</span>
         </div>
-        <button
-          aria-label={t(mode === "grid" ? "player.listMode" : "player.gridMode")}
-          title={t(mode === "grid" ? "player.listMode" : "player.gridMode")}
-          className="flex size-7 items-center justify-center rounded-md text-fg-muted hover:bg-surface hover:text-fg"
-          onClick={() => setMode(mode === "grid" ? "list" : "grid")}
-        >
-          {mode === "grid" ? <List className="size-[18px]" /> : <LayoutGrid className="size-[18px]" />}
-        </button>
+        <div role="group" className="flex gap-0.5 rounded-lg bg-surface-3 p-0.5">
+          <button aria-label={t("player.gridMode")} title={t("player.gridMode")} aria-pressed={mode === "grid"} className={seg(mode === "grid")} onClick={() => setMode("grid")}>
+            <LayoutGrid />
+          </button>
+          <button aria-label={t("player.listMode")} title={t("player.listMode")} aria-pressed={mode === "list"} className={seg(mode === "list")} onClick={() => setMode("list")}>
+            <List />
+          </button>
+        </div>
         <button
           aria-label={t(desc ? "player.orderAsc" : "player.orderDesc")}
           title={t(desc ? "player.orderAsc" : "player.orderDesc")}
-          className="flex size-7 items-center justify-center rounded-md text-fg-muted hover:bg-surface hover:text-fg"
+          className="flex size-8 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg"
           onClick={() => setDesc(!desc)}
         >
-          {desc ? <ArrowUpNarrowWide className="size-[18px]" /> : <ArrowDownWideNarrow className="size-[18px]" />}
+          {desc ? <ArrowUpNarrowWide className="size-4" /> : <ArrowDownWideNarrow className="size-4" />}
         </button>
       </header>
+      {/* 已看进度 */}
+      <div aria-hidden className="mx-4 mt-3 h-1 shrink-0 overflow-hidden rounded-full bg-surface-3">
+        <div className="h-full rounded-full bg-accent transition-[width] duration-300" style={{ width: `${slots.length ? (watched / slots.length) * 100 : 0}%` }} />
+      </div>
       {ranges.length > 1 && (
-        <nav className="flex gap-4 overflow-x-auto px-4 pb-2 text-xs">
+        <nav className="flex shrink-0 gap-1 overflow-x-auto px-3 pt-2 text-xs [scrollbar-width:none]">
           {ranges.map((r, i) => (
-            <button key={r.from} className={cn("shrink-0 py-1 text-fg-muted hover:text-fg", i === range && "font-medium text-fg")} onClick={() => setRange(i)}>
+            <button key={r.from} className={cn("shrink-0 rounded-md px-2 py-1 transition-colors", i === range ? "bg-accent-soft font-medium text-accent" : "text-fg-muted hover:text-fg")} onClick={() => setRange(i)}>
               {slots[r.from]?.label}–{slots[r.to - 1]?.label}
             </button>
           ))}
         </nav>
       )}
-      {/* 选集区尺寸与 B 站一致：内边距 6/10/2/16px，4px 细滚动条；411px 侧栏内容宽 381（6 列、间距 9px），350px 侧栏 5 列 */}
       <div
         ref={list}
         className={cn(
-          "overflow-y-auto pt-1.5 pr-2.5 pb-4 pl-4 [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border-strong [&::-webkit-scrollbar-track]:bg-transparent",
+          "overflow-y-auto px-4 pt-3 pb-4 [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border-strong [&::-webkit-scrollbar-track]:bg-transparent",
+          mode === "list" && "px-2",
           listClassName,
         )}
       >
         {mode === "grid" ? (
-          <ul className="grid grid-cols-[repeat(auto-fill,56px)] justify-between gap-y-[9px]">
-            {/* 与 B 站一致：56px 方块按面板宽度自动排列（350px 侧栏 5 列、411px 侧栏 6 列），两端对齐，行距 9px */}
+          // 格子按面板宽度自动排列：最窄 44px，350px 侧栏 6 列、411px 侧栏 7 列
+          <ul className="grid grid-cols-[repeat(auto-fill,minmax(44px,1fr))] gap-2">
             {visible.map((s) => {
               const active = s.file?.id === currentId;
-              const isNew = !!s.file && !s.file.playedAt && now - Date.parse(s.file.addedAt) < NEW_WITHIN;
+              const isNew = !!s.file && !active && fresh.has(s.file.id);
               const p = progressOf(s.file);
               return (
                 <li key={s.key}>
                   <button
                     disabled={!s.file}
                     aria-current={active ? "true" : undefined}
+                    aria-label={[t("anime.episodeN", { n: s.label }), s.name, status(s, active), isNew ? t("player.badgeNew") : ""].filter(Boolean).join(" · ")}
                     title={[t("anime.episodeN", { n: s.label }), s.name, s.file ? "" : t("player.notDownloaded")].filter(Boolean).join(" · ")}
                     onClick={() => s.file && !active && onPlay(s.file)}
-                    // 悬停（B 站实测）：1px 边框、文字变强调色，底色变强调色浅底；边框平时就在（透明），悬停不会位移；无过渡
                     className={cn(
-                      "relative flex size-14 items-center justify-center rounded-md border text-base tabular-nums",
+                      "relative flex h-11 w-full items-center justify-center gap-1.5 rounded-lg text-[15px] font-semibold tabular-nums transition-[background-color,box-shadow,color] duration-150",
                       active
-                        ? "border-accent bg-accent text-accent-fg"
+                        ? "bg-accent text-accent-fg"
                         : s.file
-                          ? cn("border-transparent bg-surface hover:border-accent hover:bg-accent-soft hover:text-accent", s.file.finished ? "text-fg-subtle" : "text-fg")
-                          : "cursor-not-allowed border-dashed border-border-strong text-fg-subtle/60",
+                          ? s.file.finished
+                            ? "text-fg-subtle shadow-[inset_0_0_0_1px_var(--color-border-strong)] hover:text-accent hover:shadow-[inset_0_0_0_1.5px_var(--color-accent)]"
+                            : "bg-surface-3 text-fg hover:text-accent hover:shadow-[inset_0_0_0_1.5px_var(--color-accent)]"
+                          : "cursor-not-allowed border border-dashed border-border-strong text-fg-subtle/60",
                     )}
                   >
+                    {active && <EqBars playing={playing} />}
                     {s.label}
-                    {isNew && !active && <span className="absolute -top-px -right-px rounded-tr-md rounded-bl-md bg-accent px-1 text-[11px] leading-[17px] text-accent-fg">{t("player.badgeNew")}</span>}
-                    {s.file?.finished && !active && <Check className="absolute top-1 right-1 size-3 text-success" />}
+                    {isNew && <span aria-hidden className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-accent" />}
+                    {s.file?.finished && !active && <Check aria-hidden className="absolute top-1 right-1 size-2.5 stroke-[3.5] text-success" />}
                     {p > 0 && !active && (
-                      <span className="absolute inset-x-0 bottom-0 h-[3px] overflow-hidden rounded-b-[5px] bg-accent-soft">
-                        <span className="block h-full bg-accent" style={{ width: `${p * 100}%` }} />
+                      <span aria-hidden className="absolute inset-x-[7px] bottom-[5px] h-[3px] overflow-hidden rounded-full bg-fg-subtle/25">
+                        <span className="block h-full rounded-full bg-accent" style={{ width: `${p * 100}%` }} />
                       </span>
                     )}
                   </button>
@@ -188,10 +258,10 @@ export function EpisodePanel({ slots, currentId, onPlay, className, listClassNam
             })}
           </ul>
         ) : (
-          <ul className="flex flex-col gap-1">
+          <ul className="flex flex-col gap-0.5">
             {visible.map((s) => {
               const active = s.file?.id === currentId;
-              const p = progressOf(s.file);
+              const isNew = !!s.file && !active && fresh.has(s.file.id);
               return (
                 <li key={s.key}>
                   <button
@@ -199,16 +269,14 @@ export function EpisodePanel({ slots, currentId, onPlay, className, listClassNam
                     aria-current={active ? "true" : undefined}
                     onClick={() => s.file && !active && onPlay(s.file)}
                     className={cn(
-                      "group/ep flex h-11 w-full items-center gap-3 rounded-md px-3 text-left text-[13px] transition-colors duration-150",
-                      active ? "bg-accent-soft text-accent" : s.file ? "cursor-pointer hover:bg-surface hover:shadow-[0_1px_2px_rgb(0_0_0/0.04)]" : "cursor-not-allowed text-fg-subtle/60",
+                      "group/ep flex h-11 w-full items-center gap-3 rounded-lg px-3 text-left text-[13px] transition-colors duration-150",
+                      active ? "bg-accent-soft font-medium text-accent" : s.file ? cn("cursor-pointer hover:bg-surface-3", s.file.finished ? "text-fg-subtle" : "text-fg") : "cursor-not-allowed text-fg-subtle/60",
                     )}
                   >
-                    <span className={cn("w-7 shrink-0 text-sm tabular-nums transition-colors duration-150", !active && (s.file?.finished ? "text-fg-subtle" : "text-fg"), !active && s.file && "group-hover/ep:text-accent")}>{s.label}</span>
-                    {/* 悬停：行底变成白色卡片、集号和标题变强调色，右侧状态换成播放图标；与网格方块的悬停反馈一致 */}
-                    <span className={cn("min-w-0 flex-1 truncate transition-colors duration-150", !active && "text-fg-muted", !active && s.file && "group-hover/ep:text-accent")}>{s.name || (s.file ? fileName(s.file) : "")}</span>
-                    <span className={cn("shrink-0 text-xs text-fg-subtle tabular-nums", !active && s.file && "group-hover/ep:hidden")}>
-                      {!s.file ? t("player.notDownloaded") : active ? t("player.nowPlaying") : s.file.finished ? t("player.watched") : p > 0 ? `${Math.round(p * 100)}%` : ""}
-                    </span>
+                    <span className="w-7 shrink-0 text-sm font-semibold tabular-nums">{s.label}</span>
+                    <span className={cn("min-w-0 flex-1 truncate", !active && s.file && "group-hover/ep:text-accent")}>{s.name || (s.file ? fileName(s.file) : "")}</span>
+                    {isNew && <span aria-label={t("player.badgeNew")} className="size-1.5 shrink-0 rounded-full bg-accent" />}
+                    <span className={cn("shrink-0 text-xs tabular-nums", !active && "text-fg-subtle", !active && s.file && "group-hover/ep:hidden")}>{active ? <EqBars playing={playing} /> : status(s, active)}</span>
                     {!active && s.file && <Play aria-hidden className="hidden size-3.5 shrink-0 fill-current text-accent group-hover/ep:block" />}
                   </button>
                 </li>
@@ -221,45 +289,95 @@ export function EpisodePanel({ slots, currentId, onPlay, className, listClassNam
   );
 }
 
-/** 番剧信息：封面 + 标题 + 统计 + 标签 + 简介（默认两行，可展开） */
+/** 播放器下方的当前集标题：播放状态 + 第几集 · 集名，右侧「标记已看」 */
+export function NowPlaying({ file, slots, playing }: { file: MediaFile; slots: EpisodeSlot[]; playing: boolean }) {
+  const { t } = useTranslation();
+  const mark = useSetWatched();
+  const slot = slots.find((s) => s.file?.id === file.id);
+  // 播放中的文件对象不随列表刷新，已看状态以最新的列表为准
+  const finished = !!(slot?.file ?? file).finished;
+  const title = [file.episode != null ? t("anime.episodeN", { n: slot?.label ?? file.episode }) : null, slot?.name || (file.episode == null ? fileName(file) : null)].filter(Boolean).join(" · ");
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-semibold tracking-wide text-accent">{t(playing ? "player.nowPlaying" : "player.pausedState")}</p>
+        <h2 className="mt-0.5 truncate text-xl leading-7 font-bold text-fg">{title || file.title}</h2>
+      </div>
+      <Button
+        variant={finished ? "secondary" : "outline"}
+        className={cn("h-10 rounded-lg", finished && "bg-accent-soft text-accent hover:bg-accent-soft")}
+        aria-pressed={finished}
+        loading={mark.isPending}
+        onClick={() => mark.mutate({ ids: [file.id], watched: !finished })}
+      >
+        <Check />
+        {t(finished ? "player.markedWatched" : "player.markWatched")}
+      </Button>
+    </div>
+  );
+}
+
+const MONTH_TAG = /^\d{4}年\d{1,2}月$/;
+
+/** 番剧信息卡：封面 + 标题与评分 + 放送与下载情况 + 追番 / Bangumi + 标签 + 简介（默认两行，可展开） */
 export function MediaInfo({ file, detail, slots }: { file: MediaFile; detail: AnimeDetail | undefined; slots: EpisodeSlot[] }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const title = detail?.nameCn || detail?.name || file.title;
   const downloaded = slots.filter((s) => s.file).length;
   const total = detail?.eps ?? null;
-  const stats = [
-    detail?.score ? t("player.score", { score: detail.score.toFixed(1) }) : null,
-    total ? t("player.downloadedOf", { n: downloaded, total }) : t("player.downloadedN", { n: downloaded }),
-    detail?.airDate ? detail.airDate.slice(0, 7).replace("-", ".") : null,
-  ].filter(Boolean);
+  const complete = !!total && downloaded >= total;
+  // 与标题、放送年月重复的标签不再显示
+  const tags = (detail?.tags ?? []).filter((tag) => tag !== title && tag !== detail?.name && tag !== detail?.nameCn && !MONTH_TAG.test(tag)).slice(0, 6);
   return (
-    <div className="flex gap-4 pt-5 pb-2.5">
-      <div className="h-[221px] w-[165px] shrink-0 overflow-hidden rounded-md bg-surface-3">
-        {detail?.cover && <img src={detail.cover} alt={title} className="size-full object-cover" />}
-      </div>
-      <div className="min-w-0 flex-1">
-        <h2 className="truncate text-lg leading-[25px] font-medium text-fg">{title}</h2>
-        {detail?.name && detail.name !== title && <p className="mt-0.5 truncate text-[13px] text-fg-subtle">{detail.name}</p>}
-        <p className="mt-2.5 text-sm text-fg-muted">{stats.join(" · ")}</p>
-        {!!detail?.tags.length && (
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {detail.tags.slice(0, 6).map((tag) => (
-              <span key={tag} className="rounded bg-surface-3 px-2 py-0.5 text-xs text-fg-muted">
+    <section className="flex gap-5 rounded-xl bg-surface p-5 shadow-card max-sm:flex-col">
+      <div className="h-[158px] w-28 shrink-0 overflow-hidden rounded-lg bg-surface-3">{detail?.cover && <img src={detail.cover} alt={title} className="size-full object-cover" />}</div>
+      <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+          <h1 className="min-w-0 text-[22px] leading-tight font-bold text-fg">{title}</h1>
+          {detail?.name && detail.name !== title && <span className="min-w-0 truncate text-[13px] text-fg-subtle">{detail.name}</span>}
+          {!!detail?.score && (
+            <span className="ml-auto flex shrink-0 items-baseline gap-1.5">
+              <Star aria-hidden className="size-4 self-center fill-[#e8a200] text-[#e8a200]" />
+              <span className="text-xl leading-tight font-bold text-fg tabular-nums">{detail.score.toFixed(1)}</span>
+              <span className="text-xs text-fg-subtle">{t("player.scoreLabel")}</span>
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-2 text-[13px] text-fg-muted">
+          {detail?.airDate && <span className="tabular-nums">{detail.airDate.slice(0, 7).replace("-", ".")}</span>}
+          <span className={cn("flex items-center gap-1 tabular-nums", complete && "font-semibold text-success")}>
+            {complete && <Check aria-hidden className="size-3.5 stroke-[2.6]" />}
+            {total ? t("player.downloadedOf", { n: downloaded, total }) : t("player.downloadedN", { n: downloaded })}
+          </span>
+          {detail && (
+            <span className="ml-auto flex flex-wrap gap-2">
+              <FollowButton anime={detail} followed={!!detail.subscription} size="sm" variant="outline" className="h-9 rounded-lg" />
+              <Button variant="outline" size="sm" className="h-9 rounded-lg" onClick={() => void ipc.openBangumi(detail.id).catch((e: AppError) => toast.error(t("common.errorTitle"), e.message))}>
+                {t("player.openBangumi")}
+                <ExternalLink />
+              </Button>
+            </span>
+          )}
+        </div>
+        {tags.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {tags.map((tag) => (
+              <span key={tag} className="rounded-md bg-surface-3 px-2.5 py-0.5 text-xs text-fg-muted">
                 {tag}
               </span>
             ))}
           </div>
         )}
         {detail?.summary && (
-          <div className="mt-3 text-sm leading-5 text-fg">
-            <p className={cn("whitespace-pre-line", !expanded && "line-clamp-3")}>{detail.summary}</p>
-            <button className="mt-1 text-[13px] text-accent hover:text-accent-hover" onClick={() => setExpanded(!expanded)}>
+          <div className="text-[13.5px] leading-[1.7] text-fg-muted">
+            <p className={cn("whitespace-pre-line", !expanded && "line-clamp-2")}>{detail.summary}</p>
+            <button className="mt-0.5 text-[13px] font-semibold text-accent hover:text-accent-hover" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
               {t(expanded ? "player.collapse" : "player.expand")}
             </button>
           </div>
         )}
       </div>
-    </div>
+    </section>
   );
 }

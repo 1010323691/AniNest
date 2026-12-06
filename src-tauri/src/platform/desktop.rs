@@ -155,6 +155,14 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
                 .map_err(|e| AppError::Platform(format!("无法打开网页：{e}")))?;
             Ok(Value::Null)
         }
+        // 番剧的 Bangumi 条目页：只接收条目 id，网址由后端拼出
+        "open_bangumi" => {
+            let id: i64 = arg(&args, "id")?;
+            app.opener()
+                .open_url(format!("https://bgm.tv/subject/{id}"), None::<&str>)
+                .map_err(|e| AppError::Platform(format!("无法打开网页：{e}")))?;
+            Ok(Value::Null)
+        }
         // macOS 没有随应用分发 mpv：播放器不可用时打开 mpv 官网的安装页
         "open_mpv_download" => {
             app.opener()

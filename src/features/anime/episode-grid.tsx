@@ -9,7 +9,7 @@ import { EpisodeTile, OtherFiles, SectionHead, fileDetail, type LibraryPlayback 
  * `next`：已知精确时刻时下一集的集数，它及之后的集都还没播。
  * 对不上剧集列表的本地文件（无集号、集号超出列表）放在下面的「其他文件」。
  */
-export function EpisodeGrid({ episodes, found, next, pb, action }: { episodes: Episode[]; found: number[]; next?: number; pb: LibraryPlayback; action?: ReactNode }) {
+export function EpisodeGrid({ episodes, found, next, pb, action, stats }: { episodes: Episode[]; found: number[]; next?: number; pb: LibraryPlayback; action?: ReactNode; stats?: string }) {
   const { t } = useTranslation();
   const foundSet = new Set(found);
   // Bangumi 的放送日期是日本日期：按日本时间（UTC+9）的今天比较，不受本地时区影响
@@ -36,7 +36,7 @@ export function EpisodeGrid({ episodes, found, next, pb, action }: { episodes: E
     <div className="flex flex-col gap-8">
       {episodes.length > 0 && (
         <section>
-          <SectionHead title={t("anime.episodes")} action={action} />
+          <SectionHead title={t("anime.episodes")} note={stats} action={action} />
           <div className="grid grid-cols-[repeat(auto-fill,minmax(56px,1fr))] gap-2">
             {tiles.map(({ e, n, key, file }) => {
               const aired = (!e.airdate || e.airdate <= todayStr) && (next == null || e.ep == null || e.ep < next);

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Archive, Check, Compass, FolderInput, FolderOpen, Heart, Link2, Pause, Play, RefreshCw } from "lucide-react";
+import { AlertCircle, Archive, Check, Compass, Ellipsis, FolderInput, FolderOpen, Heart, Link2, Pause, Play, RefreshCw } from "lucide-react";
 import { Link } from "react-router";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Page } from "@/components/page";
 import { AnimeGrid, AnimeGridSkeleton } from "@/components/anime/anime-card";
@@ -9,11 +10,11 @@ import { Cover } from "@/components/anime/cover";
 import { EmptyState } from "@/components/feedback/empty-state";
 import { ErrorState } from "@/components/feedback/error-state";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
+import { Menu, MenuItem } from "@/components/ui/menu";
 import { SearchInput } from "@/components/ui/search-input";
 import { Select } from "@/components/ui/select";
 import { useSubscriptions } from "@/hooks/useSubscriptions";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { chooseDirectory } from "@/components/directory-picker";
 import { ipc } from "@/services/ipc";
@@ -22,8 +23,9 @@ import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { LibraryEntry, ScanReport } from "@/types/library";
+import { useLibraryPlayback } from "./episodes";
 import { MatchDialog } from "./match-dialog";
-import { ALWAYS_SHOWN, FILTERS, matchesFilter, matchesSearch, mergeShelf, sortShelf, subscriptionMeta, type ShelfFilter, type ShelfItem, type ShelfSort } from "./shelf";
+import { ALWAYS_SHOWN, FILTERS, matchesFilter, matchesSearch, mergeShelf, sortShelf, subscriptionMeta, timeOf, type ShelfFilter, type ShelfItem, type ShelfSort } from "./shelf";
 
 /** 有 Bangumi 条目的番在番剧详情页播放；未识别的本地番剧用单独的页面 */
 export const libraryLink = (e: Pick<LibraryEntry, "animeId" | "title">) =>
@@ -107,9 +109,19 @@ export function LibraryPage() {
   const failed = library.error ?? subs.error;
   // 筛选项：固定的四个，加上数量大于 0 的（或当前选中的），免得一排空筛选
   const visibleFilters = FILTERS.filter((f) => ALWAYS_SHOWN.includes(f) || counts[f] > 0 || f === filter);
+  // 继续观看：看过、还有没看完的集，最近播放的在前
+  const resumable = useMemo(
+    () => items.filter((i) => i.local?.lastPlayed && i.local.unwatched > 0).sort((a, b) => timeOf(b.local?.lastPlayed) - timeOf(a.local?.lastPlayed)),
+    [items],
+  );
+  const following = (subs.data ?? []).filter((s) => s.archivedAt == null).length;
+  const used = (library.data ?? []).reduce((n, e) => n + e.totalSize, 0);
+  const subtitle = items.length
+    ? [t("library.count", { count: counts.all }), following ? t("library.followingCount", { count: following }) : null, used ? t("library.used", { size: formatBytes(used) }) : null].filter(Boolean).join(" · ")
+    : t("pages.library.subtitle");
 
   const importButton = (
-    <Button variant="outline" onClick={() => void importFolder()} disabled={busy}>
+    <Button variant={items.length ? "primary" : "outline"} onClick={() => void importFolder()} disabled={busy}>
       <FolderInput />
       {t("library.import")}
     </Button>
@@ -118,23 +130,34 @@ export function LibraryPage() {
   return (
     <Page
       title={t("pages.library.title")}
-      subtitle={items.length ? t("library.count", { count: counts.all }) : t("pages.library.subtitle")}
+      subtitle={subtitle}
       actions={
         <>
-          {/* 网页版的文件在服务器上，浏览器里打不开本地目录 */}
-          {isTauri && (
-            <Button variant="ghost" onClick={() => void openFolder()}>
-              <FolderOpen />
-              {t("library.openFolder")}
-            </Button>
-          )}
-          {activeSubs && (
-            <Button variant="ghost" onClick={() => void refreshAll()} disabled={refreshing}>
-              <RefreshCw className={refreshing ? "animate-spin" : undefined} />
-              {t("subscription.refreshAll")}
-            </Button>
-          )}
           {importButton}
+          {/* 次要操作收进「更多」：网页版的文件在服务器上，浏览器里打不开本地目录 */}
+          {(isTauri || activeSubs) && (
+            <Menu
+              align="end"
+              trigger={
+                <Button variant="outline" size="icon" aria-label={t("library.more")} title={t("library.more")}>
+                  {refreshing ? <RefreshCw className="animate-spin" /> : <Ellipsis />}
+                </Button>
+              }
+            >
+              {isTauri && (
+                <MenuItem onSelect={() => void openFolder()}>
+                  <FolderOpen />
+                  {t("library.openFolder")}
+                </MenuItem>
+              )}
+              {activeSubs && (
+                <MenuItem disabled={refreshing} onSelect={() => void refreshAll()}>
+                  <RefreshCw />
+                  {t("subscription.refreshAll")}
+                </MenuItem>
+              )}
+            </Menu>
+          )}
         </>
       }
     >
@@ -167,13 +190,29 @@ export function LibraryPage() {
         />
       ) : (
         <>
-          <div className="mb-6 flex flex-wrap items-center gap-2">
-            {visibleFilters.map((f) => (
-              <Chip key={f} active={filter === f} onClick={() => setFilter(f)}>
-                {t(`library.filters.${f}`)}
-                {(f === "unmatched" || f === "missing" || f === "error") && ` ${counts[f]}`}
-              </Chip>
-            ))}
+          {resumable.length > 0 && <ContinueRow items={resumable} />}
+          <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-3">
+            {/* 筛选：带计数的分段控件；出错、缺集等异常类只在有的时候出现 */}
+            <div role="group" aria-label={t("library.filterGroup")} className="flex flex-wrap gap-0.5 rounded-lg bg-surface-3 p-0.5">
+              {visibleFilters.map((f) => {
+                const alert = (f === "missing" || f === "error") && counts[f] > 0;
+                return (
+                  <button
+                    key={f}
+                    type="button"
+                    aria-pressed={filter === f}
+                    onClick={() => setFilter(f)}
+                    className={cn(
+                      "flex h-8 items-center gap-1.5 rounded-md px-3 text-[13px] whitespace-nowrap transition-colors duration-150",
+                      filter === f ? "bg-surface-2 font-medium text-fg shadow-card" : "text-fg-muted hover:text-fg",
+                    )}
+                  >
+                    {t(`library.filters.${f}`)}
+                    <span className={cn("text-xs tabular-nums", alert ? "font-semibold text-warning" : "text-fg-subtle")}>{counts[f]}</span>
+                  </button>
+                );
+              })}
+            </div>
             <div className="ml-auto flex items-center gap-2">
               <SearchInput value={keyword} onChange={setKeyword} placeholder={t("library.searchPlaceholder")} className="w-52" />
               <Select
@@ -207,9 +246,84 @@ export function LibraryPage() {
   );
 }
 
+/** 继续观看的卡片最窄宽度与间距：按容器宽度算出一行放得下几张，只显示这么多，不换行也不横向滚动 */
+const CONTINUE_MIN = 320;
+const CONTINUE_GAP = 16;
+
+function ContinueRow({ items }: { items: ShelfItem[] }) {
+  const { t } = useTranslation();
+  const row = useRef<HTMLDivElement>(null);
+  const [cols, setCols] = useState(3);
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([entry]) => {
+      const w = entry?.contentRect.width ?? 0;
+      setCols(Math.max(1, Math.floor((w + CONTINUE_GAP) / (CONTINUE_MIN + CONTINUE_GAP))));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <section className="mb-8" aria-label={t("library.continueWatching")}>
+      <h2 className="mb-3 text-base font-semibold">{t("library.continueWatching")}</h2>
+      {/* 列数固定为放得下的张数：只有一两部时卡片保持原宽，不会被拉满 */}
+      <div ref={row} className="grid gap-4" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+        {items.slice(0, cols).map((i) => (
+          <ContinueCard key={i.key} item={i} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** 继续观看的一张横卡：封面、看到哪一集、本集进度、剩余时长，右下「继续」直接接着播 */
+function ContinueCard({ item }: { item: ShelfItem }) {
+  const { t } = useTranslation();
+  const pb = useLibraryPlayback(item.animeId, item.local?.title ?? item.title);
+  const next = pb.next;
+  const pos = next?.position ?? 0;
+  const dur = next?.duration ?? 0;
+  const started = !!next && !next.finished && pos > 5;
+  const label = !next ? "" : next.episode == null ? t("player.play") : started ? t("library.epAt", { n: next.episode, time: formatDuration(pos) }) : t("library.epUp", { n: next.episode });
+  const ratio = started && dur > 0 ? Math.min(1, pos / dur) : 0;
+  const left = started && dur > pos ? Math.max(1, Math.round((dur - pos) / 60)) : null;
+  const fresh = item.local?.newEpisodes ?? 0;
+  const note = [left != null ? t("library.minutesLeft", { count: left }) : null, fresh > 0 ? t("library.newBadge", { count: fresh }) : null].filter(Boolean).join(" · ");
+  return (
+    <div className="group flex min-w-0 gap-3.5 rounded-xl bg-surface-2 p-3 shadow-card transition-[transform,box-shadow] duration-200 ease-out hover:-translate-y-0.5 hover:shadow-pop">
+      <Link to={libraryLink(item)} tabIndex={-1} aria-hidden className="shrink-0">
+        <Cover src={item.cover} alt="" className="h-[104px] w-[72px] rounded-lg" />
+      </Link>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Link to={libraryLink(item)} className="truncate text-[15px] leading-snug font-semibold transition-colors hover:text-accent" title={item.title}>
+          {item.title}
+        </Link>
+        <p className="mt-1 truncate text-[13px] text-fg-muted tabular-nums">{label}</p>
+        <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-surface-3">
+          <div className="h-full rounded-full bg-accent" style={{ width: `${ratio * 100}%` }} />
+        </div>
+        <div className="mt-auto flex items-center gap-2 pt-2">
+          <span className="min-w-0 flex-1 truncate text-xs text-fg-subtle tabular-nums">{note}</span>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="group-hover:bg-accent group-hover:text-accent-fg"
+            disabled={!next || !pb.canPlay}
+            onClick={() => next && pb.play(next)}
+          >
+            <Play className="fill-current" />
+            {t("library.continue")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /**
- * 一部番的卡片。封面四角各司其职：左上追番状态（或「未识别」），右上「N 集新」，左下看到第几集；
- * 副标题优先写追番状态，没追的写「N 集 · 大小」。未识别的番悬停时在封面底部出现「匹配番剧」，就地匹配
+ * 一部番的卡片。封面上只放需要一眼看到的：左上「N 集新」，右上追番状态（出错 / 缺集醒目，追番中只是一枚小图标）；
+ * 观看状态挪到封面下方：一行文字加一条细进度条。未识别的番悬停时在封面底部出现「匹配番剧」，就地匹配
  */
 function ShelfCard({ item }: { item: ShelfItem }) {
   const { t } = useTranslation();
@@ -218,27 +332,41 @@ function ShelfCard({ item }: { item: ShelfItem }) {
   const localMeta = local ? `${t("library.episodes", { count: local.episodes })} · ${formatBytes(local.totalSize)}` : "";
   // 追番还没找到资源（「已完结」「正在查找资源」）但本地已有文件的（比如导入后才追的），本地文件更有信息量
   const idle = !!sub && !sub.archivedAt && sub.status !== "paused" && !sub.lastError && !sub.missingEpisodes.length && !sub.downloadedEpisodes.length && !sub.selectedEpisodes.length;
-  const subtitle = sub && !(idle && local) ? subscriptionMeta(sub, t) : localMeta;
+  const played = !!local?.lastPlayed;
+  const done = !!local && local.unwatched === 0 && local.watched > 0;
+  // 状态行：看过的写看到哪一集，没看过的写追番状态，都没有写「未开始」
+  const status = played && local ? watchLabel(local, t) : sub && !(idle && local) ? subscriptionMeta(sub, t) : local ? t("library.notStarted") : "";
+  const progress = local && local.episodes > 0 ? Math.min(1, local.watched / local.episodes) : 0;
 
   return (
     <div className={cn("group relative", sub?.status === "paused" && "opacity-60 transition-opacity hover:opacity-100")}>
       <Link to={libraryLink(item)} className="flex flex-col gap-2.5 rounded-lg outline-offset-4" aria-label={item.title}>
         <div className="relative">
           <Cover src={item.cover} alt={item.title} className="aspect-[2/3] rounded-lg shadow-card ring-1 ring-border transition-[transform,box-shadow] duration-200 ease-out group-hover:-translate-y-1 group-hover:shadow-pop" />
-          <StatusBadge item={item} />
           {local && local.newEpisodes > 0 && (
-            <span className="absolute top-2 right-2 rounded-md bg-accent px-1.5 py-0.5 text-[11px] font-semibold text-accent-fg shadow-card">
+            <span className="absolute top-2 left-2 flex items-center gap-1 rounded-full bg-white/95 py-0.5 pr-2 pl-1.5 text-[11px] font-semibold text-accent shadow-card">
+              <span aria-hidden className="size-1.5 rounded-full bg-accent" />
               {t("library.newBadge", { count: local.newEpisodes })}
             </span>
           )}
-          {/* 未识别的番悬停时，看到第几集让位给「匹配番剧」 */}
-          {local && <WatchBadge entry={local} className={cn(unmatched && "transition-opacity group-hover:opacity-0 group-focus-within:opacity-0")} />}
+          <StatusBadge item={item} />
         </div>
         <div className="min-w-0 px-0.5">
           <h3 className="truncate text-[13.5px] leading-snug font-medium" title={item.title}>
             {item.title}
           </h3>
-          <p className="mt-1 truncate text-xs text-fg-subtle">{subtitle}</p>
+          <div className="mt-1 flex items-center gap-2 text-xs">
+            <span className={cn("flex min-w-0 items-center gap-1 truncate", done ? "font-medium text-success" : played ? "text-fg-muted" : "text-fg-subtle")}>
+              {done && <Check className="size-3 shrink-0" strokeWidth={3} />}
+              <span className="truncate">{status}</span>
+            </span>
+            {played && localMeta && <span className="ml-auto shrink-0 text-fg-subtle tabular-nums">{localMeta}</span>}
+          </div>
+          {local && local.episodes > 0 && (
+            <div aria-hidden className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-surface-3">
+              <div className={cn("h-full rounded-full", done ? "bg-success" : "bg-accent")} style={{ width: `${progress * 100}%` }} />
+            </div>
+          )}
         </div>
       </Link>
       {/* 放在链接外面：对话框里的点击会沿 React 树冒泡，放进链接会顺带跳转 */}
@@ -260,11 +388,11 @@ function ShelfCard({ item }: { item: ShelfItem }) {
   );
 }
 
-/** 封面左上角：出错或缺集 > 未识别 > 归档 > 暂停 > 追番中；没追的已识别番不显示 */
+/** 封面右上角：出错或缺集 > 未识别 > 归档 > 暂停 > 追番中；没追的已识别番不显示 */
 function StatusBadge({ item }: { item: ShelfItem }) {
   const { t } = useTranslation();
   const { sub } = item;
-  const round = "absolute top-2 left-2 flex size-6 items-center justify-center rounded-full shadow-card";
+  const round = "absolute top-2 right-2 flex size-6 items-center justify-center rounded-full shadow-card";
   const icon = (label: string, className: string, children: ReactNode) => (
     <span title={label} aria-label={label} className={cn(round, className)}>
       {children}
@@ -275,31 +403,17 @@ function StatusBadge({ item }: { item: ShelfItem }) {
     return icon(label, "bg-amber-500 text-white", <AlertCircle className="size-4" strokeWidth={2.4} />);
   }
   if (item.animeId == null) {
-    return <span className="absolute top-2 left-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] font-medium text-white shadow-card backdrop-blur-sm">{t("library.filters.unmatched")}</span>;
+    return <span className="absolute top-2 right-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] font-medium text-white shadow-card backdrop-blur-sm">{t("library.filters.unmatched")}</span>;
   }
   if (!sub) return null;
-  if (sub.archivedAt) return icon(t("follow.archived"), "bg-black/60 text-white backdrop-blur-sm", <Archive className="size-3.5" />);
-  if (sub.status === "paused") return icon(t("follow.paused"), "bg-black/60 text-white backdrop-blur-sm", <Pause className="size-3.5 fill-current" />);
-  return icon(t("follow.following"), "bg-accent text-accent-fg", <Heart className="size-3.5 fill-current" />);
+  if (sub.archivedAt) return icon(t("follow.archived"), "bg-black/55 text-white backdrop-blur-sm", <Archive className="size-3.5" />);
+  if (sub.status === "paused") return icon(t("follow.paused"), "bg-black/55 text-white backdrop-blur-sm", <Pause className="size-3.5 fill-current" />);
+  return icon(t("follow.following"), "bg-black/45 text-white backdrop-blur-sm", <Heart className="size-3.5 fill-current" />);
 }
 
-/**
- * 观看进度角标：封面左下角一枚半透明深色胶囊，写明看到哪一集，比整体进度条更能回答「上次看到哪」。
- * 全部看完显示「已看完」；看过但最近那集没有集号时显示「看过部分」；没看过不显示。
- */
-function WatchBadge({ entry, className }: { entry: LibraryEntry; className?: string }) {
-  const { t } = useTranslation();
-  if (!entry.lastPlayed) return null;
-  const done = entry.unwatched === 0 && entry.watched > 0;
-  const label = done
-    ? t("library.allWatched")
-    : entry.lastEpisode != null
-      ? t(entry.lastFinished ? "library.finishedEp" : "library.watchingEp", { n: entry.lastEpisode })
-      : t("library.inProgress");
-  return (
-    <span className={cn("absolute bottom-2 left-2 flex max-w-[calc(100%-16px)] items-center gap-1 rounded-md bg-black/60 py-[3px] pr-2 pl-1.5 text-[11px] leading-4 font-medium text-white shadow-card backdrop-blur-sm", className)}>
-      {done ? <Check className="size-3 shrink-0 text-emerald-400" strokeWidth={3} /> : <Play className="size-3 shrink-0 fill-accent text-accent" />}
-      <span className="truncate">{label}</span>
-    </span>
-  );
+/** 看到哪一集：全部看完写「已看完」；最近那集没有集号时写「看过部分」 */
+function watchLabel(entry: LibraryEntry, t: TFunction): string {
+  if (entry.unwatched === 0 && entry.watched > 0) return t("library.allWatched");
+  if (entry.lastEpisode != null) return t(entry.lastFinished ? "library.finishedEp" : "library.watchingEp", { n: entry.lastEpisode });
+  return t("library.inProgress");
 }
