@@ -286,7 +286,7 @@ function Rail({ items, now, weekName }: { items: Item[]; now: Date; weekName: (w
   const sameDay = (a: Date) => lateNightWeekday(a) === lateNightWeekday(now) && Math.abs(a.getTime() - now.getTime()) < DAY_MS;
 
   return (
-    <aside aria-label={t("schedule.overview")} className="flex flex-[1_1_280px] flex-col gap-4">
+    <aside aria-label={t("schedule.overview")} className="flex min-w-0 flex-[1_1_280px] flex-col gap-4">
       {upcoming && (
         <section className="rounded-xl bg-surface-2 p-4 shadow-card">
           <h2 className="text-[13px] font-semibold text-fg-muted">{t("schedule.nextUp")}</h2>
