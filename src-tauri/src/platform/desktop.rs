@@ -228,9 +228,6 @@ pub fn run() {
             let language = state.settings.blocking_read().general.language;
             let host = Host::new(state, Box::new(Desktop(app.handle().clone())), app.path().resource_dir().ok());
             crate::start_background(&host);
-            if let Some(dir) = host.resource_dir() {
-                crate::web_subtitles::use_bundled_tools(dir);
-            }
             // 播放页读取媒体文件与字幕：失败时播放页不可用，桌面版仍可用 mpv 播放
             if let Err(e) = crate::media_http::spawn_local(&host) {
                 tracing::error!(error = %e, "本机媒体服务启动失败");

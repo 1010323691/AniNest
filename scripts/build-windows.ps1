@@ -138,8 +138,6 @@ if (-not $NoMpv) {
   Write-Step "随包 mpv（版本见 scripts/mpv-windows.json）"
   & (Join-Path $PSScriptRoot "fetch-mpv.ps1") -IfChanged
 }
-Write-Step "随包 ffmpeg（播放页抽取内封字幕，版本见 scripts/ffmpeg-windows.json）"
-& (Join-Path $PSScriptRoot "fetch-ffmpeg.ps1") -IfChanged
 
 # ---------------------------------------------------------------- 5. 自测
 if ($SkipChecks) {
@@ -168,7 +166,7 @@ if (Test-Path $oldSetup) {
   try { [IO.File]::Open($oldSetup, "Open", "ReadWrite", "None").Dispose() }
   catch { throw "上次打出的安装包正在运行或被占用，请先关闭它：$oldSetup" }
 }
-$configs = @("--config", "src-tauri/tauri.release.conf.json", "--config", "src-tauri/tauri.ffmpeg.conf.json")
+$configs = @("--config", "src-tauri/tauri.release.conf.json")
 if (-not $NoMpv) { $configs += @("--config", "src-tauri/tauri.mpv.conf.json") }
 Invoke-Checked "tauri build" { npx tauri build --bundles nsis @configs }
 

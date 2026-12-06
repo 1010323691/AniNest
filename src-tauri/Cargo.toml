@@ -31,7 +31,7 @@ desktop = [
 ]
 server = ["media", "dep:futures-util", "dep:hmac"]
 # 播放页的媒体与字幕 HTTP 路由（服务端版的网页服务、桌面版的本机媒体服务共用）
-media = ["dep:axum", "dep:tower", "dep:tower-http", "dep:encoding_rs", "dep:getrandom"]
+media = ["dep:axum", "dep:tower", "dep:tower-http", "dep:encoding_rs", "dep:getrandom", "dep:flate2"]
 
 [[bin]]
 name = "aninest"
@@ -61,6 +61,8 @@ tower = { version = "0.5", features = ["util"], optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
 encoding_rs = { version = "0.8", optional = true }
+# 播放页：解压 MKV 里 zlib 压缩的字幕轨（见 src/mkv.rs）
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"], optional = true }
 # 网页版：访问密码哈希（PBKDF2-HMAC-SHA256）、会话与媒体链接签名；桌面版：校验插帧运行环境
 sha2 = "0.11"
 hmac = { version = "0.13", optional = true }
@@ -99,6 +101,8 @@ zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2
 
 [dev-dependencies]
 tempfile = "3"
+# 测试里当对照：用另一个独立实现读同一个 MKV，核对 src/mkv.rs 解出的字幕
+matroska-demuxer = "0.8"
 sha1 = "0.11"
 
 # 体积优化参考：https://tauri.app/concept/size/#cargo-configuration
