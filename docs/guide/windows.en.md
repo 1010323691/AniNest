@@ -8,7 +8,7 @@ There are two ways to run AniNest on Windows:
 
 | Form | For | Description |
 |---|---|---|
-| **Desktop edition** (this page) | Your own computer | App window + tray, playback in a separate mpv window |
+| **Desktop edition** (this page) | Your own computer | App window + tray, playback inside the app (an mpv window with upscaling / interpolation on) |
 | Server edition | An always-on Windows machine you want to reach from a phone or TV browser | Use Docker Desktop or run `aninest-server` directly; see [NAS / Docker Deployment](deploy.en.md) |
 
 ## System requirements
@@ -16,7 +16,7 @@ There are two ways to run AniNest on Windows:
 - Windows 10 1809 or later, or Windows 11, x64.
 - WebView2 runtime: included with Windows 11; if it is missing on Windows 10, the installer downloads and installs it.
 - Nothing else to install: the C/C++ runtime is statically linked, and the installer bundles the mpv player and the Vulkan loader, so there is no extra software or .NET to download.
-- Disk: about 140 MB after installation (of which mpv is about 125 MB); show files take whatever space they need.
+- Disk: about 310 MB after installation (mpv is about 125 MB, and the ffmpeg used to extract subtitles for the built-in player about 170 MB); show files take whatever space they need.
 
 ## Installation
 
@@ -36,7 +36,9 @@ The first launch runs the three-step setup ("Choose where to store anime" → "A
 
 ## Player (mpv)
 
-The desktop edition plays in a separate mpv window: hardware decoding, resume playback, auto-play next episode, automatic intro/outro skipping (when community data exists), and automatic loading of subtitles with the same name; each show remembers the subtitle and audio track you last chose. Use mpv's own control bar and shortcuts to switch subtitles / audio tracks, change speed and go full screen; press `s` to take a screenshot (saved to "Pictures\AniNest"), and `>` / `<` to go to the next / previous episode.
+The desktop edition plays inside the app by default; MKV embedded subtitles are extracted with the ffmpeg bundled in the installer. It switches to a separate mpv window when upscaling or interpolation is on, and automatically when the built-in player can't decode a file (common on PCs without the HEVC extension), saving your position first.
+
+In the mpv window: hardware decoding, resume playback, auto-play next episode, automatic intro/outro skipping (when community data exists), and automatic loading of subtitles with the same name; each show remembers the subtitle and audio track you last chose. Use mpv's own control bar and shortcuts to switch subtitles / audio tracks, change speed and go full screen; press `s` to take a screenshot (saved to "Pictures\AniNest"), and `>` / `<` to go to the next / previous episode.
 
 The app looks for mpv in the following order and uses the first one it finds:
 

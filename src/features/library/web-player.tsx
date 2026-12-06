@@ -7,13 +7,16 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { mediaUrl } from "@/services/runtime";
+import { isTauri, isWeb, mediaUrl } from "@/services/runtime";
+import { toast } from "@/stores/toast";
+import type { AppError } from "@/types/app";
 import { useSettings } from "@/hooks/useSettings";
 import type { MediaFile, SkipTimes } from "@/types/library";
 import { SUB_OFF, rememberSubtitle, subtitleUrl, useAssRenderer, useSubtitleTracks } from "./web-subtitles";
 import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
 import { EpisodePanel, MediaInfo, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
+import { needsMpv } from "./player-route";
 
 const SAVE_EVERY = 5;
 type SkipKind = "op" | "ed";
@@ -70,7 +73,7 @@ function useMedia(query: string): boolean {
   return match;
 }
 
-/** 网页版正在播放的剧集（桌面版用独立的 mpv 窗口） */
+/** 播放页正在播放的剧集（三端共用；桌面版要用 mpv 的文件不经过这里，见 player-route） */
 export const useWebPlayer = create<{ file: MediaFile | null }>(() => ({ file: null }));
 
 function copyByCommand(text: string): boolean {
@@ -92,7 +95,10 @@ function copyByCommand(text: string): boolean {
   return ok;
 }
 
-/** 网页版播放器：浏览器直接播放媒体库文件，定期回报进度。编码浏览器不支持时可复制链接交给外部播放器 */
+/**
+ * 播放页：浏览器 / WebView 直接播放媒体库文件，定期回报进度。
+ * 编码播放不了时：桌面版自动转到 mpv 接着播；网页版可复制链接交给外部播放器
+ */
 export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -111,7 +117,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const subTrack = subs.tracks.find((t) => t.id === subs.selected) ?? null;
   const assState = useAssRenderer(video, file, subTrack);
   // 外部播放器用带签名、有时效的链接，不需要输入密码；打开时先取好，复制时不用再等网络（剪贴板要求在点击时同步写入）
-  const link = useQuery({ queryKey: ["media-link", file?.id], queryFn: () => ipc.mediaLink(file?.id ?? 0), enabled: !!file, staleTime: 60 * 60 * 1000 }).data;
+  const link = useQuery({ queryKey: ["media-link", file?.id], queryFn: () => ipc.mediaLink(file?.id ?? 0), enabled: !!file && isWeb, staleTime: 60 * 60 * 1000 }).data;
   // 片头片尾：播放器读到时长后查询；每个区间只自动跳一次，往回拖进去想看时不再跳
   const [skip, setSkip] = useState<SkipTimes | null>(null);
   const [region, setRegion] = useState<SkipKind | null>(null);
@@ -232,6 +238,21 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     return () => window.removeEventListener("keydown", onKey);
   });
 
+  // 桌面版：窗口隐藏到托盘时暂停（不然在后台继续出声），切到后台时先存一次进度
+  useEffect(() => {
+    if (!isTauri || !file) return;
+    const onHide = () => {
+      if (document.visibilityState !== "hidden") return;
+      void save(false).catch(() => {});
+      void import("@tauri-apps/api/window")
+        .then(({ getCurrentWindow }) => getCurrentWindow().isVisible())
+        .then((visible) => !visible && video.current?.pause())
+        .catch(() => {});
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  });
+
   if (!file) return null;
 
   const save = (finished: boolean): Promise<void> => {
@@ -240,12 +261,29 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     lastSaved.current = v.currentTime;
     return ipc.savePlayback(file.id, finished ? 0 : v.currentTime, Number.isFinite(v.duration) ? v.duration : null, finished);
   };
+  /** 桌面版：关掉播放页，用 mpv 播放 target（调用前已保存好进度）；unsupported 表示是播放页解码不了才转过去 */
+  const toMpv = (target: MediaFile, unsupported: boolean) => {
+    useWebPlayer.setState({ file: null });
+    ipc.playMedia(target.id).then(
+      () => {
+        if (unsupported) toast.info(t("player.mpvHandoff"));
+        void qc.invalidateQueries({ queryKey: ["player"] });
+        void qc.invalidateQueries({ queryKey: ["library-files"] });
+      },
+      (e: AppError) => toast.error(t("player.failed"), e.message),
+    );
+  };
+  /** 换集：要用 mpv 的文件（如 macOS 上的 MKV）直接交给 mpv，其余留在播放页 */
+  const open = (target: MediaFile) => {
+    if (needsMpv(target, settings?.player)) return toMpv(target, false);
+    useWebPlayer.setState({ file: target });
+    void qc.invalidateQueries({ queryKey: ["library-files"] });
+  };
   /** 换到同一部番的上一集 / 下一集；没有时返回 false */
   const go = async (forward: boolean): Promise<boolean> => {
     const target = await ipc.adjacentMedia(file.id, forward).catch(() => null);
     if (!target) return false;
-    useWebPlayer.setState({ file: target });
-    void qc.invalidateQueries({ queryKey: ["library-files"] });
+    open(target);
     return true;
   };
   const switchTo = (forward: boolean) => {
@@ -257,10 +295,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const playFile = (target: MediaFile) => {
     void save(false)
       .catch(() => {})
-      .then(() => {
-        useWebPlayer.setState({ file: target });
-        void qc.invalidateQueries({ queryKey: ["library-files"] });
-      });
+      .then(() => open(target));
   };
   const ended = () => {
     void save(true)
@@ -283,6 +318,14 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       void qc.invalidateQueries({ queryKey: ["library"] });
       void qc.invalidateQueries({ queryKey: ["library-files"] });
     });
+  };
+  /** 桌面版：播放页解码不了时保存进度，用 mpv 从同一位置接着播；找不到 mpv 时显示失败提示 */
+  const fallbackToMpv = async () => {
+    const state = await qc.fetchQuery({ queryKey: ["player"], queryFn: ipc.getPlayerState, staleTime: 5_000 }).catch(() => null);
+    if (useWebPlayer.getState().file?.id !== file.id) return;
+    if (!state?.available) return setFailed(true);
+    await save(false).catch(() => {});
+    toMpv(file, true);
   };
   const skipTo = (kind: SkipKind) => {
     const v = video.current;
@@ -381,7 +424,12 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
             }}
             onPause={() => void save(false)}
             onEnded={ended}
-            onError={() => setFailed(true)}
+            onError={(e) => {
+              // 3：解码失败，4：编码或封装不支持（如没装 HEVC 扩展的 Windows）
+              const code = e.currentTarget.error?.code;
+              if (isTauri && (code === 3 || code === 4)) void fallbackToMpv();
+              else setFailed(true);
+            }}
           >
             {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={subtitleUrl(file.id, subTrack.id)} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
           </video>
@@ -408,11 +456,13 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           )}
           {failed && (
             <div role="alert" className="absolute inset-x-0 top-1/2 mx-auto w-[min(28rem,90vw)] -translate-y-1/2 rounded-xl bg-surface-2 p-5 text-center text-[13px] text-fg">
-              <p>{t("player.webUnsupported")}</p>
-              <Button className="mt-3" variant="primary" size="sm" onClick={copy}>
-                <Link2 />
-                {copied ? t("player.linkCopied") : t("player.copyLink")}
-              </Button>
+              <p>{t(isWeb ? "player.webUnsupported" : "player.desktopUnsupported")}</p>
+              {isWeb && (
+                <Button className="mt-3" variant="primary" size="sm" onClick={copy}>
+                  <Link2 />
+                  {copied ? t("player.linkCopied") : t("player.copyLink")}
+                </Button>
+              )}
             </div>
           )}
           <PlayerControls

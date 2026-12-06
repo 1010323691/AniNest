@@ -21,8 +21,6 @@ export default defineConfig({
     watch: { ignored: ["**/src-tauri/**"] },
   },
   envPrefix: ["VITE_", "TAURI_ENV_"],
-  // 网页版字幕渲染（JASSUB 及其 wasm，约 4MB）只打进网页版：tauri build 时会设置 TAURI_ENV_PLATFORM，桌面版用 mpv 播放用不到
-  define: { __WEB_SUBTITLES__: JSON.stringify(!process.env.TAURI_ENV_PLATFORM) },
   build: {
     // 桌面版 WebView 与网页版常见浏览器（含 Safari、Firefox）
     target: ["chrome120", "safari16", "firefox115"],

@@ -42,7 +42,7 @@ function Main() {
       <WhatsNewDialog />
       <UpdateDialog />
       {isWeb && <DirectoryPickerHost />}
-      {isWeb && <WebPlayer onNavigate={(to) => void router.navigate(to)} />}
+      <WebPlayer onNavigate={(to) => void router.navigate(to)} />
     </>
   );
 }

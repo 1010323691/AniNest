@@ -1,0 +1,177 @@
+//! 播放页用的媒体 HTTP 路由：服务端版挂在网页服务上（经访问控制），桌面版挂在只监听本机的媒体服务上。
+//!
+//! - `GET /api/media/{id}`：媒体库文件，支持 Range
+//! - `GET /api/media/{id}/subtitles/{track}`、`/api/media/{id}/fonts/{name}`、`/api/fonts/fallback`：字幕与字体（见 [`crate::web_subtitles`]）
+//!
+//! 桌面版的媒体服务（[`spawn_local`]）：监听 `127.0.0.1` 的随机端口，路径前缀是每次启动随机生成的令牌，
+//! 不知道令牌的本机程序或网页读不到媒体库。播放页从 `get_media_base` 命令拿到这个地址。
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{FromRef, Path, Request, State};
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+use crate::core::host::Host;
+use crate::core::{AppError, AppResult};
+use crate::library::service::Library;
+use crate::web_subtitles;
+
+/// 桌面版本机媒体服务的地址（`http://127.0.0.1:{端口}/{令牌}`），服务端版为空
+static LOCAL_BASE: OnceLock<String> = OnceLock::new();
+
+pub fn local_base() -> Option<&'static str> {
+    LOCAL_BASE.get().map(String::as_str)
+}
+
+/// 接口错误转成 HTTP 响应：状态码按错误种类，正文是与桌面版 IPC 相同的 JSON
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        let status = match &self {
+            AppError::NotFound => axum::http::StatusCode::NOT_FOUND,
+            AppError::Validation { .. } | AppError::Serde(_) => axum::http::StatusCode::BAD_REQUEST,
+            AppError::Conflict(_) | AppError::Localized { code: "conflict", .. } => axum::http::StatusCode::CONFLICT,
+            AppError::Localized { code: "unauthorized", .. } => axum::http::StatusCode::UNAUTHORIZED,
+            AppError::Localized { code: "tooManyRequests", .. } => axum::http::StatusCode::TOO_MANY_REQUESTS,
+            _ => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (status, axum::Json(self)).into_response()
+    }
+}
+
+/// 媒体库记录对应的文件路径（文件须存在）
+pub async fn media_path(host: &Host, id: i64) -> AppResult<PathBuf> {
+    let file = Library { db: &host.db }.file(id).await?;
+    let path = PathBuf::from(&file.path);
+    if !path.is_file() {
+        return Err(AppError::NotFound);
+    }
+    Ok(path)
+}
+
+pub async fn serve_file(path: &std::path::Path, req: Request) -> Response {
+    // ServeFile 的错误类型是 Infallible：文件读取失败已体现为 404 / 500 响应
+    match ServeFile::new(path).oneshot(req).await {
+        Ok(res) => res.map(Body::new),
+        Err(never) => match never {},
+    }
+}
+
+/// 只按媒体库记录的 ID 提供文件，不接受任意路径
+async fn media(State(host): State<Host>, Path(id): Path<i64>, req: Request) -> Result<Response, AppError> {
+    let path = media_path(&host, id).await?;
+    Ok(serve_file(&path, req).await)
+}
+
+/// 一条字幕（外挂或内封），统一为 UTF-8 的 ASS 或 WebVTT
+async fn subtitle(State(host): State<Host>, Path((id, track)): Path<(i64, String)>) -> Result<Response, AppError> {
+    let video = media_path(&host, id).await?;
+    let (text, format) = web_subtitles::load(&host.paths.cache, id, &video, &track).await?;
+    Ok(([(header::CONTENT_TYPE, format.content_type()), (header::CACHE_CONTROL, "no-cache")], text).into_response())
+}
+
+/// MKV 附带的字体（先经 `subtitle_fonts` 抽取）
+async fn attachment_font(State(host): State<Host>, Path((id, name)): Path<(i64, String)>, req: Request) -> Result<Response, AppError> {
+    let video = media_path(&host, id).await?;
+    let path = web_subtitles::attachment_path(&host.paths.cache, id, &video, &name).ok_or(AppError::NotFound)?;
+    Ok(serve_file(&path, req).await)
+}
+
+async fn fallback_font(req: Request) -> Result<Response, AppError> {
+    let (_, path) = web_subtitles::fallback_font().ok_or(AppError::NotFound)?;
+    Ok(serve_file(&path, req).await)
+}
+
+/// 媒体与字幕路由，状态里要能取出 [`Host`]
+pub fn routes<S>() -> Router<S>
+where
+    Host: FromRef<S>,
+    S: Clone + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/api/media/{id}", get(media))
+        .route("/api/media/{id}/subtitles/{track}", get(subtitle))
+        .route("/api/media/{id}/fonts/{name}", get(attachment_font))
+        .route("/api/fonts/fallback", get(fallback_font))
+}
+
+/// 列出一个媒体文件的字幕轨道
+pub async fn list_subtitles(host: &Host, id: i64) -> AppResult<Vec<web_subtitles::Track>> {
+    let video = media_path(host, id).await?;
+    web_subtitles::list(&video).await
+}
+
+/// 字幕要用的字体：MKV 附件（相对路径，前端加上媒体地址）与系统里的中文后备字体
+pub async fn subtitle_fonts(host: &Host, id: i64) -> AppResult<web_subtitles::SubtitleFonts> {
+    let video = media_path(host, id).await?;
+    let attachments = web_subtitles::attachments(&host.paths.cache, id, &video)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "抽取字体附件失败");
+            Vec::new()
+        })
+        .into_iter()
+        .map(|n| {
+            format!(
+                "/api/media/{id}/fonts/{}",
+                percent_encoding::utf8_percent_encode(&n, percent_encoding::NON_ALPHANUMERIC)
+            )
+        })
+        .collect();
+    let fallback = web_subtitles::fallback_font().map(|(name, _)| web_subtitles::FontRef {
+        name,
+        url: "/api/fonts/fallback".into(),
+    });
+    Ok(web_subtitles::SubtitleFonts { fallback, attachments })
+}
+
+/// 播放页的字幕请求（JASSUB 用 fetch 读取）来自应用自己的页面，与媒体服务不同源：
+/// 地址里带着随机令牌，放开跨域读取不会让其他网页读到媒体库
+#[cfg(feature = "desktop")]
+async fn allow_cross_origin(req: Request, next: axum::middleware::Next) -> Response {
+    let mut res = next.run(req).await;
+    res.headers_mut()
+        .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, axum::http::HeaderValue::from_static("*"));
+    res
+}
+
+/// 桌面版：启动只监听本机的媒体服务，返回它的地址。同一进程只启动一次
+#[cfg(feature = "desktop")]
+pub fn spawn_local(host: &Host) -> AppResult<&'static str> {
+    if let Some(base) = local_base() {
+        return Ok(base);
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| AppError::Platform(format!("无法启动本机媒体服务：{e}")))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let mut raw = [0u8; 16];
+    getrandom::fill(&mut raw).map_err(|e| AppError::Platform(format!("无法生成媒体服务令牌：{e}")))?;
+    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    let app = Router::new()
+        .nest(&format!("/{token}"), routes::<Host>())
+        .layer(axum::middleware::from_fn(allow_cross_origin))
+        .with_state(host.clone());
+    let cancel = host.cancel_token().clone();
+    Host::spawn(async move {
+        let listener = match tokio::net::TcpListener::from_std(listener) {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::error!(error = %e, "本机媒体服务启动失败");
+                return;
+            }
+        };
+        let serve = axum::serve(listener, app).with_graceful_shutdown(async move { cancel.cancelled().await });
+        if let Err(e) = serve.await {
+            tracing::error!(error = %e, "本机媒体服务已退出");
+        }
+    });
+    let base = LOCAL_BASE.get_or_init(|| format!("http://127.0.0.1:{port}/{token}"));
+    tracing::info!(port, "本机媒体服务已启动");
+    Ok(base)
+}

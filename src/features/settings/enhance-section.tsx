@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { formatBytes } from "@/lib/format";
+import { isMac } from "@/features/library/player-route";
 import { ipc, type EnhanceStatus } from "@/services/ipc";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
@@ -21,7 +22,7 @@ const ENHANCE_KEY = ["enhance-status"] as const;
 
 /**
  * 画质增强：超分（FSR 着色器，随应用分发）与 2× 插帧（RIFE；Windows 与 macOS 15+ 的 Apple 芯片 Mac，组件首次开启时下载）。
- * 只在桌面版显示：网页版由浏览器播放。改动在下次打开播放器时生效。
+ * 只在桌面版显示：开了任何一项就改用 mpv 独立窗口播放（播放页做不了），网页版没有 mpv。改动在下次打开播放器时生效。
  */
 export function EnhanceSection({ s, patch }: { s: Settings; patch: Patch }) {
   const { t } = useTranslation();
@@ -92,6 +93,8 @@ export function EnhanceSection({ s, patch }: { s: Settings; patch: Patch }) {
       )}
       <p className="px-5 py-3 text-xs leading-relaxed text-fg-subtle">
         {p.upscale && p.interpolation && !unsupported ? t("settings.enhance.bothNote") : t("settings.enhance.note")}
+        <br />
+        {t(isMac ? "settings.enhance.mpvNoteMac" : "settings.enhance.mpvNote")}
       </p>
     </SettingsSection>
   );

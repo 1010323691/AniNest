@@ -17,6 +17,21 @@ pub async fn get_skip_times(state: &Host, id: i64, duration: f64) -> AppResult<S
     crate::player::skip::skip_times(state, id, duration).await
 }
 
+/// 播放页的字幕轨道（外挂字幕 + 内封文字字幕）
+pub async fn list_subtitles(state: &Host, id: i64) -> AppResult<Vec<crate::web_subtitles::Track>> {
+    crate::media_http::list_subtitles(state, id).await
+}
+
+/// 播放页 ASS 字幕要用的字体
+pub async fn subtitle_fonts(state: &Host, id: i64) -> AppResult<crate::web_subtitles::SubtitleFonts> {
+    crate::media_http::subtitle_fonts(state, id).await
+}
+
+/// 播放页读取媒体与字幕的地址前缀：桌面版是本机媒体服务，服务端版为空（用网页自身的地址）
+pub async fn get_media_base(_state: &Host) -> AppResult<Option<&'static str>> {
+    Ok(crate::media_http::local_base())
+}
+
 pub async fn get_player_state(state: &Host) -> AppResult<PlayerState> {
     Ok(state.player.state(state).await)
 }

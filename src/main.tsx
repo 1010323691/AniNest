@@ -4,6 +4,8 @@ import "@/i18n";
 import "@/styles/globals.css";
 import { App } from "@/app/App";
 import { installInputGuard } from "@/lib/input-guard";
+import { ipc } from "@/services/ipc";
+import { isTauri, setMediaBase } from "@/services/runtime";
 
 async function bootstrap() {
   installInputGuard();
@@ -12,6 +14,8 @@ async function bootstrap() {
     const { installMockIpc } = await import("@/dev/mock-ipc");
     installMockIpc();
   }
+  // 桌面版播放页读取媒体用本机媒体服务；取不到时播放页不可用，仍可用 mpv 播放
+  if (isTauri) setMediaBase(await ipc.getMediaBase().catch(() => null));
   const root = document.getElementById("root");
   if (!root) throw new Error("#root not found");
   createRoot(root).render(

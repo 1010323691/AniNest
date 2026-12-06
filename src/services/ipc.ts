@@ -181,9 +181,11 @@ export const ipc = {
   adjacentMedia: (id: number, forward: boolean) => call<MediaFile | null>("adjacent_media", { id, forward }),
   /** 把未识别的本地番剧匹配到 Bangumi 条目（只改归属，不移动文件） */
   matchLibraryTitle: (title: string, animeId: number) => call<number>("match_library_title", { title, animeId }),
-  /** 网页版：一个文件可用的字幕（外挂 + 内封文字字幕） */
+  /** 桌面版：本机媒体服务的地址前缀，网页版为 null */
+  getMediaBase: () => call<string | null>("get_media_base"),
+  /** 播放页：一个文件可用的字幕（外挂 + 内封文字字幕） */
   listSubtitles: (id: number) => call<SubtitleTrack[]>("list_subtitles", { id }),
-  /** 网页版：ASS 字幕要用的字体（MKV 附带字体与服务器上的中文后备字体） */
+  /** 播放页：ASS 字幕要用的字体（MKV 附带字体与系统里的中文后备字体） */
   subtitleFonts: (id: number) => call<SubtitleFonts>("subtitle_fonts", { id }),
   /** 桌面版：macOS 找不到 mpv 时打开 mpv 官网安装页 */
   openMpvDownload: () => call<void>("open_mpv_download"),

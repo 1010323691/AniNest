@@ -18,6 +18,15 @@ export function TitleBar() {
 }
 
 function DesktopTitleBar() {
+  return (
+    <div data-tauri-drag-region className="flex h-10 shrink-0 items-stretch justify-end">
+      <WindowButtons />
+    </div>
+  );
+}
+
+/** 最小化 / 最大化 / 关闭三个按钮（桌面版无边框窗口）；标题栏与播放页顶栏共用 */
+export function WindowButtons({ className }: { className?: string }) {
   const { t } = useTranslation();
   const { maximized, minimize, toggleMaximize, close } = useWindowControls();
   const { data: settings } = useSettings();
@@ -33,8 +42,8 @@ function DesktopTitleBar() {
   const btn = "flex h-full w-[46px] items-center justify-center text-fg-muted transition-colors duration-100 hover:text-fg [&_svg]:size-[15px]";
 
   return (
-    <div data-tauri-drag-region className="flex h-10 shrink-0 items-stretch justify-end">
-      <div className="flex">
+    <>
+      <div className={cn("flex", className)}>
         <button aria-label={t("window.minimize")} className={cn(btn, "hover:bg-surface-3")} onClick={minimize}>
           <Minus strokeWidth={1.5} />
         </button>
@@ -81,6 +90,6 @@ function DesktopTitleBar() {
           </AlertDialog.Content>
         </AlertDialog.Portal>
       </AlertDialog.Root>
-    </div>
+    </>
   );
 }

@@ -19,7 +19,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -28,14 +27,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
-use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::core::host::{Host, Platform};
 use crate::core::{AppError, AppResult};
 use crate::library::service::Library;
+use crate::media_http;
 use crate::web_auth::{Auth, COOKIE, Mode, SESSION_SECS};
-use crate::web_subtitles;
 
 pub const BIND_ENV: &str = "ANINEST_BIND";
 pub const WEB_DIR_ENV: &str = "ANINEST_WEB_DIR";
@@ -58,17 +56,9 @@ struct App {
     stop: tokio_util::sync::CancellationToken,
 }
 
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        let status = match &self {
-            AppError::NotFound => StatusCode::NOT_FOUND,
-            AppError::Validation { .. } | AppError::Serde(_) => StatusCode::BAD_REQUEST,
-            AppError::Conflict(_) | AppError::Localized { code: "conflict", .. } => StatusCode::CONFLICT,
-            AppError::Localized { code: "unauthorized", .. } => StatusCode::UNAUTHORIZED,
-            AppError::Localized { code: "tooManyRequests", .. } => StatusCode::TOO_MANY_REQUESTS,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        };
-        (status, axum::Json(self)).into_response()
+impl axum::extract::FromRef<App> for Host {
+    fn from_ref(app: &App) -> Host {
+        app.host.clone()
     }
 }
 
@@ -79,33 +69,6 @@ async fn invoke(State(app): State<App>, Path(cmd): Path<String>, axum::Json(args
         "check_update" => Ok(axum::Json(serde_json::to_value(crate::server_update::check(&app.host).await?)?)),
         "install_update" => crate::server_update::install().await.map(|()| axum::Json(Value::Null)),
         "install_status" => Ok(axum::Json(serde_json::to_value(crate::server_update::install_status())?)),
-        "list_subtitles" => {
-            let video = media_path(&app, media_id(&args)?).await?;
-            Ok(axum::Json(serde_json::to_value(web_subtitles::list(&video).await?)?))
-        }
-        "subtitle_fonts" => {
-            let id = media_id(&args)?;
-            let video = media_path(&app, id).await?;
-            let attachments = web_subtitles::attachments(&app.host.paths.cache, id, &video)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "抽取字体附件失败");
-                    Vec::new()
-                })
-                .into_iter()
-                .map(|n| {
-                    format!(
-                        "/api/media/{id}/fonts/{}",
-                        percent_encoding::utf8_percent_encode(&n, percent_encoding::NON_ALPHANUMERIC)
-                    )
-                })
-                .collect();
-            let fallback = web_subtitles::fallback_font().map(|(name, _)| web_subtitles::FontRef {
-                name,
-                url: "/api/fonts/fallback".into(),
-            });
-            Ok(axum::Json(serde_json::to_value(web_subtitles::SubtitleFonts { fallback, attachments })?))
-        }
         // 外部播放器链接：带签名、7 天有效，修改密码后失效
         "media_link" => {
             let id: i64 = serde_json::from_value(args.get("id").cloned().unwrap_or(Value::Null))?;
@@ -157,53 +120,6 @@ async fn events(State(app): State<App>) -> Sse<impl futures_util::Stream<Item = 
 /// 后台事件。data 不能为空：浏览器（EventSource）会丢弃没有 data 的事件，网页版就收不到任何后台变更
 fn sse_event(name: &'static str) -> Event {
     Event::default().event(name).data(name)
-}
-
-fn media_id(args: &Value) -> AppResult<i64> {
-    args.get("id").and_then(Value::as_i64).ok_or_else(|| AppError::validation("id", "缺少媒体 ID"))
-}
-
-/// 媒体库记录对应的文件路径（文件须存在）
-async fn media_path(app: &App, id: i64) -> AppResult<PathBuf> {
-    let file = Library { db: &app.host.db }.file(id).await?;
-    let path = PathBuf::from(&file.path);
-    if !path.is_file() {
-        return Err(AppError::NotFound);
-    }
-    Ok(path)
-}
-
-async fn serve_file(path: &std::path::Path, req: Request) -> Response {
-    // ServeFile 的错误类型是 Infallible：文件读取失败已体现为 404 / 500 响应
-    match ServeFile::new(path).oneshot(req).await {
-        Ok(res) => res.map(Body::new),
-        Err(never) => match never {},
-    }
-}
-
-/// 只按媒体库记录的 ID 提供文件，不接受任意路径
-async fn media(State(app): State<App>, Path(id): Path<i64>, req: Request) -> Result<Response, AppError> {
-    let path = media_path(&app, id).await?;
-    Ok(serve_file(&path, req).await)
-}
-
-/// 一条字幕（外挂或内封），统一为 UTF-8 的 ASS 或 WebVTT
-async fn subtitle(State(app): State<App>, Path((id, track)): Path<(i64, String)>) -> Result<Response, AppError> {
-    let video = media_path(&app, id).await?;
-    let (text, format) = web_subtitles::load(&app.host.paths.cache, id, &video, &track).await?;
-    Ok(([(header::CONTENT_TYPE, format.content_type()), (header::CACHE_CONTROL, "no-cache")], text).into_response())
-}
-
-/// MKV 附带的字体（先经 `subtitle_fonts` 抽取）
-async fn attachment_font(State(app): State<App>, Path((id, name)): Path<(i64, String)>, req: Request) -> Result<Response, AppError> {
-    let video = media_path(&app, id).await?;
-    let path = web_subtitles::attachment_path(&app.host.paths.cache, id, &video, &name).ok_or(AppError::NotFound)?;
-    Ok(serve_file(&path, req).await)
-}
-
-async fn fallback_font(req: Request) -> Result<Response, AppError> {
-    let (_, path) = web_subtitles::fallback_font().ok_or(AppError::NotFound)?;
-    Ok(serve_file(&path, req).await)
 }
 
 fn client_ip(req: &Request) -> IpAddr {
@@ -421,10 +337,7 @@ fn router(app: App, web_dir: PathBuf) -> Router {
     Router::new()
         .route("/api/invoke/{cmd}", post(invoke))
         .route("/api/events", get(events))
-        .route("/api/media/{id}", get(media))
-        .route("/api/media/{id}/subtitles/{track}", get(subtitle))
-        .route("/api/media/{id}/fonts/{name}", get(attachment_font))
-        .route("/api/fonts/fallback", get(fallback_font))
+        .merge(media_http::routes())
         .route("/api/health", get(health))
         .route("/api/auth/status", get(auth_status))
         .route("/api/auth/setup", post(auth_setup))

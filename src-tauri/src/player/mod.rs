@@ -1,5 +1,6 @@
 //! 原生播放：以独立窗口运行随应用分发的 mpv，并通过 JSON IPC 控制与回读进度。
-//! 选择独立窗口而非嵌入 WebView 的原因见 docs/dev/adr/0004-player.md。
+//! 桌面版默认用播放页（WebView 里的 `<video>`），只在开了超分 / 插帧、macOS 播 MKV、播放页解码失败时才用这里，
+//! 见 docs/dev/adr/0008-unified-player.md；选择独立窗口而非嵌入 WebView 的原因见 docs/dev/adr/0004-player.md。
 
 pub mod enhance;
 pub mod ipc;
@@ -66,7 +67,11 @@ fn clear_quarantine(app: &Path) {
         if !app.is_dir() {
             return;
         }
-        match std::process::Command::new("/usr/bin/xattr").args(["-dr", "com.apple.quarantine"]).arg(app).output() {
+        match std::process::Command::new("/usr/bin/xattr")
+            .args(["-dr", "com.apple.quarantine"])
+            .arg(app)
+            .output()
+        {
             Ok(out) if !out.status.success() => {
                 tracing::warn!(stderr = %String::from_utf8_lossy(&out.stderr).trim(), "清除随包 mpv 的隔离属性失败")
             }

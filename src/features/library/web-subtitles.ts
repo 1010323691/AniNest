@@ -1,5 +1,6 @@
 import { useEffect, useState, type RefObject } from "react";
 import { ipc } from "@/services/ipc";
+import { mediaHref } from "@/services/runtime";
 import type { SubtitleLanguage } from "@/types/settings";
 import type { MediaFile, SubtitleTrack } from "@/types/library";
 
@@ -20,7 +21,7 @@ function remembered(f: MediaFile): Remembered | null {
   }
 }
 
-/** 按番记住网页版选的字幕（与桌面版 mpv 的记忆各自独立） */
+/** 按番记住播放页选的字幕（与桌面版 mpv 的记忆各自独立） */
 export function rememberSubtitle(f: MediaFile, track: SubtitleTrack | null) {
   const value: Remembered = track ? { off: false, label: track.label, lang: track.lang } : { off: true };
   try {
@@ -49,7 +50,7 @@ export function pickSubtitle(tracks: SubtitleTrack[], memory: Remembered | null,
   return (tracks.find((t) => t.default) ?? tracks[0])?.id ?? SUB_OFF;
 }
 
-export const subtitleUrl = (mediaId: number, trackId: string) => `${window.location.origin}/api/media/${mediaId}/subtitles/${encodeURIComponent(trackId)}`;
+export const subtitleUrl = (mediaId: number, trackId: string) => mediaHref(`/api/media/${mediaId}/subtitles/${encodeURIComponent(trackId)}`);
 
 /** 列出当前文件的字幕并选出默认的一条 */
 export function useSubtitleTracks(file: MediaFile | null, prefer: SubtitleLanguage) {
@@ -84,7 +85,7 @@ export function useAssRenderer(video: RefObject<HTMLVideoElement | null>, file: 
   const [state, setState] = useState<"idle" | "loading" | "error">("idle");
   useEffect(() => {
     const el = video.current;
-    if (!__WEB_SUBTITLES__ || !file || !el || track?.format !== "ass") {
+    if (!file || !el || track?.format !== "ass") {
       setState("idle");
       return;
     }
@@ -92,19 +93,18 @@ export function useAssRenderer(video: RefObject<HTMLVideoElement | null>, file: 
     let instance: { destroy: () => Promise<void> } | null = null;
     setState("loading");
     (async () => {
-      const [{ default: JASSUB }, fonts] = await Promise.all([(__WEB_SUBTITLES__ ? import("jassub") : Promise.reject(new Error("jassub not bundled"))), ipc.subtitleFonts(file.id).catch(() => null)]);
+      const [{ default: JASSUB }, fonts] = await Promise.all([import("jassub"), ipc.subtitleFonts(file.id).catch(() => null)]);
       // 先取一次字幕：内封字幕要在服务端抽取，失败时能提示，而不是静默没有字幕
       const res = await fetch(subtitleUrl(file.id, track.id));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const subContent = await res.text();
       if (!alive) return;
-      const abs = (u: string) => new URL(u, window.location.origin).href;
       const fallback = fonts?.fallback;
       instance = new JASSUB({
         video: el,
         subContent,
-        fonts: (fonts?.attachments ?? []).map(abs),
-        availableFonts: fallback ? { [fallback.name]: abs(fallback.url) } : undefined,
+        fonts: (fonts?.attachments ?? []).map(mediaHref),
+        availableFonts: fallback ? { [fallback.name]: mediaHref(fallback.url) } : undefined,
         defaultFont: fallback?.name,
         // 没有后备字体时才去查本机字体（Chrome 会弹权限提示）
         queryFonts: fallback ? false : "local",
