@@ -44,11 +44,17 @@ npm run build:win
 
 ### 插帧组件（不进安装包）
 
-设置里的「2× 插帧」要一套约 44 MiB 的运行环境（Python embeddable + VapourSynth R82 + RIFE ncnn Vulkan 插件与模型），用户开启时从本仓库 GitHub Releases 下载。只有升级组件时才需要重新发布，平时发版不用管：
+设置里的「2× 插帧」要一套运行环境，用户开启时从本仓库 GitHub Releases 下载。只有升级组件时才需要重新发布，平时发版不用管。Windows 版约 44 MiB（Python embeddable + VapourSynth R82 + RIFE ncnn Vulkan 插件与模型）：
 
 1. `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-vfi-runtime.ps1`：从各上游官方发布按固定 SHA-256 下载、组装、自检，产物在 `src-tauri/target/vfi-runtime/`（zip 与 `.sha256`）。
 2. 在 GitHub 新建标签为 `vfi-runtime-<版本>` 的发布（不是 Latest，不影响自动更新），上传 zip。
 3. 把 zip 的 SHA-256 与字节数填进 `src-tauri/src/player/enhance.rs` 的 `RUNTIME_*` 常量；换版本时脚本里的 `$Version`、发布标签、`RUNTIME_VERSION` 一起改。zip 每次打包的哈希都不同，以实际上传的那个为准。
+
+macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourSynth + rifeml 插件，用 CoreML 运行 RIFE），开插帧时用组件里的 mpv 播放：
+
+1. `scripts/build-vfi-runtime-macos.sh`：需要 Xcode 和 uv。按固定 SHA-256 下载各件，编译 `scripts/vfi-macos/rifeml.m`，用临时虚拟环境把 RIFE 权重转成 CoreML 模型并编译，再自检一帧；产物在 `src-tauri/target/vfi-runtime-macos/`（zip 与 `.sha256`）。
+2. 在 GitHub 新建标签为 `vfi-runtime-<版本>` 的发布（版本形如 `mac-r1`，不是 Latest），上传 zip。
+3. 把 SHA-256、字节数和解压后大小（脚本最后会打印）填进 `enhance.rs` 里 macOS 版的 `RUNTIME_*` 常量；版本号三处一起改。
 
 本机测试不用发布：设环境变量 `ANINEST_VFI_RUNTIME_ZIP` 指向本地 zip，应用会直接从它安装（不校验哈希）；安装流程的自动测试见 `src-tauri/src/commands/player.rs`（`cargo test --lib installs_enhance_runtime -- --ignored`）。
 

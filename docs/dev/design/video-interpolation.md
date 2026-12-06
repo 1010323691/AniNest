@@ -7,7 +7,7 @@
 - **不押单一引擎，按显卡和系统分流。** 界面只给三档：「关闭 / 防顿挫 / 运动补偿 2×」，另有一个默认折叠在高级设置里的「引擎：自动 / 指定」。
 - **首版优先用 mpv 已内置、不增加安装包体积的硬件插帧滤镜**：AMD 用 `amf_frc`，NVIDIA 用 FFmpeg 的 `fruc_vulkan`，macOS 用系统自带的 VideoToolbox 低延迟插帧。
 - **没有硬件插帧的机器**回退到 VapourSynth + MVTools（CPU 运动补偿），再不行就只开防顿挫或保持原始帧率。
-- **AI 插帧（RIFE）只做可选增强包、按需下载，不进主安装包。** Apple Silicon 上不做实时 RIFE。
+- **AI 插帧（RIFE）只做可选增强包、按需下载，不进主安装包。** Apple Silicon 上实测 CoreML 可以实时跑 RIFE，已改为与 Windows 同样走插帧组件（见第 7 节「Mac 端落地」）。
 - **先解决 macOS 随包分发 mpv**，否则 Mac 端的任何插帧方案都无法保证可用。
 
 ## 2. 背景与目标
@@ -33,7 +33,7 @@
 | Windows · AMD | mpv 0.42 原生 `amf_frc`（AMD 驱动自带硬件运动补偿，固定 2×） | VS + MVTools | — |
 | Windows · NVIDIA（Ampere / RTX 30 及以上） | FFmpeg 9.1 的 `fruc_vulkan`（LGPL，用驱动的 `VK_NV_optical_flow`），经 `vf=lavfi` 接入 | VS + MVTools；增强包 RIFE TensorRT（RTX 2060 起） | NVIDIA NvOFFRUC：SDK 许可禁止与开源许可组合，`NvFRUC.dll` 为闭源 |
 | Windows · Intel | VS + RIFE ncnn Vulkan | OpenVINO；MVTools | — |
-| macOS 26+ · Apple Silicon | 系统 `VTLowLatencyFrameInterpolationConfiguration`，需自写薄桥接滤镜 | VS + MVTools；原生 `rife-metal`（Apache-2.0）待评估 | 实时 RIFE ncnn / CoreML（M2 上 1080p 只有约 8–10 fps） |
+| macOS 26+ · Apple Silicon | 系统 `VTLowLatencyFrameInterpolationConfiguration`，需自写薄桥接滤镜 | VS + MVTools；原生 `rife-metal`（Apache-2.0）待评估 | RIFE ncnn（MoltenVK 太慢）；后改为 CoreML 实时 RIFE，见第 7 节 |
 | 两端通用 | 防顿挫：`--video-sync=display-resample --interpolation --tscale=oversample` | — | `minterpolate`（1080p 约 0.1–2 fps）、GMFSS（RTX 4090 上约 14 fps）、Anime4K（只做超分） |
 
 ### 3.1 关键事实
@@ -156,3 +156,107 @@
 ## 7. 验证记录
 
 （阶段 0 起在此追加：日期、硬件、系统 / 驱动版本、命令、结果。）
+
+### 2026-12-06 · macOS 插帧实测（阶段 0 第 4 项）
+
+- 硬件与系统：Apple M6，macOS 27.2.1，Xcode SDK 27.2。
+- 片源：#48 对比用的两段 30 秒样片，刀剑神域（720p 23.976 fps，日式番剧）和将夜（1080p 25 fps，真人剧，用来测连续运动）。
+- 测试工具：临时写的 ObjC 小程序，由 ffmpeg 解码出原始帧经管道输入，调用 `VTFrameProcessor` 同步接口，每对相邻帧插 1 帧（相位 0.5）。RIFE 用 nihui/rife-ncnn-vulkan 20221029 macOS 版（MoltenVK）加 `rife-v4.6` 模型，与 Windows 版相同。
+
+**速度（每生成一个中间帧的耗时；2× 实时上限：24p 约 41.7 ms，25p 40 ms）**
+
+| 方案 | 720p | 1080p | 按实时节奏输入 | 备注 |
+|---|---|---|---|---|
+| VT 低延迟（`VTLowLatencyFrameInterpolation`） | 2.0 ms | 6.9 ms | 720p 4.4 ms，1080p 12.9 ms | 只支持 `420v`；最大边 1920、最多 2,073,600 像素（macOS 27 接口返回值），1440p 起建会话失败；首次建会话约 1.8 s |
+| VT 高质量 Normal（`VTFrameRateConversion`） | 12.2 ms | 10.7 ms | 720p 22.6 ms | 只支持 `RGhA`（半精度 RGBA），需要额外的格式转换 |
+| VT 高质量 Quality | 18.0 ms | 16.3 ms | 1080p 21.9 ms（p95 25.4） | 同上 |
+| RIFE v4.6 ncnn（MoltenVK） | 约 33 次/秒（约 30 ms） | 约 14 次/秒（约 70 ms） | — | 含 PNG 读写，线程加到 8:8:8 也不再变快，可视为 GPU 上限；1080p 达不到实时 |
+
+**画质**
+
+- 抽帧还原测试：取偶数帧插出中间帧，与真实奇数帧比较亮度 PSNR，单位 dB。表中每格依次为 VT 低延迟 / VT 高质量 Quality / RIFE。
+  - 将夜，运动帧 89 对：37.98 / 39.25 / 39.47（两帧直接混合为 31.98）。
+  - 刀剑神域，运动帧 56 对：36.49 / 37.84 / 38.08。番剧常按 2 拍、3 拍作画，真实中间帧往往等于某一侧，所以这项分数偏向「混合」和「重复」，只作参考。
+- 目视对比（刀剑神域 #138，转头大动作）：VT 低延迟把整张脸糊成一团，VT 高质量出现半透明的双重脸，RIFE 生成了完整、合理的一帧。小幅运动（#151）和真人剧镜头上三者差别不大。
+
+**结论**
+
+1. M6 上 VT 两个接口都能实时，但番剧大动作镜头的画质明显不如 RIFE。VT 低延迟的糊脸问题不能接受，不适合作为番剧的默认方案。
+2. RIFE ncnn 经 MoltenVK 在 M6 上处理 720p 能实时，余量约 35%，与 Windows 默认的处理高度 720 一致；1080p 达不到实时。M1/M2 这类较弱的芯片预计连 720p 也不够（第三方数据：M2 处理 1080p 约 9 fps）。
+3. 建议 Mac 端的路线：
+   - 复用 Windows 的 VapourSynth 管线，首选 RIFE（处理高度 720），按芯片实测决定是否开放。
+   - VT 高质量接口作为不用下载组件的备选，需要写 VapourSynth 插件，并解决半精度 RGBA 的格式转换。
+   - 前提仍是 macOS 随包分发 mpv（阶段 3）。
+4. 未覆盖：功耗与温度、长时间播放、M1–M5 的基础款芯片、在 mpv 里与渲染同时占用 GPU 时的实际余量，以及 CoreML / ANE 版 RIFE。
+
+**RIFE 瓶颈分析（同日补测）**
+
+- 瓶颈在 GPU 计算：运行时 GPU 占用 95–100%（ioreg `Device Utilization %`，空闲时 15%）；把 PNG 换成 JPG、读写线程加到 8 个，吞吐都不变。
+- 耗时与像素数成正比，约 35 ms/百万像素：360p 9.3 ms，540p 20.2 ms，720p 29.7 ms，1080p 75.6 ms。降低处理高度是最直接的手段，540p 余量约 50%。
+- 按 `flownet.param` 估算每帧算量：720p 约 79 GFLOP，1080p 约 175 GFLOP，大部分卷积在 1/4 到 1/8 分辨率上。实际算力约 2.3–2.7 TFLOPS，约为 12 核 GPU 着色器峰值（估算约 5 TFLOPS）的一半，对 ncnn 来说属于正常水平。
+- ncnn 经 MoltenVK 只能用通用计算着色器，用不到 M5 起 GPU 内置的神经加速器（Metal 4 张量接口），也用不到 ANE。要明显提速只能换后端（Metal 原生或 CoreML），收益未验证。
+- 运行时 CPU 约占 5 核，不影响吞吐；实际播放不走 PNG，CPU 和功耗需要在 VapourSynth 插件里另测。
+
+**换后端实测：CoreML / PyTorch MPS / rife-metal（同日）**
+
+- 模型与 ncnn 相同：RIFE v4.6（vs-rife Release 的 `flownet_v4.6.pkl`，网络定义取自 vs-rife 的 `IFNet_HDv3_v4_6.py`）。coremltools 9.0 + torch 2.15 转换，fp16，固定输入尺寸，timestep 和 warp 网格作为常量烘进模型。CoreML 耗时用 Python `predict` 测，含输入输出拷贝。
+- 每生成一个中间帧的耗时（ms）：
+
+| 后端 | 540p | 720p | 1080p |
+|---|---|---|---|
+| ncnn（MoltenVK） | 20.2 | 29.7 | 75.6 |
+| CoreML fp16 · GPU（`CPU_AND_GPU`） | **8.7** | **18.8** | **33.4** |
+| CoreML fp16 · ANE（`CPU_AND_NE`） | 14.2 | 400 | 861 |
+| CoreML fp16 · `ALL` | 14.2 | 74 | 190 |
+| PyTorch MPS fp16 / fp32 | 18.0 / 25.4 | 35.2 / 51.0 | 68.3 / 94.9 |
+| rife-metal 0.1.8（MPSGraph，自带 v4.25） | hq 约 250–310，balanced 79 | hq 约 435–800，balanced 113 | balanced 404 |
+
+- 精度：在 7 对真实帧上与 PyTorch fp32 参考比较，CoreML fp16 平均 53–60 dB，ncnn 平均 60–61 dB，肉眼都看不出差别。
+- 结论：
+  1. CoreML 走 GPU 比 ncnn 快 1.6–2.3 倍，1080p 每帧 33 ms，24p 片源 2× 也能实时；720p 余量约 55%。按估算的算量，1080p 约合 5 TFLOPS，已达到着色器峰值估算值，推测用上了 GPU 神经加速器（未证实）。
+  2. ANE 只在 540p 能整图运行（14 ms，基本不占 GPU，省电方面有吸引力）；720p 起大部分算子退回 CPU，反而变慢。较大分辨率要跑在 ANE 上，需要切块或换算子，没有尝试。
+  3. PyTorch MPS 比 ncnn 还慢；rife-metal 0.1.8 慢一个数量级，波动也大，都不考虑。
+  4. Mac 端 RIFE 改用 CoreML：转好的 `.mlpackage`（fp16，13–22 MB，其中烘进去的常量随分辨率变大）可以按处理高度各备一份，或改用可变尺寸输入。下一步要验证：在 VapourSynth 插件里调用 CoreML（`MLModel` + `IOSurface` 输入，避免拷贝），与 mpv 渲染同时占用 GPU 时的余量，以及 M1–M4 上的速度。
+
+**稳定性复测（同日，三角洲录制 1080p60 游戏画面，95–115 s 高动态段）**
+
+- 三轮重复测试，每轮各方案的数字与片源无关、轮间差异小：
+  - VT 低延迟 1080p：6.83–6.89 ms。
+  - VT 高质量 Q 1080p：17.2–20.4 ms。
+  - CoreML GPU：720p 13.9–14.2 ms，1080p 31.5–32.1 ms（p99 33.6–37.0）。
+  - CoreML ANE 540p：14.3–14.4 ms。
+- CoreML 在随机噪声、游戏、真人剧、静止画面上的耗时都在 31 ms 左右，算量与内容无关。第一次复测曾测到 59 ms，原因是测试脚本传入的数组不连续，CoreML 在计时区间内多做了一次重排拷贝。实际插件要在 GPU 上直接准备好 CHW / fp16 输入。
+- CoreML GPU 1080p 连续跑 180 s（4534 次），每 20 s 的平均值在 31.8–33.1 ms 之间，没有降频。
+- ncnn 720p 在游戏帧上要 41–51 ms，比番剧帧上的 30 ms 慢，推测是细节多的 PNG 读写拖慢了（未证实）；连续跑时也在 45–48 ms。
+- 长时间测试也没有降频：VT 高质量 Q 1080p 连续 3 遍 × 1200 帧，每遍平均 15.5–16.2 ms；VT 低延迟 1080p 连续 3 遍 × 3000 帧，每遍 6.59–6.66 ms；ncnn 720p 连续 5 遍，从 47.9 ms 降到 39.1 ms（越跑越快，可能是文件缓存的作用）。
+- 60→30 抽帧还原（同一段，前 240 帧，排除重复帧后 119 对；RGB PSNR）：
+  - 全部：VT 低延迟 23.59 / VT 高质量 23.30 / RIFE ncnn 23.60 / RIFE CoreML 23.62 dB；两帧混合 20.96，重复前帧 19.09。
+  - 运动量前 25%：19.73 / 19.57 / 19.69 / 19.70 dB；两帧混合 17.08。
+  - 四种方案的分数几乎相同，PSNR 区分不出差异。游戏在 30 fps 下帧间位移很大，录制的帧间隔也不完全均匀，真实中间帧不一定正好落在 0.5 处。
+- 目视对比（运动最大的 3 对，裁出变化最大的区域）：
+  - 快速甩镜头时四种方案都会出错。VT 低延迟最差，大片画面被撕碎或糊成色块。VT 高质量多为半透明重影。RIFE 的结构最完整，但大位移处有拉扯变形。
+  - 画面上固定不动的叠加层（游戏 HUD 文字）会被运动背景带着走：VT 高质量最明显，文字整行出现两份；RIFE 也有轻微重复。这和番剧里的字幕、台标是同一个问题，Windows 版的 C+「静止像素保留」正是针对它。Mac 版要沿用。
+- 结论不变：RIFE（CoreML）质量最好或与 VT 高质量持平，速度可实时；VT 低延迟在大动态画面上不可用。
+
+### 2026-12-06 · Mac 端落地：VapourSynth + CoreML RIFE
+
+- 方案：与 Windows 共用 `interp.vpy` 和设置项，插帧组件按平台分发。Mac 组件 `vfi-runtime-mac-r1`（macOS 15+ · Apple Silicon，下载约 76 MB，解压约 174 MB）包含：
+  - 官方 mpv v0.42.0 macOS 构建（自带 vapoursynth 滤镜）。开插帧时改用组件内的 mpv。
+  - VapourSynth R82 wheel，加上 python-build-standalone CPython 3.12。VSScript 通过 `$XDG_CONFIG_HOME/vapoursynth/vapoursynth.toml` 找 Python，由 `enhance.rs` 按实际路径写入。
+  - 自写的插件 `librifeml.dylib`（`scripts/vfi-macos/rifeml.m`）：RGBS 输入、2× 输出，补边到最近的枚举尺寸，用 vImage 做 fp16 转换。
+  - RIFE v4.6 的 CoreML 模型（`rife-v4.6.mlmodelc`）：枚举尺寸，H ∈ {384, 544, 736, 1088} × W ∈ {512 … 1920}。可变尺寸（RangeDim）比固定尺寸慢约 45%，枚举尺寸与固定尺寸一样快。
+- 构建：`scripts/build-vfi-runtime-macos.sh`。下载件全部固定 SHA-256；模型转换在临时 uv 环境里完成，并带精度自检。
+- 和 Windows 的差异：
+  - 没有 `misc.SCDetect`，场景切换改用 `PlaneStats` 帧差。
+  - 处理尺寸上限 1920×1080。
+- 修正（两端共用）：容器 fps 未知时（部分 mkv 不写 DefaultDuration），输出帧时长改按源帧的实际时长减半。这修复了 25 fps 片源被当成 23.976 导致的音画漂移和掉帧。单帧时长小于 1/35 s 的帧直接透传，不送进 RIFE。
+- 实测（M6，组件 zip 实装后用 mpv 播放）：
+  - 插件内单帧耗时：540p 7 ms，720p 12.4 ms，1080p 27.2 ms。
+  - SAO 720p24 输出 47.952 fps，0 掉帧，开不开 C+ 都一样。
+  - 将夜 1080p25 输出 50 fps，0 掉帧。
+  - 1080p 源分辨率加 C+，24 s 内掉 1 帧。
+  - 60 fps 片源直接透传。
+- 未做：
+  - M1–M4 上的速度。
+  - ANE 切块。
+  - 输入零拷贝（`IOSurface`）。

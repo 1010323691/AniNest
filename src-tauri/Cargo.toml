@@ -89,6 +89,8 @@ fast2s = "0.3"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 # 托盘按 DPI 加载 exe 内嵌图标（tray_icon::Icon::from_resource）；版本须与 tauri 依赖的一致，否则类型对不上会编译失败
 tray-icon = { version = "0.24", default-features = false, optional = true }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # 解压插帧运行环境（只需要解压 deflate）
 zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

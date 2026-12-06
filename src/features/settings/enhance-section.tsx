@@ -20,7 +20,7 @@ type Patch = ReturnType<typeof useUpdateSettings>["patch"];
 const ENHANCE_KEY = ["enhance-status"] as const;
 
 /**
- * 画质增强：超分（FSR 着色器，随应用分发）与 2× 插帧（RIFE，仅 Windows，组件首次开启时下载）。
+ * 画质增强：超分（FSR 着色器，随应用分发）与 2× 插帧（RIFE；Windows 与 macOS 15+ 的 Apple 芯片 Mac，组件首次开启时下载）。
  * 只在桌面版显示：网页版由浏览器播放。改动在下次打开播放器时生效。
  */
 export function EnhanceSection({ s, patch }: { s: Settings; patch: Patch }) {
@@ -64,7 +64,7 @@ export function EnhanceSection({ s, patch }: { s: Settings; patch: Patch }) {
 
       <SettingRow
         label={t("settings.enhance.interpolation")}
-        hint={unsupported ? t("settings.enhance.windowsOnly") : t("settings.enhance.interpolationHint")}
+        hint={unsupported ? t("settings.enhance.unsupported") : t("settings.enhance.interpolationHint")}
         htmlFor="interpolation"
       >
         <Switch id="interpolation" disabled={unsupported} checked={p.interpolation && !unsupported} onCheckedChange={toggleInterpolation} />
@@ -111,11 +111,11 @@ function RuntimeRow({ status, onInstall, onRemove }: { status: EnhanceStatus; on
   }
   if (status.state === "ready") {
     return (
-      <SettingRow label={t("settings.enhance.runtime")} hint={t("settings.enhance.runtimeReady")}>
+      <SettingRow label={t("settings.enhance.runtime")} hint={t("settings.enhance.runtimeReady", { disk: formatBytes(status.disk) })}>
         <ConfirmDialog
           danger
           title={t("settings.enhance.removeTitle")}
-          description={t("settings.enhance.removeDesc")}
+          description={t("settings.enhance.removeDesc", { disk: formatBytes(status.disk) })}
           confirmLabel={t("settings.enhance.remove")}
           onConfirm={onRemove}
           trigger={
@@ -128,9 +128,14 @@ function RuntimeRow({ status, onInstall, onRemove }: { status: EnhanceStatus; on
       </SettingRow>
     );
   }
+  if (status.state === "unsupported") return null;
   const failed = status.state === "failed";
+  const hint =
+    status.state === "missing"
+      ? t("settings.enhance.runtimeMissing", { download: formatBytes(status.download), disk: formatBytes(status.disk) })
+      : undefined;
   return (
-    <SettingRow label={t("settings.enhance.runtime")} hint={failed ? undefined : t("settings.enhance.runtimeMissing")} error={failed ? status.message : undefined}>
+    <SettingRow label={t("settings.enhance.runtime")} hint={hint} error={failed ? status.message : undefined}>
       <Button size="sm" variant="outline" onClick={onInstall}>
         {failed ? <RotateCcw /> : <Download />}
         {failed ? t("settings.enhance.retry") : t("settings.enhance.download")}
