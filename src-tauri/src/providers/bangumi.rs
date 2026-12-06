@@ -1091,8 +1091,10 @@ impl Bangumi {
         let url = format!("{}/p1/search/subjects?limit={SEARCH_PAGE}&offset={offset}", self.official_next);
         self.throttle().await;
         let p1 = async {
-            let text = self.http.try_post_json_text(&url, body).await.map_err(|f| f.error)?;
-            p1_search_to_v0(&ensure_json(text)?, offset)
+            let text = self.http.try_post_json_text(&url, body).await?;
+            ensure_json(text)
+                .and_then(|t| p1_search_to_v0(&t, offset))
+                .map_err(|error| Failure { kind: FailKind::Server, error })
         }
         .await;
         match (p1, v0_error) {
@@ -1102,14 +1104,14 @@ impl Bangumi {
             }
             (Ok(text), None) => Ok(text),
             // 两边都不行：官方本身连不上照旧提示科学上网或切换备用源，否则明确告知官方搜索接口异常
-            (Err(e), v0) => {
-                tracing::warn!(error = %e, "Bangumi p1 搜索也失败");
+            (Err(f), v0) => {
+                tracing::warn!(error = %f.error, "Bangumi p1 搜索也失败");
                 // p1 也不行了：下次搜索重新先试 v0
                 *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                match v0 {
-                    Some(e @ AppError::Localized { key: "bangumiUnreachable", .. }) => Err(e),
-                    _ => Err(search_down_error()),
-                }
+                // v0 可能先于连接超时被 10 秒上限截断，所以也看 p1 是否连不上
+                let unreachable = matches!(v0, Some(AppError::Localized { key: "bangumiUnreachable", .. }))
+                    || (f.kind == FailKind::Unreachable && self.http.bangumi_mirror().is_none());
+                Err(if unreachable { official_unreachable_error() } else { search_down_error() })
             }
         }
     }
@@ -2039,6 +2041,18 @@ pub(crate) mod tests {
         assert_eq!(next_seen.lock().unwrap().len(), 1);
         assert!(mirror_seen.lock().unwrap().iter().all(|p| p.starts_with("/v0/")));
         assert!(bangumi.search_v0_down_at.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn search_without_mirror_reports_unreachable_when_official_is_down() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db).unwrap()));
+        // 端口 1 无服务：官方连不上
+        bangumi.official_api = "http://127.0.0.1:1".into();
+        bangumi.official_next = "http://127.0.0.1:1".into();
+        let err = bangumi.search("学生会", 0, false).await.unwrap_err();
+        assert!(matches!(err, AppError::Localized { key: "bangumiUnreachable", .. }), "{err}");
     }
 
     #[tokio::test]
