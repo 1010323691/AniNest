@@ -3,7 +3,7 @@
 //! 插帧要一套约 44 MiB 的运行环境（Python embeddable + VapourSynth R82 + RIFE 插件与模型），不进安装包：
 //! 用户在设置页开启时从 GitHub Releases 下载 `scripts/build-vfi-runtime.ps1` 打好的 zip，校验 SHA-256 后解压到
 //! 数据目录。插帧脚本与着色器随应用发布，每次启动播放器时写到播放器配置目录。
-//! 选型、实测数据与已知问题见 docs/dev/design/video-interpolation.md。
+//! 路线选型见 docs/dev/design/video-interpolation.md；方案对比与实测数据见 PR #48 的说明。
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -140,6 +140,7 @@ impl Runtime {
         self.job().progress.is_some()
     }
 
+    #[cfg(windows)]
     fn set_progress(&self, downloaded: u64, total: u64) {
         let mut job = self.job();
         if job.progress.is_some() {

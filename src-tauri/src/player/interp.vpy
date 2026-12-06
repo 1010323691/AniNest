@@ -1,6 +1,6 @@
 # AniNest 2× 实时插帧：VapourSynth + RIFE ncnn Vulkan（方案 C），可选中间帧后处理（C+）。
 # 由 mpv 的 --vf=vapoursynth=file=<本文件> 加载；运行环境（Python + VapourSynth + RIFE 插件与模型）在用户首次开启时下载，
-# 应用通过环境变量 VSSCRIPT_PATH 指向它的 vsscript.dll。选型与实测数据见 docs/dev/design/video-interpolation.md。
+# 应用通过环境变量 VSSCRIPT_PATH 指向它的 vsscript.dll。路线选型见 docs/dev/design/video-interpolation.md，方案对比与实测数据见 PR #48 的说明。
 #
 # 参数（环境变量，由应用按设置传入）：
 #   VFI_C_HEIGHT     RIFE 处理高度上限，默认 720；0 = 始终按原分辨率。片源更高时只在这个高度生成中间帧再放大，原始帧保持原画
