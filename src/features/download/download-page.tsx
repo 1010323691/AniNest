@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDown, ArrowUp, Download, Globe, HardDrive, Pause, Pin, Play, RotateCcw, RotateCw, Trash2 } from "lucide-react";
 import { AlertDialog } from "radix-ui";
@@ -9,7 +9,6 @@ import { Cover } from "@/components/anime/cover";
 import { EmptyState } from "@/components/feedback/empty-state";
 import { ErrorState } from "@/components/feedback/error-state";
 import { Button } from "@/components/ui/button";
-import { Chip } from "@/components/ui/chip";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -55,57 +54,103 @@ export function DownloadPage() {
   const list = useMemo(() => entries.filter((x) => (filter === "done" ? isDone(x.task) : !isDone(x.task))), [entries, filter]);
   const o = query.data;
 
+  const count = (f: Filter) => entries.filter((x) => (f === "done" ? isDone(x.task) : !isDone(x.task))).length;
+
   return (
-    <Page
-      title={t("pages.download.title")}
-      subtitle={
-        o ? (
-          <span className="flex items-center gap-4 tabular-nums">
-            <span className="flex items-center gap-1">
-              <ArrowDown className="size-3.5" />
-              {formatSpeed(o.downloadSpeed)}
-            </span>
-            <span className="flex items-center gap-1">
-              <ArrowUp className="size-3.5" />
-              {formatSpeed(o.uploadSpeed)}
-            </span>
-            {o.freeSpace != null && (
-              <span className="flex items-center gap-1">
-                <HardDrive className="size-3.5" />
-                {t("download.free", { size: formatBytes(o.freeSpace) })}
-              </span>
-            )}
-            <PortStatus overview={o} />
-            <EngineStatus overview={o} />
-          </span>
-        ) : (
-          t("pages.download.subtitle")
-        )
-      }
-    >
+    <Page title={t("pages.download.title")} subtitle={o ? <EngineStatus overview={o} /> : undefined}>
       {query.isPending ? (
         <DownloadSkeleton />
       ) : query.isError ? (
         <ErrorState message={query.error.message} onRetry={() => void query.refetch()} />
       ) : (
-        <div className="flex flex-1 flex-col">
-          <div className="mb-5 flex gap-2">
+        <div className="flex flex-1 flex-col gap-6">
+          <StatCards overview={query.data} updatedAt={query.dataUpdatedAt} />
+          <div role="tablist" aria-label={t("pages.download.title")} className="inline-flex self-start rounded-lg bg-surface-3 p-0.5">
             {(["active", "done"] as const).map((f) => (
-              <Chip key={f} active={filter === f} onClick={() => setFilter(f)}>
-                {t(`download.filter.${f}`)} {entries.filter((x) => (f === "done" ? isDone(x.task) : !isDone(x.task))).length || ""}
-              </Chip>
+              <button
+                key={f}
+                role="tab"
+                aria-selected={filter === f}
+                onClick={() => setFilter(f)}
+                className={cn(
+                  "flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-3.5 text-[13px] font-medium text-fg-muted transition-colors hover:text-fg",
+                  filter === f && "bg-surface-2 text-fg shadow-card",
+                )}
+              >
+                {t(`download.filter.${f}`)}
+                <span className="text-xs text-fg-subtle tabular-nums">{count(f)}</span>
+              </button>
             ))}
           </div>
           {list.length === 0 ? (
             <EmptyState illustration={filter === "active" ? "download" : undefined} icon={Download} title={filter === "active" ? t("pages.download.emptyTitle") : t("download.noneDone")} description={filter === "active" ? t("pages.download.emptyDesc") : undefined} />
           ) : (
-            <ul className="flex flex-col gap-2">
+            <ul className="flex flex-col gap-3">
               {list.map((e) => (e.sources.length > 1 ? <GroupRow key={e.task.id} primary={e.task} sources={e.sources} /> : <TaskRow key={e.task.id} task={e.task} />))}
             </ul>
           )}
         </div>
       )}
     </Page>
+  );
+}
+
+/** 顶部四张统计卡：下载速度（带最近一分钟的走势）、上传速度、剩余空间、BT 端口 */
+function StatCards({ overview: o, updatedAt }: { overview: DownloadOverview; updatedAt: number }) {
+  const { t } = useTranslation();
+  // 每秒刷新一次，记下最近 60 个下载速度画走势线（数据没变时 react-query 返回同一个对象，所以按刷新时刻记）
+  const [history, setHistory] = useState<number[]>([]);
+  const speed = o.downloadSpeed;
+  useEffect(() => setHistory((h) => [...h, speed].slice(-60)), [updatedAt, speed]);
+  const seeding = o.tasks.filter((x) => x.state === "seeding").length;
+  const card = "flex min-w-0 flex-col gap-1.5 rounded-xl bg-surface-2 px-4 py-3.5 shadow-card";
+  const head = "flex items-center gap-1.5 text-xs text-fg-muted";
+  const big = "text-[22px] leading-tight font-bold tabular-nums";
+  return (
+    <div className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-4">
+      <div className={card}>
+        <span className={head}>
+          <ArrowDown className="size-3.5" />
+          {t("download.stat.down")}
+        </span>
+        <div className="flex items-end justify-between gap-2">
+          <span className={big}>{formatSpeed(o.downloadSpeed)}</span>
+          <Sparkline values={history} />
+        </div>
+      </div>
+      <div className={card}>
+        <span className={head}>
+          <ArrowUp className="size-3.5" />
+          {t("download.stat.up")}
+        </span>
+        <span className={big}>{formatSpeed(o.uploadSpeed)}</span>
+        <span className="text-xs text-fg-subtle">{seeding ? t("download.stat.seeding", { count: seeding }) : t("download.stat.noSeeding")}</span>
+      </div>
+      <div className={card}>
+        <span className={head}>
+          <HardDrive className="size-3.5" />
+          {t("download.stat.free")}
+        </span>
+        <span className={big}>{o.freeSpace != null ? formatBytes(o.freeSpace) : "—"}</span>
+      </div>
+      <PortCard overview={o} className={card} head={head} big={big} />
+    </div>
+  );
+}
+
+/** 下载速度走势：只画线和淡色填充，不画坐标 */
+function Sparkline({ values }: { values: number[] }) {
+  if (values.length < 2) return null;
+  const w = 96;
+  const h = 28;
+  const max = Math.max(...values, 1);
+  const pts = values.map((v, i) => [(i / (values.length - 1)) * w, h - 2 - (v / max) * (h - 4)] as const);
+  const line = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+  return (
+    <svg aria-hidden width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="shrink-0 text-accent">
+      <path d={`${line} L${w} ${h} L0 ${h} Z`} fill="currentColor" opacity={0.12} />
+      <path d={line} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
   );
 }
 
@@ -126,23 +171,38 @@ function EngineStatus({ overview }: { overview: DownloadOverview }) {
 }
 
 /** BT 端口与连通性：收到过外部主动连接即视为可从外网访问；详情（UPnP 映射、监听错误）悬停查看。 */
-function PortStatus({ overview }: { overview: DownloadOverview }) {
+function PortCard({ overview, className, head, big }: { overview: DownloadOverview; className: string; head: string; big: string }) {
   const { t } = useTranslation();
   const n = overview.network;
-  if (!n) return null;
-  const failed = !!n.listenError || n.listenPort === 0;
-  const details = [
-    failed ? t("download.port.listenFailed", { reason: n.listenError ?? "" }) : t("download.port.listening", { port: n.listenPort }),
-    mappingLine(n, t),
-    n.reachable ? t("download.port.reachableHint") : t("download.port.unreachableHint"),
-    n.portLocked ? t("download.port.locked") : null,
-  ].filter(Boolean);
+  const failed = !!n && (!!n.listenError || n.listenPort === 0);
+  const details = n
+    ? [
+        failed ? t("download.port.listenFailed", { reason: n.listenError ?? "" }) : t("download.port.listening", { port: n.listenPort }),
+        mappingLine(n, t),
+        n.reachable ? t("download.port.reachableHint") : t("download.port.unreachableHint"),
+        n.portLocked ? t("download.port.locked") : null,
+      ].filter(Boolean)
+    : [];
+  const status = !n ? null : failed ? t("download.port.failed") : n.reachable ? t("download.stat.reachable") : t("download.stat.unreachable");
+  const body = (
+    <div className={cn(className, n && "cursor-help")} role="status" tabIndex={n ? 0 : undefined}>
+      <span className={head}>
+        <Globe className="size-3.5" />
+        {t("download.stat.port")}
+      </span>
+      <span className={big}>{n && !failed ? n.listenPort : "—"}</span>
+      {status && (
+        <span className={cn("flex items-center gap-1.5 text-xs font-medium", failed ? "text-warning" : n!.reachable ? "text-success" : "text-fg-subtle")}>
+          <span aria-hidden className={cn("size-[7px] rounded-full", failed ? "bg-warning" : n!.reachable ? "bg-success" : "bg-fg-subtle")} />
+          {status}
+        </span>
+      )}
+    </div>
+  );
+  if (!n) return body;
   return (
     <Tooltip side="bottom" content={<span className="block max-w-80 whitespace-pre-line break-all">{details.join("\n")}</span>}>
-      <span role="status" tabIndex={0} className={cn("flex cursor-help items-center gap-1", failed ? "text-warning" : n.reachable ? "text-success" : undefined)}>
-        <Globe className="size-3.5" />
-        {failed ? t("download.port.failed") : t(n.reachable ? "download.port.reachable" : "download.port.unknown", { port: n.listenPort })}
-      </span>
+      {body}
     </Tooltip>
   );
 }
@@ -179,13 +239,15 @@ const trackerTitle = (task: DownloadTask) => (task.peers?.tracker.state === "err
 function DownloadSkeleton() {
   return (
     <div className="flex flex-col">
-      <div className="mb-5 flex gap-2">
-        <Skeleton className="h-8 w-20 rounded-full" />
-        <Skeleton className="h-8 w-20 rounded-full" />
-      </div>
-      <div className="flex flex-col gap-2">
+      <div className="mb-6 grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-4">
         {Array.from({ length: 4 }, (_, i) => (
-          <Skeleton key={i} className="h-[104px] rounded-xl" />
+          <Skeleton key={i} className="h-[92px] rounded-xl" />
+        ))}
+      </div>
+      <Skeleton className="mb-6 h-9 w-44 rounded-lg" />
+      <div className="flex flex-col gap-3">
+        {Array.from({ length: 4 }, (_, i) => (
+          <Skeleton key={i} className="h-[90px] rounded-xl" />
         ))}
       </div>
     </div>
@@ -233,18 +295,20 @@ function GroupRow({ primary, sources }: { primary: DownloadTask; sources: Downlo
   const stats = [`${Math.floor(best * 100)}%`, speed > 0 ? formatSpeed(speed) : null, t("download.sourceCount", { count: sources.length })].filter(Boolean);
 
   return (
-    <li className="flex animate-fade-in items-start gap-4 rounded-xl border border-border bg-surface-2 p-3 pr-4 shadow-card">
-      <Cover src={primary.cover} alt={title} className="h-16 w-11 shrink-0 rounded-md" />
+    <li className="flex animate-fade-in items-start gap-4 rounded-xl bg-surface-2 py-3.5 pr-3 pl-4 shadow-card transition-shadow hover:shadow-pop">
+      <Cover src={primary.cover} alt={title} className="h-[62px] w-11 shrink-0 rounded-md" />
       <div className="min-w-0 flex-1">
-        <div className="flex items-baseline justify-between gap-4">
-          <p className="truncate text-[14px] font-medium">{title}</p>
-          <span className="shrink-0 text-xs text-fg-muted" title={parked ? t("download.parkedHint") : undefined}>
-            {running ? t("download.state.parallel") : parked ? t("download.state.parked") : paused ? t("download.state.paused") : t("download.state.queued")}
-          </span>
+        <div className="flex min-w-0 items-center gap-2.5">
+          <p className="truncate text-[15px] font-semibold">{title}</p>
+          <StatePill
+            tone={running ? "active" : "muted"}
+            title={parked ? t("download.parkedHint") : undefined}
+            label={running ? t("download.state.parallel") : parked ? t("download.state.parked") : paused ? t("download.state.paused") : t("download.state.queued")}
+          />
+          <span className="ml-auto shrink-0 text-xs whitespace-nowrap text-fg-muted tabular-nums">{stats.join(" · ")}</span>
         </div>
-        <p className="mt-0.5 truncate text-xs text-fg-subtle">{t("download.parallelHint")}</p>
-        <Progress value={best} tone={running ? "accent" : "muted"} className="mt-2.5" />
-        <p className="mt-1.5 text-xs text-fg-muted tabular-nums">{stats.join(" · ")}</p>
+        <Progress value={best} tone={running ? "accent" : "muted"} className="mt-1.5" />
+        <p className="mt-1.5 truncate text-xs text-fg-subtle">{t("download.parallelHint")}</p>
         <ul className="mt-2.5 flex flex-col gap-2 border-l-2 border-border pl-3">
           {sources.map((s, i) => (
             <SourceLine key={s.id} task={s} index={i + 1} onKeep={() => act.mutate(() => ipc.keepDownloadSource(s.id))} />
@@ -345,28 +409,36 @@ function TaskRow({ task }: { task: DownloadTask }) {
     task.state === "downloading" && !waiting && task.dlSpeed > 0 ? formatSpeed(task.dlSpeed) : null,
     task.state === "downloading" && !waiting && !parked && task.eta ? t("download.eta", { time: formatDuration(task.eta) }) : null,
     task.state === "seeding" && task.upSpeed > 0 ? `↑ ${formatSpeed(task.upSpeed)}` : null,
-    ...peerStats(task, t),
   ].filter(Boolean);
 
+  const main = stats;
+  const extra = peerStats(task, t);
+  const message = task.organizeError ? t("download.organizeFailed", { reason: task.organizeError }) : (task.error ?? hint ?? task.organizeNote ?? task.title);
+
   return (
-    <li className="flex animate-fade-in items-center gap-4 rounded-xl border border-border bg-surface-2 p-3 pr-4 shadow-card">
-      <Cover src={task.cover} alt={title} className="h-16 w-11 shrink-0 rounded-md" />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline justify-between gap-4">
-          <p className="truncate text-[14px] font-medium">{title}</p>
-          <span className={cn("shrink-0 text-xs", failed ? "text-danger" : "text-fg-muted")}>{stateLabel}</span>
+    <li className="flex animate-fade-in items-center gap-4 rounded-xl bg-surface-2 py-3.5 pr-3 pl-4 shadow-card transition-shadow hover:shadow-pop">
+      <Cover src={task.cover} alt={title} className="h-[62px] w-11 shrink-0 rounded-md" />
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <p className="truncate text-[15px] font-semibold">{title}</p>
+          <StatePill tone={pillTone(task, failed, waiting, parked)} label={stateLabel} />
+          <span className="ml-auto shrink-0 text-xs whitespace-nowrap text-fg-muted tabular-nums">{main.join(" · ")}</span>
         </div>
-        <p
-          data-selectable
-          className={cn("mt-0.5 truncate text-xs", task.organizeError ? "text-warning" : "text-fg-subtle")}
-          title={task.organizeError ?? task.error ?? hint ?? task.organizeNote ?? task.title}
-        >
-          {task.organizeError ? t("download.organizeFailed", { reason: task.organizeError }) : (task.error ?? hint ?? task.organizeNote ?? task.title)}
-        </p>
-        <Progress value={task.progress} tone={tone} className="mt-2.5" />
-        <p className="mt-1.5 truncate text-xs text-fg-muted tabular-nums" title={trackerTitle(task)}>
-          {stats.join(" · ")}
-        </p>
+        <Progress value={task.progress} tone={tone} />
+        <div className="flex min-w-0 items-center gap-3 text-xs">
+          <p
+            data-selectable
+            className={cn("min-w-0 flex-1 truncate", failed ? "font-medium text-danger" : task.organizeError ? "text-warning" : "text-fg-subtle")}
+            title={task.organizeError ?? task.error ?? hint ?? task.organizeNote ?? task.title}
+          >
+            {message}
+          </p>
+          {extra.length > 0 && (
+            <span className="shrink-0 text-fg-subtle tabular-nums" title={trackerTitle(task)}>
+              {extra.join(" · ")}
+            </span>
+          )}
+        </div>
       </div>
       {/* 操作区固定四个槽位（重试 / 暂停或继续 / 重置导入 / 删除），按钮出现或消失时不改变行内宽度 */}
       <div className="flex shrink-0 items-center gap-1">
@@ -427,6 +499,34 @@ function TaskRow({ task }: { task: DownloadTask }) {
         <RemoveDialog onConfirm={(deleteFiles) => act.mutate(() => ipc.removeDownload(task.id, deleteFiles))} />
       </div>
     </li>
+  );
+}
+
+type PillTone = "active" | "muted" | "danger" | "success";
+
+function pillTone(task: DownloadTask, failed: boolean, waiting: boolean, parked: boolean): PillTone {
+  if (failed) return "danger";
+  if (isDone(task)) return "success";
+  if (task.superseded || task.state === "paused" || task.state === "queued" || waiting || parked) return "muted";
+  return "active";
+}
+
+/** 任务状态胶囊：进行中的带主题色圆点，出错红色，完成 / 做种绿色，其余灰色 */
+function StatePill({ tone, label, title }: { tone: PillTone; label: string; title?: string }) {
+  return (
+    <span
+      title={title}
+      className={cn(
+        "flex h-[22px] shrink-0 items-center gap-1.5 rounded-full px-2 text-xs font-semibold whitespace-nowrap",
+        tone === "active" && "bg-surface-3 text-fg",
+        tone === "muted" && "bg-surface-3 text-fg-muted",
+        tone === "danger" && "bg-danger-soft text-danger",
+        tone === "success" && "bg-success/12 text-success",
+      )}
+    >
+      {tone === "active" && <span aria-hidden className="size-1.5 rounded-full bg-accent" />}
+      {label}
+    </span>
   );
 }
 

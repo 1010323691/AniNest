@@ -38,7 +38,7 @@ export function Summary({ text }: { text: string }) {
 
   const body = "text-[13.5px] leading-relaxed whitespace-pre-line text-fg-muted";
   return (
-    <div className="relative mt-6 max-w-3xl">
+    <div className="relative mt-1 max-w-3xl">
       <p ref={clampRef} data-selectable className={`${body} line-clamp-4`} aria-hidden={open || undefined}>
         {text}
       </p>

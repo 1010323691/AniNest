@@ -189,6 +189,11 @@ export const ipc = {
   subtitleFonts: (id: number) => call<SubtitleFonts>("subtitle_fonts", { id }),
   /** 桌面版：macOS 找不到 mpv 时打开 mpv 官网安装页 */
   openMpvDownload: () => call<void>("open_mpv_download"),
+  /** 打开番剧的 Bangumi 条目页 */
+  openBangumi: async (id: number) => {
+    if (isTauri) return call<void>("open_bangumi", { id });
+    window.open(`https://bgm.tv/subject/${id}`, "_blank", "noopener,noreferrer");
+  },
 
   playMedia: (id: number) => call<void>("play_media", { id }),
   stopPlayer: () => call<void>("stop_player"),

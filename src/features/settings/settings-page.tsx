@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Collapsible } from "radix-ui";
 import { ChevronDown, FileText, FolderCog, RotateCcw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -20,7 +20,11 @@ import type { AppError, Location } from "@/types/app";
 import { ALL_SITES, type Resolution, type Settings, type Site, type SubtitleFallback } from "@/types/settings";
 import { Chip } from "@/components/ui/chip";
 import { Input } from "@/components/ui/input";
-import { CommitInput, DirectoryField, SettingRow, SettingsSection } from "./components";
+import { CommitInput, DirectoryField, NestedSections, SettingRow, SettingsSection } from "./components";
+import { useQuery } from "@tanstack/react-query";
+import { LogoMark } from "@/components/logo";
+import { queryKeys } from "@/services/queryClient";
+import { useUpdateStore } from "@/features/updater/update-store";
 import { NotificationChannelsSection, NotificationEventsSection } from "./notification-section";
 import { DataSection, SecuritySection } from "./data-section";
 import { EnhanceSection } from "./enhance-section";
@@ -70,7 +74,7 @@ export function SitesSection({ settings: s, patch, collapsible = true }: { setti
   const names = enabled.length ? (only ? [only] : enabled).map((x) => x.name).join("、") : t("settings.sites.noneEnabled");
 
   return (
-    <SettingsSection title={t("settings.sections.sites")}>
+    <SettingsSection id={collapsible ? "settings-sites" : undefined} title={t("settings.sections.sites")}>
       {collapsible && sites.length > 0 && (
         <button
           type="button"
@@ -314,17 +318,34 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
     }
   };
 
+  const toc = [
+    { id: "settings-storage", label: t("settings.sections.storage") },
+    { id: "settings-sites", label: t("settings.sections.sites") },
+    { id: "settings-preference", label: t("settings.sections.preference") },
+    { id: "settings-general", label: t("settings.sections.general") },
+    ...(isWeb ? [{ id: "settings-security", label: t("settings.security.title") }] : []),
+    { id: "settings-advanced", label: t("settings.advanced.title") },
+    { id: "settings-about", label: t("settings.about.title") },
+  ];
+
   return (
-    <div className="flex max-w-3xl flex-col gap-8">
-      <SettingsSection title={t("settings.sections.storage")}>
+    <div className="flex items-start gap-10">
+      <Toc items={toc} />
+      <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-8">
+      <SettingsSection id="settings-storage" title={t("settings.sections.storage")}>
         <SettingRow stacked label={t("settings.storage.libraryDir")} hint={t("settings.storage.libraryDirHint")} error={dirError("libraryDir")} htmlFor="library-dir">
-          <DirectoryField id="library-dir" value={s.storage.libraryDir} onPick={() => void pickDir("libraryDir", t("settings.storage.pickTitleLibrary"))} />
+          <DirectoryField
+            id="library-dir"
+            value={s.storage.libraryDir}
+            onPick={() => void pickDir("libraryDir", t("settings.storage.pickTitleLibrary"))}
+            onOpen={isTauri ? () => void ipc.openLocation("library").catch((e: AppError) => toast.error(t("common.errorTitle"), e.message)) : undefined}
+          />
         </SettingRow>
       </SettingsSection>
 
       <SitesSection settings={s} patch={patch} />
 
-      <SettingsSection title={t("settings.sections.preference")}>
+      <SettingsSection id="settings-preference" title={t("settings.sections.preference")}>
         <SettingRow label={t("settings.preference.selectionMode")} hint={t("settings.preference.selectionModeHint")}>
           <Segmented
             aria-label={t("settings.preference.selectionMode")}
@@ -363,7 +384,7 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection title={t("settings.sections.general")}>
+      <SettingsSection id="settings-general" title={t("settings.sections.general")}>
         <SettingRow label={t("settings.appearance.theme")}>
           <Segmented
             aria-label={t("settings.appearance.theme")}
@@ -400,10 +421,93 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
         )}
       </SettingsSection>
 
-      {isWeb && <SecuritySection />}
+      {isWeb && (
+        <div id="settings-security" className="scroll-mt-6">
+          <SecuritySection />
+        </div>
+      )}
 
       <AdvancedSettings s={s} patch={patch} fieldError={fieldError} dirError={dirError} commitInt={commitInt} commitNumber={commitNumber} commitPort={commitPort} pickDir={pickDir} error={error} />
+
+      <AboutSection />
+      </div>
     </div>
+  );
+}
+
+/** 左侧目录：点击滚到对应分区，滚动时高亮当前所在的分区 */
+function Toc({ items }: { items: { id: string; label: string }[] }) {
+  const { t } = useTranslation();
+  const [current, setCurrent] = useState(items[0]?.id);
+  const ids = items.map((i) => i.id).join(",");
+  const nav = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // 页面的滚动容器是 Page 里那层 overflow-y-auto：取标题已经越过容器上沿的最后一个分区；滚到底时取最后一个
+    const scroller = nav.current?.closest(".overflow-y-auto");
+    if (!scroller) return;
+    const update = () => {
+      const top = scroller.getBoundingClientRect().top + 120;
+      const list = ids.split(",");
+      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4) return setCurrent(list[list.length - 1]);
+      let cur = list[0];
+      for (const id of list) {
+        const el = document.getElementById(id);
+        if (el && el.getBoundingClientRect().top <= top) cur = id;
+      }
+      setCurrent(cur);
+    };
+    update();
+    scroller.addEventListener("scroll", update, { passive: true });
+    return () => scroller.removeEventListener("scroll", update);
+  }, [ids]);
+  return (
+    <nav ref={nav} aria-label={t("settings.title")} className="sticky top-0 hidden w-44 shrink-0 flex-col gap-0.5 lg:flex">
+      {items.map((i) => (
+        <button
+          key={i.id}
+          type="button"
+          aria-current={current === i.id ? "true" : undefined}
+          onClick={() => {
+            document.getElementById(i.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }}
+          className={cn(
+            "h-9 cursor-pointer rounded-lg px-3 text-left text-[14px] text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg",
+            current === i.id && "bg-surface-2 font-semibold text-fg shadow-card hover:bg-surface-2",
+          )}
+        >
+          {i.label}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+/** 关于：版本号与手动检查更新（与侧栏底部的入口共用同一套检查逻辑） */
+function AboutSection() {
+  const { t } = useTranslation();
+  const { info, phase, check, skipped } = useUpdateStore();
+  const appInfo = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity });
+  const version = info?.currentVersion ?? appInfo.data?.version;
+  const available = !!info && info.version !== skipped;
+  const onCheck = () => {
+    if (available) return useUpdateStore.setState({ open: true });
+    void check(true)
+      .then((found) => !found && toast.success(t("updater.upToDate"), version ? `v${version}` : undefined))
+      .catch((e: AppError) => toast.error(t("updater.checkFailed"), e.message));
+  };
+  return (
+    <SettingsSection id="settings-about" title={t("settings.about.title")}>
+      <div className="flex min-h-16 items-center gap-4 px-5 py-3">
+        <LogoMark className="size-10 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <div className="text-[14px] font-medium">AniNest{version ? ` v${version}` : ""}</div>
+          <div className="mt-0.5 text-xs text-fg-subtle">{available ? t("settings.about.available", { version: info.version }) : t("settings.about.credit")}</div>
+        </div>
+        <Button size="sm" variant={available ? "primary" : "outline"} disabled={phase === "checking"} onClick={onCheck}>
+          {available ? t("updater.install") : t("updater.check")}
+        </Button>
+      </div>
+    </SettingsSection>
   );
 }
 
@@ -444,16 +548,18 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
   const openLocation = (loc: Location) => ipc.openLocation(loc).catch((e: AppError) => toast.error(t("common.errorTitle"), e.message));
 
   return (
-    <Collapsible.Root open={open} onOpenChange={setOpen}>
-      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none">
+    <Collapsible.Root id="settings-advanced" className="scroll-mt-6" open={open} onOpenChange={setOpen}>
+      <h2 className="mb-3 text-base font-bold">{t("settings.advanced.title")}</h2>
+      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none">
         <div>
-          <div className="text-[14px] font-medium">{t("settings.advanced.title")}</div>
+          <div className="text-[14px] font-medium">{t("settings.advanced.expand")}</div>
           <div className="mt-0.5 text-xs text-fg-subtle">{t("settings.advanced.hint")}</div>
         </div>
         <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
       </Collapsible.Trigger>
 
-      <Collapsible.Content className="flex flex-col gap-8 rounded-b-xl border border-t-0 border-border bg-surface/50 px-4 pt-6 pb-5">
+      <Collapsible.Content className="flex flex-col gap-8 rounded-b-xl border-t border-border bg-surface-2/50 px-4 pt-6 pb-5 shadow-card">
+        <NestedSections.Provider value={true}>
         <SettingsSection title={t("settings.advanced.selection")}>
           <SettingRow label={t("settings.preference.excludeWords")} hint={t("settings.preference.excludeWordsHint")} error={fieldError("subscription.excludeWords")} htmlFor="global-exclude">
             <CommitInput
@@ -645,6 +751,7 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
             }
           />
         </div>
+        </NestedSections.Provider>
       </Collapsible.Content>
     </Collapsible.Root>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { FolderOpen } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -6,11 +6,15 @@ import { Input } from "@/components/ui/input";
 import { FieldMessage } from "@/components/ui/field-message";
 import { cn } from "@/lib/utils";
 
+/** 高级设置折叠区里的分组：标题小一号、灰色，和页面一级分区区分开 */
+export const NestedSections = createContext(false);
+
 export function SettingsSection({ title, id, children }: { title: string; id?: string; children: ReactNode }) {
+  const nested = useContext(NestedSections);
   return (
     <section id={id} className="animate-slide-up scroll-mt-6">
-      <h2 className="mb-2 px-1 text-[13px] font-medium text-fg-muted">{title}</h2>
-      <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-surface-2 shadow-card">{children}</div>
+      <h2 className={nested ? "mb-2 px-1 text-[13px] font-medium text-fg-muted" : "mb-3 text-base font-bold"}>{title}</h2>
+      <div className={cn("divide-y divide-border overflow-hidden rounded-xl bg-surface-2 shadow-card", nested && "border border-border")}>{children}</div>
     </section>
   );
 }
@@ -46,7 +50,7 @@ export function SettingRow(props: SettingRowProps) {
   );
 }
 
-export function DirectoryField({ id, value, onPick }: { id: string; value: string; onPick: () => void }) {
+export function DirectoryField({ id, value, onPick, onOpen }: { id: string; value: string; onPick: () => void; onOpen?: () => void }) {
   const { t } = useTranslation();
   return (
     <div className="flex w-full items-center gap-2">
@@ -54,7 +58,7 @@ export function DirectoryField({ id, value, onPick }: { id: string; value: strin
         id={id}
         data-selectable
         title={value}
-        className="flex h-8 min-w-0 flex-1 items-center rounded-md bg-surface-3 px-3 font-mono text-xs text-fg-muted"
+        className="flex h-9 min-w-0 flex-1 items-center rounded-lg bg-surface-3 px-3 font-mono text-xs text-fg-muted"
       >
         <span className="truncate">{value}</span>
       </div>
@@ -62,6 +66,11 @@ export function DirectoryField({ id, value, onPick }: { id: string; value: strin
         <FolderOpen />
         {t("common.change")}
       </Button>
+      {onOpen && (
+        <Button size="sm" variant="outline" onClick={onOpen}>
+          {t("common.open")}
+        </Button>
+      )}
     </div>
   );
 }

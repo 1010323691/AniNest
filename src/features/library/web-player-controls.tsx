@@ -3,7 +3,7 @@ import { ChevronLeft, Expand, Maximize, Minimize, Pause, Play, RectangleHorizont
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import type { MediaFile } from "@/types/library";
-import type { EpisodeSlot } from "./web-player-parts";
+import { freshIds, type EpisodeSlot } from "./web-player-parts";
 
 /**
  * 网页版播放器的悬停控制栏，布局取自 B 站播放器的实测尺寸：
@@ -169,7 +169,7 @@ function EpisodeMenu({ slots, currentId, onPlay }: { slots: EpisodeSlot[]; curre
   }, [currentId, range, slots.length]);
   const page = ranges[range] ?? ranges[0];
   const visible = page ? slots.slice(page.from, page.to) : [];
-  const now = Date.now();
+  const fresh = useMemo(() => freshIds(slots), [slots]);
   return (
     <div className="flex max-h-[465px] w-80 flex-col overflow-hidden rounded-sm bg-[rgb(20_20_20/0.9)] text-left text-white">
       <header className="h-11 shrink-0 px-4 pt-3 text-sm font-medium">{t("player.episodes")}</header>
@@ -196,7 +196,7 @@ function EpisodeMenu({ slots, currentId, onPlay }: { slots: EpisodeSlot[]; curre
       <div ref={list} className="relative min-h-0 flex-1 overflow-y-auto pb-2">
         {visible.map((s) => {
           const active = s.file?.id === currentId;
-          const isNew = !!s.file && !s.file.playedAt && now - Date.parse(s.file.addedAt) < 3 * 86400_000;
+          const isNew = !!s.file && fresh.has(s.file.id);
           return (
             <button
               key={s.key}
@@ -249,6 +249,8 @@ interface PlayerControlsProps {
   episodes: EpisodeSlot[];
   currentId: number;
   onPlayEpisode: (f: MediaFile) => void;
+  /** 片头、片尾区间（秒），在进度条上标出分界 */
+  marks?: [number, number][];
 }
 
 export function PlayerControls(p: PlayerControlsProps) {
@@ -314,7 +316,8 @@ export function PlayerControls(p: PlayerControlsProps) {
 
       {/* 底部控制栏 */}
       <div className={cn("absolute inset-x-0 bottom-0 transition-opacity duration-200", p.visible ? "pointer-events-auto opacity-100" : "opacity-0")}>
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[100px] bg-[linear-gradient(rgb(0_0_0/0),rgb(0_0_0/0.65))]" />
+        {/* 遮罩加深加高：字幕、时间和按钮在亮画面上也能看清 */}
+        <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 bg-[linear-gradient(rgb(0_0_0/0),rgb(0_0_0/0.4)_50%,rgb(0_0_0/0.78))]", big ? "h-[180px]" : "h-[140px]")} />
         {/* 进度条：10px 高的命中区，轨道 4px，悬停加粗到 6px */}
         <div className={cn("relative pt-px", p.compact ? "px-2" : "px-3")}>
           <div
@@ -336,6 +339,11 @@ export function PlayerControls(p: PlayerControlsProps) {
             <div className="relative h-1 w-full rounded-[1.5px] bg-white/20 transition-[height] duration-100 group-hover/progress:h-1.5">
               <div className="absolute inset-y-0 left-0 bg-white/30" style={{ width: `${s.duration ? Math.min(1, s.buffered / s.duration) * 100 : 0}%` }} />
               <div className="absolute inset-y-0 left-0 bg-accent" style={{ width: `${ratio * 100}%` }} />
+              {/* 片头片尾的起止处留一道缝 */}
+              {s.duration > 0 &&
+                p.marks?.flatMap(([a, b]) => [a, b]).map((x, i) =>
+                  x > 0 && x < s.duration ? <div key={i} className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-black/55" style={{ left: `${(x / s.duration) * 100}%` }} /> : null,
+                )}
               <div
                 className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white opacity-0 shadow transition-opacity group-hover/progress:opacity-100"
                 style={{ left: `${ratio * 100}%`, opacity: scrub != null ? 1 : undefined }}

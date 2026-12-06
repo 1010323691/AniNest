@@ -103,10 +103,13 @@ export function ManageToggle({ pb, managing, onManage }: { pb: LibraryPlayback; 
 }
 
 /** 区块标题；右侧可放与这块内容相关的操作 */
-export function SectionHead({ title, action }: { title: string; action?: ReactNode }) {
+export function SectionHead({ title, note, action }: { title: string; note?: string; action?: ReactNode }) {
   return (
     <div className="mb-3 flex min-h-8 items-center justify-between gap-4">
-      <h2 className="text-[15px] font-semibold">{title}</h2>
+      <h2 className="flex items-baseline gap-2.5 text-[15px] font-semibold">
+        {title}
+        {note && <span className="text-[13px] font-normal text-fg-muted tabular-nums">{note}</span>}
+      </h2>
       {action && <div className="flex items-center gap-1">{action}</div>}
     </div>
   );
@@ -259,7 +262,7 @@ export function OtherFiles({ title, files, pb, action }: { title: string; files:
 }
 
 /** 标记已看 / 未看后刷新媒体库 */
-function useSetWatched() {
+export function useSetWatched() {
   const { t } = useTranslation();
   const qc = useQueryClient();
   return useMutation<void, AppError, { ids: number[]; watched: boolean }>({
