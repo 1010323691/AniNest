@@ -296,6 +296,15 @@ pub struct PlayerSettings {
     pub hardware_decoding: bool,
     /// 有片头片尾时间时自动跳过；关闭时只显示跳过按钮或提示（见 ADR 0007）
     pub auto_skip: bool,
+    /// 2× 插帧（RIFE ncnn Vulkan，仅 Windows，需先下载插帧运行环境），见 docs/dev/design/video-interpolation.md
+    pub interpolation: bool,
+    /// 插帧的处理高度：片源更高时只在这个高度上生成中间帧，原始帧保持原画
+    pub interpolation_height: InterpolationHeight,
+    /// 中间帧后处理（C+）：静止像素保留原画（硬字幕、台标不被拖动）+ 降分辨率时补回低运动区细节
+    pub interpolation_enhance: bool,
+    /// 超分：AMD FSR 1（EASU 放大 + RCAS 锐化）着色器，只在画面需要放大时生效
+    pub upscale: bool,
+    pub upscale_sharpness: UpscaleSharpness,
 }
 
 impl Default for PlayerSettings {
@@ -305,6 +314,57 @@ impl Default for PlayerSettings {
             resume_playback: true,
             hardware_decoding: true,
             auto_skip: false,
+            interpolation: false,
+            interpolation_height: InterpolationHeight::P720,
+            interpolation_enhance: true,
+            upscale: false,
+            upscale_sharpness: UpscaleSharpness::Medium,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InterpolationHeight {
+    #[serde(rename = "540")]
+    P540,
+    #[default]
+    #[serde(rename = "720")]
+    P720,
+    #[serde(rename = "1080")]
+    P1080,
+    /// 始终按原分辨率（独显）
+    #[serde(rename = "source")]
+    Source,
+}
+
+impl InterpolationHeight {
+    /// 传给插帧脚本的处理高度上限，0 表示原分辨率
+    pub fn pixels(self) -> u32 {
+        match self {
+            Self::P540 => 540,
+            Self::P720 => 720,
+            Self::P1080 => 1080,
+            Self::Source => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpscaleSharpness {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl UpscaleSharpness {
+    /// FSR RCAS 着色器参数 SHARP：0 最锐，每加 1 锐化强度减半（着色器允许 0–2，默认 0.25）
+    pub fn shader_value(self) -> f32 {
+        match self {
+            Self::Low => 1.0,
+            Self::Medium => 0.25,
+            Self::High => 0.0,
         }
     }
 }

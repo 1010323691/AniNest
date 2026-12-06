@@ -1,6 +1,7 @@
 //! 原生播放：以独立窗口运行随应用分发的 mpv，并通过 JSON IPC 控制与回读进度。
 //! 选择独立窗口而非嵌入 WebView 的原因见 docs/dev/adr/0004-player.md。
 
+pub mod enhance;
 pub mod ipc;
 pub mod session;
 pub mod skip;
@@ -49,6 +50,10 @@ pub struct LaunchOptions<'a> {
     pub screenshot_dir: Option<&'a Path>,
     /// 追番设置里首选繁体字幕：字幕语言优先级跟着换
     pub prefer_traditional: bool,
+    /// 插帧要把硬解的帧拷回内存交给 VapourSynth：硬件解码改用 copy-back 模式
+    pub copy_back: bool,
+    /// 画质增强（超分着色器、插帧滤镜）的参数，见 [`enhance::prepare`]
+    pub extra: &'a [String],
 }
 
 const SLANG_HANS: &str = "chs,sc,zh-Hans,zh-CN,zh,chi,cht,tc,zh-Hant";
@@ -70,7 +75,14 @@ pub fn launch_args(o: &LaunchOptions<'_>) -> Vec<String> {
         "--keep-open=no".into(),
         "--save-position-on-quit=no".into(),
         "--osc=yes".into(),
-        format!("--hwdec={}", if o.hardware_decoding { "auto-safe" } else { "no" }),
+        format!(
+            "--hwdec={}",
+            match (o.hardware_decoding, o.copy_back) {
+                (false, _) => "no",
+                (true, false) => "auto-safe",
+                (true, true) => "auto-copy-safe",
+            }
+        ),
         "--sub-auto=fuzzy".into(),
         format!("--slang={}", if o.prefer_traditional { SLANG_HANT } else { SLANG_HANS }),
         "--alang=jpn,ja,jp".into(),
@@ -81,6 +93,7 @@ pub fn launch_args(o: &LaunchOptions<'_>) -> Vec<String> {
         args.push(format!("--screenshot-directory={}", dir.display()));
         args.push("--screenshot-template=%F-%wH.%wM.%wS".into());
     }
+    args.extend(o.extra.iter().cloned());
     if let Some(s) = o.start.filter(|s| *s > 1.0) {
         args.push(format!("--start={s:.1}"));
     }
@@ -104,7 +117,10 @@ mod tests {
             config_dir: Path::new("/cfg"),
             screenshot_dir: Some(Path::new("/pics/AniNest")),
             prefer_traditional: true,
+            copy_back: false,
+            extra: &["--vf=x".to_owned()],
         });
+        assert!(args.contains(&"--vf=x".to_owned()), "画质增强参数在文件路径之前");
         assert!(args.contains(&"--start=123.5".to_owned()));
         assert!(args.contains(&"--screenshot-directory=/pics/AniNest".to_owned()));
         assert!(args.iter().any(|a| a.starts_with("--slang=cht,")), "首选繁体时繁体字幕优先");

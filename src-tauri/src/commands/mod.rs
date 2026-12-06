@@ -95,6 +95,9 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "stop_player" => player::stop_player;
         "get_player_state" => player::get_player_state;
         "get_skip_times" => player::get_skip_times, id: i64, duration: f64;
+        "get_enhance_status" => player::get_enhance_status;
+        "install_enhance_runtime" => player::install_enhance_runtime;
+        "remove_enhance_runtime" => player::remove_enhance_runtime;
     }
 }
 

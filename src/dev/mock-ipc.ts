@@ -97,7 +97,7 @@ const defaults: Settings = {
     { id: "page.example.invalid", name: "示例番剧页站", kind: "bangumiPage", url: "https://page.example.invalid", originalName: false, enabled: true },
     { id: "search.example.invalid", name: "示例搜索站", kind: "search", url: "https://search.example.invalid/rss.xml?keyword={keyword}", originalName: false, enabled: true },
   ], waitMinutes: 60, allowUnknownSubtitle: false, resolutionFallback: [], subtitleFallback: [], switchWindowMinutes: 10, switchMinProgress: 20, autoUpgrade: true, excludeWords: "", selectionMode: "auto" },
-  player: { autoPlayNext: true, resumePlayback: true, hardwareDecoding: true, autoSkip: false },
+  player: { autoPlayNext: true, resumePlayback: true, hardwareDecoding: true, autoSkip: false, interpolation: false, interpolationHeight: "720", interpolationEnhance: true, upscale: false, upscaleSharpness: "medium" },
   network: { proxyUrl: "", bangumiMirror: "off", bangumiApiUrl: "", bangumiImageUrl: "", bangumiWeb: false },
   diagnostics: { logLevel: "info" },
   notification: {
@@ -268,6 +268,10 @@ export function installMockIpc() {
         return [];
       case "get_skip_times":
         return { op: null, ed: null };
+      case "get_enhance_status":
+      case "install_enhance_runtime":
+      case "remove_enhance_runtime":
+        return { state: "missing" };
       case "get_player_state":
         return { available: false, playingMediaId: null };
       case "quit_app":

@@ -192,4 +192,16 @@ export const ipc = {
   stopPlayer: () => call<void>("stop_player"),
   getSkipTimes: (id: number, duration: number) => call<SkipTimes>("get_skip_times", { id, duration }),
   getPlayerState: () => call<{ available: boolean; playingMediaId: number | null }>("get_player_state"),
+  /** 画质增强：插帧组件（运行环境）的安装状态 */
+  getEnhanceStatus: () => call<EnhanceStatus>("get_enhance_status"),
+  /** 后台下载并安装插帧组件，进度通过 enhance-changed 事件通知 */
+  installEnhanceRuntime: () => call<EnhanceStatus>("install_enhance_runtime"),
+  /** 删除插帧组件（正在播放时会先关闭播放器） */
+  removeEnhanceRuntime: () => call<EnhanceStatus>("remove_enhance_runtime"),
 };
+
+/** 插帧组件状态；unsupported：不是 Windows */
+export type EnhanceStatus =
+  | { state: "unsupported" | "missing" | "ready" }
+  | { state: "installing"; downloaded: number; total: number }
+  | { state: "failed"; message: string };

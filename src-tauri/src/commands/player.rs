@@ -20,3 +20,60 @@ pub async fn get_skip_times(state: &Host, id: i64, duration: f64) -> AppResult<S
 pub async fn get_player_state(state: &Host) -> AppResult<PlayerState> {
     Ok(state.player.state(state).await)
 }
+
+/// 画质增强：插帧运行环境的状态（设置页轮询 / 收到 enhance-changed 时刷新）
+pub async fn get_enhance_status(state: &Host) -> AppResult<crate::player::enhance::RuntimeStatus> {
+    Ok(state.player.runtime.status(&state.paths.root))
+}
+
+/// 后台下载并安装插帧运行环境，进度通过 enhance-changed 事件通知
+pub async fn install_enhance_runtime(state: &Host) -> AppResult<crate::player::enhance::RuntimeStatus> {
+    state.player.runtime.install(state)?;
+    Ok(state.player.runtime.status(&state.paths.root))
+}
+
+/// 删除插帧运行环境。正在播放时先关闭播放器（它加载着运行环境里的 DLL，Windows 上删不掉）
+pub async fn remove_enhance_runtime(state: &Host) -> AppResult<crate::player::enhance::RuntimeStatus> {
+    if state.player.runtime.is_installing() {
+        return Err(crate::core::AppError::Conflict("插帧组件正在安装，请稍后再试".into()));
+    }
+    state.player.stop().await;
+    state.player.runtime.remove(&state.paths.root)?;
+    state.emit(crate::player::enhance::EVENT_ENHANCE_CHANGED);
+    Ok(state.player.runtime.status(&state.paths.root))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use crate::player::enhance::{RUNTIME_ZIP_ENV, RuntimeStatus, runtime_dir};
+
+    /// 用本地打好的插帧组件 zip 走一遍安装与删除（scripts/build-vfi-runtime.ps1 的产物）：
+    /// `ANINEST_VFI_RUNTIME_ZIP=<zip> cargo test --lib installs_enhance_runtime -- --ignored`
+    #[tokio::test]
+    #[ignore = "需要本地插帧组件 zip"]
+    async fn installs_enhance_runtime_from_local_zip() {
+        if std::env::var_os(RUNTIME_ZIP_ENV).is_none() {
+            eprintln!("未设置 {RUNTIME_ZIP_ENV}，跳过");
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tmp");
+        let host = super::super::subscription::tests::host(tmp.path()).await;
+        assert_eq!(super::get_enhance_status(&host).await.expect("status"), RuntimeStatus::Missing);
+        super::install_enhance_runtime(&host).await.expect("install");
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            match super::get_enhance_status(&host).await.expect("status") {
+                RuntimeStatus::Ready => break,
+                RuntimeStatus::Installing { .. } if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(200)).await,
+                other => panic!("安装没有完成：{other:?}"),
+            }
+        }
+        let dir = runtime_dir(&host.paths.root);
+        assert!(dir.join("python.exe").is_file() && dir.join("vs-plugins/librife.dll").is_file());
+        assert!(dir.join("Lib/site-packages/vapoursynth/vsscript.dll").is_file());
+        assert_eq!(super::remove_enhance_runtime(&host).await.expect("remove"), RuntimeStatus::Missing);
+        assert!(!dir.exists());
+    }
+}

@@ -103,6 +103,22 @@ const MPV_NOTICE = `mpv（含 FFmpeg、libass 等）
   如需获取与所分发版本完全对应的源码，请在本项目仓库提交 issue，我们会在三年内提供。
   macOS 与 Docker 版不附带 mpv。`;
 
+// 超分着色器编进桌面版程序；插帧组件不进安装包，用户开启插帧时下载，许可证全文在组件的 licenses 文件夹里
+const fsrShader = readFileSync(join(root, "src-tauri/src/player/shaders/AMD_FSR_rgb_RT.glsl"), "utf8").replace(/\r\n/g, "\n");
+const FSR_LICENSE = fsrShader.slice(0, fsrShader.indexOf("// Mod of")).replace(/^\/\/ ?/gm, "").trim();
+const ENHANCE_NOTICE = `AMD FidelityFX Super Resolution 1（mpv 着色器 AMD_FSR_rgb_RT.glsl）
+  桌面版「超分」使用，编进程序，播放时写入播放器配置目录。取自 HyperMPV（github.com/Kristijan1001/MPVonCrack，提交 c6d17bee）的 mpv 改版，许可证随文件：
+
+${FSR_LICENSE.replace(/^/gm, "    ")}
+
+插帧组件（仅 Windows，不在安装包内，用户开启「2× 插帧」时从本项目 GitHub Releases 下载，校验 SHA-256）
+  由 scripts/build-vfi-runtime.ps1 从各上游官方发布原样打包，许可证全文与对应源码地址见组件目录的 licenses 文件夹和 SOURCES.txt：
+    Python 3.14 embeddable                 PSF-2.0                     https://www.python.org/
+    VapourSynth R82                        LGPL-2.1                    https://github.com/vapoursynth/vapoursynth
+    MiscFilters R2                         LGPL-2.1                    https://github.com/vapoursynth/vs-miscfilters-obsolete
+    VapourSynth-RIFE-ncnn-Vulkan（含 ncnn）  MIT（ncnn 为 BSD-3-Clause）  https://github.com/styler00dollar/VapourSynth-RIFE-ncnn-Vulkan
+    RIFE v4.6 模型                         MIT                         https://github.com/hzwer/Practical-RIFE`;
+
 // ---------- 输出 ----------
 // 每份许可证文本只写一次（只是换行或缩进不同的也算同一份），组件列表里按编号引用
 const texts = new Map();
@@ -128,6 +144,7 @@ const npmList = npmPackages();
 const body = [
   section("原生组件", nativeComponents()),
   `${RULE}\n随 Windows 安装包分发的播放器\n${RULE}\n\n${MPV_NOTICE}\n`,
+  `${RULE}\n画质增强（超分与插帧）\n${RULE}\n\n${ENHANCE_NOTICE}\n`,
   section("Rust 依赖（桌面版与服务端版）", rustList),
   section("网页界面依赖（npm）", npmList),
 ];

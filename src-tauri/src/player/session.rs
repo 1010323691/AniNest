@@ -12,7 +12,7 @@ use tokio::sync::{Mutex, mpsc};
 use super::ipc::{self, MpvEvent};
 use super::skip::{SkipAction, SkipKind, Skipper};
 use super::tracks::{self, Choice, Kind, MpvTrack};
-use super::{LaunchOptions, default_screenshot_dir, launch_args, locate};
+use super::{LaunchOptions, default_screenshot_dir, enhance, launch_args, locate};
 use crate::core::host::Host;
 use crate::core::{AppError, AppResult};
 use crate::downloader::runner::EVENT_LIBRARY_CHANGED;
@@ -46,6 +46,8 @@ pub struct Player {
     /// 串行化启动：并发的两次播放请求不会互相杀掉对方的播放器
     launching: Mutex<()>,
     counter: AtomicU32,
+    /// 插帧运行环境的安装状态
+    pub runtime: enhance::Runtime,
 }
 
 fn display_title(f: &MediaFile) -> String {
@@ -112,6 +114,12 @@ impl Player {
         #[cfg(not(windows))]
         let _ = std::fs::remove_file(&ipc_path);
 
+        // 画质增强准备失败（写不了着色器或脚本）不影响播放：本次不开增强
+        let enhance = enhance::prepare(&settings, &config_dir, &state.paths.root).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "画质增强准备失败，本次不启用");
+            enhance::Launch::default()
+        });
+
         let title = display_title(&file);
         let mut cmd = Command::new(&binary);
         cmd.args(launch_args(&LaunchOptions {
@@ -123,7 +131,10 @@ impl Player {
             config_dir: &config_dir,
             screenshot_dir: screenshot_dir.as_deref(),
             prefer_traditional,
+            copy_back: enhance.copy_back,
+            extra: &enhance.args,
         }))
+        .envs(enhance.env.iter().map(|(k, v)| (*k, v)))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -132,6 +143,9 @@ impl Player {
 
         let (etx, erx) = mpsc::unbounded_channel();
         let conn = ipc::connect(&ipc_path, etx).await?;
+        if let Some(text) = enhance.notice {
+            let _ = conn.command(json!(["show-text", text, 5000]));
+        }
         let current = Arc::new(AtomicI64::new(media_id));
         let events = {
             let (app, current) = (app.clone(), current.clone());
