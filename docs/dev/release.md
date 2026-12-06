@@ -15,12 +15,13 @@ cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings &
 
 ```bash
 bash scripts/fetch-deps.sh        # 首次或依赖版本变化时
+scripts/fetch-mpv-macos.sh --if-changed   # 随包 mpv（官方 Apple 芯片构建，固定版本与 SHA-256）
 export TAURI_SIGNING_PRIVATE_KEY="$HOME/.tauri/aninest.key"   # 见下文「自动更新签名」
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$(security find-generic-password -s aninest-updater-key-password -w)"
-npx tauri build --bundles app,dmg --config src-tauri/tauri.release.conf.json
+npx tauri build --bundles app,dmg --config src-tauri/tauri.release.conf.json --config src-tauri/tauri.mpv.conf.json
 ```
 
-产物：`src-tauri/target/release/bundle/dmg/AniNest_<版本>_aarch64.dmg`（未签名；首次打开如被拦截，在应用上右键选「打开」）。播放需要用户自行安装 mpv.app。
+产物：`src-tauri/target/release/bundle/dmg/AniNest_<版本>_aarch64.dmg`（没有开发者证书，构建时整包 ad-hoc 签名（`tauri.conf.json` 的 `bundle.macOS.signingIdentity: "-"`），封装随包 mpv 在内的全部资源；只有链接器签名时，从网上下载的包会被系统报「已损坏」。首次打开被拦截时，在「系统设置 → 隐私与安全性」里点「仍要打开」）。安装包自带 mpv.app（`Contents/Resources/mpv/`，约 110 MiB 解压后），需要 macOS 15 及以上；更低版本的系统上应用会改找用户自装的 mpv。升级随包 mpv 改 `scripts/fetch-mpv-macos.sh` 里的版本与 SHA-256。
 
 ## Windows 安装包（建议在一台 Windows 电脑上构建）
 

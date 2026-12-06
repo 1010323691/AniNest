@@ -649,7 +649,7 @@
     "nextEpisode": "Next episode",
     "subtitleLoading": "Loading subtitles…",
     "subtitleFailed": "Couldn't load subtitles",
-    "unavailableMac": "mpv was not found. The macOS app doesn't bundle mpv: click \"Get mpv\" to download mpv.app and drag it into Applications, or run brew install --cask mpv, then click \"Check again\".",
+    "unavailableMac": "mpv was not found. The bundled mpv requires macOS 15 or later; on older versions click \"Get mpv\" to download mpv.app and drag it into Applications, or run brew install --cask mpv, then click \"Check again\".",
     "getMpv": "Get mpv",
     "recheck": "Check again",
     "episodes": "Episodes",

@@ -14,7 +14,7 @@
 
 Each installer comes with a `.sha256` checksum file.
 
-**macOS note**: the installer is unsigned. If macOS blocks it on first launch, right-click the app and choose "Open". The macOS edition does not bundle a player, so install mpv separately: download mpv.app from the [mpv website](https://mpv.io/) and drag it into "Applications", or run `brew install --cask mpv`.
+**macOS note**: the installer is unsigned. If macOS blocks it on first launch, right-click the app and choose "Open". The app bundles mpv (requires macOS 15 or later); on older versions install mpv separately: download mpv.app from the [mpv website](https://mpv.io/) and drag it into "Applications", or run `brew install --cask mpv`.
 
 **NAS / Docker**: works on UGREEN, Synology, QNAP and other NAS devices, or any computer with Docker.
 

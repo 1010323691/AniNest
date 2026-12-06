@@ -37,7 +37,7 @@ The download folder and the library are not on the same partition / mount point,
 ## Clicking play says the player was not found
 
 - **Windows**: the installer bundles mpv. If you're using a build without mpv, install mpv and set `ANINEST_MPV_BIN` as described in [Windows Desktop Edition → Player](windows.en.md#player-mpv), then **fully quit from the tray** and reopen.
-- **macOS**: download mpv.app from the [mpv website](https://mpv.io/) and drag it into "Applications", or run `brew install --cask mpv`, then click "Check again".
+- **macOS**: the app bundles mpv, which requires macOS 15 or later. On older versions, download mpv.app from the [mpv website](https://mpv.io/) and drag it into "Applications", or run `brew install --cask mpv`, then click "Check again".
 
 ## Black screen, artifacts or stuttering during playback
 

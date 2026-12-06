@@ -107,10 +107,23 @@ pub fn supported() -> bool {
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        mac::os_major().is_some_and(|v| v >= 15)
+        macos_at_least(15)
     }
     #[cfg(not(any(windows, all(target_os = "macos", target_arch = "aarch64"))))]
     {
+        false
+    }
+}
+
+/// 是否为 Apple 芯片且系统主版本不低于 `major`（官方 mpv 构建与 CoreML 模型的要求）；其他平台恒为 false
+pub fn macos_at_least(major: u32) -> bool {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        mac::os_major().is_some_and(|v| v >= major)
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = major;
         false
     }
 }

@@ -114,6 +114,7 @@
 ### 阶段 3：macOS 随包 mpv + MVTools 回退
 
 - macOS 改为随包分发 mpv：确定构建来源（Homebrew 或官方 CI 产物），补齐许可证全文，处理 dylib 签名和公证。同步更新 `THIRD_PARTY_NOTICES.md` 和发版文档。
+  - 2026-12-06 已完成：随包 mpv 0.42.0 官方 Apple 芯片构建（`scripts/fetch-mpv-macos.sh`，依赖库都在 mpv.app 内、ad-hoc 签名，要求 macOS 15+）；安装包未签名未公证，与应用本体一致。
 - VapourSynth + MVTools 做成可选组件（Windows、macOS 均可），按需下载；`.vpy` 由 AniNest 生成，开启场景检测，并跳过重复帧。
 - **验收**：M1/M2 上 1080p 2× 达到阶段 2 的同一标准；没装组件时界面引导下载，下载失败能回退。
 

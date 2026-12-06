@@ -9,7 +9,7 @@
 | libtorrent-rasterbar 2.0.16 | 内嵌下载内核（与 qBittorrent 同一内核），静态链接 | BSD-3-Clause | https://github.com/arvidn/libtorrent | 已接入（ADR 0003） |
 | try_signal | libtorrent 依赖（磁盘映射错误处理），静态链接 | BSD-3-Clause | https://github.com/arvidn/try_signal | 已接入 |
 | Boost 1.89（仅头文件） | libtorrent 依赖 | BSL-1.0 | https://www.boost.org/ | 已接入 |
-| mpv | 播放器 | GPL-2.0+ 或 LGPL-2.1+（取决于构建选项） | https://github.com/mpv-player/mpv | Windows 构建时由 scripts/fetch-mpv.ps1 下载固定版本并校验 SHA-256，同时放入 mpv 与 libass 的许可证全文（`mpv/licenses/`）；macOS 由用户自行安装，开启插帧时改用插帧组件里的 mpv 官方构建（见下文插帧组件） |
+| mpv | 播放器 | GPL-2.0+ 或 LGPL-2.1+（取决于构建选项） | https://github.com/mpv-player/mpv | Windows 构建时由 scripts/fetch-mpv.ps1 下载固定版本并校验 SHA-256，同时放入 mpv 与 libass 的许可证全文（`mpv/licenses/`）；macOS（Apple 芯片）由 scripts/fetch-mpv-macos.sh 下载 mpv 0.42.0 官方构建（mpv.app，要求 macOS 15+）并校验 SHA-256，许可证全文在 `mpv/licenses/`；开启插帧时改用插帧组件里的同一官方构建（见下文插帧组件） |
 | FFmpeg | mpv 解码 | LGPL-2.1+ / GPL（取决于构建选项） | https://github.com/FFmpeg/FFmpeg | 随 mpv 构建 |
 | libass | ASS 字幕渲染 | ISC | https://github.com/libass/libass | 随 mpv 构建 |
 | Vulkan 加载器（vulkan-1.dll） | mpv 的 Windows 构建硬依赖；没有显卡 Vulkan 驱动的电脑上也能让 mpv 启动 | Apache-2.0 / MIT | https://github.com/KhronosGroup/Vulkan-Loader | Windows 构建时由 scripts/fetch-mpv.ps1 从 LunarG 运行时组件包取固定版本并校验 SHA-256，许可证全文在 `mpv/licenses/vulkan-runtime-LICENSE.txt` |
