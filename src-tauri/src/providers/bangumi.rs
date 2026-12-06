@@ -785,12 +785,7 @@ impl Bangumi {
     /// 连不上或超时就换备用源，并在之后一段时间先走备用源；服务端暂时出错只这一次换源；
     /// 4xx 说明请求本身有问题，不换源。返回内容里的图片地址统一为官方域名。
     async fn request(&self, path: &str, body: Option<&serde_json::Value>) -> AppResult<String> {
-        self.request_on(&self.official_api, path, body).await
-    }
-
-    /// 同 [`Self::request`]，官方地址取 `official_base`（备用源仍是同一个，路径不变）
-    async fn request_on(&self, official_base: &str, path: &str, body: Option<&serde_json::Value>) -> AppResult<String> {
-        let official = format!("{official_base}{path}");
+        let official = format!("{}{path}", self.official_api);
         // 请求期间改了代理或备用源：旧设置下的结果不再改写官方连通状态
         let generation = self.http.generation();
         let mark_official = |reachable| {
@@ -1063,30 +1058,48 @@ impl Bangumi {
     }
 
     /// 取一页原始搜索结果（v0 格式）。v0 搜索接口出故障（Bangumi 那边超时或 500）时改用 p1 搜索，
-    /// 结果换成 v0 格式，缓存与翻页照旧；出过错的 v0 之后一段时间不再先试
+    /// 结果换成 v0 格式，缓存与翻页照旧；p1 成功顶替过 v0 之后一段时间不再先试 v0
     async fn search_page(&self, offset: i64, body: &serde_json::Value) -> AppResult<String> {
         let v0_down = self
             .search_v0_down_at
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some_and(|t| t.elapsed() < SEARCH_V0_RETRY_AFTER);
-        if !v0_down {
+        let v0_error = if v0_down {
+            None
+        } else {
             let path = format!("/v0/search/subjects?limit={SEARCH_PAGE}&offset={offset}");
             match tokio::time::timeout(SEARCH_V0_TIMEOUT, self.request(&path, Some(body))).await {
                 Ok(Ok(text)) => return Ok(text),
-                Err(_) => {
-                    tracing::warn!("Bangumi v0 搜索接口超时，改用 p1 搜索");
-                    *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-                }
-                Ok(Err(e)) => {
-                    tracing::warn!(error = %e, "Bangumi v0 搜索接口出错，改用 p1 搜索");
-                    *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-                }
+                Ok(Err(e)) => Some(e),
+                Err(_) => Some(AppError::Network("Bangumi 搜索接口超时".into())),
+            }
+        };
+        if let Some(e) = &v0_error {
+            tracing::warn!(error = %e, "Bangumi v0 搜索接口出错，改用 p1 搜索");
+        }
+        // p1 只走官方：备用源不转发 /p1（以 200 返回 404 内容）
+        let url = format!("{}/p1/search/subjects?limit={SEARCH_PAGE}&offset={offset}", self.official_next);
+        self.throttle().await;
+        let p1 = async {
+            let text = self.http.try_post_json_text(&url, body).await.map_err(|f| f.error)?;
+            p1_search_to_v0(&ensure_json(text)?, offset)
+        }
+        .await;
+        match (p1, v0_error) {
+            (Ok(text), Some(_)) => {
+                *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                Ok(text)
+            }
+            (Ok(text), None) => Ok(text),
+            // 两边都不行：报 v0 的错（如官方连不上的提示）
+            (Err(e), v0) => {
+                tracing::warn!(error = %e, "Bangumi p1 搜索也失败");
+                // p1 也不行了：下次搜索重新先试 v0
+                *self.search_v0_down_at.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Err(v0.unwrap_or(e))
             }
         }
-        let path = format!("/p1/search/subjects?limit={SEARCH_PAGE}&offset={offset}");
-        let text = self.request_on(&self.official_next, &path, Some(body)).await?;
-        p1_search_to_v0(&text, offset)
     }
 
     pub async fn detail(&self, id: i64) -> AppResult<AnimeDetail> {
@@ -1989,6 +2002,30 @@ pub(crate) mod tests {
         bangumi.search("会长", 0, false).await.unwrap();
         assert_eq!(v0_seen.lock().unwrap().len(), v0_calls);
         assert_eq!(next_seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn p1_fallback_skips_mirror_and_failed_p1_keeps_v0_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        // 备用源的 v0 搜索也坏了；它若收到 /p1 会被记下
+        let (mirror, mirror_seen) = stub_server_with("502 Bad Gateway", r#"{"code":502}"#).await;
+        let network = crate::config::NetworkSettings {
+            bangumi_mirror: crate::config::BangumiMirror::Custom,
+            bangumi_api_url: mirror,
+            ..Default::default()
+        };
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&network, db).unwrap()));
+        let (v0, _) = stub_server_with("500 Internal Server Error", r#"{"title":"Internal Server Error"}"#).await;
+        let (next, next_seen) = stub_server(r#"{"code":404,"error":"Not Found"}"#).await;
+        bangumi.official_api = v0;
+        bangumi.official_next = next;
+
+        // v0 与 p1 都失败：报错，不开熔断，备用源从未收到 /p1
+        assert!(bangumi.search("学生会", 0, false).await.is_err());
+        assert_eq!(next_seen.lock().unwrap().len(), 1);
+        assert!(mirror_seen.lock().unwrap().iter().all(|p| p.starts_with("/v0/")));
+        assert!(bangumi.search_v0_down_at.lock().unwrap().is_none());
     }
 
     #[tokio::test]
