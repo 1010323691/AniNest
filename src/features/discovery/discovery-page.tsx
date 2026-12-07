@@ -314,7 +314,7 @@ function HeroCarousel({ items, followed }: { items: AnimeSummary[]; followed: Se
                 )}
                 {a.eps ? <span>{(a.score != null ? " · " : "") + t("anime.eps", { count: a.eps })}</span> : null}
               </span>
-              <FollowButton anime={a} followed={followed.has(a.id)} size="sm" variant="secondary" className="mt-1 h-8 self-start rounded-full bg-white px-3 text-accent hover:bg-white disabled:opacity-100" />
+              <FollowButton anime={a} followed={followed.has(a.id)} size="sm" variant="secondary" className="mt-1 h-10 self-start rounded-full bg-white px-3 text-accent hover:bg-white disabled:opacity-100" />
             </span>
           </Link>
         ))}

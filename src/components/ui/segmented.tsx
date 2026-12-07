@@ -29,7 +29,7 @@ export function Segmented<T extends string>({ value, options, onChange, ...rest 
           value={o.value}
           className={cn(
             // 未选中的项悬停时浮起一层半透明底，提示可点；选中项本身已是白底，不再变化
-            "h-7 cursor-pointer rounded-[5px] px-3 text-[13px] text-fg-muted transition-[color,background-color,transform] duration-150 mobile:h-9 mobile:flex-1 mobile:px-2 mobile:text-sm mobile:rounded-md whitespace-nowrap",
+            "h-7 cursor-pointer rounded-[5px] px-3 text-[13px] text-fg-muted transition-[color,background-color,transform] duration-150 mobile:h-10 mobile:flex-1 mobile:px-2 mobile:text-sm mobile:rounded-md whitespace-nowrap",
             "hover:bg-surface-2/55 hover:text-fg active:scale-[0.97]",
             "data-[state=on]:cursor-default data-[state=on]:bg-surface-2 data-[state=on]:text-fg data-[state=on]:shadow-card data-[state=on]:active:scale-100",
           )}

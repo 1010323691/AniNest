@@ -17,15 +17,30 @@ export function usePullToRefresh(ref: RefObject<HTMLElement | null>, onRefresh: 
     const el = ref.current;
     if (!el || !enabled || !cb.current) return;
     let startY: number | null = null;
+    let startX = 0;
+    /** 本次手势是否已判定为纵向下拉：判定前不拦截，横滑（头图轮播、横滑 Tab 等）交给浏览器 */
+    let pulling = false;
     let dist = 0;
 
     const onStart = (e: TouchEvent) => {
       startY = el.scrollTop <= 0 ? e.touches[0]!.clientY : null;
+      startX = e.touches[0]!.clientX;
+      pulling = false;
       dist = 0;
     };
     const onMove = (e: TouchEvent) => {
       if (startY === null) return;
       const dy = e.touches[0]!.clientY - startY;
+      if (!pulling) {
+        const dx = Math.abs(e.touches[0]!.clientX - startX);
+        // 移动不足 8px 先不判定；横向为主则放弃本次下拉
+        if (Math.max(dx, Math.abs(dy)) < 8) return;
+        if (dx >= Math.abs(dy)) {
+          startY = null;
+          return;
+        }
+        pulling = true;
+      }
       if (dy <= 0 || el.scrollTop > 0) {
         if (dist) setPull((dist = 0));
         return;

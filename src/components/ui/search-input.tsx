@@ -30,7 +30,7 @@ export function SearchInput({ value, onChange, placeholder, className, pill }: {
         }}
         className={cn(
           "h-9 w-full rounded-lg border border-border-strong bg-surface-2 pr-9 pl-9 text-[13px] text-fg transition-colors placeholder:text-fg-subtle hover:border-fg-subtle focus-visible:border-accent focus-visible:outline-none [&::-webkit-search-cancel-button]:hidden",
-          pill ? "rounded-full border-transparent bg-surface-3 focus-visible:bg-surface-2" : "mobile:h-11",
+          pill ? "h-10 rounded-full border-transparent bg-surface-3 focus-visible:bg-surface-2" : "mobile:h-11",
         )}
       />
       {draft && (

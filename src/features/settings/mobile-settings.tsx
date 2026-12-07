@@ -145,7 +145,7 @@ function AppCard() {
         <div className="text-base font-semibold">AniNest{version ? ` v${version}` : ""}</div>
         <div className="mt-0.5 truncate text-xs text-fg-muted">{available ? t("settings.about.available", { version: info.version }) : t("settings.about.credit")}</div>
       </div>
-      <Button size="sm" className="h-9 shrink-0 rounded-full px-3.5" variant={available ? "primary" : "outline"} disabled={phase === "checking"} onClick={onCheck}>
+      <Button size="sm" className="h-10 shrink-0 rounded-full px-3.5" variant={available ? "primary" : "outline"} disabled={phase === "checking"} onClick={onCheck}>
         {available ? t("updater.install") : t("updater.check")}
       </Button>
     </div>
