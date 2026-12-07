@@ -5,6 +5,7 @@ pub mod desktop;
 pub mod fatal;
 #[cfg(windows)]
 pub mod icon;
+pub mod remote;
 pub mod tray;
 pub mod updater;
 pub mod window;

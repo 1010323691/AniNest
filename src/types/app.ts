@@ -60,6 +60,68 @@ export interface UpdateProgress {
 
 export type Location = "data" | "logs" | "download" | "library" | "screenshots";
 
+export type RunMode = "local" | "remote";
+export type DesktopBootMode = "local" | "remote" | "pending" | "web";
+
+export interface RemoteProfile {
+  id: string;
+  name: string;
+  url: string;
+  lastConnectedAt: number | null;
+}
+
+export interface ClientPrefs {
+  language: "zh-CN" | "en-US";
+  theme: "dark" | "light" | "system";
+  launchAtLogin: boolean;
+  minimizeToTray: boolean;
+}
+
+export interface BootstrapConfig {
+  schemaVersion: number;
+  runMode: RunMode | null;
+  activeProfileId: string | null;
+  profiles: RemoteProfile[];
+  prefs: ClientPrefs;
+}
+
+export type RemoteConnectionState =
+  | { state: "disconnected" }
+  | { state: "connecting" }
+  | { state: "connected"; serverVersion: string }
+  | { state: "setupRequired"; serverVersion: string }
+  | { state: "authRequired"; serverVersion: string }
+  | { state: "incompatible"; serverVersion: string; message: string }
+  | { state: "error"; message: string };
+
+export interface RemoteConnectionTest {
+  ok: boolean;
+  url: string;
+  serverVersion: string | null;
+  apiVersion: number | null;
+  compatible: boolean;
+  authMode: string | null;
+  authenticated: boolean;
+  minPasswordLength: number | null;
+  latencyMs: number;
+  error: string | null;
+}
+
+export interface RuntimeContext {
+  isDesktopShell: boolean;
+  mode: DesktopBootMode;
+  activeProfile: RemoteProfile | null;
+  connectionState: RemoteConnectionState | null;
+  serverVersion: string | null;
+  prefs: ClientPrefs | null;
+}
+
+export interface ModeSwitchReadiness {
+  activeDownloads: number;
+  canSwitch: boolean;
+  warnings: string[];
+}
+
 /** Rust 端 `AppError` 的序列化形态。 */
 export interface AppError {
   code: "database" | "io" | "serde" | "validation" | "platform" | "network" | "notFound" | "conflict" | "cancelled" | "unauthorized" | "tooManyRequests" | "unknown";

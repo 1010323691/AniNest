@@ -25,7 +25,7 @@
 
 </div>
 
-**AniNest** (番栖) is an open-source, local-first anime tracker. Discovering shows, following them, downloading new episodes, organizing your library and playing them all happen in one app. The desktop edition runs on Windows and macOS; the server edition runs on a NAS or any Docker host and is used from a browser.
+**AniNest** (番栖) is an open-source, local-first anime tracker. Discovering shows, following them, downloading new episodes, organizing your library and playing them all happen in one app. The Windows / macOS desktop edition supports both **Local Standalone Mode** and **Remote Client Mode** (connecting to your NAS / Docker server with strict data and storage isolation); the server edition runs on a NAS or any Docker host and can also be used from any browser.
 
 <p align="center"><img src="docs/images/workflow-en.webp" alt="Discover → Subscribe → Auto-download → Organize → Play" width="100%"></p>
 

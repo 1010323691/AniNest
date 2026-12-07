@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { create } from "zustand";
 import { Button } from "@/components/ui/button";
 import { ipc } from "@/services/ipc";
-import { isTauri } from "@/services/runtime";
+import { isDesktopLocal } from "@/services/runtime";
 import type { AppError } from "@/types/app";
 import type { DirListing } from "@/types/library";
 
@@ -16,9 +16,9 @@ interface PickerState {
 
 const usePicker = create<PickerState>(() => ({ request: null }));
 
-/** 选择目录：桌面版弹系统对话框；网页版在服务器（NAS / Docker 容器）的目录里浏览选择。取消时为 null */
+/** 选择目录：桌面本地模式弹系统对话框；网页版与桌面远程模式在服务器（NAS / Docker 容器）的目录里浏览选择。取消时为 null */
 export function chooseDirectory(title: string, initial?: string): Promise<string | null> {
-  if (isTauri) return ipc.pickDirectory(title, initial);
+  if (isDesktopLocal()) return ipc.pickDirectory(title, initial);
   return new Promise((resolve) => usePicker.setState({ request: { title, initial, resolve } }));
 }
 

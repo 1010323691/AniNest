@@ -44,8 +44,11 @@ fn network(prefix: &str, e: tauri_plugin_updater::Error) -> AppError {
 }
 
 /// 与其他联网请求一样走设置里的代理（中国大陆直连 GitHub 常常很慢）；没设代理时用系统代理。
-async fn updater(app: &AppHandle, host: &Host) -> AppResult<tauri_plugin_updater::Updater> {
-    let proxy = host.settings.read().await.network.proxy_url.clone();
+async fn updater(app: &AppHandle, host: Option<&Host>) -> AppResult<tauri_plugin_updater::Updater> {
+    let proxy = match host {
+        Some(h) => h.settings.read().await.network.proxy_url.clone(),
+        None => String::new(),
+    };
     let mut builder = app.updater_builder().timeout(Duration::from_secs(60));
     if !proxy.is_empty() {
         let url = Url::parse(&proxy).map_err(|e| AppError::validation("network.proxyUrl", format!("代理地址无效：{e}")))?;
@@ -55,13 +58,18 @@ async fn updater(app: &AppHandle, host: &Host) -> AppResult<tauri_plugin_updater
 }
 
 /// 有新版本时返回版本信息，并记下这个版本供 [`install`] 使用。
-pub async fn check(app: &AppHandle, host: &Host) -> AppResult<Option<UpdateInfo>> {
+pub async fn check(app: &AppHandle, host: Option<&Host>) -> AppResult<Option<UpdateInfo>> {
     let update = updater(app, host).await?.check().await.map_err(|e| network("检查更新失败", e))?;
     let info = match &update {
         Some(u) => {
-            crate::notify::emit(crate::notify::Event::UpdateAvailable { version: u.version.clone() });
-            // 同时写入缓存：升级后离线也能显示「更新内容」
-            let release = github_release::for_version(&host.http, &u.version).await;
+            if host.is_some() {
+                crate::notify::emit(crate::notify::Event::UpdateAvailable { version: u.version.clone() });
+            }
+            // 本地模式同时写入缓存：升级后离线也能显示「更新内容」
+            let release = match host {
+                Some(h) => github_release::for_version(&h.http, &u.version).await,
+                None => None,
+            };
             Some(UpdateInfo {
                 version: u.version.clone(),
                 current_version: u.current_version.clone(),
@@ -82,7 +90,7 @@ pub async fn check(app: &AppHandle, host: &Host) -> AppResult<Option<UpdateInfo>
 }
 
 /// 下载并安装上次检查到的新版本，成功后应用会重启到新版本，本函数不会返回成功。
-pub async fn install(app: &AppHandle, host: &Host) -> AppResult<()> {
+pub async fn install(app: &AppHandle, host: Option<&Host>) -> AppResult<()> {
     let update = app
         .state::<PendingUpdate>()
         .0
@@ -120,7 +128,9 @@ pub async fn install(app: &AppHandle, host: &Host) -> AppResult<()> {
     // 之后安装失败也只能重启回旧版本。
     #[cfg(windows)]
     {
-        super::desktop::shutdown_once(host).await;
+        if let Some(h) = host {
+            super::desktop::shutdown_once(h).await;
+        }
         if let Err(e) = update.install(&bytes) {
             tracing::error!(error = %e, "启动安装程序失败，重启回当前版本");
         }

@@ -18,7 +18,7 @@ import { formatBytes, formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { chooseDirectory } from "@/components/directory-picker";
 import { ipc } from "@/services/ipc";
-import { isTauri } from "@/services/runtime";
+import { isDesktopLocal } from "@/services/runtime";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
@@ -135,7 +135,7 @@ export function LibraryPage() {
         <>
           {importButton}
           {/* 次要操作收进「更多」：网页版的文件在服务器上，浏览器里打不开本地目录 */}
-          {(isTauri || activeSubs) && (
+          {(isDesktopLocal() || activeSubs) && (
             <Menu
               align="end"
               trigger={
@@ -144,7 +144,7 @@ export function LibraryPage() {
                 </Button>
               }
             >
-              {isTauri && (
+              {isDesktopLocal() && (
                 <MenuItem onSelect={() => void openFolder()}>
                   <FolderOpen />
                   {t("library.openFolder")}

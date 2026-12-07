@@ -1,12 +1,13 @@
 import { NavLink } from "react-router";
 import { useTranslation } from "react-i18next";
-import { CalendarDays, Compass, Download, Library, PanelLeftClose, PanelLeftOpen, Settings, type LucideIcon } from "lucide-react";
+import { CalendarDays, Compass, Download, Library, PanelLeftClose, PanelLeftOpen, Server, Settings, type LucideIcon } from "lucide-react";
 import { LogoMark } from "@/components/logo";
 import wordmark from "@/assets/wordmark.png";
 import { Tooltip } from "@/components/ui/tooltip";
 import { useUiStore } from "@/stores/ui";
 import { cn } from "@/lib/utils";
 import { UpdateEntry } from "@/features/updater/update-entry";
+import { useRuntimeContext } from "@/services/runtime";
 
 type NavKey = "discovery" | "schedule" | "download" | "library" | "settings";
 
@@ -52,6 +53,9 @@ function NavItem({ to, label, icon: Icon, collapsed }: { to: string; label: stri
 export function Sidebar() {
   const { t } = useTranslation();
   const { sidebarCollapsed: collapsed, toggleSidebar } = useUiStore();
+  const ctx = useRuntimeContext();
+  const remoteLabel = ctx.mode === "remote" ? (ctx.activeProfile?.name ?? t("mode.remoteShort")) : null;
+  const remoteConnected = ctx.connectionState?.state === "connected";
 
   return (
     <aside
@@ -74,6 +78,29 @@ export function Sidebar() {
       </nav>
 
       <div className="flex flex-col gap-1 border-t border-border px-3 py-3">
+        {remoteLabel && (
+          <Tooltip content={t("mode.sidebarTooltip", { name: remoteLabel, url: ctx.activeProfile?.url ?? "" })}>
+            <NavLink
+              to="/settings"
+              className={cn(
+                "flex h-9 items-center gap-2.5 rounded-lg bg-surface-2 px-3 text-[12px] text-fg-muted transition-colors hover:bg-surface-3",
+                collapsed && "justify-center px-0",
+              )}
+            >
+              <span className="relative flex shrink-0">
+                <Server className="size-4 text-accent" />
+                <span
+                  aria-hidden
+                  className={cn(
+                    "absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-surface-2",
+                    remoteConnected ? "bg-mint" : "bg-warning",
+                  )}
+                />
+              </span>
+              {!collapsed && <span className="truncate font-medium">{remoteLabel}</span>}
+            </NavLink>
+          </Tooltip>
+        )}
         <UpdateEntry collapsed={collapsed} />
         <NavItem to="/settings" label={t("nav.settings")} icon={Settings} collapsed={collapsed} />
         <button

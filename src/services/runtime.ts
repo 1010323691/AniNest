@@ -1,22 +1,74 @@
-/** 运行形态：桌面版（Tauri 窗口）或网页版（NAS / Docker 上的服务端，浏览器访问） */
+import { useSyncExternalStore } from "react";
+import type { DesktopBootMode, RuntimeContext } from "@/types/app";
+
+/** 运行形态：桌面壳（Tauri 窗口）或浏览器网页版（NAS / Docker 上的服务端） */
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 export const isWeb = !isTauri;
 
 let localMediaBase: string | null = null;
 
-/** 桌面版：启动时记下本机媒体服务的地址（`get_media_base`），播放页从这里读取媒体与字幕 */
+let runtimeCtx: RuntimeContext = {
+  isDesktopShell: isTauri,
+  mode: isTauri ? "local" : "web",
+  activeProfile: null,
+  connectionState: null,
+  serverVersion: null,
+  prefs: null,
+};
+
+const ctxListeners = new Set<() => void>();
+
+export function setRuntimeContext(next: RuntimeContext) {
+  runtimeCtx = next;
+  ctxListeners.forEach((fn) => fn());
+}
+
+export function getRuntimeContext(): RuntimeContext {
+  return runtimeCtx;
+}
+
+export function useRuntimeContext(): RuntimeContext {
+  return useSyncExternalStore(
+    (cb) => {
+      ctxListeners.add(cb);
+      return () => ctxListeners.delete(cb);
+    },
+    () => runtimeCtx,
+  );
+}
+
+/** 当前运行模式：`local` | `remote` | `pending` | `web` */
+export const currentMode = (): DesktopBootMode => runtimeCtx.mode;
+
+/** 桌面本地一体模式：运行本地业务后端（libtorrent、SQLite、mpv） */
+export const isDesktopLocal = () => isTauri && runtimeCtx.mode === "local";
+
+/** 桌面远程客户端模式：连接 Docker 服务端，无本地业务后端 */
+export const isDesktopRemote = () => isTauri && runtimeCtx.mode === "remote";
+
+/** 桌面端全新安装尚未选择运行模式 */
+export const isPendingMode = () => isTauri && runtimeCtx.mode === "pending";
+
+/** 业务后端位于远程 Docker 服务端（浏览器网页版 或 桌面远程客户端模式） */
+export const isRemoteBackend = () => isWeb || isDesktopRemote();
+
+/** 桌面端：启动时记下本机媒体服务（本地模式）或本机媒体代理（远程模式）的地址 */
 export function setMediaBase(base: string | null) {
   localMediaBase = base;
 }
 
-/** 媒体与字幕接口的地址前缀：网页版是网页自身的地址，桌面版是只监听本机的媒体服务（路径里带随机令牌） */
+/** 媒体与字幕接口的地址前缀：网页版是网页自身的地址，桌面版是只监听本机的服务/代理（路径里带随机令牌） */
 export const mediaBase = () => localMediaBase ?? window.location.origin;
 
 /** 后端给出的 `/api/...` 相对路径（字幕、字体）转成完整地址。不能用 new URL：桌面版的前缀带路径，会被绝对路径覆盖 */
 export const mediaHref = (path: string) => (/^https?:/i.test(path) ? path : `${mediaBase()}${path}`);
 
-/** 媒体文件地址（支持 Range；网页版还可直接交给 VLC、mpv、Infuse 等外部播放器） */
+/** 媒体文件地址（支持 Range） */
 export const mediaUrl = (id: number) => mediaHref(`/api/media/${id}`);
+
+/** 外部播放器签名链接的基础地址：网页版是当前页面 origin，桌面远程模式是远端 Docker 服务端地址 */
+export const externalMediaOrigin = () =>
+  isDesktopRemote() ? (runtimeCtx.activeProfile?.url ?? window.location.origin) : window.location.origin;
 
 type Handler = () => void;
 const handlers = new Map<string, Set<Handler>>();

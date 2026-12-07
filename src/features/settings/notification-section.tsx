@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { ipc } from "@/services/ipc";
-import { isTauri } from "@/services/runtime";
+import { isDesktopLocal } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { NotificationChannel, NotificationSettings, Settings } from "@/types/settings";
@@ -82,7 +82,7 @@ export function NotificationChannelsSection({ s, patch, fieldError }: { s: Setti
   return (
     <SettingsSection title={t("settings.sections.notification")}>
       {/* 系统通知只有桌面版有；服务端版没有通知中心 */}
-      {isTauri && (
+      {isDesktopLocal() && (
         <SettingRow label={t("settings.notification.channels.system")} hint={t("settings.notification.channels.systemHint")} htmlFor="notify-system">
           <TestButton channel="system" />
           <Switch id="notify-system" checked={n.system.enabled} onCheckedChange={(v) => set("system", { enabled: v })} />

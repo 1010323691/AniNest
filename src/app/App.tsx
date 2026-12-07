@@ -8,9 +8,11 @@ import { WebPlayer } from "@/features/library/web-player";
 import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
 import { UpdateDialog } from "@/features/updater/update-dialog";
 import { AuthGate } from "@/features/auth/auth-gate";
+import { ModeSetupPage } from "@/features/mode/mode-setup-page";
+import { RemoteGate } from "@/features/mode/remote-gate";
 import { OnboardingDialog } from "@/features/onboarding/onboarding-dialog";
 import { SourceAlertDialog } from "@/features/source-alert/source-alert-dialog";
-import { isWeb } from "@/services/runtime";
+import { isDesktopRemote, isRemoteBackend, isWeb, useRuntimeContext } from "@/services/runtime";
 import { useApplyPreferences } from "@/hooks/useApplyPreferences";
 import { useServerUpgradeReload } from "@/hooks/useServerUpgradeReload";
 import { useSettings } from "@/hooks/useSettings";
@@ -20,8 +22,12 @@ import { queryClient } from "@/services/queryClient";
 import { router } from "./router";
 
 function Preferences() {
+  const ctx = useRuntimeContext();
   const { data } = useSettings();
-  useApplyPreferences(data);
+  // 远程客户端模式下主题与语言取自客户端共享偏好，不受服务端其他设备覆盖
+  const effectiveTheme = isDesktopRemote() ? ctx.prefs?.theme : data?.general.theme;
+  const effectiveLang = isDesktopRemote() ? ctx.prefs?.language : data?.general.language;
+  useApplyPreferences(effectiveTheme, effectiveLang);
   useSubscriptionEvents();
   useServerUpgradeReload();
   useSourceWatcher();
@@ -41,17 +47,26 @@ function Main() {
       <SourceAlertDialog pathname={pathname} onNavigate={(to) => void router.navigate(to)} />
       <WhatsNewDialog />
       <UpdateDialog />
-      {isWeb && <DirectoryPickerHost />}
+      {isRemoteBackend() && <DirectoryPickerHost />}
       <WebPlayer onNavigate={(to) => void router.navigate(to)} />
     </>
   );
 }
 
 export function App() {
+  const ctx = useRuntimeContext();
+  useApplyPreferences(ctx.mode === "pending" ? ctx.prefs?.theme : undefined, ctx.mode === "pending" ? ctx.prefs?.language : undefined);
+
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={300}>
-        {isWeb ? (
+        {ctx.mode === "pending" ? (
+          <ModeSetupPage />
+        ) : ctx.mode === "remote" ? (
+          <RemoteGate>
+            <Main />
+          </RemoteGate>
+        ) : isWeb ? (
           <AuthGate>
             <Main />
           </AuthGate>

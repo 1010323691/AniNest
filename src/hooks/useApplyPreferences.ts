@@ -1,6 +1,5 @@
 import { useEffect, useRef } from "react";
 import i18n from "@/i18n";
-import type { Settings } from "@/types/settings";
 
 const BOOT_KEY = "aninest.boot";
 
@@ -15,9 +14,7 @@ function saveBoot(values: { theme?: string; language?: string }) {
 }
 
 /** 将主题与语言设置应用到界面。 */
-export function useApplyPreferences(settings: Settings | undefined) {
-  const theme = settings?.general.theme;
-  const language = settings?.general.language;
+export function useApplyPreferences(theme: "dark" | "light" | "system" | undefined, language: "zh-CN" | "en-US" | undefined) {
   const applied = useRef(false);
 
   useEffect(() => {

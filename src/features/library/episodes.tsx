@@ -11,7 +11,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { isMac, needsMpv } from "./player-route";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { ipc } from "@/services/ipc";
-import { isTauri } from "@/services/runtime";
+import { isDesktopLocal } from "@/services/runtime";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
@@ -128,7 +128,7 @@ export function PlayerNotice({ pb }: { pb: LibraryPlayback }) {
       <AlertTriangle className="size-4 shrink-0" />
       <span className="min-w-0 flex-1">{t(isMac ? "player.unavailableMac" : "player.unavailable")}</span>
       <span className="flex shrink-0 items-center gap-1">
-        {isTauri && isMac && (
+        {isDesktopLocal() && isMac && (
           <Button size="sm" variant="ghost" className="text-warning hover:bg-warning/15 hover:text-warning" onClick={() => void ipc.openMpvDownload().catch((e: AppError) => toast.error(t("common.errorTitle"), e.message))}>
             <Download />
             {t("player.getMpv")}

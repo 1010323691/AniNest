@@ -27,6 +27,7 @@ desktop = [
     "dep:tauri-plugin-notification",
     "dep:keyring",
     "dep:tray-icon",
+    "dep:futures-util",
     "media",
 ]
 server = ["media", "dep:futures-util", "dep:hmac"]
@@ -77,7 +78,7 @@ tracing-appender = "0.2"
 thiserror = "2"
 dirs = "7"
 url = "2"
-reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "rustls", "socks", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "rustls", "socks", "http2", "stream"] }
 quick-xml = "0.38"
 regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
@@ -91,9 +92,13 @@ keyring = { version = "3", features = ["apple-native", "windows-native"], option
 fast2s = "0.3"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem"] }
 # 托盘按 DPI 加载 exe 内嵌图标（tray_icon::Icon::from_resource）；版本须与 tauri 依赖的一致，否则类型对不上会编译失败
 tray-icon = { version = "0.24", default-features = false, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 本地路径隔离校验：通过 statfs 识别 SMB/NFS/AFP/WebDAV 等远程挂载卷
+libc = "0.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # 解压插帧运行环境（只需要解压 deflate）
