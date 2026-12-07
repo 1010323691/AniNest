@@ -24,6 +24,24 @@ import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
 const SAVE_EVERY = 5;
 type SkipKind = "op" | "ed";
 
+/**
+ * 强制横屏：播放器以左上角为原点顺时针转 90°，放在屏幕右边缘外侧，转过来正好盖满屏幕。
+ * 安全区跟着转：播放器的左边对着刘海（屏幕顶部），右边对着底部横条。
+ */
+const ROTATED_STYLE = {
+  inset: "auto",
+  top: 0,
+  left: "100vw",
+  width: "100dvh",
+  height: "100vw",
+  transform: "rotate(90deg)",
+  transformOrigin: "top left",
+  "--sa-l": "env(safe-area-inset-top)",
+  "--sa-r": "env(safe-area-inset-bottom)",
+  "--sa-t": "0px",
+  "--sa-b": "0px",
+} as CSSProperties;
+
 /** 当前播放位置落在哪个区间里（离终点不到 1 秒的不算，跳过后不会再次命中） */
 function regionAt(skip: SkipTimes | null, t: number): SkipKind | null {
   for (const kind of ["op", "ed"] as const) {
@@ -146,6 +164,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const mobile = useIsMobile();
   const shortLandscape = useMedia("(orientation: landscape) and (max-height: 499.98px)");
   const phoneLandscape = touch && shortLandscape;
+  // iPhone 不支持元素全屏和锁定方向：全屏时若屏幕仍是竖的（系统锁定了旋转），把整个播放器旋转 90° 铺成横屏，
+  // 和 App 播放器一样不用解锁旋转、不用把手机先横过来。手势坐标由 web-player-touch 换算
+  const portraitViewport = useMedia("(orientation: portrait)");
+  const forceLandscape = touch && webFull && portraitViewport;
   const layout: PlayerLayout = webFull || phoneLandscape || (useWindowFullscreen && isFull) ? "immersive" : wide ? base : "page";
   const [locked, setLocked] = useState(false);
   const [brightness, setBrightness] = useBrightness();
@@ -305,6 +327,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   // 触屏选项面板（字幕、倍速、选集、更多）：打开时也压一条记录，返回键先关面板
   const [panel, setPanelState] = useState<TouchPanel | null>(null);
   const panelPushed = useRef(false);
+  /** 触屏沉浸全屏（iPhone 强制横屏）也压一条记录：返回先退出全屏，和 App 播放器一致 */
+  const fullPushed = useRef(false);
   /** 自己调 history.back / go 撤记录时，忽略随之而来的那次 popstate */
   const ignorePop = useRef(false);
   /** 后退 n 条自己压入的记录。播放页可能随即卸载、onPop 不在了，所以另挂一个一次性监听复位标志 */
@@ -336,6 +360,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     if (!open_) {
       setPanelState(null);
       panelPushed.current = false;
+      fullPushed.current = false;
     }
   }, [open_]);
   useEffect(() => {
@@ -350,6 +375,11 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       if (panelPushed.current) {
         panelPushed.current = false;
         setPanelState(null);
+        return;
+      }
+      if (fullPushed.current) {
+        fullPushed.current = false;
+        setWebFull(false);
         return;
       }
       // 关闭按钮已撤掉记录并关闭过播放页，这次返回不再重复关闭
@@ -463,9 +493,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   };
   /** 撤掉播放页与面板压入的历史记录；then：撤完之后再做的事（如跳到番剧详情） */
   const unwindHistory = (then?: () => void) => {
-    const n = (historyPushed.current ? 1 : 0) + (panelPushed.current ? 1 : 0);
+    const n = (historyPushed.current ? 1 : 0) + (panelPushed.current ? 1 : 0) + (fullPushed.current ? 1 : 0);
     historyPushed.current = false;
     panelPushed.current = false;
+    fullPushed.current = false;
     if (!n) return then?.();
     goBack(n, then);
   };
@@ -537,7 +568,9 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       role="dialog"
       aria-label={file.title}
       data-layout={layout}
+      data-rotated={forceLandscape || undefined}
       ref={scroller}
+      style={forceLandscape ? ROTATED_STYLE : undefined}
       className={cn(
         "fixed inset-0 z-50",
         immersive ? "dark flex flex-col overflow-hidden bg-black" : portrait ? "flex flex-col overflow-hidden bg-bg pt-[env(safe-area-inset-top)]" : "overflow-y-auto bg-bg",
@@ -702,7 +735,17 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               onFullscreen={() => {
                 // 支持元素全屏（Android、iPad）用真全屏并锁横屏；iPhone 不支持，进入沉浸模式铺满屏幕
                 if (hasDomFullscreen) fullscreen();
-                else setWebFull(!webFull);
+                else {
+                  const on = !webFull;
+                  if (on && !fullPushed.current) {
+                    window.history.pushState({ aninestPlayerFull: true }, "");
+                    fullPushed.current = true;
+                  } else if (!on && fullPushed.current) {
+                    fullPushed.current = false;
+                    goBack(1);
+                  }
+                  setWebFull(on);
+                }
               }}
               episodes={slots}
               currentId={file.id}
