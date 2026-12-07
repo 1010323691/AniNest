@@ -117,7 +117,7 @@ pub fn spawn_media_proxy(client: Arc<RemoteClient>, cancel: CancellationToken) -
         .with_state(client);
 
     let app = Router::new().nest(&format!("/{token}"), routes);
-    tokio::spawn(async move {
+    crate::core::host::Host::spawn(async move {
         let listener = match tokio::net::TcpListener::from_std(listener) {
             Ok(l) => l,
             Err(e) => {

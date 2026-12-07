@@ -46,8 +46,8 @@ pub fn validate_local_business_path(field: &str, path: &Path, data_root: &Path) 
         return Err(AppError::validation_t(field, "dirNotAbsolute", &[], "路径必须是绝对路径"));
     }
 
-    // 定位当前路径或最近已存在的父目录，解析符号链接后做统一校验
-    let resolved = resolve_existing_ancestor(path).ok_or_else(|| {
+    // 定位最近已存在父目录并 canonicalize（解析符号链接），再把尚不存在的尾部路径段归一化拼回
+    let (resolved_existing, full_normalized) = resolve_normalized_path(path).ok_or_else(|| {
         AppError::validation_t(
             field,
             "localPathUnverifiable",
@@ -56,10 +56,10 @@ pub fn validate_local_business_path(field: &str, path: &Path, data_root: &Path) 
         )
     })?;
 
-    // 禁止指向远程客户端隔离目录
+    // 禁止指向远程客户端隔离目录（即使 <data_root>/remote 尚未创建也能准确拦截）
     let remote_root = data_root.join("remote");
-    let remote_canon = std::fs::canonicalize(&remote_root).unwrap_or(remote_root);
-    if resolved == remote_canon || resolved.starts_with(&remote_canon) {
+    let remote_norm = resolve_normalized_path(&remote_root).map(|(_, full)| full).unwrap_or(remote_root);
+    if full_normalized == remote_norm || full_normalized.starts_with(&remote_norm) {
         return Err(AppError::validation_t(
             field,
             "localPathRemoteDirForbidden",
@@ -68,22 +68,42 @@ pub fn validate_local_business_path(field: &str, path: &Path, data_root: &Path) 
         ));
     }
 
-    // 检查底层文件系统是否为本地磁盘（解析符号链接后的真实路径）
-    verify_local_filesystem(field, &resolved)?;
+    // 检查底层文件系统是否为本地磁盘（解析符号链接后的真实已存在目录）
+    verify_local_filesystem(field, &resolved_existing)?;
     Ok(())
 }
 
-/// 向上查找最近的已存在目录并 `canonicalize`（同时解析所有符号链接）
-fn resolve_existing_ancestor(path: &Path) -> Option<PathBuf> {
+/// 向上查找最近的已存在目录并 `canonicalize`（解析符号链接），返回 `(已存在真实祖先, 拼回并归一化尾部段后的完整路径)`
+fn resolve_normalized_path(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    use std::path::Component;
+
     let mut cur = path.to_path_buf();
-    loop {
+    let mut tail: Vec<Option<std::ffi::OsString>> = Vec::new();
+    let existing = loop {
         if cur.exists() {
-            return std::fs::canonicalize(&cur).ok();
+            break std::fs::canonicalize(&cur).ok()?;
+        }
+        let last = cur.components().next_back()?;
+        match last {
+            Component::Normal(s) => tail.push(Some(s.to_os_string())),
+            Component::ParentDir => tail.push(None),
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => return None,
         }
         if !cur.pop() {
             return None;
         }
+    };
+    let mut full = existing.clone();
+    for seg in tail.into_iter().rev() {
+        match seg {
+            Some(s) => full.push(s),
+            None => {
+                full.pop();
+            }
+        }
     }
+    Some((existing, full))
 }
 
 #[cfg(windows)]
@@ -197,6 +217,11 @@ mod tests {
     fn rejects_relative_and_remote_client_dir() {
         let tmp = tempfile::tempdir().unwrap();
         let data_root = tmp.path().join("data");
+        std::fs::create_dir_all(&data_root).unwrap();
+        // 即使 <data_root>/remote 尚未创建，也必须被拦截
+        let nonexistent_remote = data_root.join("remote/sub");
+        assert!(validate_local_business_path("path", &nonexistent_remote, &data_root).is_err());
+
         let remote_dir = data_root.join("remote/cache");
         std::fs::create_dir_all(&remote_dir).unwrap();
 

@@ -13,7 +13,7 @@ const MIN_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 pub fn spawn_sse(client: Arc<RemoteClient>, cancel: CancellationToken) {
-    tokio::spawn(async move {
+    crate::core::host::Host::spawn(async move {
         let mut backoff = MIN_BACKOFF;
         let mut connected_once = false;
 

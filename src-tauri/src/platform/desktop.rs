@@ -307,16 +307,22 @@ async fn api(app: AppHandle, desktop: tauri::State<'_, DesktopState>, cmd: Strin
             let name: String = arg(&args, "name")?;
             let url: String = arg(&args, "url")?;
             let set_active: bool = opt_arg(&args, "setActive")?.unwrap_or(false);
-            let (profile, should_reload_remote) = {
+            let (profile, url_changed, should_reload_remote) = {
                 let mut boot = desktop.bootstrap.write().await;
+                let prev_url = id.as_deref().and_then(|eid| boot.profiles.iter().find(|p| p.id == eid).map(|p| p.url.clone()));
                 let profile = boot.upsert_profile(id, name, url)?;
+                let url_changed = prev_url.as_deref().is_some_and(|old| old != profile.url);
                 if set_active || boot.active_profile_id.is_none() {
                     boot.active_profile_id = Some(profile.id.clone());
                 }
                 boot.save_atomic(&desktop.paths.bootstrap_file())?;
                 let reload = boot.active_profile_id.as_deref() == Some(profile.id.as_str());
-                (profile, reload)
+                (profile, url_changed, reload)
             };
+            // 修改服务端地址时清理原地址的会话令牌，防止向新地址泄露旧 Cookie
+            if url_changed {
+                let _ = secret::store_remote_session(&profile.id, None);
+            }
             if should_reload_remote {
                 if let Some(r) = desktop.remote() {
                     r.client.set_profile(Some(profile.clone())).await;
@@ -361,11 +367,19 @@ async fn api(app: AppHandle, desktop: tauri::State<'_, DesktopState>, cmd: Strin
         "test_remote_connection" => {
             let url: String = arg(&args, "url")?;
             let profile_id: Option<String> = opt_arg(&args, "profileId")?;
+            // 仅当规范化 URL 与该已保存配置原地址一致时才携带其会话 Cookie，避免向新地址泄露旧凭据
+            let matched_profile_id = match (profile_id.as_deref(), crate::core::mode::normalize_server_url(&url).ok()) {
+                (Some(pid), Some(norm)) => {
+                    let boot = desktop.bootstrap.read().await;
+                    boot.profiles.iter().any(|p| p.id == pid && p.url == norm).then(|| pid.to_owned())
+                }
+                _ => None,
+            };
             let res = if let Some(r) = desktop.remote() {
-                r.client.test_connection(&url, profile_id.as_deref()).await
+                r.client.test_connection(&url, matched_profile_id.as_deref()).await
             } else {
                 let tmp = RemoteClient::new(None, |_| {})?;
-                tmp.test_connection(&url, profile_id.as_deref()).await
+                tmp.test_connection(&url, matched_profile_id.as_deref()).await
             };
             return Ok(serde_json::to_value(res)?);
         }

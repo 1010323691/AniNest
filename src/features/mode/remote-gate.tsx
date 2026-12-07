@@ -47,6 +47,11 @@ export function RemoteGate({ children }: { children: ReactNode }) {
     void queryClient.invalidateQueries();
   });
 
+  // 挂载并注册事件监听后补拉一次最新状态，避免启动探测在监听注册前完成导致卡在「正在连接」
+  useEffect(() => {
+    void refreshContext();
+  }, [refreshContext]);
+
   useEffect(() => {
     setName(ctx.activeProfile?.name ?? "NAS");
     setUrl(ctx.activeProfile?.url ?? "");
@@ -126,7 +131,59 @@ export function RemoteGate({ children }: { children: ReactNode }) {
   }
 
   if (conn.state === "connected" || conn.state === "authRequired" || conn.state === "setupRequired") {
-    return <AuthGate>{children}</AuthGate>;
+    const authHeader = isTauri ? (
+      <div data-tauri-drag-region className="flex h-10 shrink-0 items-center justify-end">
+        <WindowButtons />
+      </div>
+    ) : undefined;
+    const authFooter = (
+      <div className="flex w-[min(380px,92vw)] flex-col gap-3">
+        {editing && (
+          <div className="flex flex-col gap-2.5 rounded-xl border border-border bg-surface-2 p-3.5 shadow-pop">
+            <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="NAS" />
+            <Input
+              value={url}
+              onChange={(e) => {
+                setUrl(e.target.value);
+                setError(undefined);
+              }}
+              placeholder="http://192.168.1.10:8686"
+            />
+            <FieldMessage error={error} />
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" size="sm" onClick={() => setEditing(false)}>
+                {t("common.cancel")}
+              </Button>
+              <Button variant="primary" size="sm" loading={busy} onClick={() => void saveAndReconnect()}>
+                {t("mode.saveAndConnect")}
+              </Button>
+            </div>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[12px] text-fg-muted">
+          {ctx.activeProfile && (
+            <span className="truncate" title={ctx.activeProfile.url}>
+              {ctx.activeProfile.name} · {ctx.activeProfile.url}
+            </span>
+          )}
+          <div className="ml-auto flex items-center gap-1.5">
+            <Button variant="ghost" size="sm" onClick={() => setEditing((v) => !v)}>
+              <Settings2 />
+              {t("mode.editConnection")}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => void switchToLocal()} disabled={busy}>
+              <HardDrive />
+              {t("mode.switchToLocal")}
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+    return (
+      <AuthGate header={authHeader} footer={authFooter}>
+        {children}
+      </AuthGate>
+    );
   }
 
   const isIncompatible = conn.state === "incompatible";

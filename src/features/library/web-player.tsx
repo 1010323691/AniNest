@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { externalMediaOrigin, isDesktopLocal, isRemoteBackend, mediaUrl } from "@/services/runtime";
+import { externalMediaOrigin, isDesktopLocal, isRemoteBackend, isTauri, mediaUrl } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import { useSettings } from "@/hooks/useSettings";
@@ -242,7 +242,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
 
   // 桌面版：窗口隐藏到托盘时暂停（不然在后台继续出声），切到后台时先存一次进度
   useEffect(() => {
-    if (!isDesktopLocal() || !file) return;
+    if (!isTauri || !file) return;
     const onHide = () => {
       if (document.visibilityState !== "hidden") return;
       void save(false).catch(() => {});

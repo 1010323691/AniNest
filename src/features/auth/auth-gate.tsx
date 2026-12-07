@@ -13,7 +13,15 @@ import type { AppError, AuthStatus } from "@/types/app";
  * 网页版访问控制：还没设置密码时先设置，未登录时显示登录页，登录后才渲染应用。
  * 会话失效（任何接口返回 401）时切回登录页。
  */
-export function AuthGate({ children }: { children: ReactNode }) {
+export function AuthGate({
+  children,
+  header,
+  footer,
+}: {
+  children: ReactNode;
+  header?: ReactNode;
+  footer?: ReactNode;
+}) {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [loadError, setLoadError] = useState(false);
   /** 曾经进入过应用：会话中途失效后重新登录时整页刷新，恢复后台事件连接 */
@@ -36,20 +44,24 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return <>{children}</>;
   }
   return (
-    <div className="flex min-h-screen items-center justify-center bg-surface p-6">
-      {loadError ? (
-        <RetryCard onRetry={load} />
-      ) : status ? (
-        <PasswordCard
-          status={status}
-          onDone={() => {
-            if (entered.current) return window.location.reload();
-            // 登录前失败的查询（401）全部重来
-            void queryClient.resetQueries();
-            load();
-          }}
-        />
-      ) : null}
+    <div className="flex min-h-screen flex-col bg-surface">
+      {header}
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6">
+        {loadError ? (
+          <RetryCard onRetry={load} />
+        ) : status ? (
+          <PasswordCard
+            status={status}
+            onDone={() => {
+              if (entered.current) return window.location.reload();
+              // 登录前失败的查询（401）全部重来
+              void queryClient.resetQueries();
+              load();
+            }}
+          />
+        ) : null}
+        {footer}
+      </div>
     </div>
   );
 }
