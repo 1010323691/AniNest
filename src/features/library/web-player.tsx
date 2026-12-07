@@ -128,15 +128,21 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   // 「宽屏」记住偏好；「网页全屏」与 B 站一样只在本次有效，Esc 或再点一次退出，回到原来的布局
   const [base, setBase] = usePlayerLayout();
   const [webFull, setWebFull] = useState(false);
+  const [isFull, setIsFull] = useState(false);
+  // 原生控件的全屏只全屏 <video>，叠在上面的跳过按钮会看不到：隐藏原生全屏，改用全屏整个播放区域的按钮。
+  // macOS WKWebView 不支持标准 document.fullscreenEnabled，桌面端回退到 Tauri 窗口原生全屏 + 铺满布局
+  const hasDomFullscreen = typeof document !== "undefined" && document.fullscreenEnabled;
+  const useWindowFullscreen = isTauri && !hasDomFullscreen;
+  const canFullscreen = hasDomFullscreen || useWindowFullscreen;
   const wide = useMedia("(min-width: 1024px)");
   const large = useMedia("(min-width: 1680px)");
-  const layout: PlayerLayout = webFull ? "immersive" : wide ? base : "page";
+  const layout: PlayerLayout = webFull || (useWindowFullscreen && isFull) ? "immersive" : wide ? base : "page";
   // 小窗：播放区滚出视口后浮到右下角继续播放；关掉后回到播放区再滚出去才会重新出现
   const scroller = useRef<HTMLDivElement>(null);
   const slot = useRef<HTMLDivElement>(null);
   const [outOfView, setOutOfView] = useState(false);
   const [miniOff, setMiniOff] = useState(false);
-  const mini = !webFull && outOfView && !miniOff;
+  const mini = layout !== "immersive" && outOfView && !miniOff;
   const files = useQuery({
     queryKey: queryKeys.libraryFiles(file?.animeId ?? null, file?.title ?? ""),
     queryFn: () => ipc.listLibraryFiles(file?.animeId ?? null, file?.title ?? ""),
@@ -157,7 +163,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
 
   useEffect(() => {
     const el = slot.current;
-    if (!el || webFull) {
+    if (!el || layout === "immersive") {
       setOutOfView(false);
       return;
     }
@@ -172,24 +178,51 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [webFull, file]);
+  }, [layout, file]);
+
+  const fullscreen = () => {
+    if (hasDomFullscreen) {
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      else void stage.current?.requestFullscreen().catch(() => {});
+      return;
+    }
+    if (!useWindowFullscreen) return;
+    void import("@tauri-apps/api/window")
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        const next = !(await win.isFullscreen());
+        await win.setFullscreen(next);
+        setIsFull(next);
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
-    if (!webFull) return;
+    if (!webFull && !(useWindowFullscreen && isFull)) return;
     const onKey = (e: KeyboardEvent) => {
-      // 浏览器全屏时 Esc 先由浏览器退出全屏
-      if (e.key === "Escape" && !document.fullscreenElement) setWebFull(false);
+      if (e.key !== "Escape") return;
+      // 窗口原生全屏时 Esc 先退出真全屏；浏览器全屏时 Esc 先由浏览器退出全屏
+      if (useWindowFullscreen && isFull) {
+        void import("@tauri-apps/api/window")
+          .then(({ getCurrentWindow }) => getCurrentWindow().setFullscreen(false))
+          .then(() => setIsFull(false))
+          .catch(() => {});
+        return;
+      }
+      if (!document.fullscreenElement) setWebFull(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [webFull]);
+  }, [webFull, useWindowFullscreen, isFull]);
 
-  // 原生控件的全屏只全屏 <video>，叠在上面的跳过按钮会看不到：隐藏原生全屏，改用全屏整个播放区域的按钮
-  const canFullscreen = typeof document !== "undefined" && document.fullscreenEnabled;
-  const fullscreen = () => {
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    else void stage.current?.requestFullscreen().catch(() => {});
-  };
+  // 关闭播放页时退出窗口原生全屏，避免把主界面留在全屏状态
+  useEffect(() => {
+    if (file || !useWindowFullscreen || !isFull) return;
+    void import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().setFullscreen(false))
+      .then(() => setIsFull(false))
+      .catch(() => {});
+  }, [file, useWindowFullscreen, isFull]);
 
   useEffect(() => {
     if (!copied) return;
@@ -203,13 +236,33 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     return () => clearTimeout(timer);
   }, [notice]);
 
-  // 浏览器全屏（全屏的是整个播放区，控制栏和跳过按钮都在里面）
-  const [isFull, setIsFull] = useState(false);
+  // 浏览器全屏或 macOS 窗口原生全屏状态同步
   useEffect(() => {
-    const on = () => setIsFull(!!document.fullscreenElement && document.fullscreenElement === stage.current);
-    document.addEventListener("fullscreenchange", on);
-    return () => document.removeEventListener("fullscreenchange", on);
-  }, []);
+    if (hasDomFullscreen) {
+      const on = () => setIsFull(!!document.fullscreenElement && document.fullscreenElement === stage.current);
+      document.addEventListener("fullscreenchange", on);
+      return () => document.removeEventListener("fullscreenchange", on);
+    }
+    if (!useWindowFullscreen || !file) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void import("@tauri-apps/api/window")
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        const sync = () => {
+          void win.isFullscreen().then((v) => active && setIsFull(v)).catch(() => {});
+        };
+        sync();
+        const off = await win.onResized(sync);
+        if (active) unlisten = off;
+        else off();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [hasDomFullscreen, useWindowFullscreen, file]);
   const controlsVisible = useControlsVisible(stage, video, file?.id);
 
   // 与 B 站一致的快捷键：空格 播放/暂停，←/→ 快退/快进 5 秒，↑/↓ 音量，F 全屏
