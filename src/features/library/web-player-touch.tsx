@@ -405,7 +405,7 @@ function SidePanel({ title, onClose, children }: { title: string; onClose: () =>
       <div
         role="dialog"
         aria-label={title}
-        className="absolute inset-y-0 right-0 flex w-[min(340px,80%)] flex-col bg-[rgb(16_19_26/0.94)] pr-[env(safe-area-inset-right)] text-white shadow-pop"
+        className="absolute inset-y-0 right-0 flex w-[min(340px,80%)] flex-col bg-[rgb(16_19_26/0.94)] pr-[var(--sa-r,env(safe-area-inset-right))] text-white shadow-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex h-12 shrink-0 items-center justify-between pl-4">

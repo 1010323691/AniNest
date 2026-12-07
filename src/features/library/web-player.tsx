@@ -681,7 +681,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
                 mini
                   ? "right-2 bottom-12"
                   : touch
-                    ? cn("right-[max(1rem,env(safe-area-inset-right))] h-11 rounded-full px-4", controlsVisible ? (immersive || isFull ? "bottom-[104px]" : "bottom-14") : "bottom-4")
+                    ? cn("right-[max(1rem,var(--sa-r,env(safe-area-inset-right)))] h-11 rounded-full px-4", controlsVisible ? (immersive || isFull ? "bottom-[104px]" : "bottom-14") : "bottom-4")
                     : controlsVisible
                       ? cn("right-6", immersive || isFull ? "bottom-[112px]" : "bottom-[74px]")
                       : "right-6 bottom-6",
