@@ -4,7 +4,7 @@ import { needsMpv } from "@/features/library/player-route";
 import { useWebPlayer } from "@/features/library/web-player";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { isWeb } from "@/services/runtime";
+import { isRemoteBackend } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { MediaFile } from "@/types/library";
@@ -20,8 +20,9 @@ export interface PlayerState {
 /** 播放器事件由应用根部的 useSubscriptionEvents 统一处理 */
 export function usePlayerState(): { data: PlayerState | undefined } {
   const webFile = useWebPlayer((s) => s.file);
-  const mpv = useQuery({ queryKey: ["player"], queryFn: ipc.getPlayerState, staleTime: 5_000, enabled: !isWeb });
-  if (isWeb) return { data: { available: true, mpvAvailable: false, playingMediaId: webFile?.id ?? null } };
+  const remote = isRemoteBackend();
+  const mpv = useQuery({ queryKey: ["player"], queryFn: ipc.getPlayerState, staleTime: 5_000, enabled: !remote });
+  if (remote) return { data: { available: true, mpvAvailable: false, playingMediaId: webFile?.id ?? null } };
   if (!mpv.data) return { data: undefined };
   return { data: { available: true, mpvAvailable: mpv.data.available, playingMediaId: webFile?.id ?? mpv.data.playingMediaId } };
 }
@@ -31,14 +32,15 @@ export function usePlay() {
   const qc = useQueryClient();
   return useMutation<void, AppError, MediaFile>({
     mutationFn: async (f) => {
+      const remote = isRemoteBackend();
       // 设置可能还没读到（刚启动就点播放）：先取到再分流，免得开着超分却进了播放页
-      const settings = isWeb ? undefined : await qc.ensureQueryData({ queryKey: queryKeys.settings, queryFn: ipc.getSettings });
+      const settings = remote ? undefined : await qc.ensureQueryData({ queryKey: queryKeys.settings, queryFn: ipc.getSettings });
       if (needsMpv(f, settings?.player)) {
         await ipc.playMedia(f.id);
         return;
       }
       let file = f;
-      if (!isWeb) {
+      if (!remote) {
         // 换到播放页时关掉 mpv，免得两边同时出声。mpv 正播着这一集时，它关闭时才写入断点：重新读一次，从那里接着播
         const playing = qc.getQueryData<{ playingMediaId: number | null }>(["player"])?.playingMediaId === f.id;
         await ipc.stopPlayer().catch(() => {});

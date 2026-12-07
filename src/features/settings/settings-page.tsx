@@ -14,9 +14,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useResetSettings, useSettings, useUpdateSettings } from "@/hooks/useSettings";
 import { chooseDirectory } from "@/components/directory-picker";
 import { ipc } from "@/services/ipc";
-import { isTauri, isWeb } from "@/services/runtime";
+import { isDesktopLocal, isDesktopRemote, isRemoteBackend, isTauri, setRuntimeContext, useRuntimeContext } from "@/services/runtime";
 import { toast } from "@/stores/toast";
-import type { AppError, Location } from "@/types/app";
+import type { AppError, ClientPrefs, Location } from "@/types/app";
 import { ALL_SITES, type Resolution, type Settings, type Site, type SubtitleFallback } from "@/types/settings";
 import { Chip } from "@/components/ui/chip";
 import { Input } from "@/components/ui/input";
@@ -28,6 +28,7 @@ import { useUpdateStore } from "@/features/updater/update-store";
 import { NotificationChannelsSection, NotificationEventsSection } from "./notification-section";
 import { DataSection, SecuritySection } from "./data-section";
 import { EnhanceSection } from "./enhance-section";
+import { ModeSection } from "./mode-section";
 import { cn } from "@/lib/utils";
 
 export function SettingsPage() {
@@ -318,12 +319,32 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
     }
   };
 
+  const ctx = useRuntimeContext();
+  const desktopLocal = isDesktopLocal();
+  const desktopRemote = isDesktopRemote();
+  const remoteBackend = isRemoteBackend();
+
+  const updateClientPref = async (prefs: Partial<ClientPrefs>) => {
+    try {
+      const nextPrefs = await ipc.saveClientPrefs(prefs);
+      setRuntimeContext({ ...ctx, prefs: nextPrefs });
+    } catch (e) {
+      toast.error(t("common.errorTitle"), (e as AppError).message);
+    }
+  };
+
+  const themeValue = desktopRemote ? (ctx.prefs?.theme ?? s.general.theme) : s.general.theme;
+  const langValue = desktopRemote ? (ctx.prefs?.language ?? s.general.language) : s.general.language;
+  const autostartValue = desktopRemote ? (ctx.prefs?.launchAtLogin ?? false) : s.general.launchAtLogin;
+  const trayValue = desktopRemote ? (ctx.prefs?.minimizeToTray ?? true) : s.general.minimizeToTray;
+
   const toc = [
+    ...(isTauri ? [{ id: "settings-mode", label: t("mode.sectionTitle") }] : []),
     { id: "settings-storage", label: t("settings.sections.storage") },
     { id: "settings-sites", label: t("settings.sections.sites") },
     { id: "settings-preference", label: t("settings.sections.preference") },
     { id: "settings-general", label: t("settings.sections.general") },
-    ...(isWeb ? [{ id: "settings-security", label: t("settings.security.title") }] : []),
+    ...(remoteBackend ? [{ id: "settings-security", label: t("settings.security.title") }] : []),
     { id: "settings-advanced", label: t("settings.advanced.title") },
     { id: "settings-about", label: t("settings.about.title") },
   ];
@@ -332,13 +353,15 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
     <div className="flex items-start gap-10">
       <Toc items={toc} />
       <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-8">
+      {isTauri && <ModeSection />}
+
       <SettingsSection id="settings-storage" title={t("settings.sections.storage")}>
         <SettingRow stacked label={t("settings.storage.libraryDir")} hint={t("settings.storage.libraryDirHint")} error={dirError("libraryDir")} htmlFor="library-dir">
           <DirectoryField
             id="library-dir"
             value={s.storage.libraryDir}
             onPick={() => void pickDir("libraryDir", t("settings.storage.pickTitleLibrary"))}
-            onOpen={isTauri ? () => void ipc.openLocation("library").catch((e: AppError) => toast.error(t("common.errorTitle"), e.message)) : undefined}
+            onOpen={desktopLocal ? () => void ipc.openLocation("library").catch((e: AppError) => toast.error(t("common.errorTitle"), e.message)) : undefined}
           />
         </SettingRow>
       </SettingsSection>
@@ -388,8 +411,8 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
         <SettingRow label={t("settings.appearance.theme")}>
           <Segmented
             aria-label={t("settings.appearance.theme")}
-            value={s.general.theme}
-            onChange={(v) => void patch("general", { theme: v })}
+            value={themeValue}
+            onChange={(v) => void (desktopRemote ? updateClientPref({ theme: v }) : patch("general", { theme: v }))}
             options={[
               { value: "system", label: t("settings.appearance.themeSystem") },
               { value: "light", label: t("settings.appearance.themeLight") },
@@ -400,8 +423,8 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
         <SettingRow label={t("settings.appearance.language")}>
           <Select
             aria-label={t("settings.appearance.language")}
-            value={s.general.language}
-            onChange={(v) => void patch("general", { language: v })}
+            value={langValue}
+            onChange={(v) => void (desktopRemote ? updateClientPref({ language: v }) : patch("general", { language: v }))}
             options={[
               { value: "zh-CN", label: "简体中文" },
               { value: "en-US", label: "English" },
@@ -412,16 +435,24 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
         {isTauri && (
           <>
             <SettingRow label={t("settings.startup.launchAtLogin")} hint={t("settings.startup.launchAtLoginHint")} htmlFor="launch-at-login">
-              <Switch id="launch-at-login" checked={s.general.launchAtLogin} onCheckedChange={(v) => void patch("general", { launchAtLogin: v })} />
+              <Switch
+                id="launch-at-login"
+                checked={autostartValue}
+                onCheckedChange={(v) => void (desktopRemote ? updateClientPref({ launchAtLogin: v }) : patch("general", { launchAtLogin: v }))}
+              />
             </SettingRow>
             <SettingRow label={t("settings.startup.minimizeToTray")} hint={t("settings.startup.minimizeToTrayHint")} htmlFor="minimize-to-tray">
-              <Switch id="minimize-to-tray" checked={s.general.minimizeToTray} onCheckedChange={(v) => void patch("general", { minimizeToTray: v })} />
+              <Switch
+                id="minimize-to-tray"
+                checked={trayValue}
+                onCheckedChange={(v) => void (desktopRemote ? updateClientPref({ minimizeToTray: v }) : patch("general", { minimizeToTray: v }))}
+              />
             </SettingRow>
           </>
         )}
       </SettingsSection>
 
-      {isWeb && (
+      {remoteBackend && (
         <div id="settings-security" className="scroll-mt-6">
           <SecuritySection />
         </div>
@@ -641,8 +672,8 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           <SettingRow label={t("settings.advanced.skipUnneeded")} hint={t("settings.advanced.skipUnneededHint")} htmlFor="skip-unneeded">
             <Switch id="skip-unneeded" checked={s.download.skipUnneededFiles} onCheckedChange={(v) => void patch("download", { skipUnneededFiles: v })} />
           </SettingRow>
-          {/* 监听端口只对桌面版有效；Docker 版由 BT_PORT 环境变量决定 */}
-          {isTauri && (
+          {/* 监听端口只对桌面本地模式有效；Docker 服务端由 BT_PORT 环境变量决定 */}
+          {isDesktopLocal() && (
             <SettingRow label={t("settings.advanced.listenPort")} hint={t("settings.advanced.listenPortHint")} error={fieldError("download.listenPort")} htmlFor="listen-port">
               <CommitInput id="listen-port" type="number" min={0} max={65535} className="w-28 text-right" invalid={!!fieldError("download.listenPort")} value={s.download.listenPort} onCommit={(r) => commitPort(r)} />
             </SettingRow>
@@ -659,14 +690,14 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           <SettingRow label={t("settings.player.autoSkip")} hint={t("settings.player.autoSkipHint")} htmlFor="auto-skip">
             <Switch id="auto-skip" checked={s.player.autoSkip} onCheckedChange={(v) => void patch("player", { autoSkip: v })} />
           </SettingRow>
-          {/* 硬件解码只作用于桌面版的 mpv；网页版由浏览器自己决定 */}
-          {isTauri && (
+          {/* 硬件解码只作用于桌面本地模式的 mpv */}
+          {isDesktopLocal() && (
             <SettingRow label={t("settings.player.hardwareDecoding")} hint={t("settings.player.hardwareDecodingHint")} htmlFor="hwdec">
               <Switch id="hwdec" checked={s.player.hardwareDecoding} onCheckedChange={(v) => void patch("player", { hardwareDecoding: v })} />
             </SettingRow>
           )}
-          {/* 截图（播放器里按 s）存到系统「图片」目录下的 AniNest；网页版用浏览器播放，没有这一项 */}
-          {isTauri && (
+          {/* 截图（播放器里按 s）存到系统「图片」目录下的 AniNest */}
+          {isDesktopLocal() && (
             <SettingRow label={t("settings.player.screenshots")} hint={t("settings.player.screenshotsHint")}>
               <Button size="sm" variant="outline" onClick={() => void openLocation("screenshots")}>
                 <FolderCog />
@@ -676,8 +707,8 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           )}
         </SettingsSection>
 
-        {/* 超分与插帧作用于桌面版的 mpv；网页版由浏览器播放 */}
-        {isTauri && <EnhanceSection s={s} patch={patch} />}
+        {/* 超分与插帧作用于桌面本地模式的 mpv */}
+        {isDesktopLocal() && <EnhanceSection s={s} patch={patch} />}
 
         <SettingsSection id="settings-network" title={t("settings.advanced.network")}>
           <SettingRow stacked label={t("settings.advanced.proxy")} hint={t("settings.advanced.proxyHint")} error={fieldError("network.proxyUrl")} htmlFor="proxy">
@@ -729,10 +760,12 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
               <FileText />
               {t("settings.advanced.openLogs")}
             </Button>
-            <Button size="sm" variant="outline" onClick={() => void openLocation("data")}>
-              <FolderCog />
-              {t("settings.advanced.openData")}
-            </Button>
+            {isDesktopLocal() && (
+              <Button size="sm" variant="outline" onClick={() => void openLocation("data")}>
+                <FolderCog />
+                {t("settings.advanced.openData")}
+              </Button>
+            )}
           </div>}
         </DataSection>
 

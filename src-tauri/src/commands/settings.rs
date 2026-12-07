@@ -55,10 +55,14 @@ fn ensure_writable(field: &str, dir: &Path) -> AppResult<()> {
 /// 开机启动这类外部副作用失败时回滚已保存的设置，保证返回失败时系统、内存与数据库一致。
 pub(crate) async fn apply(state: &Host, guard: &mut Settings, next: Settings) -> AppResult<Settings> {
     if guard.storage.download_dir != next.storage.download_dir {
+        #[cfg(feature = "desktop")]
+        crate::core::path_guard::validate_local_business_path("storage.downloadDir", &next.storage.download_dir, &state.paths.root)?;
         super::app::ensure_browsable("storage.downloadDir", &next.storage.download_dir)?;
         ensure_writable("storage.downloadDir", &next.storage.download_dir)?;
     }
     if guard.storage.library_dir != next.storage.library_dir {
+        #[cfg(feature = "desktop")]
+        crate::core::path_guard::validate_local_business_path("storage.libraryDir", &next.storage.library_dir, &state.paths.root)?;
         super::app::ensure_browsable("storage.libraryDir", &next.storage.library_dir)?;
         ensure_writable("storage.libraryDir", &next.storage.library_dir)?;
     }

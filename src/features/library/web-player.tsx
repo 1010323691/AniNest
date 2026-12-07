@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { isTauri, isWeb, mediaUrl } from "@/services/runtime";
+import { externalMediaOrigin, isDesktopLocal, isRemoteBackend, isTauri, mediaUrl } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import { useSettings } from "@/hooks/useSettings";
@@ -118,7 +118,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const subTrack = subs.tracks.find((t) => t.id === subs.selected) ?? null;
   const assState = useAssRenderer(video, file, subTrack);
   // 外部播放器用带签名、有时效的链接，不需要输入密码；打开时先取好，复制时不用再等网络（剪贴板要求在点击时同步写入）
-  const link = useQuery({ queryKey: ["media-link", file?.id], queryFn: () => ipc.mediaLink(file?.id ?? 0), enabled: !!file && isWeb, staleTime: 60 * 60 * 1000 }).data;
+  const remoteBackend = isRemoteBackend();
+  const link = useQuery({ queryKey: ["media-link", file?.id], queryFn: () => ipc.mediaLink(file?.id ?? 0), enabled: !!file && remoteBackend, staleTime: 60 * 60 * 1000 }).data;
   // 片头片尾：播放器读到时长后查询；每个区间只自动跳一次，往回拖进去想看时不再跳
   const [skip, setSkip] = useState<SkipTimes | null>(null);
   const [region, setRegion] = useState<SkipKind | null>(null);
@@ -335,7 +336,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     setRegion(null);
   };
   const copy = () => {
-    const url = link ? `${window.location.origin}${link}` : mediaUrl(file.id);
+    const url = link ? `${externalMediaOrigin()}${link}` : mediaUrl(file.id);
     // 局域网 http 访问不是安全上下文，没有 navigator.clipboard：退回到选中文本再复制
     if (navigator.clipboard) {
       void navigator.clipboard.writeText(url).then(() => setCopied(true), () => setCopied(copyByCommand(url)));
@@ -432,7 +433,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
             onError={(e) => {
               // 3：解码失败，4：编码或封装不支持（如没装 HEVC 扩展的 Windows、转封装不支持的 MKV）
               const code = e.currentTarget.error?.code;
-              if (isTauri && (code === 3 || code === 4)) void fallbackToMpv();
+              if (isDesktopLocal() && (code === 3 || code === 4)) void fallbackToMpv();
               else setFailed(true);
             }}
           >
@@ -461,8 +462,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           )}
           {failed && (
             <div role="alert" className="absolute inset-x-0 top-1/2 mx-auto w-[min(28rem,90vw)] -translate-y-1/2 rounded-xl bg-surface-2 p-5 text-center text-[13px] text-fg">
-              <p>{t(isWeb ? "player.webUnsupported" : "player.desktopUnsupported")}</p>
-              {isWeb && (
+              <p>{t(remoteBackend ? "player.webUnsupported" : "player.desktopUnsupported")}</p>
+              {remoteBackend && (
                 <Button className="mt-3" variant="primary" size="sm" onClick={copy}>
                   <Link2 />
                   {copied ? t("player.linkCopied") : t("player.copyLink")}

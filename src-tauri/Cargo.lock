@@ -77,6 +77,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hmac",
  "keyring",
+ "libc",
  "matroska-demuxer",
  "percent-encoding",
  "quick-xml",

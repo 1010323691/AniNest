@@ -318,6 +318,8 @@ async fn health(State(app): State<App>) -> Response {
     let db_ok = sqlx::query_scalar::<_, i64>("SELECT 1").fetch_one(&app.host.db).await.is_ok();
     let engine = app.host.engine.status().await;
     let body = json!({
+        "appName": "AniNest",
+        "apiVersion": 1,
         "status": if db_ok { "ok" } else { "error" },
         "version": env!("CARGO_PKG_VERSION"),
         "database": db_ok,

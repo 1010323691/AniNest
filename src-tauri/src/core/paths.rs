@@ -53,6 +53,48 @@ impl AppPaths {
     pub fn database_file(&self) -> PathBuf {
         self.database.join("aninest.db")
     }
+
+    /// 应用级引导配置文件（运行模式、远程连接列表、应用级通用偏好）
+    #[cfg(feature = "desktop")]
+    pub fn bootstrap_file(&self) -> PathBuf {
+        self.root.join("app-mode.json")
+    }
+
+    /// 远程客户端专属隔离目录：仅存客户端日志、缓存和运行时临时文件，不碰本地业务数据
+    #[cfg(feature = "desktop")]
+    pub fn remote_paths(&self) -> RemotePaths {
+        RemotePaths::from_root(self.root.join("remote"))
+    }
+}
+
+/// 远程客户端模式专属数据目录（与本地模式严格隔离）
+#[cfg(feature = "desktop")]
+#[derive(Debug, Clone)]
+pub struct RemotePaths {
+    pub root: PathBuf,
+    pub logs: PathBuf,
+    pub cache: PathBuf,
+    pub runtime: PathBuf,
+}
+
+#[cfg(feature = "desktop")]
+impl RemotePaths {
+    pub fn from_root(root: impl AsRef<Path>) -> Self {
+        let root = root.as_ref().to_path_buf();
+        Self {
+            logs: root.join("logs"),
+            cache: root.join("cache"),
+            runtime: root.join("runtime"),
+            root,
+        }
+    }
+
+    pub fn ensure(&self) -> AppResult<()> {
+        for dir in [&self.logs, &self.cache, &self.runtime] {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

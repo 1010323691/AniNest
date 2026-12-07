@@ -1,7 +1,23 @@
 import { invoke } from "@tauri-apps/api/core";
 import i18n from "@/i18n";
-import { isTauri } from "@/services/runtime";
-import type { AppError, AppInfo, AuthStatus, ImportReport as DataImportReport, Location, NetworkProbe, ReleaseNotes, UpdateInfo } from "@/types/app";
+import { isDesktopRemote, isTauri } from "@/services/runtime";
+import type {
+  AppError,
+  AppInfo,
+  AuthStatus,
+  BootstrapConfig,
+  ClientPrefs,
+  ImportReport as DataImportReport,
+  Location,
+  ModeSwitchReadiness,
+  NetworkProbe,
+  ReleaseNotes,
+  RemoteConnectionTest,
+  RemoteProfile,
+  RunMode,
+  RuntimeContext,
+  UpdateInfo,
+} from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DraftStatus, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
@@ -63,22 +79,49 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   }
 }
 
-/** 网页版访问控制（会话 Cookie） */
+/** 网页版或桌面远程模式的访问控制（会话 Cookie） */
 export const auth = {
   status: async (): Promise<AuthStatus> => {
+    if (isDesktopRemote()) return call<AuthStatus>("remote_auth_status");
     const res = await fetch("/api/auth/status");
     if (!res.ok) throw toAppError({ code: "network", message: `HTTP ${res.status}`, field: null });
     return (await res.json()) as AuthStatus;
   },
-  setup: (password: string) => post<void>("/api/auth/setup", { password }).catch((e: unknown) => Promise.reject(toAppError(e))),
-  login: (password: string) => post<void>("/api/auth/login", { password }).catch((e: unknown) => Promise.reject(toAppError(e))),
-  logout: () => post<void>("/api/auth/logout", {}).catch((e: unknown) => Promise.reject(toAppError(e))),
+  setup: (password: string) =>
+    isDesktopRemote()
+      ? call<void>("remote_auth_setup", { password })
+      : post<void>("/api/auth/setup", { password }).catch((e: unknown) => Promise.reject(toAppError(e))),
+  login: (password: string) =>
+    isDesktopRemote()
+      ? call<void>("remote_auth_login", { password })
+      : post<void>("/api/auth/login", { password }).catch((e: unknown) => Promise.reject(toAppError(e))),
+  logout: () =>
+    isDesktopRemote()
+      ? call<void>("remote_auth_logout")
+      : post<void>("/api/auth/logout", {}).catch((e: unknown) => Promise.reject(toAppError(e))),
   changePassword: (current: string, password: string) =>
-    post<void>("/api/auth/password", { current, password }).catch((e: unknown) => Promise.reject(toAppError(e))),
+    isDesktopRemote()
+      ? call<void>("remote_auth_change_password", { current, password })
+      : post<void>("/api/auth/password", { current, password }).catch((e: unknown) => Promise.reject(toAppError(e))),
 };
 
 /** 所有 IPC 调用集中于此，前端不直接访问系统能力。 */
 export const ipc = {
+  /** 桌面端运行模式、连接配置与客户端共享偏好 */
+  getRuntimeContext: () => call<RuntimeContext>("get_runtime_context"),
+  getBootstrapConfig: () => call<BootstrapConfig>("get_bootstrap_config"),
+  saveClientPrefs: (prefs: Partial<ClientPrefs>) => call<ClientPrefs>("save_client_prefs", { prefs }),
+  saveRemoteProfile: (params: { id?: string | null; name: string; url: string; setActive?: boolean }) =>
+    call<RemoteProfile>("save_remote_profile", params),
+  deleteRemoteProfile: (id: string) => call<void>("delete_remote_profile", { id }),
+  selectRemoteProfile: (id: string) => call<RemoteProfile>("select_remote_profile", { id }),
+  testRemoteConnection: (url: string, profileId?: string | null) =>
+    call<RemoteConnectionTest>("test_remote_connection", { url, profileId: profileId ?? null }),
+  checkModeSwitchReadiness: () => call<ModeSwitchReadiness>("check_mode_switch_readiness"),
+  switchRunMode: (targetMode: RunMode, profileId?: string | null) =>
+    call<void>("switch_run_mode", { targetMode, profileId: profileId ?? null }),
+  remoteReconnect: () => call<RemoteConnectionTest>("remote_reconnect"),
+
   getAppInfo: () => call<AppInfo>("get_app_info"),
   /** 上次运行的版本（不含）到当前版本（含）的 Release 更新说明，新版本在前 */
   getReleaseNotes: (since: string | null) => call<ReleaseNotes[]>("get_release_notes", { since }),

@@ -1,4 +1,4 @@
-import { isTauri, mediaHref, mediaUrl } from "@/services/runtime";
+import { isDesktopLocal, mediaHref, mediaUrl } from "@/services/runtime";
 import type { MediaFile } from "@/types/library";
 import type { Settings } from "@/types/settings";
 
@@ -33,7 +33,7 @@ export function videoSrc(file: MediaFile): string {
  * 包括转封装不支持的 MKV（DTS、TrueHD、AC-3 音轨，没有 Cues 索引等）。网页版始终用播放页
  */
 export function needsMpv(file: MediaFile, player: Settings["player"] | undefined): boolean {
-  if (!isTauri) return false;
+  if (!isDesktopLocal()) return false;
   if (player?.upscale || player?.interpolation) return true;
   if (!isMac || WEBKIT_PLAYABLE.test(file.path)) return false;
   return !(remuxMkv && MKV.test(file.path));

@@ -97,6 +97,11 @@ pub fn unmask(submitted: &str, current: &str) -> String {
 const PROXY_ACCOUNT: &str = "proxy-password";
 const NOTIFICATION_ACCOUNT: &str = "notification-secrets";
 
+#[cfg(feature = "desktop")]
+fn remote_session_account(profile_id: &str) -> String {
+    format!("remote:{profile_id}:session")
+}
+
 pub fn load_proxy_password() -> Option<String> {
     store::get(PROXY_ACCOUNT)
 }
@@ -111,6 +116,17 @@ pub fn load_notification_secrets() -> Option<String> {
 
 pub fn store_notification_secrets(secrets: Option<&str>) -> crate::core::AppResult<()> {
     store::set(NOTIFICATION_ACCOUNT, secrets).map_err(|e| crate::core::AppError::Platform(format!("无法写入系统凭据存储：{e}")))
+}
+
+/// 远程客户端会话令牌：按连接配置 ID 独立存储于系统钥匙串，与本地模式凭据严格隔离
+#[cfg(feature = "desktop")]
+pub fn load_remote_session(profile_id: &str) -> Option<String> {
+    store::get(&remote_session_account(profile_id))
+}
+
+#[cfg(feature = "desktop")]
+pub fn store_remote_session(profile_id: &str, token: Option<&str>) -> crate::core::AppResult<()> {
+    store::set(&remote_session_account(profile_id), token).map_err(|e| crate::core::AppError::Platform(format!("无法写入系统凭据存储：{e}")))
 }
 
 #[cfg(all(not(test), feature = "desktop"))]
