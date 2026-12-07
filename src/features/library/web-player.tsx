@@ -292,6 +292,11 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const controlsVisible = touch ? touchControls.visible && !locked : pcControlsVisible;
   // 换集、关闭时解除锁屏
   useEffect(() => setLocked(false), [file?.id]);
+  // 解锁按钮只在横屏 / 全屏显示：转回竖屏或退出全屏时自动解锁，避免控制层再也打不开
+  const expanded = layout === "immersive" || isFull;
+  useEffect(() => {
+    if (!expanded) setLocked(false);
+  }, [expanded]);
 
   // 触屏：打开播放页时压一条历史记录，系统返回键 / 返回手势先关闭播放页而不是离开当前页面
   const historyPushed = useRef(false);
@@ -302,6 +307,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     window.history.pushState({ aninestPlayer: true }, "");
     historyPushed.current = true;
     const onPop = () => {
+      // 关闭按钮已撤掉记录并关闭过播放页，这次返回不再重复关闭
+      if (!historyPushed.current) return;
       historyPushed.current = false;
       closeRef.current();
     };

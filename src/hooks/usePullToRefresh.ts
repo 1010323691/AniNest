@@ -57,7 +57,7 @@ export function usePullToRefresh(ref: RefObject<HTMLElement | null>, onRefresh: 
       el.removeEventListener("touchend", onEnd);
       el.removeEventListener("touchcancel", onEnd);
     };
-  }, [ref, enabled]);
+  }, [ref, enabled, !!onRefresh]);
 
   return { pull, refreshing, ready: pull >= TRIGGER };
 }

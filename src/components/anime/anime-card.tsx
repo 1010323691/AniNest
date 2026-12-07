@@ -62,6 +62,8 @@ export function AnimeCard({ anime, followed, meta, airing, slot }: { anime: Anim
   const touch = useIsTouch();
   const [actions, setActions] = useState(false);
   const longPress = useLongPress(touch ? () => setActions(true) : undefined);
+  // 选组弹窗渲染在 Link 之外，免得弹窗里的触摸事件冒泡到卡片的长按处理
+  const follow = useFollowAction(anime);
 
   return (
     <>
@@ -95,7 +97,7 @@ export function AnimeCard({ anime, followed, meta, airing, slot }: { anime: Anim
               <FollowButton anime={anime} followed={false} size="sm" className="w-full" />
             </div>
           )}
-          {touch && <TouchHeart anime={anime} followed={followed} pop={pop} onPopEnd={() => setPop(false)} onOpenActions={() => setActions(true)} />}
+          {touch && <TouchHeart follow={follow} followed={followed} pop={pop} onPopEnd={() => setPop(false)} onOpenActions={() => setActions(true)} />}
         </div>
         <div className="min-w-0 px-0.5">
           <h3 className="truncate text-[13.5px] leading-snug font-medium transition-colors group-hover:text-accent touch:group-hover:text-fg mobile:line-clamp-2 mobile:text-sm mobile:whitespace-normal" title={title}>{title}</h3>
@@ -111,15 +113,15 @@ export function AnimeCard({ anime, followed, meta, airing, slot }: { anime: Anim
           </div>
         </div>
       </Link>
-      {touch && <CardActions anime={anime} followed={followed} open={actions} onOpenChange={setActions} />}
+      {touch && <CardActions anime={anime} followed={followed} follow={follow} open={actions} onOpenChange={setActions} />}
+      {follow.dialog}
     </>
   );
 }
 
 /** 触屏：封面右下角常显的爱心（44px 点击区）。未追番点了直接追番；已追番点了打开操作表，不会一点就取消 */
-function TouchHeart({ anime, followed, pop, onPopEnd, onOpenActions }: { anime: AnimeSummary; followed: boolean; pop: boolean; onPopEnd: () => void; onOpenActions: () => void }) {
+function TouchHeart({ follow, followed, pop, onPopEnd, onOpenActions }: { follow: FollowAction; followed: boolean; pop: boolean; onPopEnd: () => void; onOpenActions: () => void }) {
   const { t } = useTranslation();
-  const follow = useFollowAction(anime);
   const stop = (e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
@@ -149,12 +151,13 @@ function TouchHeart({ anime, followed, pop, onPopEnd, onOpenActions }: { anime: 
           <Heart className={cn("size-3.5", followed && "fill-current")} />
         </span>
       </button>
-      {follow.dialog}
     </>
   );
 }
 
 /** 追番：指定字幕组模式下先弹选组抽屉，否则直接追番 */
+type FollowAction = ReturnType<typeof useFollowAction>;
+
 function useFollowAction(anime: AnimeSummary) {
   const subscribe = useSubscribe();
   const settings = useSettings();
@@ -168,10 +171,9 @@ function useFollowAction(anime: AnimeSummary) {
 }
 
 /** 长按卡片（或点已追番的爱心）弹出的操作表 */
-function CardActions({ anime, followed, open, onOpenChange }: { anime: AnimeSummary; followed: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
+function CardActions({ anime, followed, follow, open, onOpenChange }: { anime: AnimeSummary; followed: boolean; follow: FollowAction; open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const follow = useFollowAction(anime);
   const { data: subs } = useSubscriptions();
   const sub = followed ? subs?.find((s) => s.animeId === anime.id) : undefined;
   const update = useUpdateSubscription();
@@ -256,7 +258,6 @@ function CardActions({ anime, followed, open, onOpenChange }: { anime: AnimeSumm
           )}
         </div>
       </Sheet>
-      {follow.dialog}
     </>
   );
 }

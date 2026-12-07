@@ -86,7 +86,11 @@ export function useTouchControls(video: RefObject<HTMLVideoElement | null>, medi
   useEffect(() => {
     const v = video.current;
     if (!v) return;
-    const on = () => setPaused(v.paused);
+    const on = () => {
+      setPaused(v.paused);
+      // 开始播放（含自动播放）后按 3 秒无操作隐藏
+      if (!v.paused) arm();
+    };
     v.addEventListener("play", on);
     v.addEventListener("pause", on);
     on();
@@ -94,7 +98,7 @@ export function useTouchControls(video: RefObject<HTMLVideoElement | null>, medi
       v.removeEventListener("play", on);
       v.removeEventListener("pause", on);
     };
-  }, [video, mediaKey]);
+  }, [video, mediaKey, arm]);
   useEffect(() => () => clearTimeout(timer.current), []);
   const show = useCallback(() => {
     setVisible(true);

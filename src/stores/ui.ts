@@ -7,7 +7,6 @@ interface UiState {
   sidebarCollapsed: boolean;
   /** 用户手动展开或收起过侧栏：平板上不再按宽度自动收起 */
   sidebarTouched: boolean;
-  toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   /** 是否已提示过「关闭窗口后留在托盘」 */
   trayHintShown: boolean;
@@ -23,7 +22,6 @@ export const useUiStore = create<UiState>()(
     (set) => ({
       sidebarCollapsed: false,
       sidebarTouched: false,
-      toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed, sidebarTouched: true })),
       setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed, sidebarTouched: true }),
       trayHintShown: false,
       markTrayHintShown: () => set({ trayHintShown: true }),
