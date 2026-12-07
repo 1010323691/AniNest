@@ -39,7 +39,7 @@ export function MobileTabBar() {
           key={key}
           to={to}
           className={({ isActive }) =>
-            cn("relative flex h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] transition-colors active:scale-95", isActive ? "font-semibold text-accent" : "text-fg-muted")
+            cn("relative flex h-14 flex-1 flex-col items-center justify-center gap-0.5 text-xs transition-colors active:scale-95", isActive ? "font-semibold text-accent" : "text-fg-muted")
           }
         >
           {({ isActive }) => (

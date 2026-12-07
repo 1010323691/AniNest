@@ -208,7 +208,7 @@ function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pendi
           <EpisodeConfirmation release={r} pending={pending} onChoose={onChoose} />
         ) : isSelected ? (
           touch ? (
-            <InfoTip label={t("subscription.reasonLabel")} side="left" content={r.selectReason ?? t("subscription.selected")}>
+            <InfoTip label={t("subscription.reasonLabel")} side="left" className="-my-2 py-2" content={r.selectReason ?? t("subscription.selected")}>
               <span
               tabIndex={touch ? undefined : 0}
               className={cn(

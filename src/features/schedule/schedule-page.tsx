@@ -113,7 +113,7 @@ export function SchedulePage() {
       title={t("pages.schedule.title")}
       subtitle={
         <div className="flex items-center gap-1">
-          <span className="truncate">{`${rangeFmt.format(dateOf(1, now))} – ${rangeFmt.format(dateOf(7, now))}`}</span>
+          <span className="truncate mobile:shrink-0">{`${rangeFmt.format(dateOf(1, now))} – ${rangeFmt.format(dateOf(7, now))}`}</span>
           {query.data?.fetchedAt != null && <span aria-hidden>·</span>}
           <FreshnessHint inline freshness={freshness} fetchedAt={query.data?.fetchedAt} busy={busy} onRefresh={refreshNow} />
         </div>

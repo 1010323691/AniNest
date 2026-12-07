@@ -34,7 +34,7 @@ export function FreshnessHint({
         {text}
       </span>
       <Tooltip content={label} side="bottom">
-        <Button variant="ghost" size="icon" className={inline ? "size-7" : "size-8"} aria-label={label} disabled={busy} onClick={onRefresh}>
+        <Button variant="ghost" size="icon" className={cn(inline ? "size-7" : "size-8", "mobile:size-10")} aria-label={label} disabled={busy} onClick={onRefresh}>
           <RefreshCw className={cn(busy && "animate-spin")} />
         </Button>
       </Tooltip>

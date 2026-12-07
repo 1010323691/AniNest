@@ -245,7 +245,8 @@ function Detail({ anime }: { anime: AnimeDetail }) {
         </div>
         {(sub || present.length > 0) && (
           <aside className="flex min-w-0 flex-[1_1_280px] flex-col gap-4">
-            {sub && (
+            {/* 手机上侧栏排在订阅设置折叠卡正下方，摘要卡会显得重复，只在宽屏显示 */}
+            {sub && !mobile && (
               <section className="rounded-xl bg-surface-2 px-5 py-4 shadow-card mobile:px-4">
                 <div className="flex items-center">
                   <h2 className="text-base font-bold">{t("subscription.settings")}</h2>

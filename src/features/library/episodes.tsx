@@ -98,7 +98,7 @@ export function ManageToggle({ pb, managing, onManage }: { pb: LibraryPlayback; 
   const { t } = useTranslation();
   if (!pb.list.length) return null;
   return (
-    <Button size="sm" variant={managing ? "secondary" : "ghost"} onClick={onManage}>
+    <Button size="sm" variant={managing ? "secondary" : "ghost"} className="mobile:h-10" onClick={onManage}>
       {managing ? <Check /> : <FolderCog />}
       {managing ? t("library.doneManaging") : t("library.manageFiles")}
     </Button>

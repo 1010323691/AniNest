@@ -49,7 +49,7 @@ export function Summary({ text }: { text: string }) {
           {text}
         </p>
         {(clamped || inline) && (
-          <button className="-my-2 h-11 text-sm text-accent" onClick={() => setInline((v) => !v)}>
+          <button className="-mx-2 -my-2 h-11 px-2 text-sm text-accent" onClick={() => setInline((v) => !v)}>
             {inline ? t("anime.collapse") : t("anime.expand")}
           </button>
         )}
