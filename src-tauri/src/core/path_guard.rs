@@ -108,7 +108,13 @@ fn resolve_normalized_path(path: &Path) -> Option<(PathBuf, PathBuf)> {
 
 #[cfg(windows)]
 fn is_windows_unc(raw: &str) -> bool {
-    raw.starts_with(r"\\") || raw.starts_with(r"\\?\UNC\") || raw.starts_with(r"\\.\UNC\")
+    if raw.starts_with(r"\\?\UNC\") || raw.starts_with(r"\\.\UNC\") {
+        return true;
+    }
+    if raw.starts_with(r"\\?\") || raw.starts_with(r"\\.\") {
+        return false;
+    }
+    raw.starts_with(r"\\")
 }
 
 #[cfg(windows)]
