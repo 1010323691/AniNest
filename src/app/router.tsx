@@ -20,6 +20,8 @@ export const router = createHashRouter([
       { path: "download", element: <DownloadPage /> },
       { path: "library", element: <LibraryPage /> },
       { path: "settings", element: <SettingsPage /> },
+      // 手机设置的二级页；PC 访问时回到设置首页
+      { path: "settings/:section", element: <SettingsPage /> },
       { path: "anime/:id", element: <AnimePage /> },
       { path: "library/item", element: <LibraryItemPage /> },
       { path: "*", element: <Navigate to="/discovery" replace /> },

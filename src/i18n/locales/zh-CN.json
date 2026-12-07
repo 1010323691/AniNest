@@ -28,7 +28,12 @@
     "delete": "删除",
     "errorTitle": "出了点问题",
     "back": "返回",
-    "dismiss": "关闭"
+    "dismiss": "关闭",
+    "close": "关闭",
+    "more": "更多操作",
+    "refreshing": "正在刷新…",
+    "releaseToRefresh": "松开刷新",
+    "pullToRefresh": "下拉刷新"
   },
   "pages": {
     "discovery": {
@@ -296,6 +301,14 @@
       "note": "改动在下次打开播放器时生效。拖动进度后插帧需要 2～6 秒恢复。",
       "bothNote": "超分和插帧同时开启对显卡要求更高：核显上 720p 片源一般能同时开，1080p 片源建议只开一个。改动在下次打开播放器时生效。",
       "mpvNote": "开启超分或插帧后改用独立的 mpv 窗口播放，播放页不支持这两项。"
+    },
+    "mobile": {
+      "appearance": "外观与语言",
+      "groupSubscribe": "追番与下载",
+      "groupOther": "其他",
+      "selectionHint": "排除词、等待更好版本、降级顺序",
+      "downloadHint": "下载目录、限速、做种",
+      "networkHint": "代理、Bangumi 镜像"
     }
   },
   "anime": {
@@ -303,6 +316,9 @@
     "epsAiring": "{{aired}} / {{count}} 集",
     "epsUpTo": "更新至 {{aired}}/{{count}} 集",
     "epsSoFar": "更新至 {{aired}} 集",
+    "cardUpTo": "更新至 {{n}}",
+    "cardUpcoming": "即将开播",
+    "cardFollowed": "已追",
     "epsAll": "全 {{count}} 集",
     "eps": "{{count}} 集",
     "airDate": "{{date}} 开播",
@@ -311,6 +327,9 @@
     "nextIn": "下一集 · {{when}}",
     "inDays": "还有 {{count}} 天",
     "inHours": "还有 {{count}} 小时",
+    "updatedTo": "更新至第 {{n}} 集",
+    "bangumiScore": "Bangumi 评分",
+    "nextNotice": "第 {{n}} 集 {{weekday}} {{time}} 更新",
     "nextAt": "第 {{n}} 集 · {{weekday}} {{time}}",
     "watchedStat": "已看 {{watched}}/{{total}}",
     "downloadedStat": "已下载 {{count}} 集",
@@ -330,7 +349,12 @@
     "expand": "展开",
     "collapse": "收起",
     "episodes": "剧集",
-    "episodeN": "第 {{n}} 集"
+    "episodeN": "第 {{n}} 集",
+    "airedOn": "放送日期 {{date}}",
+    "notAired": "尚未播出",
+    "releaseFound": "已找到资源，正在等待下载",
+    "notDownloadedYet": "这一集还没有下载",
+    "episodeDetail": "第 {{n}} 集详情"
   },
   "follow": {
     "follow": "追番",
@@ -353,7 +377,8 @@
     "unfollowDeleteDesc": "将停止追番，并删除这部番的下载任务、已下载的文件和媒体库里的番剧目录。删除后无法恢复。",
     "archive": "归档",
     "unarchive": "取消归档",
-    "archived": "已归档"
+    "archived": "已归档",
+    "viewDetail": "查看详情"
   },
   "discovery": {
     "searchPlaceholder": "搜索番剧",
@@ -365,6 +390,11 @@
     "summer": "夏季",
     "autumn": "秋季",
     "olderSeasons": "更早季度",
+    "thisSeason": "本季",
+    "older": "更早",
+    "heroRank": "本季热度 No.{{n}}",
+    "found": "找到 {{count}} 部",
+    "yearMonth": "{{year}}年{{month}}月",
     "total": "共 {{count}} 部",
     "season": "季度",
     "loadFailed": "无法加载番剧列表",
@@ -407,7 +437,11 @@
       "5": "周五",
       "6": "周六",
       "7": "周日"
-    }
+    },
+    "weekTotal": "本周共 {{count}} 部",
+    "inMinutes": "还有 {{m}} 分钟",
+    "inHours": "还有 {{h}} 小时 {{m}} 分",
+    "premiere": "首播"
   },
   "subscription": {
     "episodePending": "集号待确认",
@@ -497,7 +531,9 @@
     "imported": "导入完成",
     "importedDesc": "新增 {{added}} 部，已在追跳过 {{skipped}} 部，失败 {{failed}} 部",
     "importFailed": "导入失败",
-    "importInvalid": "文件不是有效的 JSON"
+    "importInvalid": "文件不是有效的 JSON",
+    "reasonLabel": "选中理由",
+    "statusDetail": "查看详情"
   },
   "whatsNew": {
     "title": "小巢升级啦",
@@ -622,7 +658,9 @@
       "trackerOk": "Tracker 正常",
       "trackerError": "Tracker 失败",
       "dhtOnly": "仅 DHT"
-    }
+    },
+    "viewAnime": "查看番剧详情",
+    "viewReason": "查看原因"
   },
   "library": {
     "continueWatching": "继续观看",
@@ -672,6 +710,11 @@
     "watchingEp": "看到第 {{n}} 集",
     "finishedEp": "看完第 {{n}} 集",
     "allWatched": "已看完",
+    "sortManage": "排序与管理",
+    "watchedShort": "看到 {{n}}",
+    "notWatched": "未看",
+    "resume": "继续播放",
+    "epShort": "第 {{n}} 集",
     "inProgress": "看过部分",
     "match": "匹配番剧",
     "matchHint": "这部番还没有匹配到 Bangumi 条目。匹配后会自动追番、补齐缺的集，并显示简介、评分和剧集信息。",
@@ -689,7 +732,10 @@
       "missing": "缺集",
       "error": "出错",
       "archived": "已归档"
-    }
+    },
+    "matchShort": "匹配",
+    "unmatchedHint": "还没有关联到 Bangumi 条目。点「匹配」选一下对应的番剧，之后会自动追番、补齐缺的集。",
+    "needsMatchTouch": "{{count}} 部未能识别，已筛出，点卡片下方的「匹配」即可关联"
   },
   "player": {
     "play": "播放",
@@ -757,14 +803,35 @@
     "exitFullscreen": "退出全屏",
     "prevRanges": "往前翻",
     "mpvHandoff": "播放页无法解码这个文件，已改用 mpv 播放",
-    "desktopUnsupported": "播放页无法解码这个文件的编码（常见于 HEVC），也没有找到 mpv。装好 mpv 后再试。"
+    "desktopUnsupported": "播放页无法解码这个文件的编码（常见于 HEVC），也没有找到 mpv。装好 mpv 后再试。",
+    "close": "关闭播放",
+    "more": "更多",
+    "lock": "锁定屏幕",
+    "unlock": "解锁屏幕",
+    "speedHold": "2× 倍速播放中",
+    "brightness": "亮度",
+    "volumeKeyHint": "请用手机侧边的音量键调节音量",
+    "pip": "画中画",
+    "pipAssHint": "画中画中不显示特效字幕",
+    "copyLinkHint": "7 天内有效，修改密码后失效",
+    "seekBack": "快退 {{n}} 秒",
+    "seekForward": "快进 {{n}} 秒",
+    "speedTitle": "倍速",
+    "subtitleTitle": "字幕",
+    "missingHint": "未下载的集不能在这里播放",
+    "animeDetail": "番剧详情",
+    "autoPlayNext": "自动播放下一集",
+    "totalEps": "共 {{n}} 集",
+    "copyLinkShort": "复制链接"
   },
   "sources": {
     "all": "全部资源站"
   },
   "dirPicker": {
     "up": "上一级",
-    "choose": "选择此目录"
+    "choose": "选择此目录",
+    "path": "当前路径",
+    "chooseThis": "选择此目录"
   },
   "freshness": {
     "updated": "更新于{{time}}",
@@ -980,5 +1047,12 @@
     "current": "当前：{{label}}",
     "currentAuto": "当前：自动选种",
     "change": "更换字幕组"
+  },
+  "episodeBadge": {
+    "downloaded": "已下载",
+    "new": "新",
+    "unaired": "未播出",
+    "missing": "未下载",
+    "watched": "已看完"
   }
 }

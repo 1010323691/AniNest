@@ -11,6 +11,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
+import { sheetActionsOnMobile, sheetOnMobile } from "@/lib/mobile";
+import { cn } from "@/lib/utils";
 import type { AppError } from "@/types/app";
 import { displayName, type AnimeSummary, type Page } from "@/types/anime";
 
@@ -56,9 +58,16 @@ export function MatchDialog({ title, trigger, stay }: { title: string; trigger?:
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/50" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 flex max-h-[80vh] w-[min(560px,92vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop">
-          <Dialog.Title className="text-base font-semibold">{t("library.matchTitle")}</Dialog.Title>
-          <Dialog.Description className="mt-1 text-[13px] text-fg-muted">{t("library.matchDesc")}</Dialog.Description>
+        <Dialog.Content
+          className={cn(
+            "fixed top-1/2 left-1/2 z-50 flex max-h-[80vh] w-[min(560px,92vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop",
+            // 手机：接近全屏的底部抽屉，结果列表在抽屉内滚动
+            sheetOnMobile,
+            "mobile:h-[90dvh] mobile:overflow-hidden mobile:px-4 mobile:pt-5",
+          )}
+        >
+          <Dialog.Title className="text-base font-semibold mobile:text-[17px]">{t("library.matchTitle")}</Dialog.Title>
+          <Dialog.Description className="mt-1 text-[13px] text-fg-muted mobile:text-sm">{t("library.matchDesc")}</Dialog.Description>
           <SearchInput value={keyword} onChange={setKeyword} placeholder={t("library.matchPlaceholder")} className="mt-4 w-full" />
           <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
             {results.isFetching && !results.data ? (
@@ -76,12 +85,12 @@ export function MatchDialog({ title, trigger, stay }: { title: string; trigger?:
                     <button
                       disabled={match.isPending}
                       onClick={() => match.mutate(a)}
-                      className="flex w-full items-center gap-3 rounded-md p-2 text-left transition-colors hover:bg-surface-3 disabled:opacity-50"
+                      className="flex w-full items-center gap-3 rounded-md p-2 text-left transition-colors hover:bg-surface-3 active:bg-surface-3 disabled:opacity-50 mobile:min-h-[60px] mobile:px-1"
                     >
                       <Cover src={a.cover} alt={displayName(a)} className="aspect-[2/3] w-10 shrink-0 rounded" />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13.5px] font-medium">{displayName(a)}</span>
-                        <span className="block truncate text-xs text-fg-subtle">{[a.name !== displayName(a) && a.name, a.airDate].filter(Boolean).join(" · ")}</span>
+                        <span className="block truncate text-[13.5px] font-medium mobile:text-[15px]">{displayName(a)}</span>
+                        <span className="block truncate text-xs text-fg-subtle mobile:text-fg-muted">{[a.name !== displayName(a) && a.name, a.airDate].filter(Boolean).join(" · ")}</span>
                       </span>
                     </button>
                   </li>
@@ -91,7 +100,7 @@ export function MatchDialog({ title, trigger, stay }: { title: string; trigger?:
               k && <p className="py-6 text-center text-[13px] text-fg-muted">{t("library.matchEmpty")}</p>
             )}
           </div>
-          <div className="mt-4 flex justify-end">
+          <div className={cn("mt-4 flex justify-end", sheetActionsOnMobile)}>
             <Dialog.Close asChild>
               <Button variant="ghost">{t("common.cancel")}</Button>
             </Dialog.Close>

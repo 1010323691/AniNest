@@ -6,18 +6,19 @@ import { cn } from "@/lib/utils";
  */
 export function FieldMessage({ hint, error, className }: { hint?: string; error?: string; className?: string }) {
   return (
-    <div className={cn("relative mt-0.5 h-[18px] text-xs leading-[18px]", className)}>
+    <div className={cn("relative mt-0.5 h-[18px] text-xs leading-[18px] mobile:h-auto mobile:min-h-[18px]", className)}>
       <p
         aria-hidden={!!error}
         title={hint}
-        className={cn("absolute inset-0 truncate text-fg-subtle transition-opacity duration-150", error ? "opacity-0" : "opacity-100")}
+        // 手机上没有悬停看全文：说明文字完整换行显示
+        className={cn("absolute inset-0 truncate text-fg-subtle transition-opacity duration-150 mobile:static mobile:overflow-visible mobile:whitespace-normal mobile:text-fg-muted", error ? "opacity-0" : "opacity-100")}
       >
         {hint}
       </p>
       <p
         role="alert"
         title={error}
-        className={cn("absolute inset-0 truncate text-danger transition-opacity duration-150", error ? "opacity-100" : "opacity-0")}
+        className={cn("absolute inset-0 truncate text-danger transition-opacity duration-150 mobile:overflow-visible mobile:whitespace-normal mobile:bg-surface-2", error ? "opacity-100" : "opacity-0")}
       >
         {error}
       </p>

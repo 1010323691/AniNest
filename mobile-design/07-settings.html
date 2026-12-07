@@ -1,0 +1,366 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P7 设置 · 手机端原型</title>
+<style>
+/* ===== AniNest 手机端原型通用样式（浅色 Token，与 src/styles/globals.css 一致） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#14161c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:32px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#586073;line-height:1.7}
+.row{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#586073;line-height:1.6;margin-top:2px}
+.ph{width:390px;height:844px;border-radius:40px;background:#f6f5f8;position:relative;overflow:hidden;box-shadow:0 0 0 8px #14161c,0 16px 40px rgb(16 19 28 / .22)}
+.body{position:absolute;inset:0;overflow:hidden;padding:47px 16px 100px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.lt{display:flex;align-items:center;justify-content:space-between;min-height:48px}.lt b{font-size:28px}
+.nb{display:flex;align-items:center;gap:4px;height:48px;margin:0 -8px}.nb b{flex:1;font-size:17px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{width:44px;height:44px;border:0;border-radius:22px;background:transparent;display:flex;align-items:center;justify-content:center;color:#14161c;flex-shrink:0;padding:0}
+.ib.s{background:#fff}
+.srch{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:16px;color:#586073}
+.chips{display:flex;gap:8px;overflow:hidden;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent)}
+.chip{flex-shrink:0;height:34px;padding:0 14px;border-radius:17px;background:#fff;border:1px solid rgb(16 19 28 / .1);font-size:14px;display:flex;align-items:center;gap:4px;color:#14161c}
+.chip.on{background:#e5406a;border-color:#e5406a;color:#fff;font-weight:600}
+.chip i{font-style:normal;font-size:12px;opacity:.75}
+.meta{margin:0;font-size:12px;color:#586073}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.cv{position:relative;aspect-ratio:2/3;border-radius:10px;overflow:hidden}
+.c1{background:linear-gradient(160deg,#f7c6d3,#c9a3d9)}.c2{background:linear-gradient(160deg,#a9cdf2,#7f95d1)}.c3{background:linear-gradient(160deg,#9fdcc4,#5fa89a)}.c4{background:linear-gradient(160deg,#f6d49a,#e09a6b)}.c5{background:linear-gradient(160deg,#d8d0f0,#8f86c4)}.c6{background:linear-gradient(160deg,#f2b8b8,#c76d7e)}
+.sc{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:10px;background:rgb(16 19 28 / .6);color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;gap:2px}
+.hrt{position:absolute;right:0;bottom:0;width:44px;height:44px;border:0;background:transparent;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px;box-sizing:border-box}
+.hrt span{width:28px;height:28px;border-radius:14px;background:rgb(255 255 255 / .9);display:flex;align-items:center;justify-content:center;color:#586073}
+.hrt.on span{background:#e5406a;color:#fff}
+.ct{margin:6px 0 0;font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cm{margin:3px 0 0;font-size:12px;color:#586073;display:flex;justify-content:space-between;gap:4px;white-space:nowrap;max-width:100%;min-width:0}
+.pb{height:3px;border-radius:2px;background:#eef0f4;margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:#e5406a}.pb i.ok{background:#12a46b}.pb i.mu{background:#8a91a2}
+.tabs{position:absolute;left:0;right:0;bottom:0;height:83px;box-sizing:border-box;padding-bottom:34px;background:rgb(255 255 255 / .95);border-top:1px solid rgb(16 19 28 / .08);display:flex;z-index:2}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#586073;text-decoration:none;position:relative}
+.tab.on{color:#e5406a;font-weight:600}
+.scrim{position:absolute;inset:0;background:rgb(16 19 28 / .42);z-index:3}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:20px 20px 0 0;padding:8px 16px 42px;z-index:4;display:flex;flex-direction:column;gap:12px;max-height:90%;box-sizing:border-box}
+.hdl{width:36px;height:5px;border-radius:3px;background:#d5d8df;margin:0 auto 2px}
+.sh{display:flex;align-items:center;justify-content:space-between}.sh b{font-size:17px}
+.btn{height:48px;border-radius:12px;border:0;font-size:16px;font-weight:600;background:#eef0f4;color:#14161c;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 16px}
+.btn.pri{background:#e5406a;color:#fff}.btn.dg{color:#dc3a3a}
+.bar{display:flex;gap:10px}.bar .btn{flex:1}
+.li{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.li:last-child{border-bottom:0}
+.rad{width:22px;height:22px;border-radius:11px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.rad.on{border:7px solid #e5406a}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;font-size:12px;background:#eef0f4;color:#586073;white-space:nowrap;max-width:100%;min-width:0}
+.tag.ac{background:rgb(229 64 106 / .1);color:#c7335a}.tag.ok{background:rgb(18 164 107 / .12);color:#0d7a50}.tag.wa{background:rgb(201 138 7 / .14);color:#8a5d00}.tag.dg{background:rgb(220 58 58 / .1);color:#b52b2b}
+.sk{background:linear-gradient(90deg,#eceef3,#f4f5f8,#eceef3);border-radius:8px}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 24px}
+.empty b{font-size:17px}.empty p{margin:0;font-size:14px;color:#586073;line-height:1.6}
+.ill{width:120px;height:120px;border-radius:60px;background:#f7c6d3;opacity:.6}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.nc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+.nc td,.nc th{padding:7px 8px;border-bottom:1px solid rgb(16 19 28 / .08);text-align:left;vertical-align:top}
+.nc th{color:#586073;font-weight:600;font-size:12px}
+.k{display:inline-block;min-width:34px;font-size:12px;font-weight:600;padding:1px 6px;border-radius:5px;text-align:center}
+.k.y{background:rgb(18 164 107 / .12);color:#0d7a50}.k.z{background:rgb(169 205 242 / .45);color:#2b5a8c}.k.r{background:rgb(246 212 154 / .5);color:#7a5200}
+/* ===== P7 设置页追加 ===== */
+.sec{margin:6px 4px -6px;font-size:13px;color:#586073;font-weight:600}
+.grp{background:#fff;border-radius:12px;padding:0 14px}
+.sr{display:flex;align-items:center;gap:10px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.grp .sr:last-child{border-bottom:0}
+.sr .l{flex:1;min-width:0}.sr .l small{display:block;font-size:12px;color:#586073;line-height:1.5;margin-top:2px}
+.sr .v{font-size:14px;color:#586073;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px}
+.chev{color:#8a91a2;font-size:22px;line-height:1;flex-shrink:0}
+.sw{width:51px;height:31px;border-radius:16px;background:#d5d8df;position:relative;flex-shrink:0}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:14px;background:#fff;box-shadow:0 1px 3px rgb(0 0 0 / .2)}
+.sw.on{background:#e5406a}.sw.on::after{left:22px}
+.sr.st{flex-direction:column;align-items:stretch;gap:8px;padding:12px 0}
+.inp{height:44px;border-radius:10px;border:1px solid rgb(16 19 28 / .14);background:#fff;font-size:16px;padding:0 12px;display:flex;align-items:center;color:#14161c;box-sizing:border-box;overflow:hidden;white-space:nowrap;max-width:100%;min-width:0}
+.inp.ph{color:#586073}
+.inp.num{width:88px;justify-content:flex-end;flex-shrink:0}
+.inp.foc{border:2px solid #e5406a}
+.unit{font-size:13px;color:#586073;margin-left:-4px}
+.seg{display:flex;background:#eef0f4;border-radius:10px;padding:3px;gap:2px}
+.seg span{flex:1;height:38px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;color:#586073}
+.seg span.on{background:#fff;color:#14161c;font-weight:600;box-shadow:0 1px 2px rgb(16 19 28 / .1)}
+.nest{margin-left:4px;padding-left:12px;border-left:2px solid #eef0f4}
+.on-n{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:9px;background:#fff;color:#e5406a;font-size:11px;font-weight:700}
+.foot{position:absolute;left:0;right:0;bottom:0;padding:12px 16px 34px;background:rgb(246 245 248 / .96);border-top:1px solid rgb(16 19 28 / .08);z-index:2;display:flex;flex-direction:column}
+.dang{color:#dc3a3a}
+.path{font-family:"SF Mono",ui-monospace,monospace;font-size:13px;color:#14161c;background:#eef0f4;border-radius:8px;padding:10px 12px;word-break:break-all;line-height:1.5}
+.ck{color:#e5406a;font-size:18px;font-weight:700;flex-shrink:0}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd">
+<h1>P7 设置 <span style="font-size:15px;font-weight:400;color:#586073">/settings · 390 × 844 · 浅色</span></h1>
+<p>目标：网页版可见的设置项在手机上全部可改。一级页是分组列表；开关和短选项直接在行内修改，长输入和成组的高级项进入二级页。修改后自动保存。</p>
+</div>
+
+<div class="row">
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="lt"><b>设置</b></div>
+<p class="meta" style="margin-top:-10px">修改后自动保存</p>
+<p class="sec">存储位置</p>
+<div class="grp">
+<div class="sr"><div class="l">保存位置<small>/volume1/anime/library</small></div><span class="chev">›</span></div>
+</div>
+<p class="sec">资源站</p>
+<div class="grp">
+<div class="sr"><div class="l">资源站</div><span class="v">已启用 2 个 · 共 3 个</span><span class="chev">›</span></div>
+</div>
+<p class="sec">追番偏好</p>
+<div class="grp">
+<div class="sr st"><div class="l">选种方式<small>指定字幕组时，追番前先选字幕组和版本，之后只下载该组</small></div><div class="seg"><span class="on">自动选种</span><span>指定字幕组</span></div></div>
+<div class="sr"><div class="l">清晰度</div><span class="v">1080P</span><span class="chev">›</span></div>
+<div class="sr"><div class="l">字幕</div><span class="v">简体中文</span><span class="chev">›</span></div>
+</div>
+<p class="sec">通用</p>
+<div class="grp">
+<div class="sr st"><div class="l">主题</div><div class="seg"><span>跟随系统</span><span class="on">浅色</span><span>深色</span></div></div>
+<div class="sr"><div class="l">语言</div><span class="v">简体中文</span><span class="chev">›</span></div>
+</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m15.5 8.5-2 5-5 2 2-5z"></path></svg>发现</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></svg>时间表</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"></path></svg>下载</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4v16M9 4v16M13.5 4.5l5 15"></path></svg>我的番剧</a>
+<a class="tab on" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"></path></svg>设置</a>
+</nav>
+</div>
+<p class="cap">S1 一级列表（上半）<small>分组卡片，每行高 ≥52px。≤3 项的选项（选种方式、主题）在行内用分段控件，默认浅色；更多选项的进入底部单选列表；路径只显示一行，点进去更改。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="nb"><b>设置</b></div>
+<p class="sec">访问密码</p>
+<div class="grp">
+<div class="sr"><div class="l">修改密码<small>修改后其他设备需要重新登录</small></div><span class="chev">›</span></div>
+<div class="sr"><div class="l dang">退出登录<small>退出本浏览器的登录</small></div></div>
+</div>
+<p class="sec">高级设置</p>
+<div class="grp">
+<div class="sr"><div class="l">选种与换源</div><span class="chev">›</span></div>
+<div class="sr"><div class="l">下载</div><span class="chev">›</span></div>
+<div class="sr"><div class="l">播放</div><span class="chev">›</span></div>
+<div class="sr"><div class="l">网络</div><span class="v">bgm.lat</span><span class="chev">›</span></div>
+<div class="sr"><div class="l">通知</div><span class="v">Telegram</span><span class="chev">›</span></div>
+<div class="sr"><div class="l">数据与诊断</div><span class="chev">›</span></div>
+</div>
+<p class="sec">关于</p>
+<div class="grp">
+<div class="sr"><div class="l">AniNest<small>版本 0.6.1 · 番剧资料来自 Bangumi</small></div><span class="tag ac">有新版本</span></div>
+<div class="sr"><div class="l">发现新版本 v0.6.2</div><button class="btn pri" style="height:36px;font-size:14px;padding:0 14px">立即更新</button></div>
+</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab" href="#">发现</a><a class="tab" href="#">时间表</a><a class="tab" href="#">下载</a><a class="tab" href="#">我的番剧</a><a class="tab on" href="#">设置</a>
+</nav>
+</div>
+<p class="cap">S2 一级列表（下半，已滚动）<small>大标题滚动后收成居中小标题。高级设置不再折叠，直接列出 6 个二级页入口；「恢复默认设置」在「数据与诊断」页底部。关于区替代 PC 侧栏的「检查更新」入口，此时设置 Tab 显示红点。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="nb"><button class="ib" aria-label="返回设置"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>资源站</b><span style="width:44px"></span></div>
+<div class="grp" style="padding:14px;display:flex;flex-direction:column;gap:10px">
+<b style="font-size:15px">添加资源站</b>
+<div class="inp ph">粘贴站点链接或 RSS 链接</div>
+<p class="meta" style="line-height:1.6">粘贴站点首页、站内任意页面或搜索结果的 RSS 链接，自动识别格式</p>
+<button class="btn pri">识别并添加</button>
+</div>
+<p class="sec">已添加 · 已启用 2 个 · 共 3 个</p>
+<div class="grp">
+<div class="sr"><div class="l">[资源站 A]<small>关键字搜索 · [https://site-a.example]</small></div><button class="ib" aria-label="移除 资源站 A"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#586073" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg></button><span class="sw on"></span></div>
+<div class="sr"><div class="l">[资源站 B]<small>番剧页订阅 · [https://site-b.example]</small></div><button class="ib" aria-label="移除 资源站 B"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#586073" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg></button><span class="sw on"></span></div>
+<div class="sr"><div class="l">[资源站 C]<small>关键字搜索 · [https://site-c.example]</small></div><button class="ib" aria-label="移除 资源站 C"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#586073" stroke-width="1.8" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"></path></svg></button><span class="sw"></span></div>
+</div>
+<div class="grp">
+<div class="sr"><div class="l">资源来源<small>选择全部资源站时会同时搜索各站并去除重复资源</small></div><span class="v">全部</span><span class="chev">›</span></div>
+</div>
+</div>
+</div>
+<p class="cap">S3 资源站<small>添加区输入框和按钮各占一行，识别中按钮显示「识别中…」，成功后用 Toast 提示「已添加…找到 N 条」。每行：启用开关和移除按钮（44px）；移除需二次确认。超过 8 个站点时，列表上方出现筛选框。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="nb"><button class="ib" aria-label="返回设置"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>选种与换源</b><span style="width:44px"></span></div>
+<div class="grp">
+<div class="sr st"><div class="l">全局排除词<small>对所有追番生效，如 合集, 外挂；写成 /…/ 为正则</small></div><div class="inp">合集, 外挂</div></div>
+<div class="sr"><div class="l">等待更好版本<small>新集出现后先收集候选，0 表示立即选</small></div><div class="inp num">30</div><span class="unit">分钟</span></div>
+<div class="sr st"><div class="l">清晰度降级顺序<small>按点选顺序依次改用；不选则只下首选</small></div>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><span class="chip on"><span class="on-n">1</span>720P</span><span class="chip on"><span class="on-n">2</span>4K</span><span class="chip">未标注</span></div></div>
+<div class="sr st"><div class="l">字幕降级顺序</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px"><span class="chip on"><span class="on-n">1</span>繁体中文</span><span class="chip">未标注（生肉、日语等）</span></div></div>
+<div class="sr"><div class="l">自动洗版<small>一周内未看的集出现明显更好的版本时自动替换</small></div><span class="sw on"></span></div>
+<div class="sr"><div class="l">停滞换源监测周期</div><div class="inp num">60</div><span class="unit">分钟</span></div>
+<div class="sr"><div class="l">每周期最低进度增量</div><div class="inp num">2</div><span class="unit">%</span></div>
+<div class="sr"><div class="l">订阅刷新间隔<small>10 – 1440</small></div><div class="inp num">30</div><span class="unit">分钟</span></div>
+</div>
+</div>
+</div>
+<p class="cap">S4 高级 · 选种与换源<small>数字输入框宽 88px，弹出数字键盘，失焦或点键盘上的「完成」即保存；超出范围时在行下方显示红字「请输入 10 到 1440 之间的整数」。降级顺序用 Chip 多选，角标显示点选顺序。长说明放在标题下的辅助文字里（替代 Tooltip）。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="nb"><button class="ib" aria-label="返回设置"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>下载</b><span style="width:44px"></span></div>
+<div class="grp">
+<div class="sr st"><div class="l">下载目录<small>正在下载的文件存放在这里</small></div><div style="display:flex;gap:8px;align-items:center"><div class="path" style="flex:1">/volume1/anime/downloads</div><button class="btn" style="height:44px;font-size:14px">更改</button></div></div>
+<div class="sr"><div class="l">文件整理方式<small>硬链接不占用额外空间，也不影响做种</small></div><span class="v">硬链接优先</span><span class="chev">›</span></div>
+<div class="sr"><div class="l">下载限速<small>KB/s，0 表示不限</small></div><div class="inp num">0</div></div>
+<div class="sr"><div class="l">上传限速</div><div class="inp num foc">500</div></div>
+<div class="sr"><div class="l">同时下载数</div><div class="inp num">3</div></div>
+<div class="sr"><div class="l">下载完成后继续做种</div><span class="sw on"></span></div>
+<div class="nest">
+<div class="sr"><div class="l">分享率上限<small>0 表示不限</small></div><div class="inp num">2.0</div></div>
+<div class="sr"><div class="l">做种时长上限</div><div class="inp num">0</div><span class="unit">分钟</span></div>
+<div class="sr"><div class="l">停止做种后删除下载副本</div><span class="sw"></span></div>
+</div>
+<div class="sr"><div class="l">只下载需要的文件<small>合集跳过已有的集和 NCOP、PV 等</small></div><span class="sw on"></span></div>
+</div>
+</div>
+</div>
+<p class="cap">S5 高级 · 下载<small>「继续做种」打开后，下方缩进展开 3 个子项，关闭时收起。路径用等宽字体完整换行显示，「更改」打开服务器目录浏览页。BT 监听端口只在桌面版显示，这里不画。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="nb"><button class="ib" aria-label="返回设置"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>网络</b><span style="width:44px"></span></div>
+<div class="grp">
+<div class="sr st"><div class="l">代理<small>留空则直连，例如 http://127.0.0.1:7890</small></div><div class="inp ph">http://</div></div>
+<div class="sr"><div class="l">备用数据源</div><span class="v">不使用</span><span class="chev">›</span></div>
+<div class="sr"><div class="l">Bangumi 网络动画（WEB）</div><span class="sw"></span></div>
+</div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="sh"><b>备用数据源</b><button class="ib" aria-label="关闭"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>
+<p class="meta" style="margin-top:-6px;line-height:1.6">中国大陆无法直连 Bangumi 时使用；官方连不上才切换，只读取公开数据</p>
+<div>
+<div class="li"><span style="flex:1">不使用</span><span class="ck">✓</span></div>
+<div class="li"><span style="flex:1">bgm.lat（第三方）</span></div>
+<div class="li"><span style="flex:1">AniBT（第三方）</span></div>
+<div class="li"><span style="flex:1">自定义</span></div>
+</div>
+</div>
+</div>
+<p class="cap">S6 Select → 底部单选列表（以「备用数据源」为例）<small>所有 Select 统一用这种形式：当前项打勾，点一项即保存并关闭。选「自定义」后，网络页下方展开「备用接口地址 / 备用图片地址」两个整行输入框。清晰度、字幕、语言、整理方式、日志级别都用同一套形式。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="nb"><button class="ib" aria-label="返回设置"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>通知</b><span style="width:44px"></span></div>
+<p class="sec">推送渠道</p>
+<div class="grp">
+<div class="sr"><div class="l">Telegram<small>通过机器人推送到私聊或群组</small></div><span class="sw on"></span></div>
+<div class="nest" style="display:flex;flex-direction:column;gap:10px;padding-bottom:14px">
+<div><p class="meta" style="margin-bottom:6px">机器人令牌（找 @BotFather 创建）</p><div class="inp">••••••••••••••••</div></div>
+<div><p class="meta" style="margin-bottom:6px">Chat ID</p><div class="inp">[123456789]</div></div>
+<div><p class="meta" style="margin-bottom:6px">Bot API 地址（可选，自建反代时填写）</p><div class="inp ph">https://api.telegram.org</div></div>
+<button class="btn" style="height:44px">发送测试通知</button>
+</div>
+<div class="sr"><div class="l">Bark<small>iOS 推送，支持自建服务器</small></div><span class="sw"></span></div>
+</div>
+<p class="sec">通知事件</p>
+<div class="grp">
+<div class="sr"><div class="l">新集入库<small>新集下载完成并整理到媒体库时</small></div><span class="sw on"></span></div>
+<div class="sr"><div class="l">下载失败</div><span class="sw on"></span></div>
+</div>
+</div>
+</div>
+<p class="cap">S7 高级 · 通知<small>渠道开关打开后，在下方展开该渠道的填写项和「发送测试通知」按钮（PC 是行尾的小按钮）；Bark 展开后是服务器地址和设备密钥。密码类字段用密码输入框。通知事件共 5 个开关：新集入库、下载失败、磁盘空间不足、缺集提醒、发现新版本。系统通知只在桌面版显示，这里不画。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="nb"><button class="ib" aria-label="返回设置"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>数据与诊断</b><span style="width:44px"></span></div>
+<div class="grp">
+<div class="sr st"><div class="l">备份与迁移<small>导出设置、追番列表与观看进度，可在另一台设备导入</small></div><div class="bar"><button class="btn" style="height:44px">导出</button><button class="btn" style="height:44px">导入</button></div></div>
+<div class="sr st"><div class="l">追番列表<small>只导出或导入追番列表（JSON）</small></div><div class="bar"><button class="btn" style="height:44px">导出</button><button class="btn" style="height:44px">导入</button></div></div>
+<div class="sr st"><div class="l">诊断信息<small>包含版本、运行状态、脱敏后的设置与最近日志</small></div><button class="btn" style="height:44px">导出诊断信息</button></div>
+<div class="sr"><div class="l">日志级别<small>DEBUG / TRACE 会在 24 小时后自动恢复为 INFO</small></div><span class="v">INFO</span><span class="chev">›</span></div>
+</div>
+<div class="grp">
+<div class="sr"><div class="l dang">恢复默认设置</div></div>
+</div>
+<p class="meta" style="text-align:center;line-height:1.6">恢复后追番、下载和媒体文件不受影响</p>
+</div>
+</div>
+<p class="cap">S8 高级 · 数据与诊断<small>「导出」走浏览器下载，「导入」打开系统文件选择器，导入完成后用 Toast 汇报「新增追番 N 部…」。「恢复默认设置」弹出危险确认操作表（见 09 文件 S5）。打开日志目录、数据目录只在桌面版显示。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="nb"><button class="ib" aria-label="返回设置"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>修改密码</b><span style="width:44px"></span></div>
+<div class="grp" style="padding:14px;display:flex;flex-direction:column;gap:12px">
+<div><p class="meta" style="margin-bottom:6px">当前密码</p><div class="inp">••••••••</div></div>
+<div><p class="meta" style="margin-bottom:6px">新密码</p><div class="inp foc">••••••</div><p style="margin:6px 0 0;font-size:12px;color:#b52b2b">至少 6 位</p></div>
+</div>
+<p class="meta" style="line-height:1.6;padding:0 4px">修改后其他设备需要重新登录，已复制的外部播放链接也会失效。</p>
+</div>
+<div class="foot" style="bottom:300px;padding-bottom:12px"><button class="btn pri">保存</button></div>
+<div style="position:absolute;left:0;right:0;bottom:0;height:300px;background:#d1d4db;z-index:2;display:flex;align-items:center;justify-content:center;color:#586073;font-size:14px">系统键盘</div>
+</div>
+<p class="cap">S9 修改密码<small>改为独立的二级页（PC 是行内两个输入框）。「保存」固定在键盘上方；校验错误显示在对应字段下方；成功后返回上一页，并用 Toast 提示「密码已修改」。</small></p>
+</div>
+
+</div>
+
+<div class="notes">
+<div class="nc">
+<h2>PC 内容取舍</h2>
+<table>
+<tr><th>PC 内容</th><th>手机</th><th>理由</th></tr>
+<tr><td>左侧目录（≥1024 才显示）</td><td><span class="k r">隐藏</span></td><td>改为分组列表，用户直接滚动浏览。</td></tr>
+<tr><td>SettingRow 横排（标签 + 224px 控件）</td><td><span class="k z">重组</span></td><td>开关、数字和短值保持横排；文本、路径、分段控件改为上下排列。</td></tr>
+<tr><td>Segmented（≤3 项）</td><td><span class="k y">保留</span></td><td>选种方式、主题，整行宽。</td></tr>
+<tr><td>Select（清晰度、字幕、语言、来源、整理方式、备用源、日志级别）</td><td><span class="k z">重组</span></td><td>行尾显示当前值，点开底部单选列表。</td></tr>
+<tr><td>资源站折叠摘要</td><td><span class="k z">重组</span></td><td>改为独立二级页，摘要显示在一级行尾。</td></tr>
+<tr><td>高级设置折叠区（约 30 项）</td><td><span class="k z">重组</span></td><td>拆成 6 个二级页；「恢复默认」放在数据与诊断页底部。</td></tr>
+<tr><td>Tooltip / 行内长说明</td><td><span class="k z">重组</span></td><td>改为标题下 12px 辅助文字，最多两行。</td></tr>
+<tr><td>修改密码（行内两个输入框）</td><td><span class="k z">重组</span></td><td>改为二级页，「保存」固定在底部。</td></tr>
+<tr><td>播放（自动播下一集、继续播放、自动跳过片头片尾）</td><td><span class="k y">保留</span></td><td>二级页，3 个开关，跳过片头片尾带说明文字。</td></tr>
+<tr><td>运行模式、开机自启、托盘、硬件解码、截图、画质增强、系统通知、BT 端口、打开目录</td><td><span class="k r">隐藏</span></td><td>网页版本来就不显示，保持不变。</td></tr>
+</table>
+</div>
+<div class="nc">
+<h2>关键交互</h2>
+<ul>
+<li><b>保存</b>：开关、分段控件、单选列表改动后立即保存；文本和数字在失焦或点键盘上的「完成」时保存。不提供 Esc 撤销。</li>
+<li><b>二级页</b>：从右侧滑入，左上角返回，支持系统返回手势和返回键。URL 写成 <code>/settings?page=download</code>，刷新后停在原页；<code>?focus=network</code> 直接打开网络页。</li>
+<li><b>校验</b>：错误显示在字段下方，用红色 12px 文字；保存失败时字段恢复原值，并用 Toast 提示「保存失败」。</li>
+<li><b>目录选择</b>：「更改」打开全屏的服务器目录浏览页（见 09 文件）。</li>
+<li><b>危险操作</b>：退出登录、移除资源站、恢复默认设置都先弹操作表确认。</li>
+<li><b>加载</b>：首次进入显示骨架分组；读取失败时显示「无法读取设置」和「重试」。</li>
+<li><b>键盘</b>：输入框获得焦点时，页面自动滚动，让输入框露在键盘上方。</li>
+</ul>
+</div>
+<div class="nc">
+<h2>与 PC 的差异 · 组件与接口</h2>
+<ul>
+<li>新增：<code>SettingsList</code>（分组列表）、<code>SettingsSubPage</code>（二级页容器与路由参数）、<code>SelectSheet</code>、<code>PasswordPage</code>。</li>
+<li>修改：<code>SettingRow</code>（手机上增加 stacked 规则，长说明改为辅助文字）、<code>CommitInput</code>（数字键盘、「完成」键提交）、<code>Segmented</code>（整行宽）、<code>SitesSection</code>、<code>NotificationSection</code>（展开区按钮改为整行）、<code>SecuritySection</code>。</li>
+<li>主题：手机首次打开默认浅色、按设备保存在本机，PC 不受影响；仍可在这里切换。</li>
+<li>接口：不变（<code>updateSettings</code>、<code>detectSite</code>、<code>testNotification</code>、<code>exportData</code>、<code>importData</code>、<code>/api/auth/password</code>、<code>/api/auth/logout</code> 等）。</li>
+</ul>
+</div>
+</div>
+</div>
+</body>
+</html>

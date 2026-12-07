@@ -1,8 +1,9 @@
 import { useTranslation } from "react-i18next";
 import type { Episode } from "@/types/anime";
 import type { MediaFile } from "@/types/library";
-import type { ReactNode } from "react";
-import { EpisodeTile, OtherFiles, SectionHead, fileDetail, type LibraryPlayback } from "@/features/library/episodes";
+import { useState, type ReactNode } from "react";
+import { useIsTouch } from "@/hooks/useMedia";
+import { EpisodeSheet, EpisodeTile, OtherFiles, SectionHead, fileDetail, type LibraryPlayback } from "@/features/library/episodes";
 
 /**
  * 剧集网格：媒体库里已有的集高亮并可点击播放，已找到资源的集用强调色描边，未播出的集变淡。
@@ -11,6 +12,9 @@ import { EpisodeTile, OtherFiles, SectionHead, fileDetail, type LibraryPlayback 
  */
 export function EpisodeGrid({ episodes, found, next, pb, action, stats }: { episodes: Episode[]; found: number[]; next?: number; pb: LibraryPlayback; action?: ReactNode; stats?: string }) {
   const { t } = useTranslation();
+  // 触屏没有悬停提示：点格子打开单集抽屉，在抽屉里播放 / 标记 / 删除
+  const touch = useIsTouch();
+  const [detail, setDetail] = useState<number | null>(null);
   const foundSet = new Set(found);
   // Bangumi 的放送日期是日本日期：按日本时间（UTC+9）的今天比较，不受本地时区影响
   const todayStr = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
@@ -37,7 +41,7 @@ export function EpisodeGrid({ episodes, found, next, pb, action, stats }: { epis
       {episodes.length > 0 && (
         <section>
           <SectionHead title={t("anime.episodes")} note={stats} action={action} />
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(56px,1fr))] gap-2">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(56px,1fr))] gap-2 mobile:grid-cols-6">
             {tiles.map(({ e, n, key, file }) => {
               const aired = (!e.airdate || e.airdate <= todayStr) && (next == null || e.ep == null || e.ep < next);
               const label = e.nameCn || e.name;
@@ -59,12 +63,31 @@ export function EpisodeGrid({ episodes, found, next, pb, action, stats }: { epis
                   onPlay={pb.play}
                   found={foundSet.has(key)}
                   aired={aired || !!file}
+                  onDetail={touch ? () => setDetail(e.id) : undefined}
                 />
               );
             })}
           </div>
         </section>
       )}
+      {touch &&
+        (() => {
+          const tile = tiles.find((x) => x.e.id === detail);
+          const e = tile?.e;
+          const label = e && (e.nameCn || e.name);
+          return (
+            <EpisodeSheet
+              open={!!tile}
+              onOpenChange={(v) => !v && setDetail(null)}
+              title={tile ? [t("anime.episodeN", { n: tile.n }), label].filter(Boolean).join(" · ") : ""}
+              airdate={e?.airdate}
+              aired={!!e && (!e.airdate || e.airdate <= todayStr) && (next == null || e.ep == null || e.ep < next)}
+              found={!!tile && foundSet.has(tile.key)}
+              file={tile?.file}
+              pb={pb}
+            />
+          );
+        })()}
       {/* 没有剧集列表时「其他文件」就是第一块，操作放在它的标题旁 */}
       <OtherFiles title={episodes.length ? t("library.otherFiles") : t("anime.episodes")} files={others} pb={pb} action={episodes.length ? undefined : action} />
     </div>

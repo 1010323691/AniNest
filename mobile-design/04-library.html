@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P4 我的番剧 · 手机端原型</title>
+<style>
+/* ===== AniNest 手机端原型通用样式（浅色 Token，与 src/styles/globals.css 一致） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#14161c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:32px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#586073;line-height:1.7}
+.row{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#586073;line-height:1.6;margin-top:2px}
+.ph{width:390px;height:844px;border-radius:40px;background:#f6f5f8;position:relative;overflow:hidden;box-shadow:0 0 0 8px #14161c,0 16px 40px rgb(16 19 28 / .22)}
+.body{position:absolute;inset:0;overflow:hidden;padding:47px 16px 100px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.lt{display:flex;align-items:center;justify-content:space-between;min-height:48px}.lt b{font-size:28px}
+.nb{display:flex;align-items:center;gap:4px;height:48px;margin:0 -8px}.nb b{flex:1;font-size:17px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{width:44px;height:44px;border:0;border-radius:22px;background:transparent;display:flex;align-items:center;justify-content:center;color:#14161c;flex-shrink:0;padding:0}
+.ib.s{background:#fff}
+.srch{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:16px;color:#586073}
+.chips{display:flex;gap:8px;overflow:hidden;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent)}
+.chip{flex-shrink:0;height:34px;padding:0 14px;border-radius:17px;background:#fff;border:1px solid rgb(16 19 28 / .1);font-size:14px;display:flex;align-items:center;gap:4px;color:#14161c}
+.chip.on{background:#e5406a;border-color:#e5406a;color:#fff;font-weight:600}
+.chip i{font-style:normal;font-size:12px;opacity:.75}
+.meta{margin:0;font-size:12px;color:#586073}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.cv{position:relative;aspect-ratio:2/3;border-radius:10px;overflow:hidden}
+.c1{background:linear-gradient(160deg,#f7c6d3,#c9a3d9)}.c2{background:linear-gradient(160deg,#a9cdf2,#7f95d1)}.c3{background:linear-gradient(160deg,#9fdcc4,#5fa89a)}.c4{background:linear-gradient(160deg,#f6d49a,#e09a6b)}.c5{background:linear-gradient(160deg,#d8d0f0,#8f86c4)}.c6{background:linear-gradient(160deg,#f2b8b8,#c76d7e)}
+.sc{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:10px;background:rgb(16 19 28 / .6);color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;gap:2px}
+.hrt{position:absolute;right:0;bottom:0;width:44px;height:44px;border:0;background:transparent;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px;box-sizing:border-box}
+.hrt span{width:28px;height:28px;border-radius:14px;background:rgb(255 255 255 / .9);display:flex;align-items:center;justify-content:center;color:#586073}
+.hrt.on span{background:#e5406a;color:#fff}
+.ct{margin:6px 0 0;font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cm{margin:3px 0 0;font-size:12px;color:#586073;display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
+.pb{height:3px;border-radius:2px;background:#eef0f4;margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:#e5406a}.pb i.ok{background:#12a46b}.pb i.mu{background:#8a91a2}
+.tabs{position:absolute;left:0;right:0;bottom:0;height:83px;box-sizing:border-box;padding-bottom:34px;background:rgb(255 255 255 / .95);border-top:1px solid rgb(16 19 28 / .08);display:flex;z-index:2}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#586073;text-decoration:none;position:relative}
+.tab.on{color:#e5406a;font-weight:600}
+.scrim{position:absolute;inset:0;background:rgb(16 19 28 / .42);z-index:3}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:20px 20px 0 0;padding:8px 16px 42px;z-index:4;display:flex;flex-direction:column;gap:12px;max-height:90%;box-sizing:border-box}
+.hdl{width:36px;height:5px;border-radius:3px;background:#d5d8df;margin:0 auto 2px}
+.sh{display:flex;align-items:center;justify-content:space-between}.sh b{font-size:17px}
+.btn{height:48px;border-radius:12px;border:0;font-size:16px;font-weight:600;background:#eef0f4;color:#14161c;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 16px}
+.btn.pri{background:#e5406a;color:#fff}.btn.dg{color:#dc3a3a}
+.bar{display:flex;gap:10px}.bar .btn{flex:1}
+.li{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.li:last-child{border-bottom:0}
+.rad{width:22px;height:22px;border-radius:11px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.rad.on{border:7px solid #e5406a}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;font-size:12px;background:#eef0f4;color:#586073;white-space:nowrap}
+.tag.ac{background:rgb(229 64 106 / .1);color:#c7335a}.tag.ok{background:rgb(18 164 107 / .12);color:#0d7a50}.tag.wa{background:rgb(201 138 7 / .14);color:#8a5d00}.tag.dg{background:rgb(220 58 58 / .1);color:#b52b2b}
+.sk{background:linear-gradient(90deg,#eceef3,#f4f5f8,#eceef3);border-radius:8px}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 24px}
+.empty b{font-size:17px}.empty p{margin:0;font-size:14px;color:#586073;line-height:1.6}
+.ill{width:120px;height:120px;border-radius:60px;background:#f7c6d3;opacity:.6}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.nc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+.nc td,.nc th{padding:7px 8px;border-bottom:1px solid rgb(16 19 28 / .08);text-align:left;vertical-align:top}
+.nc th{color:#586073;font-weight:600;font-size:12px}
+.k{display:inline-block;min-width:34px;font-size:12px;font-weight:600;padding:1px 6px;border-radius:5px;text-align:center}
+.k.y{background:rgb(18 164 107 / .12);color:#0d7a50}.k.z{background:rgb(169 205 242 / .45);color:#2b5a8c}.k.r{background:rgb(246 212 154 / .5);color:#7a5200}
+/* ===== P4 / P6 追加 ===== */
+.sec{display:flex;align-items:center;justify-content:space-between}.sec b{font-size:17px}.sec span{font-size:14px;color:#586073}
+.cwr{display:flex;gap:10px;overflow:hidden;margin:0 -16px;padding:0 16px}
+.cw{flex-shrink:0;width:290px;box-sizing:border-box;background:#fff;border-radius:12px;padding:10px;display:flex;gap:10px;box-shadow:0 1px 2px rgb(16 19 28 / .04),0 4px 16px rgb(16 19 28 / .05)}
+.cw .cv{width:62px;flex-shrink:0;border-radius:8px}
+.cw .in{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.cw .in b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cw .in p{margin:0;font-size:12px;color:#586073}
+.mini{height:36px;border-radius:18px;border:0;background:#e5406a;color:#fff;font-size:14px;font-weight:600;padding:0 14px;align-self:flex-start;display:flex;align-items:center;gap:4px}
+.tool{display:flex;gap:8px}.tool .srch{flex:1}
+.sortb{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:4px;padding:0 12px;font-size:14px;color:#14161c;flex-shrink:0}
+.nw{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:6px;background:#e5406a;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center}
+.sb{position:absolute;right:0;top:0;width:44px;height:44px;border:0;background:transparent;padding:6px;box-sizing:border-box;display:flex;justify-content:flex-end;align-items:flex-start}
+.sb span{min-width:24px;height:24px;border-radius:12px;background:rgb(16 19 28 / .55);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;padding:0 6px;box-sizing:border-box}
+.sb.wa span{background:#c98a07}
+.mt{margin-top:6px;width:100%;height:36px;border-radius:10px;border:1px solid rgb(229 64 106 / .4);background:rgb(229 64 106 / .08);color:#c7335a;font-size:14px;font-weight:600}
+.pop{position:absolute;z-index:3;background:#14161c;color:#fff;border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.55;width:210px;box-shadow:0 8px 32px rgb(16 19 28 / .3)}
+.pop b{display:block;font-size:14px;margin-bottom:2px}
+.crumb{display:flex;align-items:center;gap:4px;font-size:14px;color:#586073;overflow:hidden;white-space:nowrap}
+.crumb span{height:32px;padding:0 10px;border-radius:16px;background:#fff;display:flex;align-items:center}.crumb span.on{background:rgb(229 64 106 / .1);color:#c7335a;font-weight:600}
+.dl{background:#fff;border-radius:12px;padding:0 14px}
+.dl .li{gap:12px}
+.bot{position:absolute;left:0;right:0;bottom:0;background:rgb(255 255 255 / .96);border-top:1px solid rgb(16 19 28 / .08);padding:12px 16px 34px;display:flex;flex-direction:column;gap:6px;z-index:2}
+.epg{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.ep{position:relative;height:44px;border-radius:10px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;justify-content:center;font-size:14px;overflow:hidden;box-sizing:border-box}
+.ep.w{color:#586073}.ep.w::after{content:"✓";position:absolute;right:3px;top:1px;font-size:10px;color:#12a46b}
+.ep.p{border-color:#e5406a}.ep.cur{background:#e5406a;color:#fff;border-color:#e5406a;font-weight:600}
+.ep i{position:absolute;left:0;bottom:0;height:3px;background:#e5406a}
+.ep.no{border-style:dashed;color:#8a91a2;background:transparent}
+.of{background:#fff;border-radius:12px;padding:12px 14px;font-size:14px;display:flex;align-items:center;gap:10px}
+.hint{background:rgb(169 205 242 / .3);border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.6;color:#2b4a6b}
+.fr{display:flex;align-items:center;gap:10px;min-height:60px;border-bottom:1px solid rgb(16 19 28 / .08)}
+.fr .n{width:52px;flex-shrink:0;font-size:14px;font-weight:600}
+.fr .f{flex:1;min-width:0}.fr .f p{margin:0;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fr .f small{font-size:12px;color:#586073}
+.rr{display:flex;align-items:center;gap:12px;min-height:72px;border-bottom:1px solid rgb(16 19 28 / .08)}
+.rr .cv{width:40px;flex-shrink:0;border-radius:6px}
+.rr .f{flex:1;min-width:0}.rr .f p{margin:0;font-size:15px}.rr .f small{font-size:12px;color:#586073}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd">
+<h1>P4 我的番剧 <span style="font-size:15px;font-weight:400;color:#586073">/library · 390 × 844 · 浅色</span></h1>
+<p>目标：在手机上接着看、找到自己的番剧、处理未识别或有问题的番剧，并能导入服务器上的番剧文件夹。</p>
+</div>
+
+<div class="row">
+
+<!-- S1 默认 -->
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="lt"><b>我的番剧</b><button class="ib s" aria-label="更多操作"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg></button></div>
+<p class="meta" style="margin-top:-6px">共 24 部 · 追番中 12 部 · 占用 186 GB</p>
+<div class="sec"><b>继续观看</b></div>
+<div class="cwr">
+<div class="cw"><div class="cv c1"></div><div class="in"><b>葬送的芙莉莲 第二季</b><p>第 9 集 · 看到 12:30</p><div class="pb" style="margin:0"><i style="width:52%"></i></div><p>剩 11 分钟 · 1 集新</p><button class="mini"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>继续</button></div></div>
+<div class="cw"><div class="cv c3"></div><div class="in"><b>[番剧标题]</b><p>接着看第 4 集</p><div class="pb" style="margin:0"><i style="width:0"></i></div><p>2 集新</p><button class="mini"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>继续</button></div></div>
+</div>
+<div class="tool"><div class="srch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>搜索番剧</div><button class="sortb" aria-label="排序"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3"></path></svg>最近播放</button></div>
+<div class="chips"><span class="chip on">全部<i>24</i></span><span class="chip">更新中<i>8</i></span><span class="chip">未看完<i>6</i></span><span class="chip">已看完<i>7</i></span><span class="chip">未识别<i>2</i></span><span class="chip">缺集<i>1</i></span></div>
+<div class="grid3">
+<div><div class="cv c1"><span class="nw">1 集新</span><button class="sb" aria-label="追番中，点击查看说明"><span><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.3 4.5 7 4.5c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.7 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"></path></svg></span></button></div><p class="ct">葬送的芙莉莲 第二季</p><p class="cm"><span>看到第 9 集</span></p><p class="cm"><span>9 集 · 11.2 GB</span></p><div class="pb"><i style="width:70%"></i></div></div>
+<div><div class="cv c4"><button class="sb wa" aria-label="缺集，点击查看说明"><span>!</span></button></div><p class="ct">[番剧标题]</p><p class="cm"><span>已下 6/8 · 未看 2</span></p><p class="cm"><span>6 集 · 8.4 GB</span></p><div class="pb"><i style="width:40%"></i></div></div>
+<div><div class="cv c2"><button class="sb" aria-label="已归档"><span><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="5" rx="1"></rect><path d="M5 9v10h14V9M10 13h4"></path></svg></span></button></div><p class="ct">[番剧标题]</p><p class="cm"><span>已看完</span></p><p class="cm"><span>12 集 · 16 GB</span></p><div class="pb"><i class="ok" style="width:100%"></i></div></div>
+</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m15.5 8.5-2 5-5 2 2-5z"></path></svg>发现</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></svg>时间表</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"></path></svg>下载</a>
+<a class="tab on" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4v16M9 4v16M13.5 4.5l5 15"></path></svg>我的番剧</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"></path></svg>设置</a>
+</nav>
+</div>
+<p class="cap">S1 默认<small>「继续观看」改为横滑卡片，「继续」按钮直接播放；搜索框和排序按钮占一行；筛选改为横滑 Chip，带数量，数量为 0 的不显示；书架 3 列，卡片字段与 PC 相同。</small></p>
+</div>
+
+<!-- S2 未识别 + 徽标说明 -->
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="lt"><b>我的番剧</b><button class="ib s" aria-label="更多操作"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg></button></div>
+<div class="tool"><div class="srch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>搜索番剧</div><button class="sortb"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 4v16m0 0-3-3m3 3 3-3M17 20V4m0 0-3 3m3-3 3 3"></path></svg>最近添加</button></div>
+<div class="chips"><span class="chip">全部<i>24</i></span><span class="chip">更新中<i>8</i></span><span class="chip on">未识别<i>2</i></span><span class="chip">缺集<i>1</i></span><span class="chip">出错<i>1</i></span></div>
+<p class="meta">2 部未能识别，点「匹配」关联到 Bangumi 条目</p>
+<div class="grid3">
+<div><div class="cv c5"><button class="sb" aria-label="未识别"><span>?</span></button></div><p class="ct">[文件夹名称 S01]</p><p class="cm"><span>未开始</span></p><p class="cm"><span>12 集 · 9.8 GB</span></p><button class="mt">匹配</button></div>
+<div><div class="cv c6"><button class="sb" aria-label="未识别"><span>?</span></button></div><p class="ct">[文件夹名称]</p><p class="cm"><span>看到第 2 集</span></p><p class="cm"><span>5 集 · 3.1 GB</span></p><button class="mt">匹配</button></div>
+<div></div>
+</div>
+<div class="sec" style="margin-top:6px"><b style="font-size:15px">点击徽标查看含义</b></div>
+<div class="grid3">
+<div style="position:relative"><div class="cv c4"><button class="sb wa"><span>!</span></button></div></div>
+<div></div><div></div>
+</div>
+<div class="pop" style="left:120px;top:598px"><b>缺集</b>第 3、5 集已播出但还没有下载到。<br>点卡片进入详情可查看资源。</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m15.5 8.5-2 5-5 2 2-5z"></path></svg>发现</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></svg>时间表</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"></path></svg>下载</a>
+<a class="tab on" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4v16M9 4v16M13.5 4.5l5 15"></path></svg>我的番剧</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"></path></svg>设置</a>
+</nav>
+</div>
+<p class="cap">S2 未识别筛选 · 徽标说明<small>未识别卡片下方常显「匹配」按钮（PC 是悬停才出现）；右上角徽标点击后弹出说明气泡（替代 title 提示），点空白处关闭。</small></p>
+</div>
+
+<!-- S3 排序抽屉 -->
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="lt"><b>我的番剧</b></div>
+<div class="tool"><div class="srch">搜索番剧</div><button class="sortb">最近播放</button></div>
+<div class="grid3"><div><div class="cv c1"></div></div><div><div class="cv c4"></div></div><div><div class="cv c2"></div></div></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="sh"><b>排序</b></div>
+<div>
+<div class="li"><span style="flex:1">最近播放</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m5 12 5 5 9-10"></path></svg></div>
+<div class="li"><span style="flex:1">最近添加</span></div>
+<div class="li"><span style="flex:1">名称</span></div>
+<div class="li"><span style="flex:1">占用空间</span></div>
+</div>
+<button class="btn">取消</button>
+</div>
+</div>
+<p class="cap">S3 排序<small>原下拉选择改为底部单选列表，当前项打勾，点选后立即生效并关闭；排序按钮上显示当前排序方式。</small></p>
+</div>
+
+<!-- S4 更多操作表 -->
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="lt"><b>我的番剧</b></div>
+<div class="cwr"><div class="cw"><div class="cv c1"></div><div class="in"><b>葬送的芙莉莲 第二季</b></div></div></div>
+<div class="grid3"><div><div class="cv c1"></div></div><div><div class="cv c4"></div></div><div><div class="cv c2"></div></div></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><div style="flex:1"><div>导入本地番剧</div><div class="meta" style="margin-top:2px">从服务器上选择一个番剧文件夹</div></div></div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"></path></svg><div style="flex:1"><div>全部刷新</div><div class="meta" style="margin-top:2px">立即检查所有追番的更新</div></div></div>
+</div>
+<button class="btn">取消</button>
+</div>
+</div>
+<p class="cap">S4 顶栏「···」<small>PC 页头的「导入」按钮和「更多」菜单合并成一个操作表，每项都带一行说明。「打开文件夹」在网页版本来就隐藏，这里同样不显示。</small></p>
+</div>
+
+<!-- S5 服务器目录选择 -->
+<div class="scr">
+<div class="ph" style="background:#f6f5f8">
+<div class="body">
+<div class="nb"><button class="ib" aria-label="关闭"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button><b>选择要导入的番剧文件夹</b><span style="width:44px"></span></div>
+<div class="crumb"><span>/</span>›<span>volume1</span>›<span>media</span>›<span class="on">Anime</span></div>
+<div class="dl">
+<div class="li" style="color:#586073"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"></path></svg>上一级</div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><span style="flex:1">[番剧文件夹 A]</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><span style="flex:1">[番剧文件夹 B]</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><span style="flex:1">[番剧文件夹 C (2024)]</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><span style="flex:1">[番剧文件夹 D]</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><span style="flex:1">[番剧文件夹 E]</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><span style="flex:1">[番剧文件夹 F]</span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+</div>
+</div>
+<div class="bot"><p class="meta" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">当前：/volume1/media/Anime</p><button class="btn pri">选择此目录</button></div>
+</div>
+<p class="cap">S5 导入 · 服务器目录选择<small>原居中弹窗改为全屏页：顶部面包屑可点击跳回任意一级，「上一级」放在列表首行，点文件夹进入下一级；「选择此目录」固定在底部，上方显示完整路径。设置页的存储位置、下载目录和首次引导都共用这个页面。</small></p>
+</div>
+
+<!-- S6 空状态 -->
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="lt"><b>我的番剧</b><button class="ib s" aria-label="更多操作"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg></button></div>
+<div class="empty">
+<div class="ill"></div>
+<b>还没有番剧</b>
+<p>在「发现」里追番，新剧集会自动下载到这里；已有的番剧文件夹可以直接导入。</p>
+<div style="display:flex;flex-direction:column;gap:10px;width:100%;margin-top:6px"><button class="btn pri">去发现</button><button class="btn">导入本地番剧</button></div>
+</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m15.5 8.5-2 5-5 2 2-5z"></path></svg>发现</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></svg>时间表</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"></path></svg>下载</a>
+<a class="tab on" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4v16M9 4v16M13.5 4.5l5 15"></path></svg>我的番剧</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"></path></svg>设置</a>
+</nav>
+</div>
+<p class="cap">S6 空状态<small>两个入口上下排列、占满宽度；筛选或搜索后没有结果时，在列表区显示「没有符合条件的番剧」或「没有找到与『关键词』相关的番剧」。</small></p>
+</div>
+
+</div>
+
+<div class="notes">
+<div class="nc">
+<h2>PC 内容取舍</h2>
+<table>
+<tr><th>PC 内容</th><th>手机</th><th>理由</th></tr>
+<tr><td>副标题（部数 · 追番数 · 占用空间）</td><td><span class="k y">保留</span></td><td>放在大标题下方，显示成一行小字。</td></tr>
+<tr><td>「导入」按钮 +「更多」菜单</td><td><span class="k z">重组</span></td><td>合并进顶栏「···」操作表，顶栏只留一个按钮。</td></tr>
+<tr><td>继续观看（按宽度算列数）</td><td><span class="k z">重组</span></td><td>改为横滑卡片行，字段与「继续」按钮都保留。</td></tr>
+<tr><td>筛选按钮组 + 208px 搜索框 + 排序下拉</td><td><span class="k z">重组</span></td><td>搜索框和排序按钮一行，筛选 Chip 一行；排序改为底部单选列表。</td></tr>
+<tr><td>书架卡（新集数、状态徽标、进度等）</td><td><span class="k y">保留</span></td><td>3 列，字段全部保留；标题两行。</td></tr>
+<tr><td>徽标含义（title 提示）</td><td><span class="k z">重组</span></td><td>点击徽标弹出说明气泡。</td></tr>
+<tr><td>悬停才出现的「匹配番剧」</td><td><span class="k z">重组</span></td><td>未识别卡片下方常显「匹配」按钮。</td></tr>
+<tr><td>打开文件夹</td><td><span class="k r">隐藏</span></td><td>网页版本来就不显示（只在桌面本地模式可用）。</td></tr>
+<tr><td>目录选择弹窗</td><td><span class="k z">重组</span></td><td>改为全屏页，加面包屑，「选择此目录」固定在底部。</td></tr>
+</table>
+</div>
+<div class="nc">
+<h2>关键交互</h2>
+<ul>
+<li><b>点卡片</b>：已匹配的进入番剧详情 <code>/anime/:id</code>；未识别的进入 <code>/library/item</code>（P6）。</li>
+<li><b>继续</b>：直接打开播放页；继续观看行可以横向滑动，没有可继续的番时整行隐藏。</li>
+<li><b>进入页面</b>：自动扫描媒体库，有变化才在底部弹 Toast；有未识别的番时自动切到「未识别」，Toast 文案改为「点卡片下方的『匹配』即可识别」。</li>
+<li><b>下拉刷新</b>：重新扫描媒体库并刷新列表，等同于重新进入页面。</li>
+<li><b>匹配</b>：打开匹配抽屉（见 P6 S4），匹配成功后卡片转为已识别。</li>
+<li><b>徽标气泡</b>：一次只显示一个，点空白处或滚动时关闭。</li>
+<li><b>导入</b>：选好目录后关闭目录页，Toast 显示扫描结果（新增几集、自动识别几部、几部未识别）。</li>
+<li><b>长按卡片</b>（尝试）：弹出操作表，包含番剧详情、匹配（仅未识别）、播放。</li>
+</ul>
+</div>
+<div class="nc">
+<h2>与 PC 的差异 · 组件与接口</h2>
+<ul>
+<li>新增：横滑卡片行（<code>ChipScroller</code> 同类容器）、<code>InfoTip</code> 说明气泡、排序和更多的 <code>ActionSheet</code>、全屏 <code>DirectoryPickerPage</code>。</li>
+<li>修改：<code>LibraryPage</code> 页头和工具栏、<code>ContinueRow</code>（手机上横滑）、<code>ShelfCard</code>（匹配按钮常显、徽标可点）、<code>DirectoryPickerHost</code>（手机上全屏）、<code>library.needsMatch</code> 文案按设备区分。</li>
+<li>接口：不变（<code>listLibrary</code>、<code>listSubscriptions</code>、<code>scanLibrary</code>、<code>importFolder</code>、<code>listDirs</code>、<code>refreshAllSubscriptions</code>）。</li>
+</ul>
+</div>
+</div>
+</div>
+</body>
+</html>

@@ -61,7 +61,7 @@ export function NotificationEventsSection({ s, patch }: { s: Settings; patch: Pa
   const { t } = useTranslation();
   const n = s.notification;
   return (
-    <SettingsSection title={t("settings.advanced.notifyEvents")}>
+    <SettingsSection id="settings-adv-events" title={t("settings.advanced.notifyEvents")}>
       {EVENTS.map((key) => (
         <SettingRow key={key} label={t(`settings.notification.events.${key}`)} hint={t(`settings.notification.events.${key}Hint`)} htmlFor={`notify-${key}`}>
           <Switch id={`notify-${key}`} checked={n.events[key]} onCheckedChange={(v) => void patch("notification", { events: { ...n.events, [key]: v } })} />
@@ -80,7 +80,7 @@ export function NotificationChannelsSection({ s, patch, fieldError }: { s: Setti
   const channels = Object.keys(FIELDS) as Exclude<NotificationChannel, "system">[];
 
   return (
-    <SettingsSection title={t("settings.sections.notification")}>
+    <SettingsSection id="settings-adv-notification" title={t("settings.sections.notification")}>
       {/* 系统通知只有桌面版有；服务端版没有通知中心 */}
       {isDesktopLocal() && (
         <SettingRow label={t("settings.notification.channels.system")} hint={t("settings.notification.channels.systemHint")} htmlFor="notify-system">
@@ -98,10 +98,10 @@ export function NotificationChannelsSection({ s, patch, fieldError }: { s: Setti
               <Switch id={`notify-${channel}`} checked={!!cfg.enabled} onCheckedChange={(v) => set(channel, { enabled: v } as Partial<NotificationSettings[typeof channel]>)} />
             </SettingRow>
             {cfg.enabled && (
-              <div className="flex flex-col gap-3 border-t border-border bg-surface/40 px-5 py-3">
+              <div className="flex flex-col gap-3 border-t border-border bg-surface/40 px-5 py-3 mobile:px-4">
                 {(FIELDS[channel] as Field<typeof channel>[]).map((f) => (
                   <label key={f.key} className="flex flex-col gap-1.5">
-                    <span className="text-[13px] text-fg-muted">{t(`settings.notification.fields.${channel}.${f.key}` as "settings.notification.fields.bark.serverUrl")}</span>
+                    <span className="text-[13px] text-fg-muted mobile:text-sm">{t(`settings.notification.fields.${channel}.${f.key}` as "settings.notification.fields.bark.serverUrl")}</span>
                     <CommitInput
                       id={`notify-${channel}-${f.key}`}
                       type={f.secret ? "password" : "text"}

@@ -74,7 +74,7 @@ export function GroupVersionList({
       {groups.map((g) => (
         <section key={g.name} className="rounded-lg border border-border bg-surface">
           <header className="flex items-center gap-2 border-b border-border px-3 py-2">
-            <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium">{g.name}</span>
+            <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium mobile:text-[15px]">{g.name}</span>
             {g.tier === "a" && <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[11px] font-medium text-accent">{t("subscription.tierA")}</span>}
             {g.latestEpisode != null && <span className="shrink-0 text-xs text-fg-subtle">{t("subscription.groupProgress", { n: g.latestEpisode })}</span>}
           </header>
@@ -90,16 +90,16 @@ export function GroupVersionList({
                     disabled={disabled}
                     onClick={() => onChange({ group: g.name, version: v.key })}
                     className={cn(
-                      "flex w-full items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-surface-3 disabled:opacity-50",
+                      "flex w-full items-center gap-3 rounded-md px-2 py-2 text-left transition-colors hover:bg-surface-3 disabled:opacity-50 mobile:min-h-[52px]",
                       checked && "bg-accent/10 hover:bg-accent/15",
                     )}
                   >
-                    <span className={cn("flex size-4 shrink-0 items-center justify-center rounded-full border", checked ? "border-accent" : "border-border-strong")}>
+                    <span className={cn("flex size-4 shrink-0 items-center justify-center rounded-full border mobile:size-5", checked ? "border-accent" : "border-border-strong")}>
                       {checked && <span className="size-2 rounded-full bg-accent" />}
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[13px] font-medium">{versionLabel(t, v)}</span>
-                      <span className="block truncate text-xs text-fg-subtle">
+                      <span className="block text-[13px] font-medium mobile:text-[15px]">{versionLabel(t, v)}</span>
+                      <span className="block truncate text-xs text-fg-subtle mobile:mt-0.5 mobile:whitespace-normal mobile:text-fg-muted">
                         {[
                           v.episodes.length
                             ? t("pickGroup.episodes", {

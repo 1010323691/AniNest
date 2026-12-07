@@ -2,6 +2,8 @@ import { useEffect } from "react";
 import { Dialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { Download, Sparkles } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { sheetOnMobile } from "@/lib/mobile";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Illustration } from "@/components/illustration";
@@ -61,7 +63,7 @@ export function UpdateDialog() {
           // 下载安装过程中不允许点遮罩或按 Esc 关掉
           onInteractOutside={(e) => busy && e.preventDefault()}
           onEscapeKeyDown={(e) => busy && e.preventDefault()}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[min(600px,88vh)] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface-2 shadow-pop"
+          className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[min(600px,88vh)] w-[min(440px,92vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface-2 shadow-pop", sheetOnMobile)}
         >
           <div className="relative flex shrink-0 flex-col items-center bg-[linear-gradient(160deg,var(--mint-soft),var(--sky-soft)_70%,transparent)] px-6 pt-6 pb-4 text-center">
             <Sparkles aria-hidden className="absolute top-5 left-7 size-4 text-apricot" strokeWidth={1.75} />
@@ -74,10 +76,10 @@ export function UpdateDialog() {
           </div>
 
           {notes.length > 0 && (
-            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-3">
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-3 mobile:px-4">
               <ul className="space-y-2">
                 {notes.map((note, i) => (
-                  <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed">
+                  <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed mobile:text-sm">
                     <span aria-hidden className={`mt-[7px] size-1.5 shrink-0 rounded-full ${DOTS[i % DOTS.length]}`} />
                     <span>{note}</span>
                   </li>
@@ -86,7 +88,7 @@ export function UpdateDialog() {
             </div>
           )}
 
-          <div className="shrink-0 px-6 pt-2 pb-5">
+          <div className="shrink-0 px-6 pt-2 pb-5 mobile:px-4 mobile:pb-0">
             {busy && (
               <div className="mb-3">
                 {!isWeb && <Progress value={phase === "installing" ? 1 : ratio} />}
@@ -109,15 +111,16 @@ export function UpdateDialog() {
               </div>
             )}
             {!busy && !manual && <p className="mb-3 text-[12px] leading-relaxed text-fg-subtle">{t(isWeb ? "updater.webRestartHint" : "updater.restartHint")}</p>}
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" className="mr-auto text-fg-subtle" disabled={busy} onClick={skip}>
+            {/* 手机：主按钮占满一行放在最上（拇指区），「跳过 / 稍后」各占一半 */}
+            <div className="flex justify-end gap-2 mobile:flex-wrap mobile:[&>button]:h-11 mobile:[&>button]:flex-1">
+              <Button variant="ghost" className="mr-auto text-fg-subtle mobile:mr-0" disabled={busy} onClick={skip}>
                 {t("updater.skip")}
               </Button>
               <Button variant={manual ? "primary" : "ghost"} disabled={busy} onClick={close}>
                 {manual ? t("updater.gotIt") : t("updater.later")}
               </Button>
               {!manual && (
-                <Button variant="primary" loading={busy} disabled={busy} onClick={() => void install()}>
+                <Button variant="primary" className="mobile:order-first mobile:basis-full" loading={busy} disabled={busy} onClick={() => void install()}>
                   <Download />
                   {phase === "error" ? t("updater.retry") : t("updater.install")}
                 </Button>

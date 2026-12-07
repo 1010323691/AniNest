@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V2 · 发现</title>
+<style>
+/* ===== AniNest 手机端 v2 原型样式（浅色；主色沿用 #e5406a） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#18191c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:28px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#61666d;line-height:1.7;max-width:1200px}
+.row{display:flex;flex-wrap:wrap;gap:36px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}.scr.land{width:844px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#61666d;line-height:1.6;margin-top:2px}
+.i{flex-shrink:0;display:block}
+/* 手机外框 */
+.ph{width:390px;height:844px;border-radius:44px;background:#f4f4f6;position:relative;overflow:hidden;box-shadow:0 0 0 8px #18191c,0 16px 40px rgb(16 19 28 / .22);display:flex;flex-direction:column}
+.ph.land{width:844px;height:390px}
+.stb{height:47px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 30px 0 34px;font-size:15px;background:#fff}
+.stb span{font-size:11px;letter-spacing:1px}
+.stb.dk{background:#000;color:#fff}
+.scroll{flex:1;overflow:hidden;display:flex;flex-direction:column;position:relative}
+/* 顶部：标识 + 搜索 + 图标 */
+.top{display:flex;align-items:center;gap:10px;padding:6px 12px 6px 16px;background:#fff;flex-shrink:0}
+.logo{width:34px;height:34px;border-radius:17px;background:linear-gradient(150deg,#ffd0dc,#f59bb4);flex-shrink:0;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:15px}
+.sp{flex:1;height:36px;border-radius:18px;background:#f1f2f4;display:flex;align-items:center;gap:6px;padding:0 14px;color:#9499a0;font-size:15px;min-width:0}
+.sp.focus{background:#fff;box-shadow:inset 0 0 0 1.5px #e5406a;color:#18191c}
+.ib{width:40px;height:40px;border-radius:20px;display:flex;align-items:center;justify-content:center;color:#18191c;position:relative;flex-shrink:0}
+.ib em{position:absolute;top:4px;right:4px;min-width:16px;height:16px;border-radius:8px;background:#e5406a;color:#fff;font-size:10px;font-style:normal;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 4px;box-sizing:border-box}
+.ttl{display:flex;align-items:center;justify-content:space-between;padding:4px 8px 4px 16px;background:#fff;min-height:44px;flex-shrink:0}
+.ttl b{font-size:20px}
+/* 顶部文字 Tab（下划线指示） */
+.tt{display:flex;align-items:center;gap:22px;padding:0 16px;height:42px;background:#fff;flex-shrink:0;overflow:hidden;white-space:nowrap;border-bottom:1px solid #eceef1}
+.tt a{font-size:16px;color:#61666d;position:relative;height:42px;display:flex;align-items:center}
+.tt a.on{color:#e5406a;font-weight:700;font-size:17px}
+.tt a.on::after{content:"";position:absolute;left:50%;bottom:4px;width:18px;height:3px;border-radius:2px;background:#e5406a;transform:translateX(-50%)}
+.tt a small{font-size:11px;margin-left:2px;color:#9499a0;font-weight:400}
+.tt .tr{margin-left:auto;color:#61666d;display:flex;align-items:center;gap:2px;font-size:14px}
+/* 内容区 */
+.pad{padding:10px 10px 96px;display:flex;flex-direction:column;gap:10px}
+.sec{display:flex;align-items:center;justify-content:space-between;padding:4px 4px 0}
+.sec b{font-size:17px}.sec span{font-size:13px;color:#9499a0;display:flex;align-items:center;gap:2px}
+/* 封面占位色 */
+.c1{background:linear-gradient(160deg,#f7c6d3,#b98bd0)}.c2{background:linear-gradient(160deg,#a9cdf2,#6f86c9)}.c3{background:linear-gradient(160deg,#9fdcc4,#4f9a8b)}.c4{background:linear-gradient(160deg,#f6d49a,#d98b5f)}.c5{background:linear-gradient(160deg,#d8d0f0,#7f76b8)}.c6{background:linear-gradient(160deg,#f2b8b8,#b85d70)}.c7{background:linear-gradient(160deg,#c9e5f4,#5b8fb0)}.c8{background:linear-gradient(160deg,#f1dcc4,#9b7a63)}
+/* 头图轮播 */
+.hero{height:176px;border-radius:10px;overflow:hidden;position:relative;display:flex;align-items:flex-end;padding:14px;gap:12px;box-sizing:border-box;flex-shrink:0}
+.hero .bg{position:absolute;inset:-20px;filter:blur(18px) saturate(1.3);opacity:.95}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(rgb(0 0 0/.0),rgb(0 0 0/.45))}
+.hero .cv{position:relative;z-index:1;width:92px;height:130px;border-radius:8px;box-shadow:0 6px 16px rgb(0 0 0/.25);flex-shrink:0}
+.hero .tx{position:relative;z-index:1;color:#fff;flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;padding-bottom:2px}
+.hero .tx small{font-size:12px;opacity:.9}.hero .tx b{font-size:19px;line-height:1.25}
+.hero .tx p{margin:0;font-size:12px;opacity:.85}
+.dots{position:absolute;right:12px;bottom:10px;z-index:2;display:flex;gap:4px}.dots i{width:5px;height:5px;border-radius:3px;background:rgb(255 255 255/.5)}.dots i.on{width:12px;background:#fff}
+.pill{height:30px;border-radius:15px;padding:0 12px;font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:4px;align-self:flex-start;border:0}
+.pill.w{background:#fff;color:#e5406a}.pill.a{background:#e5406a;color:#fff}.pill.g{background:#f1f2f4;color:#61666d}.pill.o{background:transparent;box-shadow:inset 0 0 0 1px #d8dbe0;color:#18191c}
+/* 番剧卡（竖封面三列） */
+.g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px}
+.card{display:flex;flex-direction:column;gap:5px;min-width:0}
+.cov{aspect-ratio:3/4;border-radius:8px;position:relative;overflow:hidden}
+.cov .ov{position:absolute;left:0;right:0;bottom:0;padding:16px 6px 5px;background:linear-gradient(rgb(0 0 0/0),rgb(0 0 0/.6));color:#fff;font-size:11px;display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
+.cov .bd{position:absolute;top:5px;left:5px;height:18px;padding:0 5px;border-radius:4px;background:#e5406a;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center}
+.cov .bd.b{background:#2f9bd9}.cov .bd.k{background:rgb(0 0 0/.5)}
+.cov .ht{position:absolute;top:2px;right:2px;width:34px;height:34px;display:flex;align-items:center;justify-content:center;color:#fff}
+.cov .ht span{width:24px;height:24px;border-radius:12px;background:rgb(0 0 0/.35);display:flex;align-items:center;justify-content:center}
+.cov .ht.on span{background:#e5406a}
+.card .t{font-size:13.5px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:36px}
+.card .m{font-size:11.5px;color:#9499a0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .m .tag{margin-right:4px}
+.pbar{height:2px;background:rgb(255 255 255/.35);position:absolute;left:0;right:0;bottom:0}.pbar i{display:block;height:100%;background:#e5406a}
+/* 列表行 */
+.lr{display:flex;gap:12px;background:#fff;border-radius:10px;padding:10px;align-items:center}
+.lr .cv{width:66px;height:88px;border-radius:6px;flex-shrink:0;position:relative;overflow:hidden}
+.lr .bx{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.lr .bx b{font-size:15px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.lr .bx span{font-size:12px;color:#9499a0}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 5px;border-radius:4px;font-size:11px;background:#f1f2f4;color:#61666d;white-space:nowrap;font-weight:500}
+.tag.ac{background:#fde8ee;color:#d63a62}.tag.ok{background:#e3f6ee;color:#0d8a5a}.tag.bl{background:#e2f2fb;color:#1f84c0}.tag.wa{background:#fff2dc;color:#b06d00}
+/* 白卡片块 */
+.blk{background:#fff;border-radius:10px;padding:14px 12px;display:flex;flex-direction:column;gap:12px}
+.blk.np{padding:0;gap:0;overflow:hidden}
+.bh{display:flex;align-items:center;justify-content:space-between;gap:10px}.bh b{font-size:16px;flex-shrink:0}.bh span{font-size:12.5px;color:#9499a0;display:flex;align-items:center;gap:1px;white-space:nowrap;overflow:hidden;min-width:0}
+/* 选集：横滑集卡 */
+.eps{display:flex;gap:8px;overflow:hidden;margin:0 -12px;padding:0 12px}
+.ep{flex-shrink:0;width:118px;height:62px;border-radius:8px;background:#f4f5f7;padding:9px 10px;box-sizing:border-box;position:relative;display:flex;flex-direction:column;justify-content:center;gap:2px}
+.ep b{font-size:14px;font-weight:500}.ep span{font-size:12px;color:#61666d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep.on{background:#fdecf1;box-shadow:inset 0 0 0 1px #f7b5c7}.ep.on b,.ep.on span{color:#e5406a}
+.ep.dim b,.ep.dim span{color:#b4b8bf}
+.ep em{position:absolute;top:0;right:0;font-style:normal;font-size:10px;height:16px;padding:0 5px;border-radius:0 8px 0 6px;display:flex;align-items:center;color:#fff;background:#12a46b}
+.ep em.n{background:#e5406a}.ep em.b{background:#2f9bd9}.ep em.g{background:#c3c7ce}
+.ep .pp{position:absolute;left:10px;right:34px;bottom:4px;height:2px;border-radius:1px;background:#e3e5e9}.ep .pp i{display:block;height:100%;background:#e5406a;border-radius:1px}
+.ep .wd{position:absolute;bottom:6px;right:8px;color:#12a46b}
+.g2e{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.g2e .ep{width:auto;height:64px}
+/* 图标操作行 */
+.acts{display:flex;justify-content:space-around;padding:2px 0}
+.act{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:12px;color:#61666d;width:64px;text-align:center}
+.act .ic{width:28px;height:28px;display:flex;align-items:center;justify-content:center;color:#61666d}
+.act.on .ic,.act.on{color:#e5406a}
+/* 提示条 */
+.nb{display:flex;align-items:center;gap:8px;background:#fff4ec;border-radius:8px;padding:10px 12px;font-size:13.5px;color:#d9662a}
+.nb b{font-weight:600}.nb .r{margin-left:auto;display:flex;align-items:center;font-size:13px}
+.nb.ac{background:#fdecf1;color:#d63a62}
+/* 列表单元 */
+.cell{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 12px;font-size:15px;border-bottom:1px solid #f1f2f4}
+.cell:last-child{border-bottom:0}
+.cell .v{margin-left:auto;font-size:14px;color:#9499a0;display:flex;align-items:center;gap:2px;white-space:nowrap}
+.cell .sq{width:28px;height:28px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:#fff;flex-shrink:0}
+.cell small{display:block;font-size:12px;color:#9499a0;margin-top:1px}
+.grp{font-size:13px;color:#9499a0;padding:6px 14px 0}
+/* 底部 Tab */
+.tb{position:absolute;left:0;right:0;bottom:0;height:84px;box-sizing:border-box;padding-bottom:30px;background:rgb(255 255 255/.97);border-top:1px solid #eceef1;display:flex;z-index:5}
+.tb a{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#61666d}
+.tb a.on{color:#e5406a;font-weight:600}
+.tbi{position:relative}
+.tbi em{position:absolute;top:-4px;left:15px;min-width:17px;height:17px;border-radius:9px;background:#e5406a;color:#fff;font-size:10px;font-style:normal;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 4px;box-sizing:border-box;border:1.5px solid #fff}
+.tbi .dot{display:none}
+/* 抽屉 */
+.scrim{position:absolute;inset:0;background:rgb(0 0 0/.42);z-index:6}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:14px 14px 0 0;z-index:7;display:flex;flex-direction:column;box-sizing:border-box;padding:6px 14px 34px;gap:10px}
+.sheet.flat{border-radius:0;top:auto}
+.hdl{width:36px;height:4px;border-radius:2px;background:#d8dbe0;margin:2px auto}
+.shh{display:flex;align-items:center;justify-content:space-between}.shh b{font-size:17px}
+.shh .x{width:32px;height:32px;border-radius:16px;background:#f1f2f4;display:flex;align-items:center;justify-content:center;color:#61666d}
+.rg{display:flex;gap:6px;overflow:hidden;white-space:nowrap}
+.rg a{height:32px;padding:0 12px;border-radius:6px;font-size:14px;color:#61666d;display:flex;align-items:center}
+.rg a.on{background:#fdecf1;color:#e5406a;font-weight:600}
+.opt{display:flex;align-items:center;justify-content:space-between;min-height:50px;font-size:16px;border-bottom:1px solid #f1f2f4}
+.opt:last-child{border-bottom:0}.opt.on{color:#e5406a;font-weight:600}
+.seg{display:flex;background:#f1f2f4;border-radius:8px;padding:3px;gap:2px}.seg a{flex:1;height:32px;border-radius:6px;font-size:14px;display:flex;align-items:center;justify-content:center;color:#61666d}.seg a.on{background:#fff;color:#18191c;font-weight:600;box-shadow:0 1px 2px rgb(0 0 0/.1)}
+.btn{height:44px;border-radius:22px;border:0;font-size:15px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 18px}
+.btn.a{background:#e5406a;color:#fff}.btn.g{background:#f1f2f4;color:#18191c}
+/* 播放器 */
+.vid{background:#111 linear-gradient(135deg,#2b3446,#151a24);aspect-ratio:16/9;position:relative;flex-shrink:0;color:#fff}
+.vid .pl{position:absolute;left:0;right:0;bottom:0;height:2px;background:rgb(255 255 255/.2)}.vid .pl i{display:block;height:100%;width:34%;background:#e5406a}
+.vtop{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;gap:2px;padding:4px 4px 20px;background:linear-gradient(rgb(0 0 0/.55),rgb(0 0 0/0));font-size:14px}
+.vtop .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vtop .tx{height:36px;padding:0 9px;display:flex;align-items:center;font-size:13.5px;font-weight:600}
+.vmid{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:36px}
+.vmid .bp{width:52px;height:52px;border-radius:26px;background:rgb(0 0 0/.4);display:flex;align-items:center;justify-content:center}
+.vbot{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:8px;padding:18px 6px 4px 10px;background:linear-gradient(rgb(0 0 0/0),rgb(0 0 0/.6));font-size:11.5px}
+.trk{flex:1;height:3px;border-radius:2px;background:rgb(255 255 255/.3);position:relative}.trk i{position:absolute;left:0;top:0;bottom:0;width:34%;background:#e5406a;border-radius:2px}.trk u{position:absolute;left:34%;top:50%;width:11px;height:11px;border-radius:6px;background:#fff;transform:translate(-50%,-50%)}
+.trk s{position:absolute;left:0;top:0;bottom:0;width:58%;background:rgb(255 255 255/.35);border-radius:2px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.mu{color:#9499a0}.ac{color:#e5406a}
+.hl{font-style:normal;color:#e5406a}
+
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd"><h1>V2 · 发现</h1><p>/discovery · 390 × 844 · 参考成熟视频 App 首页：顶部搜索 + 文字分类 Tab + 头图 + 封面信息叠加的卡片流。</p></div>
+<div class="row"><div class="scr"><div class="ph"><div class="stb"><b>9:41</b><span>●●● ◔ ▮</span></div><div class="top"><div class="logo">A</div><div class="sp"><svg class="i" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>搜索番剧</div><a class="ib"><svg class="i" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></a></div><div class="tt"><a class="on">本季</a><a>2026 夏</a><a>2026 春</a><a>2026 冬</a><span class="tr">更早<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></div>
+<div class="scroll"><div class="pad"><div class="hero"><div class="bg c1"></div><div class="cv c1"></div><div class="tx"><small>本季热度 No.1 · 每周六更新</small><b>葬送的芙莉莲 第二季</b><p>★ 9.1 · 更新至第 9 集 / 共 12 集</p><span class="pill w" style="margin-top:4px"><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>已追番</span></div><div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i></div></div>
+<div class="sec"><b>2026 秋 · 128 部</b><span>按热度 · 2 小时前更新</span></div>
+<div class="g3"><div class="card"><div class="cov c1"><span class="bd">新</span><a class="ht on"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 9.1</span><span>更新至 9</span></div></div><div class="t">葬送的芙莉莲 第二季</div><div class="m"><span class="tag ac">已追</span>10 月 · TV</div></div><div class="card"><div class="cov c2"><a class="ht"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 8.8</span><span>更新至 8</span></div></div><div class="t">药屋少女的呢喃 第三季</div><div class="m">10 月 · TV</div></div><div class="card"><div class="cov c3"><a class="ht on"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 7.6</span><span>更新至 10</span></div></div><div class="t">某暗部的少女共栖</div><div class="m"><span class="tag ac">已追</span>10 月 · TV</div></div><div class="card"><div class="cov c4"><span class="bd k">剧场版</span><a class="ht"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 8.2</span><span>全 1 话</span></div></div><div class="t">间谍过家家 剧场版 续</div><div class="m">11 月 · 剧场版</div></div><div class="card"><div class="cov c5"><a class="ht"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 7.1</span><span>更新至 9</span></div></div><div class="t">乱世千金倪亚·利斯顿转生为娇</div><div class="m">10 月 · TV</div></div><div class="card"><div class="cov c6"><span class="bd b">即将开播</span><a class="ht"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 8.9</span><span>10 月开播</span></div></div><div class="t">迷宫饭 第二季</div><div class="m">10 月 · TV</div></div></div></div></div><nav class="tb"><a class="on"><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16.2 7.8-2.1 6.3-6.3 2.1 2.1-6.3z"/></svg></span>发现</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>时间表</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg><em>2</em></span>下载</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16M9 4v16M14 4l5 16"/></svg></span>我的番剧</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><i class="dot"></i></span>设置</a></nav></div>
+<p class="cap">S1 发现 · 默认<small>顶部：标识 + 搜索框 + 季度日历；季度改为文字 Tab（下划线指示），「更早」收进行尾。头图轮播放本季热度前 5，三列卡片把评分和更新进度压在封面底部渐变上，卡片下方只留标题两行 + 一行元信息。</small></p></div><div class="scr"><div class="ph"><div class="stb"><b>9:41</b><span>●●● ◔ ▮</span></div>
+<div class="top"><a class="ib" style="margin-left:-8px"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></a><div class="sp focus"><svg class="i" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>葬送<span style="margin-left:auto" class="mu"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></span></div><a style="font-size:15px;color:#61666d;padding:0 4px">取消</a></div>
+<div class="scroll"><div class="pad" style="gap:8px"><div class="sec" style="padding-bottom:2px"><b style="font-size:14px;font-weight:500" class="mu">找到 4 部</b></div><div class="lr"><div class="cv c1"></div><div class="bx"><b><em class=hl>葬送</em>的芙莉莲 第二季</b><span>TV · 2026年10月 · 12 话</span><span>★ 9.1 · 更新至第 9 集</span></div><span class="pill g">已追番</span></div><div class="lr"><div class="cv c7"></div><div class="bx"><b><em class=hl>葬送</em>的芙莉莲</b><span>TV · 2023年10月 · 28 话</span><span>★ 9.0 · 已完结</span></div><span class="pill a"><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>追番</span></div><div class="lr"><div class="cv c5"></div><div class="bx"><b><em class=hl>葬送</em>的芙莉莲 ～小小的魔法～</b><span>WEB · 2024年1月 · 10 话</span><span>★ 7.8 · 已完结</span></div><span class="pill a"><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>追番</span></div><div class="lr"><div class="cv c8"></div><div class="bx"><b><em class=hl>葬送</em>的芙莉莲 特别篇</b><span>OVA · 2025年3月 · 1 话</span><span>★ 8.0</span></div><span class="pill a"><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>追番</span></div></div></div><nav class="tb"><a class="on"><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16.2 7.8-2.1 6.3-6.3 2.1 2.1-6.3z"/></svg></span>发现</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>时间表</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg><em>2</em></span>下载</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16M9 4v16M14 4l5 16"/></svg></span>我的番剧</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><i class="dot"></i></span>设置</a></nav></div>
+<p class="cap">S2 搜索结果<small>点搜索框进入搜索态，结果改为单列横排（封面 + 标题 + 类型年月话数 + 评分进度），追番按钮放在行尾，命中词高亮。返回或「取消」回到季度浏览。</small></p></div><div class="scr"><div class="ph"><div class="stb"><b>9:41</b><span>●●● ◔ ▮</span></div><div class="top"><div class="logo">A</div><div class="sp"><svg class="i" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>搜索番剧</div><a class="ib"><svg class="i" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></a></div><div class="tt"><a class="on">本季</a><a>2026 夏</a><a>2026 春</a><a>2026 冬</a><span class="tr">更早<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></div>
+<div class="scroll"><div class="pad"><div class="hero"><div class="bg c1"></div><div class="cv c1"></div><div class="tx"><small>本季热度 No.1 · 每周六更新</small><b>葬送的芙莉莲 第二季</b><p>★ 9.1 · 更新至第 9 集 / 共 12 集</p><span class="pill w" style="margin-top:4px"><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>已追番</span></div><div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i></div></div><div class="g3"><div class="card"><div class="cov c1"><span class="bd">新</span><a class="ht on"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 9.1</span><span>更新至 9</span></div></div><div class="t">葬送的芙莉莲 第二季</div><div class="m"><span class="tag ac">已追</span>10 月 · TV</div></div><div class="card"><div class="cov c2"><a class="ht"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 8.8</span><span>更新至 8</span></div></div><div class="t">药屋少女的呢喃 第三季</div><div class="m">10 月 · TV</div></div><div class="card"><div class="cov c3"><a class="ht on"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 7.6</span><span>更新至 10</span></div></div><div class="t">某暗部的少女共栖</div><div class="m"><span class="tag ac">已追</span>10 月 · TV</div></div><div class="card"><div class="cov c4"><span class="bd k">剧场版</span><a class="ht"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 8.2</span><span>全 1 话</span></div></div><div class="t">间谍过家家 剧场版 续</div><div class="m">11 月 · 剧场版</div></div><div class="card"><div class="cov c5"><a class="ht"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 7.1</span><span>更新至 9</span></div></div><div class="t">乱世千金倪亚·利斯顿转生为娇</div><div class="m">10 月 · TV</div></div><div class="card"><div class="cov c6"><span class="bd b">即将开播</span><a class="ht"><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span></a><div class="ov"><span>★ 8.9</span><span>10 月开播</span></div></div><div class="t">迷宫饭 第二季</div><div class="m">10 月 · TV</div></div></div></div></div><nav class="tb"><a class="on"><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m16.2 7.8-2.1 6.3-6.3 2.1 2.1-6.3z"/></svg></span>发现</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>时间表</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></svg><em>2</em></span>下载</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4v16M9 4v16M14 4l5 16"/></svg></span>我的番剧</a><a class=""><span class="tbi"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><i class="dot"></i></span>设置</a></nav>
+<div class="scrim"></div><div class="sheet"><div class="hdl"></div><div class="shh"><b>更早的季度</b><a class="x"><svg class="i" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></a></div>
+<div class="rg"><a class="on">2025</a><a>2024</a><a>2023</a><a>2022</a><a>2021</a></div><div><div class="opt">2025 秋</div><div class="opt on">2025 夏<svg class="i" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div><div class="opt">2025 春</div><div class="opt">2025 冬</div><div class="opt">2024 秋</div><div class="opt">2024 夏</div></div></div></div>
+<p class="cap">S3 更早季度（点「更早」或右上日历）<small>底部抽屉：先选年份，再选季度，选中即关闭并切换。年份覆盖往前 5 年，与 PC 下拉一致。</small></p></div></div><div class="notes">
+<div class="nc"><h2>借鉴了什么</h2><ul><li>首页「标识 + 搜索框 + 图标」顶栏，取代 28px 大标题，首屏多出约 40px 给内容。</li><li>分类改成文字 Tab + 短下划线，替代胶囊 Chip，横向更省、层级更清楚。</li><li>封面信息叠加：评分、更新进度压在封面底部渐变上，卡片下方只剩标题。</li><li>头图轮播突出本季热门，保留一键追番。</li></ul></div>
+<div class="nc"><h2>和现在的区别</h2><ul><li>封面比例从 2:3 改为 3:4，三列下卡片更矮，一屏从约 1.5 行增加到 2 行多。</li><li>「已追」从封面角标改为封面右上爱心（实心）+ 元信息行的标签；未追是空心爱心，点了直接追番。</li><li>「第 N 季」不再显示，类型只在非 TV 时作为角标（剧场版、即将开播）。</li><li>页面背景改为浅灰，卡片区更像信息流；PC 不变。</li></ul></div>
+<div class="nc"><h2>不变的</h2><ul><li>功能不删：季度切换、更早季度、搜索、追番 / 选组、长按操作表、下拉刷新、数据新鲜度（移到分区标题右侧）。</li><li>底部 5 个 Tab 不变，只调整图标与角标样式。</li></ul></div>
+</div>
+</div>
+</body>
+</html>

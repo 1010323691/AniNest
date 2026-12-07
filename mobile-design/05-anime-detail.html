@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P5 番剧详情 · 手机端原型</title>
+<style>
+/* ===== AniNest 手机端原型通用样式（浅色 Token，与 src/styles/globals.css 一致） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#14161c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:32px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#586073;line-height:1.7}
+.row{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#586073;line-height:1.6;margin-top:2px}
+.ph{width:390px;height:844px;border-radius:40px;background:#f6f5f8;position:relative;overflow:hidden;box-shadow:0 0 0 8px #14161c,0 16px 40px rgb(16 19 28 / .22)}
+.body{position:absolute;inset:0;overflow:hidden;padding:47px 16px 100px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.lt{display:flex;align-items:center;justify-content:space-between;min-height:48px}.lt b{font-size:28px}
+.nb{display:flex;align-items:center;gap:4px;height:48px;margin:0 -8px}.nb b{flex:1;font-size:17px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{width:44px;height:44px;border:0;border-radius:22px;background:transparent;display:flex;align-items:center;justify-content:center;color:#14161c;flex-shrink:0;padding:0}
+.ib.s{background:#fff}
+.srch{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:16px;color:#586073}
+.chips{display:flex;gap:8px;overflow:hidden;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent)}
+.chip{flex-shrink:0;height:34px;padding:0 14px;border-radius:17px;background:#fff;border:1px solid rgb(16 19 28 / .1);font-size:14px;display:flex;align-items:center;gap:4px;color:#14161c}
+.chip.on{background:#e5406a;border-color:#e5406a;color:#fff;font-weight:600}
+.chip i{font-style:normal;font-size:12px;opacity:.75}
+.meta{margin:0;font-size:12px;color:#586073}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.cv{position:relative;aspect-ratio:2/3;border-radius:10px;overflow:hidden}
+.c1{background:linear-gradient(160deg,#f7c6d3,#c9a3d9)}.c2{background:linear-gradient(160deg,#a9cdf2,#7f95d1)}.c3{background:linear-gradient(160deg,#9fdcc4,#5fa89a)}.c4{background:linear-gradient(160deg,#f6d49a,#e09a6b)}.c5{background:linear-gradient(160deg,#d8d0f0,#8f86c4)}.c6{background:linear-gradient(160deg,#f2b8b8,#c76d7e)}
+.sc{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:10px;background:rgb(16 19 28 / .6);color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;gap:2px}
+.hrt{position:absolute;right:0;bottom:0;width:44px;height:44px;border:0;background:transparent;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px;box-sizing:border-box}
+.hrt span{width:28px;height:28px;border-radius:14px;background:rgb(255 255 255 / .9);display:flex;align-items:center;justify-content:center;color:#586073}
+.hrt.on span{background:#e5406a;color:#fff}
+.ct{margin:6px 0 0;font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cm{margin:3px 0 0;font-size:12px;color:#586073;display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
+.pb{height:3px;border-radius:2px;background:#eef0f4;margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:#e5406a}.pb i.ok{background:#12a46b}.pb i.mu{background:#8a91a2}
+.tabs{position:absolute;left:0;right:0;bottom:0;height:83px;box-sizing:border-box;padding-bottom:34px;background:rgb(255 255 255 / .95);border-top:1px solid rgb(16 19 28 / .08);display:flex;z-index:2}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#586073;text-decoration:none;position:relative}
+.tab.on{color:#e5406a;font-weight:600}
+.scrim{position:absolute;inset:0;background:rgb(16 19 28 / .42);z-index:3}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:20px 20px 0 0;padding:8px 16px 42px;z-index:4;display:flex;flex-direction:column;gap:12px;max-height:90%;box-sizing:border-box}
+.hdl{width:36px;height:5px;border-radius:3px;background:#d5d8df;margin:0 auto 2px}
+.sh{display:flex;align-items:center;justify-content:space-between}.sh b{font-size:17px}
+.btn{height:48px;border-radius:12px;border:0;font-size:16px;font-weight:600;background:#eef0f4;color:#14161c;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 16px}
+.btn.pri{background:#e5406a;color:#fff}.btn.dg{color:#dc3a3a}
+.bar{display:flex;gap:10px}.bar .btn{flex:1}
+.li{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.li:last-child{border-bottom:0}
+.rad{width:22px;height:22px;border-radius:11px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.rad.on{border:7px solid #e5406a}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;font-size:12px;background:#eef0f4;color:#586073;white-space:nowrap}
+.tag.ac{background:rgb(229 64 106 / .1);color:#c7335a}.tag.ok{background:rgb(18 164 107 / .12);color:#0d7a50}.tag.wa{background:rgb(201 138 7 / .14);color:#8a5d00}.tag.dg{background:rgb(220 58 58 / .1);color:#b52b2b}
+.sk{background:linear-gradient(90deg,#eceef3,#f4f5f8,#eceef3);border-radius:8px}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 24px}
+.empty b{font-size:17px}.empty p{margin:0;font-size:14px;color:#586073;line-height:1.6}
+.ill{width:120px;height:120px;border-radius:60px;background:#f7c6d3;opacity:.6}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.nc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+.nc td,.nc th{padding:7px 8px;border-bottom:1px solid rgb(16 19 28 / .08);text-align:left;vertical-align:top}
+.nc th{color:#586073;font-weight:600;font-size:12px}
+.k{display:inline-block;min-width:34px;font-size:12px;font-weight:600;padding:1px 6px;border-radius:5px;text-align:center}
+.k.y{background:rgb(18 164 107 / .12);color:#0d7a50}.k.z{background:rgb(169 205 242 / .45);color:#2b5a8c}.k.r{background:rgb(246 212 154 / .5);color:#7a5200}
+
+/* ===== P5 番剧详情追加 ===== */
+.body.sub{padding-top:47px;padding-bottom:110px;gap:14px}
+.act{position:absolute;left:0;right:0;bottom:0;z-index:2;background:rgb(255 255 255 / .96);border-top:1px solid rgb(16 19 28 / .08);padding:10px 16px 34px;display:flex;gap:10px;box-sizing:border-box}
+.act .btn{height:48px}
+.hero{display:flex;gap:14px}
+.hero .cv{width:112px;flex-shrink:0}
+.ht{margin:0;font-size:20px;font-weight:700;line-height:1.3}
+.ho{margin:4px 0 0;font-size:13px;color:#586073;line-height:1.4}
+.hm{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:8px;font-size:13px;color:#586073}
+.hm b{color:#14161c}
+.nx{display:flex;align-items:center;gap:10px;background:rgb(229 64 106 / .08);border-radius:12px;padding:10px 12px}
+.nx small{display:block;font-size:12px;color:#c7335a;font-weight:600}.nx span{font-size:15px;font-weight:600}
+.sum{margin:0;font-size:14px;line-height:1.65;color:#14161c;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.more{font-size:14px;color:#c7335a;font-weight:600;min-height:32px;display:flex;align-items:center}
+.sec{background:#fff;border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
+.st{display:flex;align-items:center;justify-content:space-between;min-height:32px}.st b{font-size:16px}.st span{font-size:12px;color:#586073}
+.lnk{font-size:14px;color:#c7335a;font-weight:600;min-height:44px;display:flex;align-items:center;background:none;border:0;padding:0}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:14px}.kv dt{color:#586073}.kv dd{margin:0;font-weight:600;text-align:right}
+.eg{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px}
+.ep{position:relative;height:44px;border-radius:10px;background:#eef0f4;display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:600;color:#14161c;overflow:hidden;box-sizing:border-box}
+.ep.has{background:#fff;box-shadow:inset 0 0 0 1px rgb(16 19 28 / .14)}
+.ep.w::after{content:"";position:absolute;right:4px;top:4px;width:8px;height:8px;border-radius:4px;background:#12a46b}
+.ep.pr{background:#fff;box-shadow:inset 0 0 0 1px rgb(16 19 28 / .14)}.ep.pr i{position:absolute;left:0;bottom:0;height:3px;background:#e5406a}
+.ep.now{background:#e5406a;color:#fff}
+.ep.nx2{box-shadow:inset 0 0 0 2px #e5406a;background:#fff}
+.ep.fd{box-shadow:inset 0 0 0 1px #12a46b;background:#fff;color:#0d7a50}
+.ep.na{background:transparent;color:#8a91a2;border:1px dashed #c3c7d1;box-shadow:none}
+.lg{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;color:#586073}
+.lg span{display:flex;align-items:center;gap:5px}.lg i{width:12px;height:12px;border-radius:3px;display:inline-block}
+.rl{display:flex;align-items:center;gap:10px;min-height:56px;border-bottom:1px solid rgb(16 19 28 / .08)}
+.rl:last-child{border-bottom:0}
+.rn{width:36px;height:36px;border-radius:8px;background:#eef0f4;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:600;flex-shrink:0}
+.rt{flex:1;min-width:0}.rt p{margin:0;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.rt div{margin-top:4px;display:flex;gap:4px;flex-wrap:wrap}
+.cand{border:1px solid rgb(16 19 28 / .1);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.cand.sel{border:2px solid #e5406a;padding:11px}
+.cand p{margin:0;font-size:14px;line-height:1.45;word-break:break-all}
+.cand .tg{display:flex;gap:4px;flex-wrap:wrap}
+.btn.sm{height:40px;font-size:14px;border-radius:10px}
+.btn.out{background:#fff;box-shadow:inset 0 0 0 1px rgb(229 64 106 / .5);color:#c7335a}
+.grp{background:#fff;border-radius:14px;padding:0 14px}
+.gt{margin:6px 4px -4px;font-size:13px;font-weight:600;color:#586073}
+.fr{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.fr:last-child{border-bottom:0}
+.fr.stk{flex-direction:column;align-items:stretch;gap:8px;padding:12px 0}
+.fr small{display:block;font-size:12px;color:#586073;margin-top:2px;line-height:1.5}
+.inp{height:44px;border-radius:10px;background:#f6f5f8;border:1px solid rgb(16 19 28 / .1);font-size:16px;display:flex;align-items:center;padding:0 12px;color:#14161c}
+.inp.ph2{color:#8a91a2}
+.seg{display:flex;background:#eef0f4;border-radius:10px;padding:3px;gap:2px}
+.seg span{flex:1;height:38px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:14px;color:#586073}
+.seg span.on{background:#fff;color:#14161c;font-weight:600;box-shadow:0 1px 2px rgb(16 19 28 / .1)}
+.sw{width:51px;height:31px;border-radius:16px;background:#d5d8df;position:relative;flex-shrink:0}
+.sw::after{content:"";position:absolute;left:2px;top:2px;width:27px;height:27px;border-radius:14px;background:#fff;box-shadow:0 1px 3px rgb(0 0 0 / .2)}
+.sw.on{background:#e5406a}.sw.on::after{left:22px}
+.sel2{display:flex;align-items:center;gap:4px;color:#586073;font-size:15px}
+.banner{display:flex;gap:10px;align-items:flex-start;background:rgb(201 138 7 / .12);border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.55;color:#6b4a00}
+.banner.er{background:rgb(220 58 58 / .08);color:#9a2424}
+.fl{display:flex;align-items:center;gap:10px;min-height:60px;border-bottom:1px solid rgb(16 19 28 / .08)}
+.fl:last-child{border-bottom:0}
+.fl .rt p{font-size:14px}
+.cbx{width:22px;height:22px;border-radius:6px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.cbx.on{background:#e5406a;border-color:#e5406a}
+
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd">
+<h1>P5 番剧详情 <span style="font-size:15px;font-weight:400;color:#586073">/anime/:id · 390 × 844 · 浅色</span></h1>
+<p>目标：在一页里看懂这部番（信息、下一集）、马上开播，并能完整管理剧集文件、资源版本和订阅规则。手机上按「信息 → 剧集 → 资源 → 订阅设置」纵向排列，重操作拆进抽屉和全屏子页。</p>
+</div>
+
+<div class="row">
+
+<div class="scr">
+<div class="ph">
+<div class="body sub">
+<div class="nb"><button class="ib" aria-label="返回"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b></b><button class="ib" aria-label="更多操作"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle></svg></button></div>
+<div class="hero">
+<div class="cv c1"><span class="sc">★ 8.6</span></div>
+<div style="min-width:0">
+<p class="ht">葬送的芙莉莲 第二季</p>
+<p class="ho">[日文原名 · 葬送のフリーレン 第2期]</p>
+<div class="hm"><span><b>★ 8.6</b></span><span>排名 #12</span><span>2026.10.03 开播</span><span>12 集</span><span>TV</span></div>
+<div style="display:flex;gap:6px;margin-top:10px"><span class="tag ac">追番中</span><span class="tag">已看 6/9</span><span class="tag">已下载 9 集</span></div>
+</div>
+</div>
+<div class="nx"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e5406a" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3 2"></path></svg><div><small>下一集 · 还有 2 天</small><span>第 10 集 · 周五 23:00</span></div></div>
+<div class="chips"><span class="chip">奇幻</span><span class="chip">冒险</span><span class="chip">漫画改</span><span class="chip">治愈</span><span class="chip">2026年10月</span><span class="chip">MADHOUSE</span></div>
+<div>
+<p class="sum">[简介第一段。原 PC 默认 4 行截断，手机上 3 行；点「展开」后在当前位置展开全文，不再用浮层。简介文字可以长按选中复制。]</p>
+<span class="more">展开</span>
+</div>
+<div class="sec">
+<div class="st"><b>剧集</b><span>已看 6/9 · 已下载 9 集</span></div>
+<div class="eg"><span class="ep has w">1</span><span class="ep has w">2</span><span class="ep has w">3</span><span class="ep has w">4</span><span class="ep has w">5</span><span class="ep has w">6</span><span class="ep pr"><i style="width:40%"></i>7</span></div>
+</div>
+</div>
+<div class="act"><button class="btn pri" style="flex:1"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"></path></svg>继续第 7 集</button><button class="btn" style="width:132px"><svg width="16" height="16" viewBox="0 0 24 24" fill="#e5406a" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.3 4.5 7 4.5c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.7 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"></path></svg>追番中 ▾</button></div>
+</div>
+<p class="cap">S1 首屏：Hero + 下一集 + 标签 + 简介<small>封面缩为 112px 与标题并排；评分、排名、开播、集数、平台合成一行可换行；观看与下载统计用小标签；标签横滑。底部固定主操作栏：播放/继续 + 追番状态（未追番时为「追番」主按钮）。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body sub" style="filter:saturate(.7)">
+<div class="nb"><button class="ib" aria-label="返回"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>葬送的芙莉莲 第二季</b><button class="ib" aria-label="更多操作"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle></svg></button></div>
+<div class="sec">
+<div class="st"><b>剧集</b><button class="lnk">管理文件</button></div>
+<div class="eg">
+<span class="ep has w">1</span><span class="ep has w">2</span><span class="ep has w">3</span><span class="ep has w">4</span><span class="ep has w">5</span><span class="ep has w">6</span>
+<span class="ep now">7</span><span class="ep nx2">8</span><span class="ep has">9</span><span class="ep fd">10</span><span class="ep na">11</span><span class="ep na">12</span>
+</div>
+<div class="lg"><span><i style="background:#12a46b;border-radius:6px;width:8px;height:8px"></i>已看</span><span><i style="background:#e5406a"></i>正在看</span><span><i style="box-shadow:inset 0 0 0 2px #e5406a"></i>下一集</span><span><i style="box-shadow:inset 0 0 0 1px #12a46b"></i>已找到资源</span><span><i style="border:1px dashed #c3c7d1;box-sizing:border-box"></i>未播出</span></div>
+</div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="sh"><b>第 7 集 · [集标题]</b><button class="ib" aria-label="关闭"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>
+<p class="meta" style="margin-top:-6px">2026-11-14 放送 · 看到 09:12 / 23:40</p>
+<div style="background:#f6f5f8;border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.55;color:#586073;word-break:break-all">[Sakurato] Sousou no Frieren S2 [07][HEVC 1080p][CHS].mkv<br>1.3 GB · 已看 40%</div>
+<button class="btn pri"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"></path></svg>从 09:12 继续播放</button>
+<div>
+<div class="li">从头播放</div>
+<div class="li">标记为已看</div>
+<div class="li">标记为未看（清除进度）</div>
+<div class="li" style="color:#dc3a3a">删除这一集…</div>
+</div>
+</div>
+</div>
+<p class="cap">S2 剧集格子 + 单集抽屉<small>6 列格子，每格 44px 高；PC 只在 Tooltip 里的集名、放送日、文件名·大小·进度，改为点格子弹单集抽屉显示。有文件的格子点后可播放；未下载的格子点开只显示集名和放送日。状态图例常显。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body sub">
+<div class="nb"><button class="ib" aria-label="返回"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>葬送的芙莉莲 第二季</b><button class="ib" aria-label="更多操作"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle></svg></button></div>
+<div class="sec">
+<div class="st"><b>订阅设置</b><button class="lnk">修改 ›</button></div>
+<dl class="kv" style="margin:0"><dt>字幕组</dt><dd>自动</dd><dt>清晰度</dt><dd>跟随全局设置</dd><dt>字幕</dt><dd>简体</dd></dl>
+</div>
+<div class="sec">
+<div class="st"><b>资源</b><span>上次检查：3 分钟前</span></div>
+<div class="banner er"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;margin-top:1px" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v5M12 16v.5"></path></svg><span><b>检查出错</b>：[错误原因全文，原来只在 Tooltip 里，手机上直接显示]</span></div>
+<div class="banner"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;margin-top:1px" aria-hidden="true"><path d="M12 3 2 20h20z"></path><path d="M12 10v4M12 17v.5"></path></svg><span>缺集：第 5 集已播出两天以上，仍没有符合要求的版本。可以检查字幕组、清晰度、关键词设置，或改用其他资源站。</span></div>
+<div>
+<div class="rl"><span class="rn">10</span><div class="rt"><p>[Sakurato] Sousou no Frieren S2 [10][1080p]</p><div><span class="tag ac">下载中</span><span class="tag">1080P</span><span class="tag">简繁内封</span></div></div><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8a91a2" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+<div class="rl"><span class="rn">9</span><div class="rt"><p>[Sakurato] Sousou no Frieren S2 [09][1080p]</p><div><span class="tag ok">已下载</span><span class="tag">1080P</span><span class="tag">简繁内封</span></div></div><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8a91a2" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+<div class="rl"><span class="rn">8</span><div class="rt"><p>[字幕组 B] 葬送的芙莉莲 第二季 第08话</p><div><span class="tag wa">集号待确认</span><span class="tag">1080P</span></div></div><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8a91a2" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+<div class="rl"><span class="rn">5</span><div class="rt"><p style="color:#8a91a2">还没有符合要求的版本</p><div><span class="tag wa">缺集</span><span class="tag">3 条候选</span></div></div><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#8a91a2" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"></path></svg></div>
+</div>
+<button class="lnk" style="justify-content:center">显示全部 46 条</button>
+</div>
+</div>
+<div class="act"><button class="btn pri" style="flex:1">继续第 7 集</button><button class="btn" style="width:132px">追番中 ▾</button></div>
+</div>
+<p class="cap">S3 订阅摘要 + 资源区<small>PC 右栏的订阅摘要移到资源区上方，「修改」进入订阅设置全屏页。资源按集一行：集号 + 当前版本 + 状态和关键标签；整行可点，打开该集的资源抽屉。错误和通知原文直接显示，不再藏在 Tooltip。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body sub" style="filter:saturate(.7)">
+<div class="nb"><b>葬送的芙莉莲 第二季</b></div>
+<div class="sec"><div class="st"><b>资源</b></div></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet" style="gap:10px">
+<div class="hdl"></div>
+<div class="sh"><b>第 8 集 · 资源（3 条）</b><button class="ib" aria-label="关闭"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>
+<div class="cand sel">
+<div style="display:flex;align-items:center;justify-content:space-between"><span class="tag wa">集号待确认</span><span class="meta">当前选中</span></div>
+<p>[字幕组 B] 葬送的芙莉莲 第二季 第08话 [1080P][简体]</p>
+<div class="tg"><span class="tag">字幕组 B</span><span class="tag">[资源站]</span><span class="tag">1080P</span><span class="tag">简体</span><span class="tag">HEVC</span><span class="tag">620 MB</span><span class="tag">11-21 23:40</span></div>
+<p class="meta" style="line-height:1.5">选中理由：[原来在 Tooltip 里的选种理由，手机上直接显示]</p>
+<button class="btn sm pri">确认集号</button>
+</div>
+<div class="cand">
+<p>[Sakurato] Sousou no Frieren S2 [08][HEVC-10bit 1080p AAC][CHS&amp;CHT]</p>
+<div class="tg"><span class="tag">Sakurato</span><span class="tag">[资源站]</span><span class="tag">1080P</span><span class="tag">简繁</span><span class="tag">BD</span><span class="tag">v2</span><span class="tag">1.3 GB</span><span class="tag">11-22 02:10</span></div>
+<button class="btn sm out">改用此版本</button>
+</div>
+<div class="cand">
+<p>[字幕组 C] 葬送的芙莉莲 第二季 08 [720P][繁体]</p>
+<div class="tg"><span class="tag">字幕组 C</span><span class="tag">720P</span><span class="tag">繁体</span><span class="tag dg">番名待确认</span><span class="tag">380 MB</span></div>
+<button class="btn sm out">改用此版本</button>
+</div>
+</div>
+</div>
+<p class="cap">S4 单集资源抽屉<small>原 PC 每集一行、标签挤在一起，改为每条候选一张卡片：完整标题可换行，标签自动换行。「改用此版本」常显（PC 仅悬停可见），点后弹确认；「确认集号」点后弹出两选一的确认抽屉。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body sub" style="padding-bottom:40px">
+<div class="nb"><button class="ib" aria-label="返回"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>订阅设置</b><span style="width:44px;font-size:12px;color:#12a46b;text-align:center">已保存</span></div>
+<p class="gt">匹配规则</p>
+<div class="grp">
+<div class="fr stk">清晰度<div class="seg"><span>默认</span><span>4K</span><span class="on">1080P</span><span>720P</span><span>不限</span></div></div>
+<div class="fr stk">字幕<div class="seg"><span>默认</span><span class="on">简</span><span>繁</span><span>不限</span></div></div>
+<div class="fr"><div>字幕组<small>自动按字幕语言、版本、画质挑选</small></div><span class="sel2">自动（推荐） ›</span></div>
+<div class="fr"><div>集数偏移<small>续作按总集数发布时使用</small></div><span class="sel2">自动（当前 0） ›</span></div>
+<div class="fr"><div>从第几集开始追</div><span class="sel2">第 1 集 ›</span></div>
+<div class="fr stk"><div>跳过的集<small>这些集不自动下载</small></div><div class="inp ph2">例如 3, 7-9</div></div>
+<div class="fr stk"><div>必须包含<small>多个词用逗号或空格分隔，写成 /…/ 为正则</small></div><div class="inp ph2">[包含词]</div></div>
+<div class="fr"><div>包含词满足任一即可<small>关闭时需包含全部词</small></div><span class="sw"></span></div>
+<div class="fr stk"><div>排除<small>与全局排除词合并</small></div><div class="inp">720p, 繁体</div></div>
+</div>
+<p class="gt">资源来源</p>
+<div class="grp">
+<div class="fr stk"><div>搜索关键词<small>找不到资源时可改为日文名或别名</small></div><div class="inp">葬送的芙莉莲 第二季</div></div>
+<div class="fr stk"><div>自定义 RSS<small>填写后只从该地址获取资源</small></div><div class="inp ph2">https://</div></div>
+</div>
+</div>
+</div>
+<p class="cap">S5 订阅设置（全屏子页）<small>PC 的折叠设置区改为独立子页，按「匹配规则 / 资源来源」分组。清晰度、字幕用整行分段；字幕组、偏移、起始集点进底部列表选择（数字用数字键盘）；文本框失焦即保存，顶栏显示「已保存」。指定字幕组模式下，字幕组一行变成「更换字幕组 ›」。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body sub" style="filter:saturate(.7)">
+<div class="nb"><b>葬送的芙莉莲 第二季</b></div>
+<div class="hero"><div class="cv c1"></div><div><p class="ht">葬送的芙莉莲 第二季</p></div></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<p class="meta" style="text-align:center">葬送的芙莉莲 第二季 · 追番中</p>
+<div>
+<div class="li">立即检查</div>
+<div class="li">暂停追番</div>
+<div class="li">归档 <span class="meta" style="margin-left:auto">完结后可用</span></div>
+<div class="li">管理文件</div>
+<div class="li">在 Bangumi 查看</div>
+<div class="li" style="color:#dc3a3a">取消追番…</div>
+</div>
+<button class="btn">取消</button>
+</div>
+</div>
+<p class="cap">S6 「···」操作表<small>合并 PC 的订阅下拉菜单和「在 Bangumi 查看」按钮。不可用的项保留并说明原因（如「归档」仅完结番可用），不直接隐藏。底部操作栏里的「追番中 ▾」点开也是这张表。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body sub" style="filter:saturate(.7)">
+<div class="nb"><b>葬送的芙莉莲 第二季</b></div>
+<div class="hero"><div class="cv c1"></div></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div style="display:flex;flex-direction:column;gap:8px;padding:4px 4px 0">
+<b style="font-size:17px">取消追番「葬送的芙莉莲 第二季」？</b>
+<p style="margin:0;font-size:14px;line-height:1.65;color:#586073">将停止追番，并删除这部番的下载任务、已下载的文件和媒体库里的番剧目录。<b style="color:#dc3a3a">删除后无法恢复。</b></p>
+</div>
+<button class="btn" style="background:#dc3a3a;color:#fff">取消追番并删除文件</button>
+<button class="btn">保留</button>
+</div>
+</div>
+<p class="cap">S7 取消追番 · 危险确认<small>危险确认不能点遮罩或下滑关闭，只能点按钮。危险按钮是红底整行，「保留」放在最下方拇指区，防止误触。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body sub" style="padding-bottom:40px">
+<div class="nb"><button class="ib" aria-label="返回"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b>管理文件</b><button class="ib" style="width:auto;padding:0 6px;font-size:16px;color:#e5406a;font-weight:600">完成</button></div>
+<div style="display:flex;gap:8px"><button class="btn sm" style="flex:1">全部标为已看</button><button class="btn sm" style="flex:1">全部标为未看</button></div>
+<div class="grp">
+<div class="fl"><span class="rn">7</span><div class="rt"><p>[Sakurato] Sousou no Frieren S2 [07].mkv</p><div><span class="tag">1.3 GB</span><span class="tag ac">看到 40%</span></div></div><button class="ib" aria-label="第 7 集操作"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle></svg></button></div>
+<div class="fl"><span class="rn">6</span><div class="rt"><p>[Sakurato] Sousou no Frieren S2 [06].mkv</p><div><span class="tag">1.2 GB</span><span class="tag ok">已看</span></div></div><button class="ib" aria-label="第 6 集操作"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle></svg></button></div>
+<div class="fl"><span class="rn">5</span><div class="rt"><p style="color:#8a91a2">文件不存在</p><div><span class="tag dg">文件不存在</span></div></div><button class="ib" aria-label="第 5 集操作"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle></svg></button></div>
+</div>
+<p class="gt">其他文件</p>
+<div class="grp">
+<div class="fl"><span class="rn">—</span><div class="rt"><p>[Sakurato] Sousou no Frieren S2 [SP01].mkv</p><div><span class="tag">420 MB</span></div></div><button class="ib" aria-label="其他文件操作"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"></circle><circle cx="12" cy="12" r="2"></circle><circle cx="19" cy="12" r="2"></circle></svg></button></div>
+</div>
+<p class="meta" style="line-height:1.6">删除的文件会移到媒体库的 .aninest-trash 目录，保留 30 天，期间可以恢复。</p>
+</div>
+</div>
+<p class="cap">S8 管理文件（全屏子页）<small>PC 每行的两个图标按钮（标记已看、删除）收进行尾「···」操作表，并带文字说明；文件名完整可见、可换行。「其他文件」（无集号或集号对不上的文件）单独分组。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body sub">
+<div class="nb"><button class="ib" aria-label="返回"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b></b><span style="width:44px"></span></div>
+<div class="sec" style="align-items:center;text-align:center;padding:22px 16px">
+<div class="ill" style="width:84px;height:84px"></div>
+<b style="font-size:17px">无法加载番剧信息</b>
+<p style="margin:0;font-size:14px;color:#586073;line-height:1.6">[错误原因，例如 Bangumi 请求超时]</p>
+<button class="btn pri" style="width:100%">重试</button>
+</div>
+<div class="sec">
+<div class="st"><b>本地文件</b><span>3 个文件 · 可直接播放</span></div>
+<div class="eg"><span class="ep has w">1</span><span class="ep has">2</span><span class="ep pr"><i style="width:60%"></i>3</span></div>
+</div>
+</div>
+<div class="act"><button class="btn pri" style="flex:1">继续第 3 集</button></div>
+</div>
+<p class="cap">S9 加载失败 · 本地文件兜底<small>Bangumi 拉取失败时仍列出本地文件，可以播放；底部只保留播放按钮，追番、资源和订阅相关区块隐藏，重试成功后恢复。</small></p>
+</div>
+
+</div>
+
+<div class="notes">
+<div class="nc">
+<h2>PC 内容取舍</h2>
+<table>
+<tr><th>PC 内容</th><th>手机</th><th>理由</th></tr>
+<tr><td>Hero 卡（196px 封面 + 虚化背景 + 标题 30px）</td><td><span class="k z">重组</span></td><td>封面缩为 112px 与标题并排；虚化背景去掉，节省首屏高度。</td></tr>
+<tr><td>播放 / 追番 / 在 Bangumi 查看 按钮行</td><td><span class="k z">重组</span></td><td>播放和追番状态固定在底部操作栏（拇指区）；Bangumi 收进「···」。</td></tr>
+<tr><td>订阅下拉菜单（刷新、暂停、归档、取消追番）</td><td><span class="k z">重组</span></td><td>改为底部操作表；取消追番单独做危险确认。</td></tr>
+<tr><td>标签（最多 8 个）</td><td><span class="k y">保留</span></td><td>改为横滑 Chip。</td></tr>
+<tr><td>简介 4 行 + 浮层全文</td><td><span class="k z">重组</span></td><td>3 行折叠，原地展开全文。</td></tr>
+<tr><td>剧集格子（56px 宽）+ Tooltip 详情</td><td><span class="k z">重组</span></td><td>6 列 × 44px 高；详情改为点击打开单集抽屉。</td></tr>
+<tr><td>右栏：订阅摘要 + 文件统计</td><td><span class="k z">重组</span></td><td>订阅摘要移到资源区上方；文件统计并入 Hero 小标签和剧集标题行。</td></tr>
+<tr><td>资源列表（每行多标签 + w-28 状态槽位）</td><td><span class="k z">重组</span></td><td>每集一行摘要 + 单集资源抽屉（候选卡片），「改用此版本」常显。</td></tr>
+<tr><td>资源区「显示全部 / 只显示选中」</td><td><span class="k y">保留</span></td><td>列表底部切换。</td></tr>
+<tr><td>折叠的订阅设置（16 个字段）</td><td><span class="k z">重组</span></td><td>独立全屏子页，字段一个不少。</td></tr>
+<tr><td>管理文件（行内图标按钮）</td><td><span class="k z">重组</span></td><td>独立全屏子页，行尾「···」带文字操作。</td></tr>
+<tr><td>Hero 虚化背景、卡片悬停阴影</td><td><span class="k r">隐藏</span></td><td>装饰效果，手机上占高度且无悬停。</td></tr>
+</table>
+</div>
+<div class="nc">
+<h2>关键交互</h2>
+<ul>
+<li><b>返回</b>：顶栏返回、左边缘右滑、系统返回键都回上一页；子页（订阅设置、管理文件）先回到详情。</li>
+<li><b>顶栏标题</b>：首屏时为空，滚过 Hero 后渐显番名（S2、S3）。</li>
+<li><b>播放按钮</b>：未看过 → 播放第 1 集；有进度 → 继续第 N 集；看完一集 → 播放第 N+1 集；点后打开播放器。</li>
+<li><b>剧集格子</b>：点击打开单集抽屉；有文件的格子长按直接播放。</li>
+<li><b>资源</b>：点集号行打开单集抽屉；「改用此版本」先弹确认（会取消该集其他版本并删除已下载部分）；「确认集号」弹两选一抽屉。</li>
+<li><b>订阅设置</b>：即改即存，失败时字段下方显示红字错误（如偏移范围 0–2000）；下拉刷新可以「立即检查」。</li>
+<li><b>加载</b>：Hero、剧集、资源各自显示骨架屏；资源单独加载失败时只在资源区显示「读取失败 · 重试」。</li>
+<li><b>空状态</b>：未追番时资源区和订阅区不显示，底部主按钮为「追番」；还没有文件时剧集区显示「还没有下载的文件」。</li>
+</ul>
+</div>
+<div class="nc">
+<h2>与 PC 的差异 · 组件与接口</h2>
+<ul>
+<li>新增：<code>DetailActionBar</code>（底部操作栏）、<code>EpisodeSheet</code>（单集抽屉）、<code>ReleaseEpisodeSheet</code>（单集资源抽屉）、<code>SubscriptionSettingsPage</code>、<code>ManageFilesPage</code>（订阅设置和管理文件的手机子页，可用 <code>?panel=settings|files</code> 实现，不新增路由）。</li>
+<li>修改：<code>AnimePage</code> 的 Hero 和右栏在手机上重排；<code>EpisodeGrid</code> 点击改为打开抽屉；<code>SubscriptionPanel</code> / <code>ReleaseList</code> 按集分组展示；<code>SubscriptionMenu</code> 改为操作表；<code>Summary</code> 改为原地展开。</li>
+<li>接口：不变（<code>getAnime</code>、<code>listReleases</code>、<code>chooseRelease</code>、<code>updateSubscription</code>、<code>listReleaseGroups</code>、<code>switchGroup</code>、<code>refreshSubscription</code>、<code>unsubscribe</code>、<code>setWatched</code>、<code>deleteMediaFile</code>）。资源按集分组在前端完成。</li>
+</ul>
+</div>
+</div>
+</div>
+</body>
+</html>

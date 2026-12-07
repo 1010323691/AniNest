@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V2 · 番剧详情</title>
+<style>
+/* ===== AniNest 手机端 v2 原型样式（浅色；主色沿用 #e5406a） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#18191c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:28px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#61666d;line-height:1.7;max-width:1200px}
+.row{display:flex;flex-wrap:wrap;gap:36px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}.scr.land{width:844px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#61666d;line-height:1.6;margin-top:2px}
+.i{flex-shrink:0;display:block}
+/* 手机外框 */
+.ph{width:390px;height:844px;border-radius:44px;background:#f4f4f6;position:relative;overflow:hidden;box-shadow:0 0 0 8px #18191c,0 16px 40px rgb(16 19 28 / .22);display:flex;flex-direction:column}
+.ph.land{width:844px;height:390px}
+.stb{height:47px;flex-shrink:0;display:flex;align-items:center;justify-content:space-between;padding:0 30px 0 34px;font-size:15px;background:#fff}
+.stb span{font-size:11px;letter-spacing:1px}
+.stb.dk{background:#000;color:#fff}
+.scroll{flex:1;overflow:hidden;display:flex;flex-direction:column;position:relative}
+/* 顶部：标识 + 搜索 + 图标 */
+.top{display:flex;align-items:center;gap:10px;padding:6px 12px 6px 16px;background:#fff;flex-shrink:0}
+.logo{width:34px;height:34px;border-radius:17px;background:linear-gradient(150deg,#ffd0dc,#f59bb4);flex-shrink:0;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:15px}
+.sp{flex:1;height:36px;border-radius:18px;background:#f1f2f4;display:flex;align-items:center;gap:6px;padding:0 14px;color:#9499a0;font-size:15px;min-width:0}
+.sp.focus{background:#fff;box-shadow:inset 0 0 0 1.5px #e5406a;color:#18191c}
+.ib{width:40px;height:40px;border-radius:20px;display:flex;align-items:center;justify-content:center;color:#18191c;position:relative;flex-shrink:0}
+.ib em{position:absolute;top:4px;right:4px;min-width:16px;height:16px;border-radius:8px;background:#e5406a;color:#fff;font-size:10px;font-style:normal;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 4px;box-sizing:border-box}
+.ttl{display:flex;align-items:center;justify-content:space-between;padding:4px 8px 4px 16px;background:#fff;min-height:44px;flex-shrink:0}
+.ttl b{font-size:20px}
+/* 顶部文字 Tab（下划线指示） */
+.tt{display:flex;align-items:center;gap:22px;padding:0 16px;height:42px;background:#fff;flex-shrink:0;overflow:hidden;white-space:nowrap;border-bottom:1px solid #eceef1}
+.tt a{font-size:16px;color:#61666d;position:relative;height:42px;display:flex;align-items:center}
+.tt a.on{color:#e5406a;font-weight:700;font-size:17px}
+.tt a.on::after{content:"";position:absolute;left:50%;bottom:4px;width:18px;height:3px;border-radius:2px;background:#e5406a;transform:translateX(-50%)}
+.tt a small{font-size:11px;margin-left:2px;color:#9499a0;font-weight:400}
+.tt .tr{margin-left:auto;color:#61666d;display:flex;align-items:center;gap:2px;font-size:14px}
+/* 内容区 */
+.pad{padding:10px 10px 96px;display:flex;flex-direction:column;gap:10px}
+.sec{display:flex;align-items:center;justify-content:space-between;padding:4px 4px 0}
+.sec b{font-size:17px}.sec span{font-size:13px;color:#9499a0;display:flex;align-items:center;gap:2px}
+/* 封面占位色 */
+.c1{background:linear-gradient(160deg,#f7c6d3,#b98bd0)}.c2{background:linear-gradient(160deg,#a9cdf2,#6f86c9)}.c3{background:linear-gradient(160deg,#9fdcc4,#4f9a8b)}.c4{background:linear-gradient(160deg,#f6d49a,#d98b5f)}.c5{background:linear-gradient(160deg,#d8d0f0,#7f76b8)}.c6{background:linear-gradient(160deg,#f2b8b8,#b85d70)}.c7{background:linear-gradient(160deg,#c9e5f4,#5b8fb0)}.c8{background:linear-gradient(160deg,#f1dcc4,#9b7a63)}
+/* 头图轮播 */
+.hero{height:176px;border-radius:10px;overflow:hidden;position:relative;display:flex;align-items:flex-end;padding:14px;gap:12px;box-sizing:border-box;flex-shrink:0}
+.hero .bg{position:absolute;inset:-20px;filter:blur(18px) saturate(1.3);opacity:.95}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(rgb(0 0 0/.0),rgb(0 0 0/.45))}
+.hero .cv{position:relative;z-index:1;width:92px;height:130px;border-radius:8px;box-shadow:0 6px 16px rgb(0 0 0/.25);flex-shrink:0}
+.hero .tx{position:relative;z-index:1;color:#fff;flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;padding-bottom:2px}
+.hero .tx small{font-size:12px;opacity:.9}.hero .tx b{font-size:19px;line-height:1.25}
+.hero .tx p{margin:0;font-size:12px;opacity:.85}
+.dots{position:absolute;right:12px;bottom:10px;z-index:2;display:flex;gap:4px}.dots i{width:5px;height:5px;border-radius:3px;background:rgb(255 255 255/.5)}.dots i.on{width:12px;background:#fff}
+.pill{height:30px;border-radius:15px;padding:0 12px;font-size:13px;font-weight:600;display:inline-flex;align-items:center;gap:4px;align-self:flex-start;border:0}
+.pill.w{background:#fff;color:#e5406a}.pill.a{background:#e5406a;color:#fff}.pill.g{background:#f1f2f4;color:#61666d}.pill.o{background:transparent;box-shadow:inset 0 0 0 1px #d8dbe0;color:#18191c}
+/* 番剧卡（竖封面三列） */
+.g3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px}
+.card{display:flex;flex-direction:column;gap:5px;min-width:0}
+.cov{aspect-ratio:3/4;border-radius:8px;position:relative;overflow:hidden}
+.cov .ov{position:absolute;left:0;right:0;bottom:0;padding:16px 6px 5px;background:linear-gradient(rgb(0 0 0/0),rgb(0 0 0/.6));color:#fff;font-size:11px;display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
+.cov .bd{position:absolute;top:5px;left:5px;height:18px;padding:0 5px;border-radius:4px;background:#e5406a;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center}
+.cov .bd.b{background:#2f9bd9}.cov .bd.k{background:rgb(0 0 0/.5)}
+.cov .ht{position:absolute;top:2px;right:2px;width:34px;height:34px;display:flex;align-items:center;justify-content:center;color:#fff}
+.cov .ht span{width:24px;height:24px;border-radius:12px;background:rgb(0 0 0/.35);display:flex;align-items:center;justify-content:center}
+.cov .ht.on span{background:#e5406a}
+.card .t{font-size:13.5px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:36px}
+.card .m{font-size:11.5px;color:#9499a0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .m .tag{margin-right:4px}
+.pbar{height:2px;background:rgb(255 255 255/.35);position:absolute;left:0;right:0;bottom:0}.pbar i{display:block;height:100%;background:#e5406a}
+/* 列表行 */
+.lr{display:flex;gap:12px;background:#fff;border-radius:10px;padding:10px;align-items:center}
+.lr .cv{width:66px;height:88px;border-radius:6px;flex-shrink:0;position:relative;overflow:hidden}
+.lr .bx{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.lr .bx b{font-size:15px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.lr .bx span{font-size:12px;color:#9499a0}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 5px;border-radius:4px;font-size:11px;background:#f1f2f4;color:#61666d;white-space:nowrap;font-weight:500}
+.tag.ac{background:#fde8ee;color:#d63a62}.tag.ok{background:#e3f6ee;color:#0d8a5a}.tag.bl{background:#e2f2fb;color:#1f84c0}.tag.wa{background:#fff2dc;color:#b06d00}
+/* 白卡片块 */
+.blk{background:#fff;border-radius:10px;padding:14px 12px;display:flex;flex-direction:column;gap:12px}
+.blk.np{padding:0;gap:0;overflow:hidden}
+.bh{display:flex;align-items:center;justify-content:space-between;gap:10px}.bh b{font-size:16px;flex-shrink:0}.bh span{font-size:12.5px;color:#9499a0;display:flex;align-items:center;gap:1px;white-space:nowrap;overflow:hidden;min-width:0}
+/* 选集：横滑集卡 */
+.eps{display:flex;gap:8px;overflow:hidden;margin:0 -12px;padding:0 12px}
+.ep{flex-shrink:0;width:118px;height:62px;border-radius:8px;background:#f4f5f7;padding:9px 10px;box-sizing:border-box;position:relative;display:flex;flex-direction:column;justify-content:center;gap:2px}
+.ep b{font-size:14px;font-weight:500}.ep span{font-size:12px;color:#61666d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ep.on{background:#fdecf1;box-shadow:inset 0 0 0 1px #f7b5c7}.ep.on b,.ep.on span{color:#e5406a}
+.ep.dim b,.ep.dim span{color:#b4b8bf}
+.ep em{position:absolute;top:0;right:0;font-style:normal;font-size:10px;height:16px;padding:0 5px;border-radius:0 8px 0 6px;display:flex;align-items:center;color:#fff;background:#12a46b}
+.ep em.n{background:#e5406a}.ep em.b{background:#2f9bd9}.ep em.g{background:#c3c7ce}
+.ep .pp{position:absolute;left:10px;right:34px;bottom:4px;height:2px;border-radius:1px;background:#e3e5e9}.ep .pp i{display:block;height:100%;background:#e5406a;border-radius:1px}
+.ep .wd{position:absolute;bottom:6px;right:8px;color:#12a46b}
+.g2e{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.g2e .ep{width:auto;height:64px}
+/* 图标操作行 */
+.acts{display:flex;justify-content:space-around;padding:2px 0}
+.act{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:12px;color:#61666d;width:64px;text-align:center}
+.act .ic{width:28px;height:28px;display:flex;align-items:center;justify-content:center;color:#61666d}
+.act.on .ic,.act.on{color:#e5406a}
+/* 提示条 */
+.nb{display:flex;align-items:center;gap:8px;background:#fff4ec;border-radius:8px;padding:10px 12px;font-size:13.5px;color:#d9662a}
+.nb b{font-weight:600}.nb .r{margin-left:auto;display:flex;align-items:center;font-size:13px}
+.nb.ac{background:#fdecf1;color:#d63a62}
+/* 列表单元 */
+.cell{display:flex;align-items:center;gap:12px;min-height:52px;padding:0 12px;font-size:15px;border-bottom:1px solid #f1f2f4}
+.cell:last-child{border-bottom:0}
+.cell .v{margin-left:auto;font-size:14px;color:#9499a0;display:flex;align-items:center;gap:2px;white-space:nowrap}
+.cell .sq{width:28px;height:28px;border-radius:7px;display:flex;align-items:center;justify-content:center;color:#fff;flex-shrink:0}
+.cell small{display:block;font-size:12px;color:#9499a0;margin-top:1px}
+.grp{font-size:13px;color:#9499a0;padding:6px 14px 0}
+/* 底部 Tab */
+.tb{position:absolute;left:0;right:0;bottom:0;height:84px;box-sizing:border-box;padding-bottom:30px;background:rgb(255 255 255/.97);border-top:1px solid #eceef1;display:flex;z-index:5}
+.tb a{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#61666d}
+.tb a.on{color:#e5406a;font-weight:600}
+.tbi{position:relative}
+.tbi em{position:absolute;top:-4px;left:15px;min-width:17px;height:17px;border-radius:9px;background:#e5406a;color:#fff;font-size:10px;font-style:normal;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 4px;box-sizing:border-box;border:1.5px solid #fff}
+.tbi .dot{display:none}
+/* 抽屉 */
+.scrim{position:absolute;inset:0;background:rgb(0 0 0/.42);z-index:6}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:14px 14px 0 0;z-index:7;display:flex;flex-direction:column;box-sizing:border-box;padding:6px 14px 34px;gap:10px}
+.sheet.flat{border-radius:0;top:auto}
+.hdl{width:36px;height:4px;border-radius:2px;background:#d8dbe0;margin:2px auto}
+.shh{display:flex;align-items:center;justify-content:space-between}.shh b{font-size:17px}
+.shh .x{width:32px;height:32px;border-radius:16px;background:#f1f2f4;display:flex;align-items:center;justify-content:center;color:#61666d}
+.rg{display:flex;gap:6px;overflow:hidden;white-space:nowrap}
+.rg a{height:32px;padding:0 12px;border-radius:6px;font-size:14px;color:#61666d;display:flex;align-items:center}
+.rg a.on{background:#fdecf1;color:#e5406a;font-weight:600}
+.opt{display:flex;align-items:center;justify-content:space-between;min-height:50px;font-size:16px;border-bottom:1px solid #f1f2f4}
+.opt:last-child{border-bottom:0}.opt.on{color:#e5406a;font-weight:600}
+.seg{display:flex;background:#f1f2f4;border-radius:8px;padding:3px;gap:2px}.seg a{flex:1;height:32px;border-radius:6px;font-size:14px;display:flex;align-items:center;justify-content:center;color:#61666d}.seg a.on{background:#fff;color:#18191c;font-weight:600;box-shadow:0 1px 2px rgb(0 0 0/.1)}
+.btn{height:44px;border-radius:22px;border:0;font-size:15px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 18px}
+.btn.a{background:#e5406a;color:#fff}.btn.g{background:#f1f2f4;color:#18191c}
+/* 播放器 */
+.vid{background:#111 linear-gradient(135deg,#2b3446,#151a24);aspect-ratio:16/9;position:relative;flex-shrink:0;color:#fff}
+.vid .pl{position:absolute;left:0;right:0;bottom:0;height:2px;background:rgb(255 255 255/.2)}.vid .pl i{display:block;height:100%;width:34%;background:#e5406a}
+.vtop{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;gap:2px;padding:4px 4px 20px;background:linear-gradient(rgb(0 0 0/.55),rgb(0 0 0/0));font-size:14px}
+.vtop .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vtop .tx{height:36px;padding:0 9px;display:flex;align-items:center;font-size:13.5px;font-weight:600}
+.vmid{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:36px}
+.vmid .bp{width:52px;height:52px;border-radius:26px;background:rgb(0 0 0/.4);display:flex;align-items:center;justify-content:center}
+.vbot{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:8px;padding:18px 6px 4px 10px;background:linear-gradient(rgb(0 0 0/0),rgb(0 0 0/.6));font-size:11.5px}
+.trk{flex:1;height:3px;border-radius:2px;background:rgb(255 255 255/.3);position:relative}.trk i{position:absolute;left:0;top:0;bottom:0;width:34%;background:#e5406a;border-radius:2px}.trk u{position:absolute;left:34%;top:50%;width:11px;height:11px;border-radius:6px;background:#fff;transform:translate(-50%,-50%)}
+.trk s{position:absolute;left:0;top:0;bottom:0;width:58%;background:rgb(255 255 255/.35);border-radius:2px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.mu{color:#9499a0}.ac{color:#e5406a}
+.hl{font-style:normal;color:#e5406a}
+
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd"><h1>V2 · 番剧详情</h1><p>/anime/:id · 参考成熟视频 App 的作品页：头图信息、图标操作行、横滑选集 + 选集抽屉。</p></div>
+<div class="row"><div class="scr"><div class="ph"><div class="stb" style="position:absolute;inset:0 0 auto;background:transparent;color:#fff;z-index:2"><b>9:41</b><span>●●● ◔ ▮</span></div>
+<div style="height:47px;flex-shrink:0" class="c1"></div>
+<div class="scroll" style="margin-top:-47px;padding-top:47px"><div style="position:relative;height:232px;flex-shrink:0;overflow:hidden;color:#fff">
+<div class="c1" style="position:absolute;inset:-30px;filter:blur(22px) saturate(1.3)"></div><div style="position:absolute;inset:0;background:linear-gradient(rgb(0 0 0/.25),rgb(0 0 0/.55))"></div>
+<div style="position:relative;display:flex;justify-content:space-between;padding:0 4px"><a class="ib" style="color:#fff"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></a><a class="ib" style="color:#fff"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></a></div>
+<div style="position:relative;display:flex;gap:14px;padding:6px 16px 0">
+<div class="c1" style="width:100px;height:140px;border-radius:8px;box-shadow:0 6px 18px rgb(0 0 0/.3);flex-shrink:0"></div>
+<div style="display:flex;flex-direction:column;gap:6px;min-width:0;padding-top:4px">
+<b style="font-size:20px;line-height:1.25">葬送的芙莉莲 第二季</b><span style="font-size:12.5px;opacity:.85">葬送のフリーレン 第2期</span>
+<span style="font-size:12.5px;opacity:.9">TV · 2026年10月 · 共 12 集</span>
+<span style="display:flex;align-items:baseline;gap:6px;margin-top:4px"><b style="font-size:26px;color:#ffc24d">9.1</b><span style="font-size:12px;opacity:.85">Bangumi 评分 · 2.3 万人</span></span>
+</div></div></div><div class="pad" style="padding-top:10px">
+<div class="blk" style="margin-top:-28px;position:relative">
+<div style="display:flex;gap:10px"><a class="btn a" style="flex:1"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13-8z"/></svg>继续第 3 集 · 12:30</a><a class="btn g" style="padding:0 14px"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg><span class="ac">追番中</span><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></a></div>
+<div class="acts">
+<div class="act on"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span>追番中</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></span>字幕组</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg></span>刷新资源</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg></span>管理文件</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></span>Bangumi</div></div></div>
+<div class="nb"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg><span><b>第 4 集</b> 周六 23:00 更新 · 还有 2 天</span><span class="r">提醒<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div>
+<div class="blk"><div class="bh"><b>选集</b><span>更新至第 4 集 · 已下载 3 集<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div><div class="eps"><div class="ep "><em>已下载</em><span class="wd"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>第 1 集</b><span>旅立ちの日</span></div><div class="ep "><em>已下载</em><span class="wd"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>第 2 集</b><span>魔法使いの試験</span></div><div class="ep on"><em>已下载</em><b><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20V10M12 20V4M18 20v-7"/></svg> 第 3 集</b><span>北の関所</span><span class="pp"><i style="width:42%"></i></span></div><div class="ep "><em class="n">新</em><b>第 4 集</b><span>黄金郷</span></div><div class="ep dim"><em class="b">未播出</em><b>第 5 集</b><span>七崩賢</span></div></div></div>
+<div class="blk"><div class="bh"><b>简介</b></div>
+<p style="margin:0;font-size:14px;line-height:1.7;color:#61666d;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden">打倒魔王的勇者一行人的魔法使芙莉莲，在勇者辛美尔去世后，踏上了理解人类的旅程。第二季讲述她与菲伦、修塔尔克前往北部高原……</p>
+<div style="display:flex;gap:6px;flex-wrap:wrap"><span class="tag">奇幻</span><span class="tag">冒险</span><span class="tag">漫画改</span><span class="tag">MADHOUSE</span><span class="mu" style="font-size:13px;margin-left:auto">展开</span></div></div>
+<div class="blk np"><div class="cell">订阅设置<span class="v">自动选组 · 1080P<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div><div class="cell">资源版本<span class="v">LoliHouse · 简繁内封<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div><div class="cell">本地文件<span class="v">3 集 · 4.5 GB<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div></div>
+</div></div></div>
+<p class="cap">S1 番剧详情（已追番）<small>头部：封面高斯模糊铺底，左封面右标题、原名、类型年月、评分。主操作卡片压在头部下沿：「继续第 N 集」主按钮 + 追番状态下拉，下面一排图标操作。下一集提醒条、横滑选集、简介标签、设置与文件收成一组列表单元。不再有底部固定栏，底部 Tab 在二级页隐藏。</small></p></div><div class="scr"><div class="ph"><div class="stb" style="position:absolute;inset:0 0 auto;background:transparent;color:#fff;z-index:2"><b>9:41</b><span>●●● ◔ ▮</span></div>
+<div style="height:47px;flex-shrink:0" class="c1"></div>
+<div class="scroll" style="margin-top:-47px;padding-top:47px"><div style="position:relative;height:232px;flex-shrink:0;overflow:hidden;color:#fff">
+<div class="c1" style="position:absolute;inset:-30px;filter:blur(22px) saturate(1.3)"></div><div style="position:absolute;inset:0;background:linear-gradient(rgb(0 0 0/.25),rgb(0 0 0/.55))"></div>
+<div style="position:relative;display:flex;justify-content:space-between;padding:0 4px"><a class="ib" style="color:#fff"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></a><a class="ib" style="color:#fff"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></a></div>
+<div style="position:relative;display:flex;gap:14px;padding:6px 16px 0">
+<div class="c1" style="width:100px;height:140px;border-radius:8px;box-shadow:0 6px 18px rgb(0 0 0/.3);flex-shrink:0"></div>
+<div style="display:flex;flex-direction:column;gap:6px;min-width:0;padding-top:4px">
+<b style="font-size:20px;line-height:1.25">葬送的芙莉莲 第二季</b><span style="font-size:12.5px;opacity:.85">葬送のフリーレン 第2期</span>
+<span style="font-size:12.5px;opacity:.9">TV · 2026年10月 · 共 12 集</span>
+<span style="display:flex;align-items:baseline;gap:6px;margin-top:4px"><b style="font-size:26px;color:#ffc24d">9.1</b><span style="font-size:12px;opacity:.85">Bangumi 评分 · 2.3 万人</span></span>
+</div></div></div><div class="pad" style="padding-top:10px">
+<div class="blk" style="margin-top:-28px;position:relative">
+<div style="display:flex;gap:10px"><a class="btn a" style="flex:1"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13-8z"/></svg>继续第 3 集 · 12:30</a><a class="btn g" style="padding:0 14px"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg><span class="ac">追番中</span><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></a></div>
+<div class="acts">
+<div class="act on"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span>追番中</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></span>字幕组</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg></span>刷新资源</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg></span>管理文件</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></span>Bangumi</div></div></div>
+<div class="nb"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg><span><b>第 4 集</b> 周六 23:00 更新 · 还有 2 天</span><span class="r">提醒<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div>
+<div class="blk"><div class="bh"><b>选集</b><span>更新至第 4 集 · 已下载 3 集<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div><div class="eps"><div class="ep "><em>已下载</em><span class="wd"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>第 1 集</b><span>旅立ちの日</span></div><div class="ep "><em>已下载</em><span class="wd"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>第 2 集</b><span>魔法使いの試験</span></div><div class="ep on"><em>已下载</em><b><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20V10M12 20V4M18 20v-7"/></svg> 第 3 集</b><span>北の関所</span><span class="pp"><i style="width:42%"></i></span></div><div class="ep "><em class="n">新</em><b>第 4 集</b><span>黄金郷</span></div><div class="ep dim"><em class="b">未播出</em><b>第 5 集</b><span>七崩賢</span></div></div></div>
+<div class="blk"><div class="bh"><b>简介</b></div>
+<p style="margin:0;font-size:14px;line-height:1.7;color:#61666d;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden">打倒魔王的勇者一行人的魔法使芙莉莲，在勇者辛美尔去世后，踏上了理解人类的旅程。第二季讲述她与菲伦、修塔尔克前往北部高原……</p>
+<div style="display:flex;gap:6px;flex-wrap:wrap"><span class="tag">奇幻</span><span class="tag">冒险</span><span class="tag">漫画改</span><span class="tag">MADHOUSE</span><span class="mu" style="font-size:13px;margin-left:auto">展开</span></div></div>
+<div class="blk np"><div class="cell">订阅设置<span class="v">自动选组 · 1080P<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div><div class="cell">资源版本<span class="v">LoliHouse · 简繁内封<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div><div class="cell">本地文件<span class="v">3 集 · 4.5 GB<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div></div>
+</div></div>
+<div class="scrim" style="top:232px;background:rgb(0 0 0/.25)"></div>
+<div class="sheet" style="top:246px;padding-bottom:20px"><div class="hdl"></div><div class="shh"><b>选集</b><a class="x"><svg class="i" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></a></div>
+<span style="font-size:13px" class="mu">连载中 · 更新至第 4 集 · 每周六 23:00 · 已下载 3 集</span>
+<div class="rg"><a class="on">1-12</a><a>13-24</a><span style="margin-left:auto;display:flex;align-items:center;gap:14px" class="mu"><span style="font-size:13px">倒序</span><svg class="i" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg></span></div>
+<div style="overflow:hidden;flex:1"><div class="g2e"><div class="ep "><em>已下载</em><span class="wd"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>第 1 集</b><span>旅立ちの日</span></div><div class="ep "><em>已下载</em><span class="wd"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>第 2 集</b><span>魔法使いの試験</span></div><div class="ep on"><em>已下载</em><b><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20V10M12 20V4M18 20v-7"/></svg> 第 3 集</b><span>北の関所</span><span class="pp"><i style="width:42%"></i></span></div><div class="ep "><em class="n">新</em><b>第 4 集</b><span>黄金郷</span></div><div class="ep dim"><em class="b">未播出</em><b>第 5 集</b><span>七崩賢</span></div><div class="ep dim"><em class="b">未播出</em><b>第 6 集</b><span>未定</span></div><div class="ep dim"><em class="b">未播出</em><b>第 7 集</b><span>未定</span></div><div class="ep dim"><em class="b">未播出</em><b>第 8 集</b><span>未定</span></div><div class="ep dim"><em class="b">未播出</em><b>第 9 集</b><span>未定</span></div><div class="ep dim"><em class="b">未播出</em><b>第 10 集</b><span>未定</span></div></div></div></div></div>
+<p class="cap">S2 选集抽屉（点「选集 ›」）<small>抽屉从头部下沿升起，头部仍可见。两列集卡：右上角标 已下载 / 新 / 未播出 / 未下载，左上对勾表示看完，正在看的一集高亮并显示进度。超过 24 集按 1-12、13-24 分段；右侧倒序、切到文件管理。点集卡：已下载直接播放，未下载打开该集的资源版本。</small></p></div><div class="scr"><div class="ph"><div class="stb" style="position:absolute;inset:0 0 auto;background:transparent;color:#fff;z-index:2"><b>9:41</b><span>●●● ◔ ▮</span></div>
+<div style="height:47px;flex-shrink:0" class="c1"></div>
+<div class="scroll" style="margin-top:-47px;padding-top:47px"><div style="position:relative;height:232px;flex-shrink:0;overflow:hidden;color:#fff">
+<div class="c1" style="position:absolute;inset:-30px;filter:blur(22px) saturate(1.3)"></div><div style="position:absolute;inset:0;background:linear-gradient(rgb(0 0 0/.25),rgb(0 0 0/.55))"></div>
+<div style="position:relative;display:flex;justify-content:space-between;padding:0 4px"><a class="ib" style="color:#fff"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></a><a class="ib" style="color:#fff"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg></a></div>
+<div style="position:relative;display:flex;gap:14px;padding:6px 16px 0">
+<div class="c1" style="width:100px;height:140px;border-radius:8px;box-shadow:0 6px 18px rgb(0 0 0/.3);flex-shrink:0"></div>
+<div style="display:flex;flex-direction:column;gap:6px;min-width:0;padding-top:4px">
+<b style="font-size:20px;line-height:1.25">葬送的芙莉莲 第二季</b><span style="font-size:12.5px;opacity:.85">葬送のフリーレン 第2期</span>
+<span style="font-size:12.5px;opacity:.9">TV · 2026年10月 · 共 12 集</span>
+<span style="display:flex;align-items:baseline;gap:6px;margin-top:4px"><b style="font-size:26px;color:#ffc24d">9.1</b><span style="font-size:12px;opacity:.85">Bangumi 评分 · 2.3 万人</span></span>
+</div></div></div><div class="pad" style="padding-top:10px">
+<div class="blk" style="margin-top:-28px;position:relative">
+<div style="display:flex;gap:10px"><a class="btn a" style="flex:1"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="0" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13-8z"/></svg>继续第 3 集 · 12:30</a><a class="btn g" style="padding:0 14px"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg><span class="ac">追番中</span><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></a></div>
+<div class="acts">
+<div class="act on"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg></span>追番中</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></span>字幕组</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg></span>刷新资源</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.7-.9l-.8-1.2A2 2 0 0 0 7.9 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></svg></span>管理文件</div>
+<div class="act"><span class="ic"><svg class="i" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg></span>Bangumi</div></div></div>
+<div class="nb"><svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg><span><b>第 4 集</b> 周六 23:00 更新 · 还有 2 天</span><span class="r">提醒<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div>
+<div class="blk"><div class="bh"><b>选集</b><span>更新至第 4 集 · 已下载 3 集<svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div><div class="eps"><div class="ep "><em>已下载</em><span class="wd"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>第 1 集</b><span>旅立ちの日</span></div><div class="ep "><em>已下载</em><span class="wd"><svg class="i" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></span><b>第 2 集</b><span>魔法使いの試験</span></div><div class="ep on"><em>已下载</em><b><svg class="i" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 20V10M12 20V4M18 20v-7"/></svg> 第 3 集</b><span>北の関所</span><span class="pp"><i style="width:42%"></i></span></div><div class="ep "><em class="n">新</em><b>第 4 集</b><span>黄金郷</span></div><div class="ep dim"><em class="b">未播出</em><b>第 5 集</b><span>七崩賢</span></div></div></div>
+<div class="blk"><div class="bh"><b>简介</b></div>
+<p style="margin:0;font-size:14px;line-height:1.7;color:#61666d;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden">打倒魔王的勇者一行人的魔法使芙莉莲，在勇者辛美尔去世后，踏上了理解人类的旅程。第二季讲述她与菲伦、修塔尔克前往北部高原……</p>
+<div style="display:flex;gap:6px;flex-wrap:wrap"><span class="tag">奇幻</span><span class="tag">冒险</span><span class="tag">漫画改</span><span class="tag">MADHOUSE</span><span class="mu" style="font-size:13px;margin-left:auto">展开</span></div></div>
+<div class="blk np"><div class="cell">订阅设置<span class="v">自动选组 · 1080P<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div><div class="cell">资源版本<span class="v">LoliHouse · 简繁内封<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div><div class="cell">本地文件<span class="v">3 集 · 4.5 GB<svg class="i" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span></div></div>
+</div></div>
+<div class="scrim"></div><div class="sheet"><div class="hdl"></div><div class="shh"><b>葬送的芙莉莲 第二季</b><a class="x"><svg class="i" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg></a></div>
+<span class="mu" style="font-size:13px">追番中 · 自动选组 · 已下载 3 集</span><div><div class="opt" style="justify-content:flex-start;gap:12px;"><svg class="i" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>暂停追番</div><div class="opt" style="justify-content:flex-start;gap:12px;"><svg class="i" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5"/></svg>立即刷新资源</div><div class="opt" style="justify-content:flex-start;gap:12px;"><svg class="i" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>更换字幕组</div><div class="opt" style="justify-content:flex-start;gap:12px;color:#d63a3a"><svg class="i" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>取消追番…</div></div></div></div>
+<p class="cap">S3 追番状态菜单（点「追番中 ▾」）<small>暂停 / 恢复、刷新、换组、取消追番（二次确认）。未追番时这里是实心主按钮「追番」，指定字幕组模式下先弹选组抽屉。</small></p></div></div><div class="notes">
+<div class="nc"><h2>借鉴了什么</h2><ul><li>模糊封面头图 + 信息区，番剧身份一眼可见。</li><li>一排图标操作（点赞 / 投币那一行的位置）放追番相关动作。</li><li>「选集」标题 + 右侧更新信息 + 横滑集卡；点开是两列集卡抽屉，角标标状态。</li><li>彩色提示条（热门榜那一条的位置）放下一集更新提醒。</li></ul></div>
+<div class="nc"><h2>和现在的区别</h2><ul><li>去掉底部固定操作栏，主按钮上移到首屏，首屏同时看到封面、播放、选集。</li><li>5 列方格集数改为带标题的横滑卡片 + 抽屉两列网格，状态用角标而不是颜色深浅。</li><li>订阅设置、资源版本、文件三张卡片合并成一组列表单元，各自点进二级抽屉；原「订阅设置」折叠卡与右栏摘要卡的重复问题一并消失。</li></ul></div>
+<div class="nc"><h2>不变的</h2><ul><li>所有功能保留：版本列表、换源、选中理由、订阅匹配设置、起始集、偏移、文件管理、标记已看、删除文件。</li><li>未识别本地番（/library/item）沿用同一头部与选集样式。</li></ul></div>
+</div>
+</div>
+</body>
+</html>

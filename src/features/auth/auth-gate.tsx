@@ -44,9 +44,9 @@ export function AuthGate({
     return <>{children}</>;
   }
   return (
-    <div className="flex min-h-screen flex-col bg-surface">
+    <div className="flex min-h-screen flex-col bg-surface mobile:min-h-dvh mobile:pt-[env(safe-area-inset-top)] mobile:pb-[env(safe-area-inset-bottom)]">
       {header}
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6">
+      <div className="flex flex-1 flex-col items-center justify-center gap-4 p-6 mobile:justify-start mobile:px-4 mobile:pt-[12vh]">
         {loadError ? (
           <RetryCard onRetry={load} />
         ) : status ? (
@@ -70,8 +70,8 @@ function RetryCard({ onRetry }: { onRetry: () => void }) {
   const { t } = useTranslation();
   return (
     <div className="w-[min(380px,92vw)] rounded-2xl border border-border bg-surface-2 p-6 text-center shadow-pop">
-      <p className="text-[13px] text-fg-muted">{t("auth.loadFailed")}</p>
-      <Button className="mt-4" variant="primary" onClick={onRetry}>
+      <p className="text-[13px] text-fg-muted mobile:text-[15px]">{t("auth.loadFailed")}</p>
+      <Button className="mt-4 mobile:h-12 mobile:w-full" variant="primary" onClick={onRetry}>
         {t("common.retry")}
       </Button>
     </div>
@@ -104,13 +104,13 @@ function PasswordCard({ status, onDone }: { status: AuthStatus; onDone: () => vo
   };
 
   return (
-    <form onSubmit={(e) => void submit(e)} className="flex w-[min(380px,92vw)] flex-col rounded-2xl border border-border bg-surface-2 p-6 shadow-pop">
+    <form onSubmit={(e) => void submit(e)} className="flex w-[min(380px,92vw)] flex-col rounded-2xl border border-border bg-surface-2 p-6 shadow-pop mobile:w-full mobile:max-w-[420px] mobile:border-0 mobile:bg-transparent mobile:p-2 mobile:shadow-none">
       <div className="mb-4 flex items-center gap-2">
-        <LogoMark className="size-8" />
-        <h1 className="text-lg font-semibold">{setup ? t("auth.setupTitle") : t("auth.loginTitle")}</h1>
+        <LogoMark className="size-8 mobile:size-11" />
+        <h1 className="text-lg font-semibold mobile:text-[22px] mobile:font-bold">{setup ? t("auth.setupTitle") : t("auth.loginTitle")}</h1>
       </div>
-      <p className="mb-4 text-[13px] leading-relaxed text-fg-muted">{setup ? t("auth.setupDesc") : t("auth.loginDesc")}</p>
-      <label htmlFor="auth-password" className="mb-1.5 text-[13px]">
+      <p className="mb-4 text-[13px] leading-relaxed text-fg-muted mobile:mb-6 mobile:text-[15px]">{setup ? t("auth.setupDesc") : t("auth.loginDesc")}</p>
+      <label htmlFor="auth-password" className="mb-1.5 text-[13px] mobile:text-[15px]">
         {t("auth.password")}
       </label>
       <Input
@@ -127,7 +127,7 @@ function PasswordCard({ status, onDone }: { status: AuthStatus; onDone: () => vo
       />
       {setup && (
         <>
-          <label htmlFor="auth-confirm" className="mt-3 mb-1.5 text-[13px]">
+          <label htmlFor="auth-confirm" className="mt-3 mb-1.5 text-[13px] mobile:text-[15px]">
             {t("auth.confirm")}
           </label>
           <Input
@@ -144,7 +144,7 @@ function PasswordCard({ status, onDone }: { status: AuthStatus; onDone: () => vo
         </>
       )}
       <FieldMessage hint={setup ? t("auth.setupHint", { min: status.minLength }) : undefined} error={error} />
-      <Button type="submit" variant="primary" className="mt-4" loading={busy} disabled={busy || !password}>
+      <Button type="submit" variant="primary" className="mt-4 mobile:mt-6 mobile:h-12 mobile:text-base" loading={busy} disabled={busy || !password}>
         <KeyRound />
         {setup ? t("auth.setupSubmit") : t("auth.loginSubmit")}
       </Button>

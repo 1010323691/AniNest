@@ -1,11 +1,14 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, CheckCheck, Download, FolderCog, Play, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, CheckCheck, Download, FolderCog, MoreHorizontal, Play, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Tooltip } from "@/components/ui/tooltip";
+import { Menu, MenuItem } from "@/components/ui/menu";
+import { Sheet, SheetItem } from "@/components/ui/sheet";
+import { useIsMobile } from "@/hooks/useMedia";
 import { usePlay, usePlayerState } from "@/hooks/usePlayer";
 import { useSettings } from "@/hooks/useSettings";
 import { isMac, needsMpv } from "./player-route";
@@ -95,7 +98,7 @@ export function ManageToggle({ pb, managing, onManage }: { pb: LibraryPlayback; 
   const { t } = useTranslation();
   if (!pb.list.length) return null;
   return (
-    <Button size="sm" variant={managing ? "secondary" : "ghost"} onClick={onManage}>
+    <Button size="sm" variant={managing ? "secondary" : "ghost"} className="mobile:h-10" onClick={onManage}>
       {managing ? <Check /> : <FolderCog />}
       {managing ? t("library.doneManaging") : t("library.manageFiles")}
     </Button>
@@ -105,12 +108,12 @@ export function ManageToggle({ pb, managing, onManage }: { pb: LibraryPlayback; 
 /** 区块标题；右侧可放与这块内容相关的操作 */
 export function SectionHead({ title, note, action }: { title: string; note?: string; action?: ReactNode }) {
   return (
-    <div className="mb-3 flex min-h-8 items-center justify-between gap-4">
+    <div className="mb-3 flex min-h-8 items-center justify-between gap-4 mobile:flex-wrap mobile:gap-x-3 mobile:gap-y-1">
       <h2 className="flex items-baseline gap-2.5 text-[15px] font-semibold">
         {title}
         {note && <span className="text-[13px] font-normal text-fg-muted tabular-nums">{note}</span>}
       </h2>
-      {action && <div className="flex items-center gap-1">{action}</div>}
+      {action && <div className="flex items-center gap-1 mobile:-mr-2">{action}</div>}
     </div>
   );
 }
@@ -156,6 +159,14 @@ export function fileDetail(f: MediaFile, t: TFunction) {
     .join(" · ");
 }
 
+/** 文件的大小 · 观看进度（不含文件名） */
+function fileMeta(f: MediaFile, t: TFunction) {
+  const pct = f.duration && f.position && !f.finished ? f.position / f.duration : 0;
+  return [formatBytes(f.size), f.finished ? t("player.watched") : pct > 0 ? t("player.progressAt", { pos: formatDuration(f.position), dur: formatDuration(f.duration) }) : null]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 /**
  * 剧集格子。有本地文件时可点击播放，并显示看完 / 进度 / 正在播放；
  * 没有文件时只是展示（`found`：已找到资源，`aired`：是否已播出）。
@@ -171,6 +182,7 @@ export function EpisodeTile({
   found,
   aired = true,
   wide,
+  onDetail,
 }: {
   label: ReactNode;
   tooltip: ReactNode;
@@ -182,6 +194,8 @@ export function EpisodeTile({
   found?: boolean;
   aired?: boolean;
   wide?: boolean;
+  /** 触屏：点格子打开单集抽屉（代替悬停提示），不直接播放 */
+  onDetail?: () => void;
 }) {
   const { t } = useTranslation();
   const pct = file?.duration && file.position && !file.finished ? file.position / file.duration : 0;
@@ -191,6 +205,36 @@ export function EpisodeTile({
     wide && "justify-start gap-2 px-3",
   );
   const content = <span className={cn(wide && "truncate")}>{label}</span>;
+
+  if (onDetail) {
+    return (
+      <button
+        type="button"
+        aria-label={typeof label === "string" || typeof label === "number" ? String(label) : undefined}
+        aria-haspopup="dialog"
+        onClick={onDetail}
+        className={cn(
+          base,
+          "active:scale-95",
+          !file
+            ? cn("ring-inset", found ? "text-accent/80 ring-accent/30" : "text-fg-subtle ring-border", !aired && "opacity-40")
+            : playing
+              ? "bg-accent font-semibold text-accent-fg ring-accent"
+              : cn("bg-surface-2 shadow-[0_1px_2px_rgb(0_0_0/0.04)] ring-border", file.finished ? "text-fg-subtle" : "font-medium text-fg"),
+          file && isNext && !playing && "text-accent ring-2 ring-accent",
+          file?.missing && "opacity-40",
+        )}
+      >
+        {content}
+        {file?.finished && !playing && <Check aria-label={t("player.watched")} className="absolute top-0.5 right-0.5 size-3 text-success" strokeWidth={3} />}
+        {pct > 0 && (
+          <span className="absolute inset-x-0 bottom-0 h-[3px] bg-black/10">
+            <span className={cn("block h-full", playing ? "bg-accent-fg" : "bg-accent")} style={{ width: `${Math.min(1, pct) * 100}%` }} />
+          </span>
+        )}
+      </button>
+    );
+  }
 
   if (!file) {
     return (
@@ -306,12 +350,12 @@ export function FileList({ files, action }: { files: MediaFile[]; action?: React
   );
 }
 
-function FileRow({ file: f }: { file: MediaFile }) {
+/** 删除媒体库里的一个文件 */
+export function useDeleteMediaFile() {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const mark = useSetWatched();
-  const remove = useMutation<void, AppError>({
-    mutationFn: () => ipc.deleteMediaFile(f.id),
+  return useMutation<void, AppError, number>({
+    mutationFn: (id) => ipc.deleteMediaFile(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["library-files"] });
       void qc.invalidateQueries({ queryKey: queryKeys.library });
@@ -319,6 +363,83 @@ function FileRow({ file: f }: { file: MediaFile }) {
     },
     onError: (e) => toast.error(t("common.errorTitle"), e.message),
   });
+}
+
+/** 手机端删除确认：底部抽屉，不能点遮罩关闭 */
+function DeleteFileSheet({ open, onOpenChange, onConfirm }: { open: boolean; onOpenChange: (v: boolean) => void; onConfirm: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      modalOnly
+      title={t("library.deleteTitle")}
+      description={t("library.deleteDesc")}
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant="danger"
+            onClick={() => {
+              onOpenChange(false);
+              onConfirm();
+            }}
+          >
+            {t("library.delete")}
+          </Button>
+        </>
+      }
+    >
+      {null}
+    </Sheet>
+  );
+}
+
+function FileRow({ file: f }: { file: MediaFile }) {
+  const { t } = useTranslation();
+  const mobile = useIsMobile();
+  const mark = useSetWatched();
+  const remove = useDeleteMediaFile();
+  const [confirming, setConfirming] = useState(false);
+
+  if (mobile) {
+    // 手机：两行（文件名、大小 · 状态），行尾「···」收起标记已看与删除
+    return (
+      <li className={cn("flex items-center gap-3 py-2 pr-1 pl-3", f.missing && "opacity-50")}>
+        <span className="w-12 shrink-0 text-sm font-medium tabular-nums">{f.episode != null ? t("anime.episodeN", { n: f.episode }) : "—"}</span>
+        <div className="min-w-0 flex-1">
+          <p data-selectable className="line-clamp-2 text-sm break-all text-fg">
+            {f.missing ? t("library.fileMissing") : fileName(f)}
+          </p>
+          <p className="mt-0.5 text-xs text-fg-muted tabular-nums">
+            {[formatBytes(f.size), f.finished ? t("player.watched") : null].filter(Boolean).join(" · ")}
+          </p>
+        </div>
+        <Menu
+          title={f.episode != null ? t("anime.episodeN", { n: f.episode }) : fileName(f)}
+          trigger={
+            <Button variant="ghost" size="icon" aria-label={t("common.more")} className="size-11 shrink-0">
+              <MoreHorizontal />
+            </Button>
+          }
+        >
+          {!f.missing && (
+            <MenuItem disabled={mark.isPending} onSelect={() => mark.mutate({ ids: [f.id], watched: !f.finished })}>
+              {f.finished ? <RotateCcw /> : <Check />}
+              {f.finished ? t("library.markUnwatched") : t("library.markWatched")}
+            </MenuItem>
+          )}
+          <MenuItem danger onSelect={() => setConfirming(true)}>
+            <Trash2 />
+            {t("library.delete")}…
+          </MenuItem>
+        </Menu>
+        <DeleteFileSheet open={confirming} onOpenChange={setConfirming} onConfirm={() => remove.mutate(f.id)} />
+      </li>
+    );
+  }
 
   return (
     <li className={cn("flex items-center gap-4 px-4 py-2.5 transition-colors hover:bg-surface-3/50", f.missing && "opacity-50")}>
@@ -347,7 +468,7 @@ function FileRow({ file: f }: { file: MediaFile }) {
         title={t("library.deleteTitle")}
         description={t("library.deleteDesc")}
         confirmLabel={t("library.delete")}
-        onConfirm={() => remove.mutate()}
+        onConfirm={() => remove.mutate(f.id)}
         trigger={
           <span>
             <Tooltip content={t("library.delete")} side="top">
@@ -359,5 +480,101 @@ function FileRow({ file: f }: { file: MediaFile }) {
         }
       />
     </li>
+  );
+}
+
+/**
+ * 单集抽屉（触屏）：点剧集格子打开，代替悬停提示。显示集名、放送日期、文件名 · 大小 · 进度，
+ * 可播放 / 继续、标记已看、删除。番剧详情页与未识别本地番页共用
+ */
+export function EpisodeSheet({
+  open,
+  onOpenChange,
+  title,
+  airdate,
+  aired = true,
+  found,
+  file,
+  pb,
+}: {
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+  /** 「第 N 集 · 集名」 */
+  title: string;
+  airdate?: string | null;
+  aired?: boolean;
+  found?: boolean;
+  file?: MediaFile;
+  pb: LibraryPlayback;
+}) {
+  const { t } = useTranslation();
+  const mark = useSetWatched();
+  const remove = useDeleteMediaFile();
+  const [confirming, setConfirming] = useState(false);
+  const resume = !!file && !file.finished && (file.position ?? 0) > 5;
+  const status = file
+    ? null
+    : !aired
+      ? t("anime.notAired")
+      : found
+        ? t("anime.releaseFound")
+        : t("anime.notDownloadedYet");
+
+  return (
+    <>
+      <Sheet open={open} onOpenChange={onOpenChange} title={title} description={airdate ? t("anime.airedOn", { date: airdate.replaceAll("-", ".") }) : undefined}>
+        <div className="flex flex-col gap-3">
+          {file ? (
+            <div className="rounded-xl bg-surface-3/70 px-3.5 py-3">
+              <p data-selectable className="text-sm break-all">
+                {file.missing ? t("library.fileMissing") : fileName(file)}
+              </p>
+              {!file.missing && <p className="mt-1 text-xs text-fg-muted tabular-nums">{fileMeta(file, t)}</p>}
+            </div>
+          ) : (
+            <p className="rounded-xl bg-surface-3/70 px-3.5 py-3 text-sm text-fg-muted">{status}</p>
+          )}
+          {file && !file.missing && (
+            <Button
+              size="lg"
+              variant="primary"
+              className="h-12 w-full text-base"
+              disabled={!pb.canPlay}
+              onClick={() => {
+                onOpenChange(false);
+                pb.play(file);
+              }}
+            >
+              <Play className="fill-current" />
+              {file.episode == null ? t("player.play") : resume ? t("player.resumeEp", { n: file.episode }) : t("player.playEp", { n: file.episode })}
+            </Button>
+          )}
+          {file && (
+            <div className="flex flex-col">
+              {!file.missing && (
+                <SheetItem disabled={mark.isPending} onSelect={() => mark.mutate({ ids: [file.id], watched: !file.finished })}>
+                  {file.finished ? <RotateCcw /> : <Check />}
+                  {file.finished ? t("library.markUnwatched") : t("library.markWatched")}
+                </SheetItem>
+              )}
+              <SheetItem danger onSelect={() => setConfirming(true)}>
+                <Trash2 />
+                {t("library.delete")}…
+              </SheetItem>
+            </div>
+          )}
+        </div>
+      </Sheet>
+      {file && (
+        <DeleteFileSheet
+          open={confirming}
+          onOpenChange={setConfirming}
+          onConfirm={() => {
+            onOpenChange(false);
+            remove.mutate(file.id);
+          }}
+        />
+      )}
+    </>
   );
 }

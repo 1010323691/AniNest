@@ -57,20 +57,21 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
         <Dialog.Content
           aria-describedby={undefined}
           onInteractOutside={(e) => e.preventDefault()}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[min(680px,90vh)] w-[min(620px,94vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface-2 shadow-pop"
+          // 手机：全屏分步页，让出顶部和底部安全区
+          className="fixed top-1/2 left-1/2 z-50 flex max-h-[min(680px,90vh)] w-[min(620px,94vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface-2 shadow-pop mobile:inset-0 mobile:max-h-none mobile:w-full mobile:translate-x-0 mobile:translate-y-0 mobile:rounded-none mobile:border-0 mobile:pt-[env(safe-area-inset-top)] mobile:pb-[env(safe-area-inset-bottom)]"
         >
-          <div className="shrink-0 px-6 pt-5 pb-3">
+          <div className="shrink-0 px-6 pt-5 pb-3 mobile:px-4">
             <ol className="mb-3 flex gap-2" aria-label={t("onboarding.progress")}>
               {STEPS.map((k, i) => (
                 <li key={k} className={cn("h-1 flex-1 rounded-full", i <= step ? "bg-accent" : "bg-surface-3")} />
               ))}
             </ol>
-            <Dialog.Title className="text-lg font-semibold">{t(`onboarding.${current}.title`)}</Dialog.Title>
-            <p className="mt-1 text-[13px] leading-relaxed text-fg-muted">{t(`onboarding.${current}.desc`)}</p>
+            <Dialog.Title className="text-lg font-semibold mobile:text-[22px] mobile:font-bold">{t(`onboarding.${current}.title`)}</Dialog.Title>
+            <p className="mt-1 text-[13px] leading-relaxed text-fg-muted mobile:text-sm">{t(`onboarding.${current}.desc`)}</p>
           </div>
 
           <NestedSections.Provider value={true}>
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-2">
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-2 mobile:px-3">
             {current === "dirs" && (
               <SettingsSection title={t("settings.sections.storage")}>
                 <SettingRow stacked label={t("settings.storage.libraryDir")} hint={t("settings.storage.libraryDirHint")} htmlFor="ob-library">
@@ -86,7 +87,7 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
           </div>
           </NestedSections.Provider>
 
-          <div className="flex shrink-0 items-center gap-2 px-6 pt-3 pb-5">
+          <div className="flex shrink-0 items-center gap-2 px-6 pt-3 pb-5 mobile:border-t mobile:border-border mobile:px-4 mobile:pb-3 mobile:[&>button]:h-12 mobile:[&>button]:text-base">
             <Button variant="ghost" className="mr-auto text-fg-subtle" onClick={onFinish}>
               {t("onboarding.skip")}
             </Button>

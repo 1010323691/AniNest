@@ -163,7 +163,7 @@ export function EpisodePanel({ slots, currentId, playing, onPlay, className, lis
     c.scrollTop += top - (c.clientHeight - el.offsetHeight) / 2;
   }, [currentId, range, mode, desc, slots.length]);
 
-  const seg = (on: boolean) => cn("flex h-7 w-8 items-center justify-center rounded-md transition-colors [&_svg]:size-[15px]", on ? "bg-surface text-fg shadow-[0_1px_2px_rgb(0_0_0/0.14)]" : "text-fg-subtle hover:text-fg");
+  const seg = (on: boolean) => cn("flex h-7 w-8 items-center justify-center rounded-md transition-colors [&_svg]:size-[15px] mobile:h-9 mobile:w-10", on ? "bg-surface text-fg shadow-[0_1px_2px_rgb(0_0_0/0.14)]" : "text-fg-subtle hover:text-fg");
   const status = (s: EpisodeSlot, active: boolean) => {
     if (!s.file) return t("player.notDownloaded");
     if (active) return t("player.nowPlaying");
@@ -190,7 +190,7 @@ export function EpisodePanel({ slots, currentId, playing, onPlay, className, lis
         <button
           aria-label={t(desc ? "player.orderAsc" : "player.orderDesc")}
           title={t(desc ? "player.orderAsc" : "player.orderDesc")}
-          className="flex size-8 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg"
+          className="flex size-8 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg mobile:size-10"
           onClick={() => setDesc(!desc)}
         >
           {desc ? <ArrowUpNarrowWide className="size-4" /> : <ArrowDownWideNarrow className="size-4" />}
@@ -330,11 +330,11 @@ export function MediaInfo({ file, detail, slots }: { file: MediaFile; detail: An
   // 与标题、放送年月重复的标签不再显示
   const tags = (detail?.tags ?? []).filter((tag) => tag !== title && tag !== detail?.name && tag !== detail?.nameCn && !MONTH_TAG.test(tag)).slice(0, 6);
   return (
-    <section className="flex gap-5 rounded-xl bg-surface p-5 shadow-card max-sm:flex-col">
-      <div className="h-[158px] w-28 shrink-0 overflow-hidden rounded-lg bg-surface-3">{detail?.cover && <img src={detail.cover} alt={title} className="size-full object-cover" />}</div>
+    <section className="flex gap-5 rounded-xl bg-surface p-5 shadow-card mobile:gap-3.5 mobile:p-4">
+      <div className="h-[158px] w-28 shrink-0 overflow-hidden rounded-lg bg-surface-3 mobile:h-[104px] mobile:w-[74px]">{detail?.cover && <img src={detail.cover} alt={title} className="size-full object-cover" />}</div>
       <div className="flex min-w-0 flex-1 flex-col gap-2.5">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
-          <h1 className="min-w-0 text-[22px] leading-tight font-bold text-fg">{title}</h1>
+          <h1 className="min-w-0 text-[22px] leading-tight font-bold text-fg mobile:text-lg">{title}</h1>
           {detail?.name && detail.name !== title && <span className="min-w-0 truncate text-[13px] text-fg-subtle">{detail.name}</span>}
           {!!detail?.score && (
             <span className="ml-auto flex shrink-0 items-baseline gap-1.5">
@@ -351,9 +351,9 @@ export function MediaInfo({ file, detail, slots }: { file: MediaFile; detail: An
             {total ? t("player.downloadedOf", { n: downloaded, total }) : t("player.downloadedN", { n: downloaded })}
           </span>
           {detail && (
-            <span className="ml-auto flex flex-wrap gap-2">
-              <FollowButton anime={detail} followed={!!detail.subscription} size="sm" variant="outline" className="h-9 rounded-lg" />
-              <Button variant="outline" size="sm" className="h-9 rounded-lg" onClick={() => void ipc.openBangumi(detail.id).catch((e: AppError) => toast.error(t("common.errorTitle"), e.message))}>
+            <span className="ml-auto flex flex-wrap gap-2 mobile:ml-0 mobile:w-full">
+              <FollowButton anime={detail} followed={!!detail.subscription} size="sm" variant="outline" className="h-9 rounded-lg mobile:h-10" />
+              <Button variant="outline" size="sm" className="h-9 rounded-lg mobile:h-10" onClick={() => void ipc.openBangumi(detail.id).catch((e: AppError) => toast.error(t("common.errorTitle"), e.message))}>
                 {t("player.openBangumi")}
                 <ExternalLink />
               </Button>
@@ -370,7 +370,7 @@ export function MediaInfo({ file, detail, slots }: { file: MediaFile; detail: An
           </div>
         )}
         {detail?.summary && (
-          <div className="text-[13.5px] leading-[1.7] text-fg-muted">
+          <div className="text-[13.5px] leading-[1.7] text-fg-muted mobile:text-sm">
             <p className={cn("whitespace-pre-line", !expanded && "line-clamp-2")}>{detail.summary}</p>
             <button className="mt-0.5 text-[13px] font-semibold text-accent hover:text-accent-hover" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
               {t(expanded ? "player.collapse" : "player.expand")}

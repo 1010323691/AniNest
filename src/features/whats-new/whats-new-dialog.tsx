@@ -3,6 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { Heart, Sparkles, Star } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { sheetOnMobile } from "@/lib/mobile";
 import { Button } from "@/components/ui/button";
 import { Illustration } from "@/components/illustration";
 import { ipc } from "@/services/ipc";
@@ -119,7 +121,7 @@ export function WhatsNewDialog() {
           aria-describedby={undefined}
           // 不自动聚焦按钮，避免一打开就带着焦点框
           onOpenAutoFocus={(e) => e.preventDefault()}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[min(640px,88vh)] w-[min(460px,92vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface-2 shadow-pop"
+          className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[min(640px,88vh)] w-[min(460px,92vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col overflow-hidden rounded-2xl border border-border-strong bg-surface-2 shadow-pop", sheetOnMobile)}
         >
           {/* 顶部：柔和的樱粉到薄荷渐变，配吉祥物与版本号 */}
           <div className="relative flex shrink-0 flex-col items-center bg-[linear-gradient(160deg,var(--sakura-soft),var(--mint-soft)_70%,transparent)] px-6 pt-6 pb-4 text-center">
@@ -131,13 +133,13 @@ export function WhatsNewDialog() {
             <p className="mt-1 text-[13px] text-fg-muted">{t("whatsNew.subtitle")}</p>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-3">
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 py-3 mobile:px-4">
             {entries.map((entry) => (
               <section key={entry.version} className="py-1">
                 {entries.length > 1 && <h3 className="mb-1.5 text-[12px] font-medium text-fg-subtle tabular-nums">v{entry.version}</h3>}
                 <ul className="space-y-2">
                   {(entry.notes[lang] ?? entry.notes["zh-CN"] ?? []).map((note, i) => (
-                    <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed">
+                    <li key={i} className="flex gap-2.5 text-[13px] leading-relaxed mobile:text-sm">
                       <span aria-hidden className={`mt-[7px] size-1.5 shrink-0 rounded-full ${DOTS[i % DOTS.length]}`} />
                       <span>{note}</span>
                     </li>
@@ -148,7 +150,7 @@ export function WhatsNewDialog() {
           </div>
 
           {/* 求支持：抱爱心的小巢 + 去 GitHub 点 Star */}
-          <div className="shrink-0 px-6 pt-1 pb-5">
+          <div className="shrink-0 px-6 pt-1 pb-5 mobile:px-4 mobile:pb-0">
             <div className="flex items-center gap-3 rounded-xl bg-sakura-soft px-3 py-3">
               <Illustration name="subscription" className="size-14" />
               <div className="min-w-0 flex-1">
@@ -159,7 +161,7 @@ export function WhatsNewDialog() {
                 <p className="mt-0.5 text-[12px] leading-relaxed text-fg-muted">{t("whatsNew.supportDesc")}</p>
               </div>
             </div>
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="mt-4 flex justify-end gap-2 mobile:[&>button]:h-11 mobile:[&>button]:flex-1">
               <Dialog.Close asChild>
                 <Button variant="ghost">{t("whatsNew.close")}</Button>
               </Dialog.Close>

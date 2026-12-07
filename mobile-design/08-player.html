@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P8 播放页 · 手机端原型</title>
+<style>
+/* ===== AniNest 手机端原型通用样式（浅色 Token，与 src/styles/globals.css 一致） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#14161c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:32px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#586073;line-height:1.7}
+.row{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#586073;line-height:1.6;margin-top:2px}
+.ph{width:390px;height:844px;border-radius:40px;background:#f6f5f8;position:relative;overflow:hidden;box-shadow:0 0 0 8px #14161c,0 16px 40px rgb(16 19 28 / .22)}
+.body{position:absolute;inset:0;overflow:hidden;padding:47px 16px 100px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.lt{display:flex;align-items:center;justify-content:space-between;min-height:48px}.lt b{font-size:28px}
+.nb{display:flex;align-items:center;gap:4px;height:48px;margin:0 -8px}.nb b{flex:1;font-size:17px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{width:44px;height:44px;border:0;border-radius:22px;background:transparent;display:flex;align-items:center;justify-content:center;color:#14161c;flex-shrink:0;padding:0}
+.ib.s{background:#fff}
+.srch{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:16px;color:#586073}
+.chips{display:flex;gap:8px;overflow:hidden;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent)}
+.chip{flex-shrink:0;height:34px;padding:0 14px;border-radius:17px;background:#fff;border:1px solid rgb(16 19 28 / .1);font-size:14px;display:flex;align-items:center;gap:4px;color:#14161c}
+.chip.on{background:#e5406a;border-color:#e5406a;color:#fff;font-weight:600}
+.chip i{font-style:normal;font-size:12px;opacity:.75}
+.meta{margin:0;font-size:12px;color:#586073}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.cv{position:relative;aspect-ratio:2/3;border-radius:10px;overflow:hidden}
+.c1{background:linear-gradient(160deg,#f7c6d3,#c9a3d9)}.c2{background:linear-gradient(160deg,#a9cdf2,#7f95d1)}.c3{background:linear-gradient(160deg,#9fdcc4,#5fa89a)}.c4{background:linear-gradient(160deg,#f6d49a,#e09a6b)}.c5{background:linear-gradient(160deg,#d8d0f0,#8f86c4)}.c6{background:linear-gradient(160deg,#f2b8b8,#c76d7e)}
+.sc{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:10px;background:rgb(16 19 28 / .6);color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;gap:2px}
+.hrt{position:absolute;right:0;bottom:0;width:44px;height:44px;border:0;background:transparent;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px;box-sizing:border-box}
+.hrt span{width:28px;height:28px;border-radius:14px;background:rgb(255 255 255 / .9);display:flex;align-items:center;justify-content:center;color:#586073}
+.hrt.on span{background:#e5406a;color:#fff}
+.ct{margin:6px 0 0;font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cm{margin:3px 0 0;font-size:12px;color:#586073;display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
+.pb{height:3px;border-radius:2px;background:#eef0f4;margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:#e5406a}.pb i.ok{background:#12a46b}.pb i.mu{background:#8a91a2}
+.tabs{position:absolute;left:0;right:0;bottom:0;height:83px;box-sizing:border-box;padding-bottom:34px;background:rgb(255 255 255 / .95);border-top:1px solid rgb(16 19 28 / .08);display:flex;z-index:2}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#586073;text-decoration:none;position:relative}
+.tab.on{color:#e5406a;font-weight:600}
+.scrim{position:absolute;inset:0;background:rgb(16 19 28 / .42);z-index:3}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:20px 20px 0 0;padding:8px 16px 42px;z-index:4;display:flex;flex-direction:column;gap:12px;max-height:90%;box-sizing:border-box}
+.hdl{width:36px;height:5px;border-radius:3px;background:#d5d8df;margin:0 auto 2px}
+.sh{display:flex;align-items:center;justify-content:space-between}.sh b{font-size:17px}
+.btn{height:48px;border-radius:12px;border:0;font-size:16px;font-weight:600;background:#eef0f4;color:#14161c;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 16px}
+.btn.pri{background:#e5406a;color:#fff}.btn.dg{color:#dc3a3a}
+.bar{display:flex;gap:10px}.bar .btn{flex:1}
+.li{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.li:last-child{border-bottom:0}
+.rad{width:22px;height:22px;border-radius:11px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.rad.on{border:7px solid #e5406a}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;font-size:12px;background:#eef0f4;color:#586073;white-space:nowrap}
+.tag.ac{background:rgb(229 64 106 / .1);color:#c7335a}.tag.ok{background:rgb(18 164 107 / .12);color:#0d7a50}.tag.wa{background:rgb(201 138 7 / .14);color:#8a5d00}.tag.dg{background:rgb(220 58 58 / .1);color:#b52b2b}
+.sk{background:linear-gradient(90deg,#eceef3,#f4f5f8,#eceef3);border-radius:8px}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 24px}
+.empty b{font-size:17px}.empty p{margin:0;font-size:14px;color:#586073;line-height:1.6}
+.ill{width:120px;height:120px;border-radius:60px;background:#f7c6d3;opacity:.6}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.nc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+.nc td,.nc th{padding:7px 8px;border-bottom:1px solid rgb(16 19 28 / .08);text-align:left;vertical-align:top}
+.nc th{color:#586073;font-weight:600;font-size:12px}
+.k{display:inline-block;min-width:34px;font-size:12px;font-weight:600;padding:1px 6px;border-radius:5px;text-align:center}
+.k.y{background:rgb(18 164 107 / .12);color:#0d7a50}.k.z{background:rgb(169 205 242 / .45);color:#2b5a8c}.k.r{background:rgb(246 212 154 / .5);color:#7a5200}
+
+/* ===== P8 播放页追加 ===== */
+.scr.land{width:844px}
+.ph.land{width:844px;height:390px;background:#000}
+.vid{position:absolute;left:0;right:0;top:47px;height:220px;background:linear-gradient(135deg,#2a3348,#121722 55%,#3a2a3a);overflow:hidden}
+.land .vid{inset:0;height:auto;top:0}
+.ctl{position:absolute;inset:0;background:linear-gradient(rgb(0 0 0 / .55),transparent 30%,transparent 62%,rgb(0 0 0 / .65));color:#fff}
+.vb{width:44px;height:44px;border:0;background:transparent;color:#fff;display:flex;align-items:center;justify-content:center;padding:0;flex-shrink:0}
+.vb.big{width:56px;height:56px;border-radius:28px;background:rgb(0 0 0 / .35)}
+.vt{position:absolute;left:4px;right:4px;top:0;display:flex;align-items:center;gap:2px;font-size:14px}
+.vt b{flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vc{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:flex;align-items:center;gap:28px}
+.vbt{position:absolute;left:4px;right:4px;bottom:2px;display:flex;align-items:center;gap:2px;font-size:12px;font-variant-numeric:tabular-nums}
+.seek{position:relative;flex:1;height:44px;display:flex;align-items:center;margin:0 6px}
+.seek .tr{position:relative;width:100%;height:4px;border-radius:2px;background:rgb(255 255 255 / .3)}
+.seek .bf{position:absolute;left:0;top:0;bottom:0;width:62%;background:rgb(255 255 255 / .45);border-radius:2px}
+.seek .pl{position:absolute;left:0;top:0;bottom:0;width:38%;background:#ff5c7f;border-radius:2px}
+.seek .op{position:absolute;top:-1px;width:2px;height:6px;background:#f6d49a}
+.seek .th{position:absolute;top:50%;width:14px;height:14px;border-radius:7px;background:#fff;transform:translate(-50%,-50%)}
+.pill{position:absolute;display:flex;align-items:center;gap:6px;height:36px;padding:0 14px;border-radius:18px;background:rgb(0 0 0 / .6);color:#fff;font-size:14px;font-weight:600}
+.skip{height:44px;padding:0 16px;border-radius:22px;border:1px solid rgb(255 255 255 / .5);background:rgb(0 0 0 / .45);color:#fff;font-size:14px;font-weight:600;display:flex;align-items:center}
+.ind{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:140px;border-radius:22px;background:rgb(0 0 0 / .55);display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:10px 0;box-sizing:border-box;gap:8px;color:#fff;font-size:12px}
+.ind .bar2{width:6px;flex:1;border-radius:3px;background:rgb(255 255 255 / .3);position:relative;overflow:hidden}
+.ind .bar2 i{position:absolute;left:0;right:0;bottom:0;background:#fff}
+.below{position:absolute;left:0;right:0;top:267px;bottom:0;overflow:hidden;padding:14px 16px 40px;display:flex;flex-direction:column;gap:14px;box-sizing:border-box}
+.epg{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.ep{height:44px;border-radius:10px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;justify-content:center;font-size:14px;position:relative;font-variant-numeric:tabular-nums}
+.ep.cur{background:#e5406a;color:#fff;border-color:#e5406a;font-weight:600}
+.ep.nx{border:1.5px solid #e5406a;color:#c7335a}
+.ep.dim{border-style:dashed;color:#8a91a2;background:transparent}
+.ep .w{position:absolute;right:3px;top:2px;font-size:10px;color:#12a46b}
+.ep .pr{position:absolute;left:6px;right:6px;bottom:4px;height:2px;border-radius:1px;background:#eef0f4}.ep .pr i{display:block;height:100%;background:#e5406a}
+.ep .nw{position:absolute;right:4px;top:4px;width:6px;height:6px;border-radius:3px;background:#e5406a}
+.sec{display:flex;align-items:center;justify-content:space-between}.sec b{font-size:17px}
+.side{position:absolute;top:0;right:0;bottom:0;width:340px;background:rgb(16 19 28 / .92);color:#fff;padding:14px 16px 14px 18px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.side .ep{background:rgb(255 255 255 / .08);border-color:transparent;color:#fff}
+.side .ep.cur{background:#ff5c7f}
+.side .ep.dim{border:1px dashed rgb(255 255 255 / .3);color:rgb(255 255 255 / .5);background:transparent}
+.err{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:0 24px;text-align:center;color:#fff}
+.err p{margin:0;font-size:14px;line-height:1.6;color:rgb(255 255 255 / .85)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd">
+<h1>P8 播放页 <span style="font-size:15px;font-weight:400;color:#586073">全屏覆盖层 · 竖屏 390 × 844 / 横屏 844 × 390 · 浅色（播放区黑底）</span></h1>
+<p>目标：在手机上像常见视频 App 一样看番，用手势完成拖进度、亮度、音量、倍速，选集、字幕、倍速全部能用拇指操作。PC 的所有功能都保留。</p>
+</div>
+
+<div class="row">
+
+<!-- ① 竖屏默认 -->
+<div class="scr">
+<div class="ph">
+<div class="vid">
+<div class="ctl">
+<div class="vt">
+<button class="vb" aria-label="关闭播放页"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg></button>
+<b>第 9 集 [集标题]</b>
+<button class="vb" aria-label="更多"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg></button>
+</div>
+<div class="vc">
+<button class="vb" aria-label="上一集"><svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h2v14H7zM20 5v14L10 12z"></path></svg></button>
+<button class="vb big" aria-label="暂停"><svg width="30" height="30" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"></path></svg></button>
+<button class="vb" aria-label="下一集"><svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15 5h2v14h-2zM4 5v14l10-7z"></path></svg></button>
+</div>
+<div class="vbt">
+<span style="padding-left:8px">08:42</span>
+<div class="seek"><div class="tr"><div class="bf"></div><div class="pl"></div><span class="op" style="left:6%"></span><span class="op" style="left:13%"></span><span class="op" style="left:88%"></span><div class="th" style="left:38%"></div></div></div>
+<span>23:40</span>
+<button class="vb" aria-label="横屏全屏"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"></path></svg></button>
+</div>
+</div>
+</div>
+<div class="below">
+<div style="display:flex;gap:8px;overflow:hidden;margin:0 -16px;padding:0 16px">
+<span class="chip">选集</span><span class="chip">字幕 · 简中</span><span class="chip">1.0×</span><span class="chip">画中画</span>
+</div>
+<div style="display:flex;align-items:center;gap:10px">
+<span class="tag ac">正在播放</span>
+<span style="flex:1;font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">第 9 集 [集标题]</span>
+<button class="btn" style="height:36px;font-size:14px;padding:0 12px">标记已看</button>
+</div>
+<div class="sec"><b>选集</b><span class="meta">已看 7/12 · 倒序 · 网格 ▾</span></div>
+<div class="epg">
+<span class="ep">1<span class="w">✓</span></span><span class="ep">2<span class="w">✓</span></span><span class="ep">3<span class="w">✓</span></span><span class="ep">4<span class="w">✓</span></span><span class="ep">5<span class="w">✓</span></span><span class="ep">6<span class="w">✓</span></span>
+<span class="ep">7<span class="w">✓</span></span><span class="ep">8<span class="pr"><i style="width:60%"></i></span></span><span class="ep cur">9</span><span class="ep nx">10<span class="nw"></span></span><span class="ep dim">11</span><span class="ep dim">12</span>
+</div>
+<div style="display:flex;gap:12px;background:#fff;border-radius:14px;padding:12px">
+<div class="cv c1" style="width:72px;flex-shrink:0"></div>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">
+<b style="font-size:16px">葬送的芙莉莲 第二季</b>
+<span class="meta">★ 8.6 · 2026年10月 · 已下载 9/12 集</span>
+<p style="margin:2px 0 0;font-size:14px;line-height:1.55;color:#586073;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">[简介两行，点「展开」查看全文……]</p>
+<div style="display:flex;gap:8px;margin-top:4px"><span class="tag ac">♥ 已追番</span><span class="tag">Bangumi ›</span></div>
+</div>
+</div>
+</div>
+</div>
+<p class="cap">① 竖屏默认（控制层显示）<small>左上「‹」关闭播放页（也可用返回手势或系统返回键）；播放键在画面中间；进度条点击区 44px，片头片尾位置用黄色刻度标出；画面下方是功能 Chip、当前集、选集网格和番剧信息。</small></p>
+</div>
+
+<!-- ② 手势反馈 -->
+<div class="scr">
+<div class="ph">
+<div class="vid">
+<div style="position:absolute;inset:0;background:rgb(0 0 0 / .25)"></div>
+<div class="pill" style="left:50%;top:10px;transform:translateX(-50%)">» 2× 倍速中</div>
+<div style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);text-align:center;color:#fff">
+<div style="font-size:26px;font-weight:700;font-variant-numeric:tabular-nums">11:12 <span style="font-size:16px;font-weight:400;opacity:.7">/ 23:40</span></div>
+<div style="font-size:14px;margin-top:2px;opacity:.85">+02:30</div>
+</div>
+<div class="ind" style="right:14px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10z"></path><path d="M16 9a4 4 0 0 1 0 6"></path></svg><span class="bar2"><i style="height:64%"></i></span>64</div>
+<div style="position:absolute;left:0;right:0;bottom:0;height:3px;background:rgb(255 255 255 / .25)"><i style="display:block;height:100%;width:47%;background:#ff5c7f"></i></div>
+</div>
+<div class="below">
+<div class="nc" style="padding:16px 16px;box-shadow:none">
+<h2 style="font-size:15px;margin-bottom:8px">手势分区</h2>
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;font-size:12px;text-align:center;line-height:1.5">
+<div style="background:rgb(229 64 106 / .12);border-radius:10px;padding:10px 4px">左 1/3<br>双击 −10s<br>上下滑 亮度</div>
+<div style="background:rgb(169 205 242 / .4);border-radius:10px;padding:10px 4px">中间<br>单击 控制层<br>双击 暂停</div>
+<div style="background:rgb(18 164 107 / .14);border-radius:10px;padding:10px 4px">右 1/3<br>双击 +10s<br>上下滑 音量</div>
+</div>
+<p class="meta" style="margin-top:10px;line-height:1.6">任意位置左右滑动拖进度；长按画面 2×，松手恢复；距左边缘 20px 内的滑动留给系统返回手势。</p>
+</div>
+<div class="nc" style="padding:14px 16px;box-shadow:none;display:flex;gap:10px;align-items:center">
+<span class="tag wa">iPhone</span><span style="font-size:14px;line-height:1.5">系统不允许网页调音量：右侧上下滑时提示「请使用侧边音量键」。</span>
+</div>
+</div>
+</div>
+<p class="cap">② 手势反馈（三种叠加示意）<small>拖进度：中间显示目标时间和差值，底部显示 3px 进度细条；音量 / 亮度：在对应一侧显示竖条；长按：顶部显示「2× 倍速中」。实际使用时同一时间只会出现一种。</small></p>
+</div>
+
+<!-- ③ 字幕抽屉 -->
+<div class="scr">
+<div class="ph">
+<div class="vid"></div>
+<div class="below" style="filter:saturate(.6)"><div class="epg"><span class="ep">1</span><span class="ep">2</span><span class="ep">3</span><span class="ep">4</span><span class="ep">5</span><span class="ep">6</span></div></div>
+<div class="scrim" style="top:267px"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="sh"><b>字幕</b><button class="ib" aria-label="关闭"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>
+<div>
+<div class="li"><span class="rad on"></span><span style="flex:1">简体中文（内封）</span><span class="tag">ASS</span></div>
+<div class="li"><span class="rad"></span><span style="flex:1">繁體中文（内封）</span><span class="tag">ASS</span></div>
+<div class="li"><span class="rad"></span><span style="flex:1">[文件名].chs.ass</span><span class="tag">外挂</span></div>
+<div class="li"><span class="rad"></span><span style="flex:1">关闭字幕</span></div>
+</div>
+<div class="sh" style="margin-top:4px"><b style="font-size:15px">倍速</b><span class="meta">长按画面临时 2×</span></div>
+<div style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px">
+<span class="ep">0.5</span><span class="ep">0.75</span><span class="ep cur">1.0</span><span class="ep">1.25</span><span class="ep">1.5</span><span class="ep">2.0</span>
+</div>
+</div>
+</div>
+<p class="cap">③ 竖屏 · 字幕与倍速抽屉<small>替代 PC 悬停弹出的字幕、倍速菜单；从画面下方的 Chip 打开，播放不暂停；选择后立即生效并记住（按番剧记住字幕选择，与 PC 相同）。</small></p>
+</div>
+
+<!-- ⑥ 更多操作表 -->
+<div class="scr">
+<div class="ph">
+<div class="vid"></div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<p class="meta" style="text-align:center">第 9 集 [集标题]</p>
+<div>
+<div class="li"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"></path></svg><span style="flex:1">复制播放链接<br><span class="meta">7 天内有效，修改访问密码后失效</span></span></div>
+<div class="li"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><rect x="12" y="11" width="7" height="6" rx="1"></rect></svg><span style="flex:1">画中画<br><span class="meta">画中画中不显示 ASS 特效字幕</span></span></div>
+<div class="li"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12l4 4 10-10"></path></svg><span style="flex:1">标记本集已看</span></div>
+<div class="li"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 8v5l3 2"></path></svg><span style="flex:1">自动跳过片头片尾</span><span style="width:46px;height:28px;border-radius:14px;background:#e5406a;position:relative"><i style="position:absolute;right:3px;top:3px;width:22px;height:22px;border-radius:11px;background:#fff"></i></span></div>
+<div class="li"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg><span style="flex:1">自动播放下一集</span><span style="width:46px;height:28px;border-radius:14px;background:#e5406a;position:relative"><i style="position:absolute;right:3px;top:3px;width:22px;height:22px;border-radius:11px;background:#fff"></i></span></div>
+</div>
+<button class="btn">取消</button>
+</div>
+</div>
+<p class="cap">④ 「···」更多操作表<small>「复制播放链接」改为常驻入口（PC 上只在解码失败时出现）；新增画中画，代替 PC 的小窗；两个播放开关和设置页同步，可以在播放时直接切换。</small></p>
+</div>
+
+<!-- ⑦ 解码失败 -->
+<div class="scr">
+<div class="ph">
+<div class="vid" style="background:#0b0d12">
+<div class="vt" style="color:#fff"><button class="vb" aria-label="关闭播放页"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg></button><b>第 9 集 [集标题]</b></div>
+<div class="err" style="top:30px">
+<b style="font-size:16px">无法播放</b>
+<p>浏览器无法播放这个文件的编码（常见于 HEVC，或 MKV 里的 DTS、TrueHD 音轨）。</p>
+<button class="btn pri" style="height:44px;font-size:15px">复制播放链接</button>
+</div>
+</div>
+<div class="below">
+<div style="display:flex;gap:10px;align-items:center;background:#fff;border-radius:12px;padding:10px 12px">
+<span style="width:20px;height:20px;border-radius:10px;border:2.5px solid #e5406a;border-right-color:transparent;flex-shrink:0"></span>
+<span style="font-size:14px">加载中：画面区显示转圈，控制层保持可用，可以直接切到别的集。</span>
+</div>
+<div style="display:flex;gap:10px;align-items:center;background:#fff;border-radius:12px;padding:10px 12px">
+<span class="tag wa">字幕</span><span style="font-size:14px">字幕加载失败时在画面左下角显示 3 秒提示，可在字幕抽屉里换一条。</span>
+</div>
+<div class="sec"><b>选集</b><span class="meta">已看 7/12</span></div>
+<div class="epg"><span class="ep">7</span><span class="ep">8</span><span class="ep cur">9</span><span class="ep nx">10</span><span class="ep dim">11</span><span class="ep dim">12</span></div>
+</div>
+</div>
+<p class="cap">⑤ 解码失败与加载状态<small>错误卡沿用 PC 文案，并保留「复制播放链接」；页面其余部分照常可用。</small></p>
+</div>
+
+</div>
+
+<div class="row">
+
+<!-- ④ 横屏控制层 -->
+<div class="scr land">
+<div class="ph land">
+<div class="vid">
+<div class="ctl">
+<div class="vt" style="left:44px;right:44px;top:6px">
+<button class="vb" aria-label="退出全屏"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg></button>
+<b>第 9 集 [集标题]</b>
+<span style="font-size:12px;opacity:.8;margin-right:6px">21:36</span>
+<button class="vb" aria-label="更多"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle></svg></button>
+</div>
+<button class="vb" aria-label="锁定" style="position:absolute;left:48px;top:50%;transform:translateY(-50%);border-radius:22px;background:rgb(0 0 0 / .35)"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"></rect><path d="M8 11V8a4 4 0 0 1 8 0v3"></path></svg></button>
+<div class="vc" style="gap:44px">
+<button class="vb" aria-label="上一集"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h2v14H7zM20 5v14L10 12z"></path></svg></button>
+<button class="vb big" style="width:64px;height:64px;border-radius:32px" aria-label="暂停"><svg width="34" height="34" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"></path></svg></button>
+<button class="vb" aria-label="下一集"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15 5h2v14h-2zM4 5v14l10-7z"></path></svg></button>
+</div>
+<button class="skip" style="position:absolute;right:56px;bottom:72px">跳过片头 ›</button>
+<div class="vbt" style="left:44px;right:44px;bottom:4px;font-size:13px">
+<span style="padding-left:8px">01:32</span>
+<div class="seek"><div class="tr"><div class="bf"></div><div class="pl" style="width:6.5%"></div><span class="op" style="left:6%"></span><span class="op" style="left:13%"></span><span class="op" style="left:88%"></span><div class="th" style="left:6.5%"></div></div></div>
+<span>23:40</span>
+<span class="chip" style="background:transparent;color:#fff;border-color:rgb(255 255 255 / .4);margin-left:6px">选集</span>
+<span class="chip" style="background:transparent;color:#fff;border-color:rgb(255 255 255 / .4);margin-left:6px">字幕</span>
+<span class="chip" style="background:transparent;color:#fff;border-color:rgb(255 255 255 / .4);margin-left:6px">1.0×</span>
+<button class="vb" aria-label="退出全屏"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"></path></svg></button>
+</div>
+</div>
+</div>
+</div>
+<p class="cap">⑥ 横屏全屏控制层<small>左右留出安全区（44px）；左侧中间是锁屏键，锁定后屏蔽所有手势，只显示解锁键；「跳过片头 / 片尾」放在右下角拇指区；选集、字幕、倍速在底栏右侧；顶部显示当前时间。Android 进入系统全屏并锁定横屏，iPhone 用沉浸模式铺满屏幕。</small></p>
+</div>
+
+<!-- ⑤ 横屏选集面板 -->
+<div class="scr land">
+<div class="ph land">
+<div class="vid">
+<div style="position:absolute;inset:0;background:rgb(0 0 0 / .3)"></div>
+<div class="side">
+<div class="sec"><b style="font-size:16px">选集</b><span style="font-size:12px;opacity:.75">已看 7/12 · 倒序</span></div>
+<div style="display:flex;gap:6px"><span class="chip on" style="height:30px">1–12</span></div>
+<div class="epg" style="grid-template-columns:repeat(5,minmax(0,1fr))">
+<span class="ep">1</span><span class="ep">2</span><span class="ep">3</span><span class="ep">4</span><span class="ep">5</span>
+<span class="ep">6</span><span class="ep">7</span><span class="ep">8</span><span class="ep cur">9</span><span class="ep">10</span>
+<span class="ep dim">11</span><span class="ep dim">12</span>
+</div>
+<p style="margin:0;font-size:12px;opacity:.7;line-height:1.5">虚线表示还没下载；超过 50 集时顶部按 1–50、51–100 分段。</p>
+</div>
+</div>
+</div>
+<p class="cap">⑦ 横屏 · 右侧选集面板<small>选集、字幕、倍速在横屏下都从右侧滑出 340px 面板，不遮挡左侧画面；点面板外区域或向右滑关闭；播放不中断。</small></p>
+</div>
+
+</div>
+
+<div class="notes">
+<div class="nc">
+<h2>PC 内容取舍</h2>
+<table>
+<tr><th>PC 内容</th><th>手机</th><th>理由</th></tr>
+<tr><td>顶栏（字标、4 个主导航、搜索、设置）</td><td><span class="k r">隐藏</span></td><td>手机播放页是全屏覆盖层，改为左上「‹」关闭，回到原来的页面。</td></tr>
+<tr><td>标准 / 宽屏布局、选集侧栏</td><td><span class="k z">重组</span></td><td>竖屏为单列：画面 → 功能 Chip → 当前集 → 选集 → 番剧信息（PC &lt;1024 时已经是这个顺序）。</td></tr>
+<tr><td>网页全屏 / 全屏按钮</td><td><span class="k z">重组</span></td><td>合并成一个「横屏全屏」按钮；Android 用系统全屏，iPhone 用沉浸模式。</td></tr>
+<tr><td>小窗（滚出视口时浮到右下角）</td><td><span class="k r">隐藏</span></td><td>320px 的小窗在手机上会溢出屏幕，改用系统画中画。</td></tr>
+<tr><td>悬停弹出的字幕、倍速、音量滑条、选集菜单</td><td><span class="k z">重组</span></td><td>竖屏用底部抽屉，横屏用右侧面板；音量改为手势。</td></tr>
+<tr><td>上 / 下一集、播放暂停、时间、进度条（片头片尾刻度、缓冲）</td><td><span class="k y">保留</span></td><td>按钮放大到 44px 点击区；进度条点击区 44px。</td></tr>
+<tr><td>跳过片头 / 片尾、自动跳过提示</td><td><span class="k y">保留</span></td><td>移到右下角拇指区。</td></tr>
+<tr><td>正在播放、标记已看、番剧信息、追番、Bangumi、标签、简介</td><td><span class="k y">保留</span></td><td>番剧信息压缩成一张卡片；简介默认两行，可展开。</td></tr>
+<tr><td>选集面板（网格 / 列表、倒序、50 集分段、已看、新、未下载）</td><td><span class="k y">保留</span></td><td>6 列网格，每格 44px 高；所有状态标记保留。</td></tr>
+<tr><td>复制播放链接（仅在解码失败时出现）</td><td><span class="k z">重组</span></td><td>改为放进「···」常驻，解码失败的错误卡里仍保留。</td></tr>
+<tr><td>键盘快捷键（空格、←/→、↑/↓、F、Esc）</td><td><span class="k z">重组</span></td><td>全部由手势和按钮代替，见右侧手势表。</td></tr>
+</table>
+</div>
+<div class="nc">
+<h2>关键交互 · 手势表</h2>
+<table>
+<tr><th>操作</th><th>效果</th></tr>
+<tr><td>单击画面</td><td>显示 / 隐藏控制层；播放时 3 秒无操作自动隐藏，暂停时一直显示。</td></tr>
+<tr><td>双击中间 1/3</td><td>播放 / 暂停（代替空格 / k）。</td></tr>
+<tr><td>双击左 / 右 1/3</td><td>−10s / +10s，连续双击会累加，显示波纹提示（代替 ← / →）。</td></tr>
+<tr><td>左右滑动</td><td>拖进度：滑过整个屏幕宽约 ±3 分钟，中间显示目标时间和差值，松手后跳转；起手 12px 内不判定方向。</td></tr>
+<tr><td>左半屏上下滑</td><td>亮度：调整画面 CSS 亮度滤镜（0.3–1.5），每部番记住。</td></tr>
+<tr><td>右半屏上下滑</td><td>音量（代替 ↑ / ↓）；iPhone 上提示用侧边音量键。</td></tr>
+<tr><td>长按画面</td><td>临时 2× 倍速，松手恢复原倍速。</td></tr>
+<tr><td>锁屏键</td><td>屏蔽所有手势，只保留解锁键。</td></tr>
+<tr><td>全屏按钮 / 双击全屏</td><td>进入横屏全屏（代替 F）；横屏状态下返回或点「‹」退出（代替 Esc）。</td></tr>
+<tr><td>返回手势 / 系统返回键</td><td>依次关闭：抽屉或面板 → 全屏 → 播放页。</td></tr>
+</table>
+<ul style="margin-top:10px">
+<li><b>防误触</b>：距左边缘 20px 内的滑动留给系统返回；控制层按钮区域不触发手势；横屏时上下 10% 区域不调亮度和音量。</li>
+<li><b>进度保存</b>：与 PC 相同（每 5 秒、暂停、关闭、换集时保存）；播完自动播下一集的逻辑不变。</li>
+<li><b>加载 / 错误</b>：见 ⑤；字幕加载中、失败沿用现有提示，在画面左下角显示 3 秒。</li>
+</ul>
+</div>
+<div class="nc">
+<h2>与 PC 的差异 · 组件与接口</h2>
+<ul>
+<li>新增：<code>PlayerGestureLayer</code>（点按、双击、滑动、长按的判定与反馈）、<code>PlayerSheet</code>（竖屏抽屉 / 横屏右侧面板，供选集、字幕、倍速共用）、<code>PlayerMoreSheet</code>、锁屏状态、亮度滤镜状态（按番剧存在 localStorage）。</li>
+<li>修改：<code>web-player.tsx</code>（手机布局、关闭按钮、取消小窗、横屏全屏：Android 调 <code>requestFullscreen</code> + <code>screen.orientation.lock</code>，iPhone 用沉浸样式）、<code>web-player-controls.tsx</code>（触屏版控制层，按钮 44px，悬停菜单换成抽屉）、<code>web-player-header.tsx</code>（手机上不显示）、<code>web-player-parts.tsx</code>（MediaInfo 卡片化、EpisodePanel 6 列）。</li>
+<li>画中画：使用 <code>video.requestPictureInPicture</code>，iOS 用 <code>webkitSetPresentationMode</code>；画中画中不显示 ASS 字幕，会给出提示。</li>
+<li>接口：不变（<code>savePlayback</code>、<code>getSkipTimes</code>、<code>listSubtitles</code>、<code>subtitleFonts</code>、<code>mediaLink</code>、<code>adjacentMedia</code>、<code>setWatched</code>）。</li>
+</ul>
+</div>
+</div>
+</div>
+</body>
+</html>

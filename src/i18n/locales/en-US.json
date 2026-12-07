@@ -28,7 +28,12 @@
     "delete": "Delete",
     "errorTitle": "Something went wrong",
     "back": "Back",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "close": "Close",
+    "more": "More actions",
+    "refreshing": "Refreshing…",
+    "releaseToRefresh": "Release to refresh",
+    "pullToRefresh": "Pull to refresh"
   },
   "pages": {
     "discovery": {
@@ -296,6 +301,14 @@
       "note": "Changes apply the next time the player opens. Interpolation takes 2–6 s to recover after seeking.",
       "bothNote": "Upscaling and interpolation together need more GPU power: integrated GPUs usually handle both at 720p; at 1080p turn on only one. Changes apply the next time the player opens.",
       "mpvNote": "With upscaling or interpolation on, videos play in a separate mpv window; the built-in player doesn’t support them."
+    },
+    "mobile": {
+      "appearance": "Appearance & language",
+      "groupSubscribe": "Following & downloads",
+      "groupOther": "Other",
+      "selectionHint": "Exclude words, waiting, fallback order",
+      "downloadHint": "Folder, speed limits, seeding",
+      "networkHint": "Proxy, Bangumi mirror"
     }
   },
   "anime": {
@@ -303,6 +316,9 @@
     "epsAiring": "{{aired}} / {{count}} eps",
     "epsUpTo": "{{aired}}/{{count}} eps",
     "epsSoFar": "Up to ep {{aired}}",
+    "cardUpTo": "Ep {{n}}",
+    "cardUpcoming": "Upcoming",
+    "cardFollowed": "Following",
     "epsAll": "All {{count}} eps",
     "eps": "{{count}} eps",
     "airDate": "Aired {{date}}",
@@ -311,6 +327,9 @@
     "nextIn": "Next episode · {{when}}",
     "inDays": "in {{count}} days",
     "inHours": "in {{count}} hours",
+    "updatedTo": "Up to ep {{n}}",
+    "bangumiScore": "Bangumi score",
+    "nextNotice": "Ep {{n}} airs {{weekday}} {{time}}",
     "nextAt": "Ep {{n}} · {{weekday}} {{time}}",
     "watchedStat": "Watched {{watched}}/{{total}}",
     "downloadedStat": "{{count}} downloaded",
@@ -330,7 +349,12 @@
     "expand": "More",
     "collapse": "Less",
     "episodes": "Episodes",
-    "episodeN": "Episode {{n}}"
+    "episodeN": "Episode {{n}}",
+    "airedOn": "Aired {{date}}",
+    "notAired": "Not aired yet",
+    "releaseFound": "Release found, waiting for download",
+    "notDownloadedYet": "This episode isn't downloaded yet",
+    "episodeDetail": "Episode {{n}} details"
   },
   "follow": {
     "follow": "Follow",
@@ -353,7 +377,8 @@
     "unfollowDeleteDesc": "Stops following and deletes its download tasks, downloaded files and its library folder. This cannot be undone.",
     "archive": "Archive",
     "unarchive": "Unarchive",
-    "archived": "Archived"
+    "archived": "Archived",
+    "viewDetail": "View details"
   },
   "discovery": {
     "searchPlaceholder": "Search anime",
@@ -365,6 +390,11 @@
     "summer": "Summer",
     "autumn": "Fall",
     "olderSeasons": "Earlier",
+    "thisSeason": "This season",
+    "older": "Earlier",
+    "heroRank": "No.{{n}} this season",
+    "found": "{{count}} found",
+    "yearMonth": "{{month}}/{{year}}",
     "total": "{{count}} titles",
     "season": "Season",
     "loadFailed": "Could not load anime",
@@ -407,7 +437,11 @@
       "5": "Fri",
       "6": "Sat",
       "7": "Sun"
-    }
+    },
+    "weekTotal": "{{count}} this week",
+    "inMinutes": "in {{m}} min",
+    "inHours": "in {{h}}h {{m}}m",
+    "premiere": "Premiere"
   },
   "subscription": {
     "episodePending": "Episode number pending",
@@ -497,7 +531,9 @@
     "imported": "Import finished",
     "importedDesc": "{{added}} added, {{skipped}} already followed, {{failed}} failed",
     "importFailed": "Import failed",
-    "importInvalid": "The file is not valid JSON"
+    "importInvalid": "The file is not valid JSON",
+    "reasonLabel": "Why this release",
+    "statusDetail": "Show details"
   },
   "whatsNew": {
     "title": "AniNest just got better",
@@ -622,7 +658,9 @@
       "trackerOk": "Tracker OK",
       "trackerError": "Tracker failed",
       "dhtOnly": "DHT only"
-    }
+    },
+    "viewAnime": "View anime",
+    "viewReason": "Details"
   },
   "library": {
     "continueWatching": "Continue watching",
@@ -672,6 +710,11 @@
     "watchingEp": "Watching Ep {{n}}",
     "finishedEp": "Finished Ep {{n}}",
     "allWatched": "All watched",
+    "sortManage": "Sort & manage",
+    "watchedShort": "At ep {{n}}",
+    "notWatched": "Unwatched",
+    "resume": "Resume",
+    "epShort": "Ep {{n}}",
     "inProgress": "In progress",
     "match": "Match anime",
     "matchHint": "This show isn't matched to a Bangumi entry yet. Once matched it's followed automatically, missing episodes are downloaded, and its summary, score and episode list are shown.",
@@ -689,7 +732,10 @@
       "missing": "Missing",
       "error": "Errors",
       "archived": "Archived"
-    }
+    },
+    "matchShort": "Match",
+    "unmatchedHint": "Not linked to a Bangumi entry yet. Tap “Match” to pick the right series; it will then be followed and missing episodes filled in.",
+    "needsMatchTouch": "{{count}} could not be identified and are filtered out — tap “Match” under a card to link it"
   },
   "player": {
     "play": "Play",
@@ -757,14 +803,35 @@
     "exitFullscreen": "Exit fullscreen",
     "prevRanges": "Earlier ranges",
     "mpvHandoff": "The player can’t decode this file, so it was opened in mpv",
-    "desktopUnsupported": "The player can’t decode this file’s format (common with HEVC), and mpv was not found. Install mpv and try again."
+    "desktopUnsupported": "The player can’t decode this file’s format (common with HEVC), and mpv was not found. Install mpv and try again.",
+    "close": "Close player",
+    "more": "More",
+    "lock": "Lock screen",
+    "unlock": "Unlock screen",
+    "speedHold": "Playing at 2×",
+    "brightness": "Brightness",
+    "volumeKeyHint": "Use the volume buttons on your phone",
+    "pip": "Picture in picture",
+    "pipAssHint": "Styled subtitles are hidden in picture in picture",
+    "copyLinkHint": "Valid for 7 days; changing the password revokes it",
+    "seekBack": "Back {{n}}s",
+    "seekForward": "Forward {{n}}s",
+    "speedTitle": "Playback speed",
+    "subtitleTitle": "Subtitles",
+    "missingHint": "Episodes not downloaded can't be played here",
+    "animeDetail": "Details",
+    "autoPlayNext": "Autoplay next episode",
+    "totalEps": "{{n}} episodes",
+    "copyLinkShort": "Copy link"
   },
   "sources": {
     "all": "All sources"
   },
   "dirPicker": {
     "up": "Up one level",
-    "choose": "Choose this folder"
+    "choose": "Choose this folder",
+    "path": "Current path",
+    "chooseThis": "Choose this folder"
   },
   "freshness": {
     "updated": "Updated {{time}}",
@@ -980,5 +1047,12 @@
     "current": "Current: {{label}}",
     "currentAuto": "Current: automatic",
     "change": "Change group"
+  },
+  "episodeBadge": {
+    "downloaded": "Saved",
+    "new": "New",
+    "unaired": "Upcoming",
+    "missing": "Not saved",
+    "watched": "Watched"
   }
 }

@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P2 时间表 · 手机端原型</title>
+<style>
+/* ===== AniNest 手机端原型通用样式（浅色 Token，与 src/styles/globals.css 一致） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#14161c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:32px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#586073;line-height:1.7}
+.row{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#586073;line-height:1.6;margin-top:2px}
+.ph{width:390px;height:844px;border-radius:40px;background:#f6f5f8;position:relative;overflow:hidden;box-shadow:0 0 0 8px #14161c,0 16px 40px rgb(16 19 28 / .22)}
+.body{position:absolute;inset:0;overflow:hidden;padding:47px 16px 100px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.lt{display:flex;align-items:center;justify-content:space-between;min-height:48px}.lt b{font-size:28px}
+.nb{display:flex;align-items:center;gap:4px;height:48px;margin:0 -8px}.nb b{flex:1;font-size:17px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{width:44px;height:44px;border:0;border-radius:22px;background:transparent;display:flex;align-items:center;justify-content:center;color:#14161c;flex-shrink:0;padding:0}
+.ib.s{background:#fff}
+.srch{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:16px;color:#586073}
+.chips{display:flex;gap:8px;overflow:hidden;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent)}
+.chip{flex-shrink:0;height:34px;padding:0 14px;border-radius:17px;background:#fff;border:1px solid rgb(16 19 28 / .1);font-size:14px;display:flex;align-items:center;gap:4px;color:#14161c}
+.chip.on{background:#e5406a;border-color:#e5406a;color:#fff;font-weight:600}
+.chip i{font-style:normal;font-size:12px;opacity:.75}
+.meta{margin:0;font-size:12px;color:#586073}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.cv{position:relative;aspect-ratio:2/3;border-radius:10px;overflow:hidden}
+.c1{background:linear-gradient(160deg,#f7c6d3,#c9a3d9)}.c2{background:linear-gradient(160deg,#a9cdf2,#7f95d1)}.c3{background:linear-gradient(160deg,#9fdcc4,#5fa89a)}.c4{background:linear-gradient(160deg,#f6d49a,#e09a6b)}.c5{background:linear-gradient(160deg,#d8d0f0,#8f86c4)}.c6{background:linear-gradient(160deg,#f2b8b8,#c76d7e)}
+.sc{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:10px;background:rgb(16 19 28 / .6);color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;gap:2px}
+.hrt{position:absolute;right:0;bottom:0;width:44px;height:44px;border:0;background:transparent;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px;box-sizing:border-box}
+.hrt span{width:28px;height:28px;border-radius:14px;background:rgb(255 255 255 / .9);display:flex;align-items:center;justify-content:center;color:#586073}
+.hrt.on span{background:#e5406a;color:#fff}
+.ct{margin:6px 0 0;font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cm{margin:3px 0 0;font-size:12px;color:#586073;display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
+.pb{height:3px;border-radius:2px;background:#eef0f4;margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:#e5406a}.pb i.ok{background:#12a46b}.pb i.mu{background:#8a91a2}
+.tabs{position:absolute;left:0;right:0;bottom:0;height:83px;box-sizing:border-box;padding-bottom:34px;background:rgb(255 255 255 / .95);border-top:1px solid rgb(16 19 28 / .08);display:flex;z-index:2}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#586073;text-decoration:none;position:relative}
+.tab.on{color:#e5406a;font-weight:600}
+.scrim{position:absolute;inset:0;background:rgb(16 19 28 / .42);z-index:3}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:20px 20px 0 0;padding:8px 16px 42px;z-index:4;display:flex;flex-direction:column;gap:12px;max-height:90%;box-sizing:border-box}
+.hdl{width:36px;height:5px;border-radius:3px;background:#d5d8df;margin:0 auto 2px}
+.sh{display:flex;align-items:center;justify-content:space-between}.sh b{font-size:17px}
+.btn{height:48px;border-radius:12px;border:0;font-size:16px;font-weight:600;background:#eef0f4;color:#14161c;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 16px}
+.btn.pri{background:#e5406a;color:#fff}.btn.dg{color:#dc3a3a}
+.bar{display:flex;gap:10px}.bar .btn{flex:1}
+.li{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.li:last-child{border-bottom:0}
+.rad{width:22px;height:22px;border-radius:11px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.rad.on{border:7px solid #e5406a}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;font-size:12px;background:#eef0f4;color:#586073;white-space:nowrap}
+.tag.ac{background:rgb(229 64 106 / .1);color:#c7335a}.tag.ok{background:rgb(18 164 107 / .12);color:#0d7a50}.tag.wa{background:rgb(201 138 7 / .14);color:#8a5d00}.tag.dg{background:rgb(220 58 58 / .1);color:#b52b2b}
+.sk{background:linear-gradient(90deg,#eceef3,#f4f5f8,#eceef3);border-radius:8px}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 24px}
+.empty b{font-size:17px}.empty p{margin:0;font-size:14px;color:#586073;line-height:1.6}
+.ill{width:120px;height:120px;border-radius:60px;background:#f7c6d3;opacity:.6}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.nc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+.nc td,.nc th{padding:7px 8px;border-bottom:1px solid rgb(16 19 28 / .08);text-align:left;vertical-align:top}
+.nc th{color:#586073;font-weight:600;font-size:12px}
+.k{display:inline-block;min-width:34px;font-size:12px;font-weight:600;padding:1px 6px;border-radius:5px;text-align:center}
+.k.y{background:rgb(18 164 107 / .12);color:#0d7a50}.k.z{background:rgb(169 205 242 / .45);color:#2b5a8c}.k.r{background:rgb(246 212 154 / .5);color:#7a5200}
+/* ===== P2 时间表追加 ===== */
+.tgl{height:44px;border:0;background:transparent;display:flex;align-items:center;gap:8px;font-size:14px;color:#14161c;padding:0 2px}
+.sw{width:40px;height:24px;border-radius:12px;background:#d5d8df;position:relative;flex-shrink:0}.sw i{position:absolute;left:2px;top:2px;width:20px;height:20px;border-radius:10px;background:#fff;box-shadow:0 1px 2px rgb(0 0 0 / .2)}
+.sw.on{background:#e5406a}.sw.on i{left:18px}
+.days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.day{display:flex;flex-direction:column;align-items:center;gap:1px;padding:6px 0;border-radius:12px;text-decoration:none;color:#14161c;min-height:44px}
+.day span{font-size:12px;color:#586073}.day b{font-size:18px;line-height:1.2}.day em{font-style:normal;font-size:12px;color:#586073}.day em.z{color:#8a91a2}
+.day.on{background:#e5406a;color:#fff}.day.on span,.day.on em{color:rgb(255 255 255 / .85)}
+.day.today{box-shadow:inset 0 0 0 1.5px #e5406a}.day.today span{color:#c7335a;font-weight:600}
+.nxt{display:flex;align-items:center;gap:10px;background:#fff;border-radius:12px;padding:8px 12px 8px 8px;text-decoration:none;color:#14161c;min-height:44px;box-shadow:inset 0 0 0 1px rgb(229 64 106 / .25)}
+.nxt.big{padding:12px;box-shadow:none;background:rgb(229 64 106 / .06)}
+.tl{display:flex;flex-direction:column;gap:10px}
+.tg{display:flex;gap:8px}.tt{width:40px;flex-shrink:0;font-size:13px;font-weight:700;padding-top:6px;font-variant-numeric:tabular-nums}
+.tc{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px}
+.tg.past{opacity:.55}
+.sr{display:flex;gap:10px;background:#fff;border-radius:12px;padding:8px;text-decoration:none;color:#14161c}
+.sr.nx{box-shadow:inset 0 0 0 1.5px #e5406a}
+.cv.sm{width:48px;flex-shrink:0;border-radius:6px}
+.si{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;align-items:flex-start}
+.st{margin:0;font-size:15px;font-weight:600;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.sm2{margin:0;font-size:12px;color:#586073;display:flex;gap:8px}
+.now{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;color:#e5406a}.now i{flex:1;height:2px;background:#e5406a;border-radius:1px;position:relative}.now i:before{content:"";position:absolute;left:-4px;top:-3px;width:8px;height:8px;border-radius:4px;background:#e5406a}
+.li.lk{text-decoration:none;color:#14161c}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd">
+<h1>P2 时间表 <span style="font-size:15px;font-weight:400;color:#586073">/schedule · 390 × 844 · 浅色</span></h1>
+<p>目标：在手机上一眼看到今天（以及这周每天）有哪些番更新、几点更新，自己追的番下一部什么时候更新。</p>
+</div>
+
+<div class="row">
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="gap:10px">
+<div class="lt"><b>时间表</b><button class="tgl on" aria-pressed="false"><span class="sw"><i></i></span>只看追番</button></div>
+<p class="meta" style="margin-top:-6px">12月7日 – 12月13日 · 3 分钟前更新</p>
+<div class="days">
+<a class="day on" href="#"><span>今天</span><b>7</b><em>14 部</em></a>
+<a class="day" href="#"><span>周二</span><b>8</b><em>11 部</em></a>
+<a class="day" href="#"><span>周三</span><b>9</b><em>12 部</em></a>
+<a class="day" href="#"><span>周四</span><b>10</b><em>12 部</em></a>
+<a class="day" href="#"><span>周五</span><b>11</b><em>13 部</em></a>
+<a class="day" href="#"><span>周六</span><b>12</b><em>26 部</em></a>
+<a class="day" href="#"><span>周日</span><b>13</b><em>20 部</em></a>
+</div>
+<a class="nxt" href="#"><div class="cv c1" style="width:40px;border-radius:6px;flex-shrink:0"></div><div style="flex:1;min-width:0"><p style="margin:0;font-size:12px;color:#c7335a;font-weight:600">下一部更新 · 2 小时后</p><p style="margin:2px 0 0;font-size:15px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">葬送的芙莉莲 第二季 · 第 10 集</p></div><span style="font-size:13px;color:#586073;white-space:nowrap">本周追番 6 ›</span></a>
+<div class="tl">
+<div class="tg past"><span class="tt">21:00</span><div class="tc"><a class="sr" href="#"><div class="cv c3 sm"></div><div class="si"><p class="st">[番剧标题]</p><p class="sm2"><span>★ 7.4</span><span>第1季</span></p><span class="tag ok">已更新 第 9 集</span></div></a></div></div>
+<div class="tg past"><span class="tt">22:30</span><div class="tc"><a class="sr" href="#"><div class="cv c5 sm"></div><div class="si"><p class="st">[番剧标题，较长时最多两行显示]</p><p class="sm2"><span>★ 6.9</span><span>WEB</span></p><span class="tag ok">已更新 第 8 集</span></div></a></div></div>
+<div class="now"><span>现在 23:12</span><i></i></div>
+<div class="tg"><span class="tt">23:30</span><div class="tc"><a class="sr nx" href="#"><div class="cv c1 sm"></div><div class="si"><p class="st">葬送的芙莉莲 第二季 <svg width="13" height="13" viewBox="0 0 24 24" fill="#e5406a" aria-label="已追番"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.3 4.5 7 4.5c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.7 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"></path></svg></p><p class="sm2"><span>★ 8.6</span><span>第2季</span></p><span class="tag ac">即将更新 第 10 集</span></div></a></div></div>
+<div class="tg"><span class="tt">24:00</span><div class="tc"><a class="sr" href="#"><div class="cv c2 sm"></div><div class="si"><p class="st">[番剧标题]</p><p class="sm2"><span>★ 7.9</span><span>第1季</span></p><span class="tag">周日 24:00 更新第 9 集</span></div></a><a class="sr" href="#"><div class="cv c4 sm"></div><div class="si"><p class="st">[番剧标题]</p><p class="sm2"><span>★ 7.1</span><span>第3季</span></p><span class="tag">周日 24:00 更新第 5 集</span></div></a></div></div>
+</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m15.5 8.5-2 5-5 2 2-5z"></path></svg>发现</a>
+<a class="tab on" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></svg>时间表</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"></path></svg>下载</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4v16M9 4v16M13.5 4.5l5 15"></path></svg>我的番剧</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"></path></svg>设置</a>
+</nav>
+</div>
+<p class="cap">S1 默认：今天<small>7 天日期条一行放得下（360 宽下每格约 47px），今天带主题色；「只看追番」变成顶栏右侧的开关按钮；「下一部更新」压缩成一条横幅放在时间线上方；时间列从 72px 缩到 48px，「现在」线保留，已播时刻变灰。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="gap:10px;filter:saturate(.6)">
+<div class="lt"><b>时间表</b></div>
+<div class="days"><a class="day on" href="#"><span>今天</span><b>7</b><em>14 部</em></a><a class="day" href="#"><span>周二</span><b>8</b><em>11 部</em></a><a class="day" href="#"><span>周三</span><b>9</b><em>12 部</em></a><a class="day" href="#"><span>周四</span><b>10</b><em>12 部</em></a><a class="day" href="#"><span>周五</span><b>11</b><em>13 部</em></a><a class="day" href="#"><span>周六</span><b>12</b><em>26 部</em></a><a class="day" href="#"><span>周日</span><b>13</b><em>20 部</em></a></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="sh"><b>追番概览</b><button class="ib" aria-label="关闭"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>
+<div class="nxt big"><div class="cv c1" style="width:56px;border-radius:8px;flex-shrink:0"></div><div style="flex:1;min-width:0"><p style="margin:0;font-size:12px;color:#c7335a;font-weight:600">下一部更新</p><p style="margin:3px 0 0;font-size:16px;font-weight:600">葬送的芙莉莲 第二季</p><p style="margin:3px 0 0;font-size:13px;color:#586073">第 10 集 · 周日 23:30</p></div><div style="text-align:right"><b style="font-size:24px;color:#e5406a">2</b><p style="margin:0;font-size:12px;color:#586073">小时后</p></div></div>
+<p style="margin:4px 0 0;font-size:13px;font-weight:600;color:#586073">本周追番 · 6 部</p>
+<div>
+<a class="li lk" href="#"><div class="cv c1" style="width:32px;border-radius:5px;flex-shrink:0"></div><span style="flex:1">葬送的芙莉莲 第二季</span><span class="tag ac">今天</span></a>
+<a class="li lk" href="#"><div class="cv c3" style="width:32px;border-radius:5px;flex-shrink:0"></div><span style="flex:1">[番剧标题]</span><span class="tag ok">已更新</span></a>
+<a class="li lk" href="#"><div class="cv c4" style="width:32px;border-radius:5px;flex-shrink:0"></div><span style="flex:1">[番剧标题]</span><span class="meta">每周二 01:30</span></a>
+<a class="li lk" href="#"><div class="cv c2" style="width:32px;border-radius:5px;flex-shrink:0"></div><span style="flex:1">[番剧标题]</span><span class="meta">每周四 22:00</span></a>
+<a class="li lk" href="#"><div class="cv c6" style="width:32px;border-radius:5px;flex-shrink:0"></div><span style="flex:1">[番剧标题]</span><span class="meta">每周六 00:00</span></a>
+</div>
+</div>
+</div>
+<p class="cap">S2 追番概览（点横幅打开）<small>PC 右栏的「下一部更新」和「本周追番」合进一个底部抽屉：大号倒计时放在上面，下面按星期排列本周追番，点任意一行进入番剧详情。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="gap:10px">
+<div class="lt"><b>时间表</b><button class="tgl on" aria-pressed="true"><span class="sw on"><i></i></span>只看追番</button></div>
+<p class="meta" style="margin-top:-6px">本周追番 6 部 · 3 分钟前更新</p>
+<div class="days">
+<a class="day" href="#"><span>今天</span><b>7</b><em>2 部</em></a>
+<a class="day on2" href="#"><span>周二</span><b>8</b><em>1 部</em></a>
+<a class="day on" href="#"><span>周三</span><b>9</b><em class="z">无</em></a>
+<a class="day" href="#"><span>周四</span><b>10</b><em>1 部</em></a>
+<a class="day" href="#"><span>周五</span><b>11</b><em class="z">无</em></a>
+<a class="day" href="#"><span>周六</span><b>12</b><em>1 部</em></a>
+<a class="day" href="#"><span>周日</span><b>13</b><em>1 部</em></a>
+</div>
+<div class="empty">
+<div class="ill" style="background:#a9cdf2"></div>
+<b>你追的番这一天没有更新</b>
+<p>关掉「只看追番」可以看到这一天的全部番剧。</p>
+<button class="btn" style="margin-top:6px">显示全部番剧</button>
+</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m15.5 8.5-2 5-5 2 2-5z"></path></svg>发现</a>
+<a class="tab on" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></svg>时间表</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"></path></svg>下载</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4v16M9 4v16M13.5 4.5l5 15"></path></svg>我的番剧</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"></path></svg>设置</a>
+</nav>
+</div>
+<p class="cap">S3 只看追番 · 当天无更新<small>开关打开后日期条的数量只算追番，没有的显示「无」；空状态给出一键关闭开关的按钮。没开开关时空状态文案为「这一天没有番剧更新」，不带按钮。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="gap:10px">
+<div class="lt"><b>时间表</b><button class="tgl" aria-pressed="false"><span class="sw"><i></i></span>只看追番</button></div>
+<div class="days">
+<a class="day today" href="#"><span>今天</span><b>7</b><em>14 部</em></a>
+<a class="day" href="#"><span>周二</span><b>8</b><em>11 部</em></a>
+<a class="day" href="#"><span>周三</span><b>9</b><em>12 部</em></a>
+<a class="day" href="#"><span>周四</span><b>10</b><em>12 部</em></a>
+<a class="day" href="#"><span>周五</span><b>11</b><em>13 部</em></a>
+<a class="day on" href="#"><span>周六</span><b>12</b><em>26 部</em></a>
+<a class="day" href="#"><span>周日</span><b>13</b><em>20 部</em></a>
+</div>
+<div class="tl">
+<div class="tg"><span class="tt">00:00</span><div class="tc"><a class="sr" href="#"><div class="cv c6 sm"></div><div class="si"><p class="st">[番剧标题]</p><p class="sm2"><span>★ 7.5</span><span>第1季</span></p><span class="tag">周六 00:00 更新第 7 集</span></div></a></div></div>
+<div class="tg"><span class="tt">01:30</span><div class="tc"><a class="sr" href="#"><div class="cv c2 sm"></div><div class="si"><p class="st">[番剧标题]</p><p class="sm2"><span>★ 8.0</span><span>第2季</span></p><span class="tag">周六 01:30 更新第 10 集</span></div></a><a class="sr" href="#"><div class="cv c4 sm"></div><div class="si"><p class="st">[番剧标题]</p><p class="sm2"><span>★ 6.6</span><span>OVA</span></p><span class="tag">周六 01:30 更新</span></div></a></div></div>
+<div class="tg"><span class="tt">17:00</span><div class="tc"><a class="sr" href="#"><div class="cv c3 sm"></div><div class="si"><p class="st">[番剧标题]</p><p class="sm2"><span>★ 7.2</span><span>第1季</span></p><span class="tag">周六 17:00 更新第 9 集</span></div></a></div></div>
+<div class="tg"><span class="tt" style="font-size:12px;line-height:1.3">时间<br>未定</span><div class="tc"><a class="sr" href="#"><div class="cv c5 sm"></div><div class="si"><p class="st">[番剧标题]</p><p class="sm2"><span>★ —</span><span>WEB</span></p></div></a></div></div>
+</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m15.5 8.5-2 5-5 2 2-5z"></path></svg>发现</a>
+<a class="tab on" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></svg>时间表</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"></path></svg>下载</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4v16M9 4v16M13.5 4.5l5 15"></path></svg>我的番剧</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"></path></svg>设置</a>
+</nav>
+</div>
+<p class="cap">S4 选中其他日期<small>其他日期不画「现在」线、不置灰；今天的日期格保留主题色描边。日期条上左右滑动可切换前一天 / 后一天；放送时间未定的番排在最后。</small></p>
+</div>
+
+</div>
+
+<div class="notes">
+<div class="nc">
+<h2>PC 内容取舍</h2>
+<table>
+<tr><th>PC 内容</th><th>手机</th><th>理由</th></tr>
+<tr><td>副标题：本周日期范围 + 更新时间 + 刷新按钮</td><td><span class="k z">重组</span></td><td>一行小字；刷新改为下拉刷新。</td></tr>
+<tr><td>「只看追番」开关 + 本周追番数</td><td><span class="k z">重组</span></td><td>移到顶栏右侧，做成 44px 高的开关按钮；数量写进副标题。</td></tr>
+<tr><td>7 列星期标签（星期、日期、数量、今天徽标）</td><td><span class="k y">保留</span></td><td>字段全部保留；日期字号从 20 降到 18；今天把「周X」换成「今天」。</td></tr>
+<tr><td>时间线（72px 时间列 + 竖线 + 卡片网格）</td><td><span class="k z">重组</span></td><td>时间列压到 48px、去掉竖线，同一时刻的番纵向排列成整行卡片。</td></tr>
+<tr><td>番剧卡（封面、标题、评分、季数、状态、爱心、下一部描边）</td><td><span class="k y">保留</span></td><td>字段全部保留；状态标签单独占一行。</td></tr>
+<tr><td>右栏「下一部更新」</td><td><span class="k z">重组</span></td><td>时间线上方的一行横幅，点开进入 S2。</td></tr>
+<tr><td>右栏「本周追番」列表</td><td><span class="k z">重组</span></td><td>放进 S2 抽屉，不再常驻占位。</td></tr>
+<tr><td>卡片悬停上浮效果</td><td><span class="k r">隐藏</span></td><td>改为按下时的反馈。</td></tr>
+</table>
+</div>
+<div class="nc">
+<h2>关键交互</h2>
+<ul>
+<li><b>点日期格</b>切换当天；在时间线区域<b>左右滑</b>切到前一天 / 后一天，日期条同步高亮。</li>
+<li>进入页面默认选中今天，并自动滚动到「现在」线附近。</li>
+<li><b>只看追番</b>：点击切换，日期条数量和时间线同步过滤，状态只在本次会话内保留（与 PC 相同）。</li>
+<li><b>横幅 / 卡片</b>：卡片 → 番剧详情；横幅 → S2 抽屉，抽屉里每一行 → 番剧详情。</li>
+<li><b>下拉刷新</b>：重新拉取日历；首屏用骨架屏（日期条 + 3 行卡片）。</li>
+<li><b>空状态</b>：见 S3；<b>出错</b>：整页错误状态 +「重试」，连不上 Bangumi 时与发现页 S4 一致。</li>
+</ul>
+</div>
+<div class="nc">
+<h2>与 PC 的差异 · 组件与接口</h2>
+<ul>
+<li>差异：右栏改为横幅 + 抽屉；时间线改为单列；新增左右滑切换日期。</li>
+<li>新增：<code>DayStrip</code>（7 天日期条）、<code>NextUpBanner</code>，以及共用的 <code>BottomSheet</code>、<code>PullToRefresh</code>。</li>
+<li>修改：<code>SchedulePage</code> 手机分支（页头、Timeline、ShowCard 的行式布局、Rail 移进抽屉）；PC 和平板保持不变。</li>
+<li>接口：不变（<code>getCalendar</code>、<code>listSubscriptions</code>）。</li>
+</ul>
+</div>
+</div>
+</div>
+</body>
+</html>
