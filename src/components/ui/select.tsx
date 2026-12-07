@@ -1,6 +1,9 @@
+import { useState } from "react";
 import { Select as SelectPrimitive } from "radix-ui";
 import { Check, ChevronDown } from "lucide-react";
+import { useIsMobile } from "@/hooks/useMedia";
 import { cn } from "@/lib/utils";
+import { Sheet } from "./sheet";
 
 interface SelectProps<T extends string> {
   /** 空字符串表示未选择，显示 placeholder */
@@ -12,7 +15,12 @@ interface SelectProps<T extends string> {
   className?: string;
 }
 
-export function Select<T extends string>({ value, options, onChange, className, placeholder, ...rest }: SelectProps<T>) {
+export function Select<T extends string>(props: SelectProps<T>) {
+  const mobile = useIsMobile();
+  return mobile ? <SheetSelect {...props} /> : <PopoverSelect {...props} />;
+}
+
+function PopoverSelect<T extends string>({ value, options, onChange, className, placeholder, ...rest }: SelectProps<T>) {
   return (
     <SelectPrimitive.Root value={value} onValueChange={(v) => onChange(v as T)}>
       <SelectPrimitive.Trigger
@@ -52,5 +60,55 @@ export function Select<T extends string>({ value, options, onChange, className, 
         </SelectPrimitive.Content>
       </SelectPrimitive.Portal>
     </SelectPrimitive.Root>
+  );
+}
+
+/** 手机：点开底部单选列表，当前项打勾，行高 52px */
+function SheetSelect<T extends string>({ value, options, onChange, className, placeholder, ...rest }: SelectProps<T>) {
+  const [open, setOpen] = useState(false);
+  const current = options.find((o) => o.value === value);
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={rest["aria-label"]}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+        className={cn(
+          "inline-flex h-10 min-w-28 items-center justify-between gap-2 rounded-lg border border-border-strong bg-surface-2 px-3 text-[15px] text-fg active:bg-surface-3",
+          className,
+          "max-w-full",
+        )}
+      >
+        <span className={cn("truncate", !current && "text-fg-muted")}>{current?.label ?? placeholder}</span>
+        <ChevronDown className="size-4 shrink-0 text-fg-muted" />
+      </button>
+      <Sheet open={open} onOpenChange={setOpen} title={rest["aria-label"]}>
+        <div role="listbox" aria-label={rest["aria-label"]} className="flex flex-col">
+          {options.map((o) => {
+            const selected = o.value === value;
+            return (
+              <button
+                key={o.value}
+                type="button"
+                role="option"
+                aria-selected={selected}
+                onClick={() => {
+                  setOpen(false);
+                  if (!selected) onChange(o.value);
+                }}
+                className={cn(
+                  "flex min-h-[52px] items-center justify-between gap-3 border-b border-border text-left text-base last:border-b-0 active:bg-surface-3",
+                  selected && "font-semibold text-accent",
+                )}
+              >
+                <span className="min-w-0 truncate">{o.label}</span>
+                {selected && <Check className="size-5 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      </Sheet>
+    </>
   );
 }

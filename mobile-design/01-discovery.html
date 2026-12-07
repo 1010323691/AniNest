@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P1 发现 · 手机端原型</title>
+<style>
+/* ===== AniNest 手机端原型通用样式（浅色 Token，与 src/styles/globals.css 一致） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#14161c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:32px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#586073;line-height:1.7}
+.row{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#586073;line-height:1.6;margin-top:2px}
+.ph{width:390px;height:844px;border-radius:40px;background:#f6f5f8;position:relative;overflow:hidden;box-shadow:0 0 0 8px #14161c,0 16px 40px rgb(16 19 28 / .22)}
+.body{position:absolute;inset:0;overflow:hidden;padding:47px 16px 100px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.lt{display:flex;align-items:center;justify-content:space-between;min-height:48px}.lt b{font-size:28px}
+.nb{display:flex;align-items:center;gap:4px;height:48px;margin:0 -8px}.nb b{flex:1;font-size:17px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{width:44px;height:44px;border:0;border-radius:22px;background:transparent;display:flex;align-items:center;justify-content:center;color:#14161c;flex-shrink:0;padding:0}
+.ib.s{background:#fff}
+.srch{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:16px;color:#586073}
+.chips{display:flex;gap:8px;overflow:hidden;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent)}
+.chip{flex-shrink:0;height:34px;padding:0 14px;border-radius:17px;background:#fff;border:1px solid rgb(16 19 28 / .1);font-size:14px;display:flex;align-items:center;gap:4px;color:#14161c}
+.chip.on{background:#e5406a;border-color:#e5406a;color:#fff;font-weight:600}
+.chip i{font-style:normal;font-size:12px;opacity:.75}
+.meta{margin:0;font-size:12px;color:#586073}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.cv{position:relative;aspect-ratio:2/3;border-radius:10px;overflow:hidden}
+.c1{background:linear-gradient(160deg,#f7c6d3,#c9a3d9)}.c2{background:linear-gradient(160deg,#a9cdf2,#7f95d1)}.c3{background:linear-gradient(160deg,#9fdcc4,#5fa89a)}.c4{background:linear-gradient(160deg,#f6d49a,#e09a6b)}.c5{background:linear-gradient(160deg,#d8d0f0,#8f86c4)}.c6{background:linear-gradient(160deg,#f2b8b8,#c76d7e)}
+.sc{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:10px;background:rgb(16 19 28 / .6);color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;gap:2px}
+.hrt{position:absolute;right:0;bottom:0;width:44px;height:44px;border:0;background:transparent;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px;box-sizing:border-box}
+.hrt span{width:28px;height:28px;border-radius:14px;background:rgb(255 255 255 / .9);display:flex;align-items:center;justify-content:center;color:#586073}
+.hrt.on span{background:#e5406a;color:#fff}
+.ct{margin:6px 0 0;font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cm{margin:3px 0 0;font-size:12px;color:#586073;display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
+.pb{height:3px;border-radius:2px;background:#eef0f4;margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:#e5406a}.pb i.ok{background:#12a46b}.pb i.mu{background:#8a91a2}
+.tabs{position:absolute;left:0;right:0;bottom:0;height:83px;box-sizing:border-box;padding-bottom:34px;background:rgb(255 255 255 / .95);border-top:1px solid rgb(16 19 28 / .08);display:flex;z-index:2}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#586073;text-decoration:none;position:relative}
+.tab.on{color:#e5406a;font-weight:600}
+.scrim{position:absolute;inset:0;background:rgb(16 19 28 / .42);z-index:3}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:20px 20px 0 0;padding:8px 16px 42px;z-index:4;display:flex;flex-direction:column;gap:12px;max-height:90%;box-sizing:border-box}
+.hdl{width:36px;height:5px;border-radius:3px;background:#d5d8df;margin:0 auto 2px}
+.sh{display:flex;align-items:center;justify-content:space-between}.sh b{font-size:17px}
+.btn{height:48px;border-radius:12px;border:0;font-size:16px;font-weight:600;background:#eef0f4;color:#14161c;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 16px}
+.btn.pri{background:#e5406a;color:#fff}.btn.dg{color:#dc3a3a}
+.bar{display:flex;gap:10px}.bar .btn{flex:1}
+.li{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.li:last-child{border-bottom:0}
+.rad{width:22px;height:22px;border-radius:11px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.rad.on{border:7px solid #e5406a}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;font-size:12px;background:#eef0f4;color:#586073;white-space:nowrap}
+.tag.ac{background:rgb(229 64 106 / .1);color:#c7335a}.tag.ok{background:rgb(18 164 107 / .12);color:#0d7a50}.tag.wa{background:rgb(201 138 7 / .14);color:#8a5d00}.tag.dg{background:rgb(220 58 58 / .1);color:#b52b2b}
+.sk{background:linear-gradient(90deg,#eceef3,#f4f5f8,#eceef3);border-radius:8px}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 24px}
+.empty b{font-size:17px}.empty p{margin:0;font-size:14px;color:#586073;line-height:1.6}
+.ill{width:120px;height:120px;border-radius:60px;background:#f7c6d3;opacity:.6}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.nc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+.nc td,.nc th{padding:7px 8px;border-bottom:1px solid rgb(16 19 28 / .08);text-align:left;vertical-align:top}
+.nc th{color:#586073;font-weight:600;font-size:12px}
+.k{display:inline-block;min-width:34px;font-size:12px;font-weight:600;padding:1px 6px;border-radius:5px;text-align:center}
+.k.y{background:rgb(18 164 107 / .12);color:#0d7a50}.k.z{background:rgb(169 205 242 / .45);color:#2b5a8c}.k.r{background:rgb(246 212 154 / .5);color:#7a5200}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd">
+<h1>P1 发现 <span style="font-size:15px;font-weight:400;color:#586073">/discovery · 390 × 844 · 浅色</span></h1>
+<p>目标：在手机上快速浏览当季新番、搜索番剧，并一步完成追番。</p>
+</div>
+
+<div class="row">
+
+<!-- S1 默认 -->
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="lt"><b>发现</b></div>
+<div class="srch"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>搜索番剧</div>
+<div class="chips"><span class="chip on">本季新番</span><span class="chip">2026 夏</span><span class="chip">2026 春</span><span class="chip">2026 冬</span><span class="chip">更早 ▾</span></div>
+<p class="meta">2026 年秋季 · 共 58 部 · 3 分钟前更新</p>
+<div class="grid3">
+<div><div class="cv c1"><span class="sc">★ 8.6</span><button class="hrt on" aria-label="已追番"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.3 4.5 7 4.5c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.7 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"></path></svg></span></button></div><p class="ct">葬送的芙莉莲 第二季</p><div class="pb"><i style="width:75%"></i></div><p class="cm"><span>更新至 9/12</span><span>第2季</span></p></div>
+<div><div class="cv c2"><span class="sc">★ 7.9</span><button class="hrt" aria-label="追番"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.3 4.5 7 4.5c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.7 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"></path></svg></span></button></div><p class="ct">[番剧标题，最多显示两行]</p><div class="pb"><i class="mu" style="width:66%"></i></div><p class="cm"><span>更新至 8/12</span><span>第1季</span></p></div>
+<div><div class="cv c3"><span class="sc">★ 7.2</span><button class="hrt" aria-label="追番"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.3 4.5 7 4.5c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.7 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"></path></svg></span></button></div><p class="ct">[番剧标题]</p><div class="pb"><i class="mu" style="width:0"></i></div><p class="cm"><span>10月11日开播</span><span>WEB</span></p></div>
+<div><div class="cv c4"><span class="sc">★ 8.1</span><button class="hrt on" aria-label="已追番"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.3 4.5 7 4.5c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.7 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"></path></svg></span></button></div><p class="ct">[番剧标题]</p><div class="pb"><i class="ok" style="width:100%"></i></div><p class="cm"><span>全 12 集</span><span>第3季</span></p></div>
+<div><div class="cv c5"><span class="sc">★ 6.8</span><button class="hrt" aria-label="追番"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.3 4.5 7 4.5c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.7 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"></path></svg></span></button></div><p class="ct">[番剧标题]</p><div class="pb"><i class="mu" style="width:50%"></i></div><p class="cm"><span>更新至 6/12</span><span>OVA</span></p></div>
+<div><div class="cv c6"><span class="sc">★ 7.5</span><button class="hrt" aria-label="追番"><span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.5-9.3C1 8 3.3 4.5 7 4.5c2 0 3.6 1 5 2.8 1.4-1.8 3-2.8 5-2.8 3.7 0 6 3.5 4.5 7.2C19.5 16.4 12 21 12 21z"></path></svg></span></button></div><p class="ct">[番剧标题]</p><div class="pb"><i class="mu" style="width:58%"></i></div><p class="cm"><span>更新至 7/12</span><span>第1季</span></p></div>
+</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab on" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m15.5 8.5-2 5-5 2 2-5z"></path></svg>发现</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></svg>时间表</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14"></path></svg>下载</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4v16M9 4v16M13.5 4.5l5 15"></path></svg>我的番剧</a>
+<a class="tab" href="#"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"></path></svg>设置</a>
+</nav>
+</div>
+<p class="cap">S1 默认：本季新番<small>搜索框常驻在标题下；季度改为横滑 Chip；3 列海报，追番爱心常显在封面右下角（44px 点击区）；下拉刷新。</small></p>
+</div>
+
+<!-- S2 搜索 -->
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div style="display:flex;align-items:center;gap:8px;margin-top:4px">
+<div class="srch" style="flex:1;color:#14161c;border-color:#e5406a"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#586073" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>芙莉莲</div>
+<button class="ib" style="width:auto;padding:0 4px;font-size:16px;color:#e5406a">取消</button>
+</div>
+<p class="meta">找到 6 部 · 继续下滑自动加载</p>
+<div class="grid3">
+<div><div class="cv c1"><span class="sc">★ 8.6</span></div><p class="ct">葬送的芙莉莲 第二季</p><p class="cm"><span>2026年10月</span><span>TV</span></p></div>
+<div><div class="cv c2"><span class="sc">★ 9.1</span></div><p class="ct">葬送的芙莉莲</p><p class="cm"><span>2023年9月</span><span>TV</span></p></div>
+<div><div class="cv c5"><span class="sc">★ 7.0</span></div><p class="ct">葬送的芙莉莲 ～普通的魔法～</p><p class="cm"><span>2024年3月</span><span>WEB</span></p></div>
+<div><div class="cv sk"></div><div class="sk" style="height:14px;margin-top:8px"></div><div class="sk" style="height:12px;margin-top:6px;width:60%"></div></div>
+<div><div class="cv sk"></div><div class="sk" style="height:14px;margin-top:8px"></div><div class="sk" style="height:12px;margin-top:6px;width:60%"></div></div>
+<div><div class="cv sk"></div><div class="sk" style="height:14px;margin-top:8px"></div><div class="sk" style="height:12px;margin-top:6px;width:60%"></div></div>
+</div>
+</div>
+<div style="position:absolute;left:0;right:0;bottom:0;height:300px;background:#d1d4db;z-index:2;display:flex;align-items:center;justify-content:center;color:#586073;font-size:14px">系统键盘</div>
+</div>
+<p class="cap">S2 搜索中<small>点搜索框后季度 Chip 隐藏、Tab 栏被键盘盖住；结果沿用同一套卡片；滚到距底部 600px 时自动加载下一页，失败时在末尾显示「点击重试」。</small></p>
+</div>
+
+<!-- S3 选字幕组抽屉 -->
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="lt"><b>发现</b></div>
+<div class="srch">搜索番剧</div>
+<div class="grid3">
+<div><div class="cv c1"></div></div><div><div class="cv c2"></div></div><div><div class="cv c3"></div></div>
+</div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="sh"><b>选择字幕组</b><button class="ib" aria-label="关闭"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>
+<p class="meta" style="margin-top:-6px">葬送的芙莉莲 第二季 · 已找到 4 个字幕组</p>
+<div>
+<div class="li"><span class="rad on"></span><div style="flex:1"><div>[字幕组 A]</div><div style="margin-top:4px;display:flex;gap:6px"><span class="tag">1080P</span><span class="tag">简繁内封</span><span class="tag">12 集</span></div></div></div>
+<div class="li"><span class="rad"></span><div style="flex:1"><div>[字幕组 B]</div><div style="margin-top:4px;display:flex;gap:6px"><span class="tag">1080P</span><span class="tag">简体</span><span class="tag">9 集</span></div></div></div>
+<div class="li"><span class="rad"></span><div style="flex:1"><div>[字幕组 C]</div><div style="margin-top:4px;display:flex;gap:6px"><span class="tag">720P</span><span class="tag">繁体</span><span class="tag">9 集</span></div></div></div>
+<div class="li"><span class="rad"></span><div style="flex:1"><div>[字幕组 D]</div><div style="margin-top:4px;display:flex;gap:6px"><span class="tag">4K</span><span class="tag">简体</span><span class="tag">3 集</span></div></div></div>
+</div>
+<div class="bar"><button class="btn">取消</button><button class="btn pri">追番</button></div>
+</div>
+</div>
+<p class="cap">S3 追番 · 选择字幕组（指定字幕组模式）<small>原 600px 宽弹窗改为底部抽屉；解析中显示骨架行；单选行整行可点，高 52px 以上；主按钮在右下角拇指区。</small></p>
+</div>
+
+<!-- S4 长按 / 连接失败 -->
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="lt"><b>发现</b></div>
+<div class="srch">搜索番剧</div>
+<div class="chips"><span class="chip on">本季新番</span><span class="chip">2026 夏</span><span class="chip">2026 春</span></div>
+<div class="empty">
+<div class="ill"></div>
+<b>连不上 Bangumi</b>
+<p>官方数据源暂时无法访问。可以在设置里启用备用数据源后再试。</p>
+<div style="display:flex;gap:10px;width:100%;margin-top:6px"><button class="btn" style="flex:1">去网络设置</button><button class="btn pri" style="flex:1">重试</button></div>
+</div>
+</div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab on" href="#">发现</a><a class="tab" href="#">时间表</a><a class="tab" href="#">下载</a><a class="tab" href="#">我的番剧</a><a class="tab" href="#">设置</a>
+</nav>
+</div>
+<p class="cap">S4 数据源连不上<small>原「数据源告警」居中弹窗改为页内错误状态，操作按钮放在拇指区；有缓存时仍显示旧列表，并在顶部显示一条提示。</small></p>
+</div>
+
+<!-- S5 长按菜单 -->
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="lt"><b>发现</b></div>
+<div class="srch">搜索番剧</div>
+<div class="grid3"><div><div class="cv c1"></div></div><div><div class="cv c2"></div></div><div><div class="cv c3"></div></div><div><div class="cv c4"></div></div><div><div class="cv c5"></div></div><div><div class="cv c6"></div></div></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div style="display:flex;gap:12px;align-items:center"><div class="cv c2" style="width:48px;flex-shrink:0;border-radius:8px"></div><div><b style="font-size:16px">[番剧标题]</b><p class="meta" style="margin-top:4px">★ 7.9 · 更新至 8/12 · 第1季</p></div></div>
+<div>
+<div class="li">追番</div>
+<div class="li">查看详情</div>
+<div class="li">在 Bangumi 查看</div>
+</div>
+<button class="btn">取消</button>
+</div>
+</div>
+<p class="cap">S5 长按卡片（尝试）<small>长按 500ms 轻震后弹出操作表；功能与点爱心、点卡片相同，只是提供一个顺手的入口。不支持长按的浏览器不影响使用。</small></p>
+</div>
+
+</div>
+
+<div class="notes">
+<div class="nc">
+<h2>PC 内容取舍</h2>
+<table>
+<tr><th>PC 内容</th><th>手机</th><th>理由</th></tr>
+<tr><td>页头标题 + 320px 搜索框同行</td><td><span class="k z">重组</span></td><td>搜索框占满一行、放在标题下，常驻可见。</td></tr>
+<tr><td>季度分段（4 项）+「更早」下拉</td><td><span class="k z">重组</span></td><td>合并为一行横滑 Chip；「更早」点开底部列表选择年份季度。</td></tr>
+<tr><td>更新时间 + 刷新按钮（Tooltip）</td><td><span class="k z">重组</span></td><td>改为下拉刷新，更新时间显示成一行小字。</td></tr>
+<tr><td>卡片（评分、爱心、标题、进度、更新进度、季数）</td><td><span class="k y">保留</span></td><td>字段全部保留，3 列排布；标题由一行改为两行。</td></tr>
+<tr><td>悬停才出现的追番按钮</td><td><span class="k z">重组</span></td><td>改为常显的爱心按钮，未追番时为白底灰心。</td></tr>
+<tr><td>「加载更多」按钮</td><td><span class="k z">重组</span></td><td>滚动到底自动加载。</td></tr>
+<tr><td>卡片悬停上浮效果</td><td><span class="k r">隐藏</span></td><td>触屏没有悬停，改为按下时缩小到 0.97。</td></tr>
+</table>
+</div>
+<div class="nc">
+<h2>关键交互</h2>
+<ul>
+<li><b>点击卡片</b> → 番剧详情（push，从右侧滑入）。</li>
+<li><b>点击爱心</b>：未追番 → 追番（指定字幕组模式下先弹 S3）；已追番 → 弹出操作表（取消追番、暂停），不会一点就取消。</li>
+<li><b>下拉刷新</b>：重新拉取当季数据；首次进入显示骨架屏和获取进度。</li>
+<li><b>Chip</b>：选中项自动滚进视野；「更早」打开年份和季度的双列选择抽屉。</li>
+<li><b>搜索</b>：输入 300ms 后自动搜索，关键词写入 URL <code>?q=</code>；「取消」清空并回到季度视图。</li>
+<li><b>空状态</b>：搜索无结果时显示「没有找到相关番剧」和换个关键词的提示。</li>
+<li><b>错误</b>：见 S4；只是加载下一页失败时，在列表末尾重试。</li>
+</ul>
+</div>
+<div class="nc">
+<h2>与 PC 的差异 · 组件与接口</h2>
+<ul>
+<li>新增：<code>ChipScroller</code>、<code>PullToRefresh</code>、<code>BottomSheet</code>、<code>LongPress</code>、无限滚动钩子。</li>
+<li>修改：<code>AnimeCard</code>（手机上爱心常显、标题两行）、<code>FollowButton</code>（已追时点击弹操作表）、<code>PickGroupDialog</code>（手机上改为抽屉）、<code>SourceAlertDialog</code>（手机上改为页内状态）、<code>DiscoveryPage</code> 页头。</li>
+<li>接口：不变（<code>getSeason</code>、<code>searchAnime</code>、<code>subscribe</code>、<code>prepareSubscribe</code> 等）。</li>
+</ul>
+</div>
+</div>
+</div>
+</body>
+</html>

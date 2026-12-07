@@ -8,6 +8,7 @@ import { useUiStore } from "@/stores/ui";
 import { cn } from "@/lib/utils";
 import { UpdateEntry } from "@/features/updater/update-entry";
 import { useRuntimeContext } from "@/services/runtime";
+import { useIsTabletTouch } from "@/hooks/useMedia";
 
 type NavKey = "discovery" | "schedule" | "download" | "library" | "settings";
 
@@ -52,7 +53,11 @@ function NavItem({ to, label, icon: Icon, collapsed }: { to: string; label: stri
 
 export function Sidebar() {
   const { t } = useTranslation();
-  const { sidebarCollapsed: collapsed, toggleSidebar } = useUiStore();
+  const { sidebarCollapsed, sidebarTouched, setSidebarCollapsed } = useUiStore();
+  // 平板竖屏默认收起侧栏，给内容让出宽度；用户手动展开或收起后按用户的选择
+  const tablet = useIsTabletTouch();
+  const collapsed = sidebarTouched ? sidebarCollapsed : sidebarCollapsed || tablet;
+  const toggleSidebar = () => setSidebarCollapsed(!collapsed);
   const ctx = useRuntimeContext();
   const remoteLabel = ctx.mode === "remote" ? (ctx.activeProfile?.name ?? t("mode.remoteShort")) : null;
   const remoteConnected = ctx.connectionState?.state === "connected";

@@ -16,6 +16,8 @@ import { isDesktopRemote, isRemoteBackend, isWeb, useRuntimeContext } from "@/se
 import { useApplyPreferences } from "@/hooks/useApplyPreferences";
 import { useServerUpgradeReload } from "@/hooks/useServerUpgradeReload";
 import { useSettings } from "@/hooks/useSettings";
+import { useIsMobile } from "@/hooks/useMedia";
+import { useUiStore } from "@/stores/ui";
 import { useSourceWatcher } from "@/hooks/useSourceStatus";
 import { useSubscriptionEvents } from "@/hooks/useSubscriptions";
 import { queryClient } from "@/services/queryClient";
@@ -25,7 +27,10 @@ function Preferences() {
   const ctx = useRuntimeContext();
   const { data } = useSettings();
   // 远程客户端模式下主题与语言取自客户端共享偏好，不受服务端其他设备覆盖
-  const effectiveTheme = isDesktopRemote() ? ctx.prefs?.theme : data?.general.theme;
+  // 手机端主题按设备保存在本机（默认浅色），不跟服务端设置走，PC 不受影响
+  const mobile = useIsMobile();
+  const mobileTheme = useUiStore((s) => s.mobileTheme);
+  const effectiveTheme = mobile ? mobileTheme : isDesktopRemote() ? ctx.prefs?.theme : data?.general.theme;
   const effectiveLang = isDesktopRemote() ? ctx.prefs?.language : data?.general.language;
   useApplyPreferences(effectiveTheme, effectiveLang);
   useSubscriptionEvents();

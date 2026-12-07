@@ -32,6 +32,8 @@ export function useApplyPreferences(theme: "dark" | "light" | "system" | undefin
       applied.current = true;
       root.classList.toggle("dark", dark);
       root.style.colorScheme = dark ? "dark" : "light";
+      // 手机浏览器状态栏 / 主屏 App 顶栏颜色跟随主题
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#10131a" : "#ffffff");
       saveBoot({ theme });
     };
     apply();

@@ -10,7 +10,7 @@ export function Toaster() {
   const { t: tr } = useTranslation();
   const { toasts, dismiss } = useToastStore();
   return (
-    <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-5 z-[60] flex w-80 flex-col gap-2">
+    <div aria-live="polite" className="pointer-events-none fixed right-5 bottom-5 z-[60] flex w-80 flex-col gap-2 max-md:right-4 max-md:bottom-[calc(4.25rem+env(safe-area-inset-bottom))] max-md:left-4 max-md:w-auto">
       {toasts.map((t) => {
         const Icon = icons[t.tone];
         return (
@@ -21,10 +21,10 @@ export function Toaster() {
           >
             <Icon className={cn("mt-0.5 size-4 shrink-0", tones[t.tone])} />
             <div className="min-w-0 flex-1">
-              <p className="text-[13px] font-medium">{t.title}</p>
+              <p className="text-[13px] font-medium max-md:text-sm">{t.title}</p>
               {t.description && <p className="mt-0.5 text-xs break-all text-fg-muted">{t.description}</p>}
             </div>
-            <button aria-label={tr("common.dismiss")} onClick={() => dismiss(t.id)} className="text-fg-subtle hover:text-fg">
+            <button aria-label={tr("common.dismiss")} onClick={() => dismiss(t.id)} className="text-fg-subtle hover:text-fg max-md:-m-3 max-md:flex max-md:size-11 max-md:items-center max-md:justify-center">
               <X className="size-4" />
             </button>
           </div>

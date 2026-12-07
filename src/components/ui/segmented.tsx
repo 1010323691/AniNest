@@ -20,7 +20,7 @@ export function Segmented<T extends string>({ value, options, onChange, ...rest 
       type="single"
       value={value}
       onValueChange={(v) => v && onChange(v as T)}
-      className="inline-flex rounded-md bg-surface-3 p-0.5"
+      className="inline-flex rounded-md bg-surface-3 p-0.5 max-md:flex max-md:w-full max-md:rounded-lg"
       aria-label={rest["aria-label"]}
     >
       {options.map((o) => (
@@ -29,7 +29,7 @@ export function Segmented<T extends string>({ value, options, onChange, ...rest 
           value={o.value}
           className={cn(
             // 未选中的项悬停时浮起一层半透明底，提示可点；选中项本身已是白底，不再变化
-            "h-7 cursor-pointer rounded-[5px] px-3 text-[13px] text-fg-muted transition-[color,background-color,transform] duration-150",
+            "h-7 cursor-pointer rounded-[5px] px-3 text-[13px] text-fg-muted transition-[color,background-color,transform] duration-150 max-md:h-9 max-md:flex-1 max-md:px-2 max-md:text-sm max-md:rounded-md",
             "hover:bg-surface-2/55 hover:text-fg active:scale-[0.97]",
             "data-[state=on]:cursor-default data-[state=on]:bg-surface-2 data-[state=on]:text-fg data-[state=on]:shadow-card data-[state=on]:active:scale-100",
           )}

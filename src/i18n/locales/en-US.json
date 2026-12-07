@@ -28,7 +28,12 @@
     "delete": "Delete",
     "errorTitle": "Something went wrong",
     "back": "Back",
-    "dismiss": "Dismiss"
+    "dismiss": "Dismiss",
+    "close": "Close",
+    "more": "More actions",
+    "refreshing": "Refreshing…",
+    "releaseToRefresh": "Release to refresh",
+    "pullToRefresh": "Pull to refresh"
   },
   "pages": {
     "discovery": {

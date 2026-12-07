@@ -3,9 +3,13 @@
   try {
     var boot = JSON.parse(localStorage.getItem("aninest.boot") || "{}");
     var root = document.documentElement;
-    var dark = boot.theme === "dark" ? true : boot.theme === "light" ? false : window.matchMedia("(prefers-color-scheme: dark)").matches;
+    // 手机首次打开、还没记过主题时默认浅色（手机端主题按设备保存）
+    var theme = boot.theme || (window.matchMedia("(max-width: 767.98px)").matches ? "light" : "system");
+    var dark = theme === "dark" ? true : theme === "light" ? false : window.matchMedia("(prefers-color-scheme: dark)").matches;
     root.classList.toggle("dark", dark);
     root.style.colorScheme = dark ? "dark" : "light";
+    var meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", dark ? "#10131a" : "#ffffff");
     if (boot.language) root.lang = boot.language;
   } catch (e) {}
 })();

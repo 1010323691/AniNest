@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P0 登录与全局弹层 · 手机端原型</title>
+<style>
+/* ===== AniNest 手机端原型通用样式（浅色 Token，与 src/styles/globals.css 一致） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#14161c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:32px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#586073;line-height:1.7}
+.row{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#586073;line-height:1.6;margin-top:2px}
+.ph{width:390px;height:844px;border-radius:40px;background:#f6f5f8;position:relative;overflow:hidden;box-shadow:0 0 0 8px #14161c,0 16px 40px rgb(16 19 28 / .22)}
+.body{position:absolute;inset:0;overflow:hidden;padding:47px 16px 100px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.lt{display:flex;align-items:center;justify-content:space-between;min-height:48px}.lt b{font-size:28px}
+.nb{display:flex;align-items:center;gap:4px;height:48px;margin:0 -8px}.nb b{flex:1;font-size:17px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{width:44px;height:44px;border:0;border-radius:22px;background:transparent;display:flex;align-items:center;justify-content:center;color:#14161c;flex-shrink:0;padding:0}
+.ib.s{background:#fff}
+.srch{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:16px;color:#586073}
+.chips{display:flex;gap:8px;overflow:hidden;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent)}
+.chip{flex-shrink:0;height:34px;padding:0 14px;border-radius:17px;background:#fff;border:1px solid rgb(16 19 28 / .1);font-size:14px;display:flex;align-items:center;gap:4px;color:#14161c}
+.chip.on{background:#e5406a;border-color:#e5406a;color:#fff;font-weight:600}
+.chip i{font-style:normal;font-size:12px;opacity:.75}
+.meta{margin:0;font-size:12px;color:#586073}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.cv{position:relative;aspect-ratio:2/3;border-radius:10px;overflow:hidden}
+.c1{background:linear-gradient(160deg,#f7c6d3,#c9a3d9)}.c2{background:linear-gradient(160deg,#a9cdf2,#7f95d1)}.c3{background:linear-gradient(160deg,#9fdcc4,#5fa89a)}.c4{background:linear-gradient(160deg,#f6d49a,#e09a6b)}.c5{background:linear-gradient(160deg,#d8d0f0,#8f86c4)}.c6{background:linear-gradient(160deg,#f2b8b8,#c76d7e)}
+.sc{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:10px;background:rgb(16 19 28 / .6);color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;gap:2px}
+.hrt{position:absolute;right:0;bottom:0;width:44px;height:44px;border:0;background:transparent;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px;box-sizing:border-box}
+.hrt span{width:28px;height:28px;border-radius:14px;background:rgb(255 255 255 / .9);display:flex;align-items:center;justify-content:center;color:#586073}
+.hrt.on span{background:#e5406a;color:#fff}
+.ct{margin:6px 0 0;font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cm{margin:3px 0 0;font-size:12px;color:#586073;display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
+.pb{height:3px;border-radius:2px;background:#eef0f4;margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:#e5406a}.pb i.ok{background:#12a46b}.pb i.mu{background:#8a91a2}
+.tabs{position:absolute;left:0;right:0;bottom:0;height:83px;box-sizing:border-box;padding-bottom:34px;background:rgb(255 255 255 / .95);border-top:1px solid rgb(16 19 28 / .08);display:flex;z-index:2}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#586073;text-decoration:none;position:relative}
+.tab.on{color:#e5406a;font-weight:600}
+.scrim{position:absolute;inset:0;background:rgb(16 19 28 / .42);z-index:3}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:20px 20px 0 0;padding:8px 16px 42px;z-index:4;display:flex;flex-direction:column;gap:12px;max-height:90%;box-sizing:border-box}
+.hdl{width:36px;height:5px;border-radius:3px;background:#d5d8df;margin:0 auto 2px}
+.sh{display:flex;align-items:center;justify-content:space-between}.sh b{font-size:17px}
+.btn{height:48px;border-radius:12px;border:0;font-size:16px;font-weight:600;background:#eef0f4;color:#14161c;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 16px}
+.btn.pri{background:#e5406a;color:#fff}.btn.dg{color:#dc3a3a}
+.bar{display:flex;gap:10px}.bar .btn{flex:1}
+.li{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.li:last-child{border-bottom:0}
+.rad{width:22px;height:22px;border-radius:11px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.rad.on{border:7px solid #e5406a}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;font-size:12px;background:#eef0f4;color:#586073;white-space:nowrap}
+.tag.ac{background:rgb(229 64 106 / .1);color:#c7335a}.tag.ok{background:rgb(18 164 107 / .12);color:#0d7a50}.tag.wa{background:rgb(201 138 7 / .14);color:#8a5d00}.tag.dg{background:rgb(220 58 58 / .1);color:#b52b2b}
+.sk{background:linear-gradient(90deg,#eceef3,#f4f5f8,#eceef3);border-radius:8px}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 24px}
+.empty b{font-size:17px}.empty p{margin:0;font-size:14px;color:#586073;line-height:1.6}
+.ill{width:120px;height:120px;border-radius:60px;background:#f7c6d3;opacity:.6}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.nc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+.nc td,.nc th{padding:7px 8px;border-bottom:1px solid rgb(16 19 28 / .08);text-align:left;vertical-align:top}
+.nc th{color:#586073;font-weight:600;font-size:12px}
+.k{display:inline-block;min-width:34px;font-size:12px;font-weight:600;padding:1px 6px;border-radius:5px;text-align:center}
+.k.y{background:rgb(18 164 107 / .12);color:#0d7a50}.k.z{background:rgb(169 205 242 / .45);color:#2b5a8c}.k.r{background:rgb(246 212 154 / .5);color:#7a5200}
+/* ===== P0 登录与全局弹层追加 ===== */
+.inp{height:48px;border-radius:12px;border:1px solid rgb(16 19 28 / .14);background:#fff;font-size:16px;padding:0 14px;display:flex;align-items:center;color:#14161c;box-sizing:border-box}
+.inp.ph{color:#586073}.inp.err{border:2px solid #dc3a3a}.inp.foc{border:2px solid #e5406a}
+.lab{margin:0 0 6px;font-size:13px;color:#586073;font-weight:600}
+.logo{width:72px;height:72px;border-radius:20px;background:linear-gradient(160deg,#f7c6d3,#e5406a);margin:0 auto}
+.dots{display:flex;gap:6px;justify-content:center}.dots i{width:24px;height:4px;border-radius:2px;background:#d5d8df}.dots i.on{background:#e5406a}
+.lat{margin-left:auto;font-size:13px;color:#586073;white-space:nowrap}
+.ok{color:#0d7a50}.bad{color:#b52b2b}
+.note{background:rgb(229 64 106 / .08);border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.6;color:#14161c}
+.crumb{display:flex;gap:4px;align-items:center;font-size:13px;color:#586073;overflow:hidden;white-space:nowrap}
+.crumb b{color:#14161c;font-weight:600}
+.cb{width:22px;height:22px;border-radius:6px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.cb.on{background:#e5406a;border-color:#e5406a}
+.toast{position:absolute;left:16px;right:16px;bottom:95px;z-index:5;background:#14161c;color:#fff;border-radius:12px;padding:12px 14px;font-size:14px;line-height:1.5;display:flex;align-items:center;gap:10px;box-shadow:0 8px 32px rgb(16 19 28 / .25)}
+.toast .ic{width:22px;height:22px;border-radius:11px;background:#34d399;color:#14161c;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.wn li{font-size:14px;line-height:1.6}
+.ill{width:96px;height:96px;border-radius:48px;background:#f7c6d3;opacity:.6;margin:0 auto}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd">
+<h1>P0 登录与全局弹层 <span style="font-size:15px;font-weight:400;color:#586073">AuthGate 及全局弹层 · 390 × 844 · 浅色</span></h1>
+<p>目标：手机浏览器打开后能顺利设置密码、登录、完成首次引导；全局弹层统一为底部抽屉或全屏页，主按钮都在拇指区。</p>
+</div>
+
+<div class="row">
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="padding-top:96px;gap:16px">
+<div class="logo"></div>
+<div style="text-align:center"><b style="font-size:24px">设置访问密码</b><p style="margin:8px 0 0;font-size:14px;color:#586073;line-height:1.7">首次使用网页版，请先设置访问密码。之后在任何设备打开都需要输入它，防止局域网里的其他人管理你的媒体和下载。</p></div>
+<div><p class="lab">访问密码</p><div class="inp">••••••••</div></div>
+<div><p class="lab">再次输入</p><div class="inp foc">••••••••</div><p class="meta" style="margin-top:6px">至少 6 位，可在设置页修改</p></div>
+</div>
+<div style="position:absolute;left:16px;right:16px;bottom:42px;z-index:2"><button class="btn pri" style="width:100%">设置并进入</button></div>
+</div>
+<p class="cap">S1 首次设置密码<small>原居中卡片（380px）改为整屏，内容靠上、主按钮固定在底部；键盘弹出时按钮跟到键盘上方。两次输入不一致时，在第二个输入框下方显示红字。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="padding-top:96px;gap:16px">
+<div class="logo"></div>
+<div style="text-align:center"><b style="font-size:24px">登录 AniNest</b><p style="margin:8px 0 0;font-size:14px;color:#586073">请输入访问密码。</p></div>
+<div><p class="lab">访问密码</p><div class="inp err">••••••</div><p style="margin:6px 0 0;font-size:12px;color:#b52b2b">密码不正确</p></div>
+</div>
+<div style="position:absolute;left:16px;right:16px;bottom:42px;z-index:2"><button class="btn pri" style="width:100%">登录</button></div>
+</div>
+<p class="cap">S2 登录 · 密码错误<small>输入框使用 <code>autocomplete="current-password"</code>，可调用系统密码管理器；连续失败被锁定时，错误文字改为后端返回的锁定提示。连不上服务时，整屏显示「连不上 AniNest 服务，请稍后重试。」和「重试」。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="gap:14px">
+<div style="display:flex;align-items:center;justify-content:space-between;height:48px"><div class="dots" aria-label="引导进度 3 / 3"><i class="on"></i><i class="on"></i><i class="on"></i></div><button class="ib" style="width:auto;padding:0 6px;font-size:15px;color:#586073">跳过引导</button></div>
+<div><b style="font-size:24px">网络检测</b><p style="margin:8px 0 0;font-size:14px;color:#586073;line-height:1.7">番剧资料来自 Bangumi（bgm.tv）。检测能否直连，连不上时推荐可用的备用源。</p></div>
+<p class="lab" style="margin:4px 0 -6px">检测结果</p>
+<div style="background:#fff;border-radius:12px;padding:0 14px">
+<div class="li">Bangumi 官方<span class="lat bad">无法连接</span></div>
+<div class="li">bgm.lat（第三方）<span class="lat ok">86 毫秒</span></div>
+<div class="li">AniBT（第三方）<span class="lat ok">142 毫秒</span></div>
+</div>
+<div class="note">无法直连 Bangumi，推荐使用备用源「bgm.lat」。</div>
+<div class="bar"><button class="btn" style="height:44px">重新检测</button><button class="btn" style="height:44px;color:#c7335a">使用「bgm.lat」</button></div>
+</div>
+<div style="position:absolute;left:16px;right:16px;bottom:42px;z-index:2" class="bar"><button class="btn">上一步</button><button class="btn pri">开始追番</button></div>
+</div>
+<p class="cap">S3 首次引导 · 第 3 步（共 3 步）<small>原居中弹窗改为全屏分步页，不能下滑关闭；顶部是进度条和「跳过引导」，底部固定「上一步 / 下一步」。第 1 步选择存放位置（两个目录行，点「更改」进入目录浏览），第 2 步添加资源站（与设置页的资源站页相同）。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="nb"><button class="ib" aria-label="关闭"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button><b>选择保存位置</b><span style="width:44px"></span></div>
+<div class="crumb"><span>/</span><span>›</span><span>volume1</span><span>›</span><b>anime</b></div>
+<div style="background:#fff;border-radius:12px;padding:0 14px">
+<div class="li"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#586073" stroke-width="1.8" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg>上一级</div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e5406a" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><span style="flex:1">downloads</span><span class="chev" style="color:#8a91a2;font-size:22px">›</span></div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e5406a" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><span style="flex:1">library</span><span class="chev" style="color:#8a91a2;font-size:22px">›</span></div>
+<div class="li"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#e5406a" stroke-width="1.8" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg><span style="flex:1">[其他目录]</span><span class="chev" style="color:#8a91a2;font-size:22px">›</span></div>
+</div>
+</div>
+<div style="position:absolute;left:0;right:0;bottom:0;padding:12px 16px 34px;background:rgb(246 245 248 / .96);border-top:1px solid rgb(16 19 28 / .08);z-index:2;display:flex;flex-direction:column;gap:6px"><p class="meta" style="font-family:'SF Mono',ui-monospace,monospace">/volume1/anime</p><button class="btn pri">选择此目录</button></div>
+</div>
+<p class="cap">S4 服务器目录浏览（全屏）<small>原 32rem 弹窗改为全屏页。顶部面包屑可点击跳回任一级；点文件夹进入，整行 52px 高；底部固定显示当前路径和「选择此目录」。导入本地番剧、保存位置、下载目录都用这个页面。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="lt"><b>下载</b></div>
+<div style="height:120px;border-radius:12px;background:#fff"></div>
+<div style="height:120px;border-radius:12px;background:#fff"></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet" style="gap:10px">
+<div class="hdl"></div>
+<div style="text-align:center;padding:4px 8px"><b style="font-size:17px">删除这个下载任务？</b><p style="margin:6px 0 0;font-size:14px;color:#586073;line-height:1.6">葬送的芙莉莲 第二季 · 第 12 集</p></div>
+<div class="li" style="border-top:1px solid rgb(16 19 28 / .08)"><span class="cb on"></span><span style="flex:1">同时删除已下载的文件</span></div>
+<button class="btn" style="background:#dc3a3a;color:#fff">删除</button>
+<button class="btn">取消</button>
+</div>
+</div>
+<p class="cap">S5 通用危险确认（操作表）<small>替代居中的 ConfirmDialog / AlertDialog：标题和对象说明在上，附加选项（如「同时删除文件」）在确认按钮上方，危险按钮红底，「取消」放在最下面的拇指区。危险确认不能点遮罩关闭，避免误触。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="lt"><b>设置</b></div>
+<div style="height:200px;border-radius:12px;background:#fff"></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="ill"></div>
+<div style="text-align:center"><b style="font-size:20px">发现新版本 v0.6.2</b><p style="margin:6px 0 0;font-size:14px;color:#586073">小巢学会了新本领，更新一下吧</p></div>
+<div style="background:#f6f5f8;border-radius:12px;padding:12px 14px;max-height:150px;overflow:hidden"><ul class="wn" style="margin:0;padding-left:18px"><li>[更新内容第 1 条]</li><li>[更新内容第 2 条]</li><li>[更新内容第 3 条]</li></ul></div>
+<p class="meta" style="line-height:1.6">更新期间服务会短暂中断，完成后页面自动刷新；设置、媒体库和下载任务都会保留。</p>
+<button class="btn pri">立即更新</button>
+<div class="bar"><button class="btn" style="height:44px;background:transparent;color:#586073">跳过此版本</button><button class="btn" style="height:44px;background:transparent;color:#586073">稍后</button></div>
+</div>
+</div>
+<p class="cap">S6 版本更新抽屉<small>主按钮整行宽，「跳过此版本 / 稍后」用文字按钮放在下面。点「立即更新」后，抽屉内容换成「正在拉取新版本并重启服务…」和进度动画，完成后页面自动刷新。没有更新器时显示手动更新命令，并带「复制」按钮。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="lt"><b>发现</b></div>
+<div class="grid3"><div><div class="cv c1"></div></div><div><div class="cv c2"></div></div><div><div class="cv c3"></div></div></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="ill"></div>
+<div style="text-align:center"><b style="font-size:20px">小巢升级啦</b><p style="margin:6px 0 0;font-size:14px;color:#586073">这次带来了这些新变化</p></div>
+<div style="background:#f6f5f8;border-radius:12px;padding:12px 14px"><p style="margin:0 0 6px;font-size:13px;font-weight:600;color:#586073">v0.6.2</p><ul class="wn" style="margin:0;padding-left:18px"><li>[新功能说明]</li><li>[问题修复说明]</li><li>[体验优化说明]</li></ul></div>
+<div class="li" style="border:0;background:rgb(229 64 106 / .08);border-radius:12px;padding:10px 14px"><div style="flex:1"><b style="font-size:14px">喜欢 AniNest 吗？</b><p class="meta" style="margin-top:2px">去 GitHub 点一颗 Star 吧</p></div><span style="font-size:14px;color:#c7335a;font-weight:600">去点 Star</span></div>
+<button class="btn pri">知道了</button>
+</div>
+</div>
+<p class="cap">S7 更新说明抽屉<small>版本升级后首次打开时弹出。更新日志较长时在抽屉内滚动（最高 90% 屏高），「知道了」固定在底部；可下滑关闭。</small></p>
+</div>
+
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="lt"><b>设置</b></div>
+<div style="height:160px;border-radius:12px;background:#fff"></div>
+<div style="height:220px;border-radius:12px;background:#fff"></div>
+</div>
+<div class="toast"><span class="ic">✓</span><span style="flex:1">已添加「[资源站 A]」，试搜「[关键词]」找到 12 条</span></div>
+<nav class="tabs" aria-label="底部导航">
+<a class="tab" href="#">发现</a><a class="tab" href="#">时间表</a><a class="tab" href="#">下载</a><a class="tab" href="#">我的番剧</a><a class="tab on" href="#">设置</a>
+</nav>
+</div>
+<p class="cap">S8 Toast 位置<small>原来固定在右下角、宽 320px；手机上改为屏宽减 32px，显示在 Tab 栏上方 12px（没有 Tab 栏的页面距底部安全区 16px）。多条 Toast 向上堆叠，最多 3 条；可左右滑关闭，错误类停留时间更长。</small></p>
+</div>
+
+</div>
+
+<div class="notes">
+<div class="nc">
+<h2>PC 内容取舍</h2>
+<table>
+<tr><th>PC 内容</th><th>手机</th><th>理由</th></tr>
+<tr><td>登录 / 设置密码居中卡片</td><td><span class="k z">重组</span></td><td>改为整屏，主按钮放在底部拇指区。</td></tr>
+<tr><td>首次引导弹窗（620px，3 步）</td><td><span class="k z">重组</span></td><td>改为全屏分步页，3 步内容全部保留。</td></tr>
+<tr><td>数据源告警弹窗</td><td><span class="k z">重组</span></td><td>改为发现 / 时间表页内的错误状态（见 01 文件 S4）。</td></tr>
+<tr><td>版本更新 / 更新说明弹窗</td><td><span class="k z">重组</span></td><td>改为底部抽屉，内容不变。</td></tr>
+<tr><td>服务器目录选择弹窗</td><td><span class="k z">重组</span></td><td>改为全屏页，并加上面包屑。</td></tr>
+<tr><td>ConfirmDialog / AlertDialog</td><td><span class="k z">重组</span></td><td>改为操作表；附加选项保留。</td></tr>
+<tr><td>右下角 Toast</td><td><span class="k z">重组</span></td><td>改为底部居中，显示在 Tab 栏上方。</td></tr>
+<tr><td>侧栏「检查更新 / 有新版本」入口</td><td><span class="k z">重组</span></td><td>移到设置 → 关于，有新版本时设置 Tab 显示红点。</td></tr>
+</table>
+</div>
+<div class="nc">
+<h2>关键交互</h2>
+<ul>
+<li><b>抽屉</b>：从底部滑入（220ms），下滑或点遮罩关闭；危险确认和首次引导不能这样关闭。打开时写入一条 history 记录，系统返回键先关闭抽屉。</li>
+<li><b>键盘</b>：登录和设置密码页的主按钮跟到键盘上方；回车即提交。</li>
+<li><b>登录过期</b>：任何接口返回 401 时回到登录页；重新登录后刷新页面，回到原来的路由。</li>
+<li><b>多个弹层</b>：同一时间只显示一个，按「首次引导 → 更新说明 → 版本更新」排队。</li>
+<li><b>空 / 错误</b>：目录读取失败时，在列表位置显示原因和「重试」；空目录显示「此目录下没有子目录」，仍可选择当前目录。</li>
+</ul>
+</div>
+<div class="nc">
+<h2>与 PC 的差异 · 组件与接口</h2>
+<ul>
+<li>新增：<code>BottomSheet</code>、<code>ActionSheet</code>、<code>FullScreenPage</code>（引导、目录浏览）、<code>useSheetHistory</code>（返回键关闭）。</li>
+<li>修改：<code>AuthGate</code>（整屏布局）、<code>OnboardingDialog</code>、<code>UpdateDialog</code>、<code>WhatsNewDialog</code>、<code>DirectoryPickerHost</code>、<code>ConfirmDialog</code>、<code>Toaster</code>（位置与宽度）、<code>UpdateEntry</code>（移入设置 → 关于）。</li>
+<li>PC（≥768）上这些组件保持原样，只在手机断点切换形态。</li>
+<li>接口：不变（<code>/api/auth/*</code>、<code>listDirs</code>、<code>testNetwork</code>、<code>completeOnboarding</code>、<code>checkUpdate</code>、<code>installUpdate</code>、<code>getReleaseNotes</code>）。</li>
+</ul>
+</div>
+</div>
+</div>
+</body>
+</html>

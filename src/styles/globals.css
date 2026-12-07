@@ -1,6 +1,10 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
+/* 触屏设备（手机、平板）：悬停才出现的操作改为常显 */
+@custom-variant touch (@media (hover: none) and (pointer: coarse));
+/* 平板竖屏：宽度 < 1024 的触屏设备；桌面窗口不受影响 */
+@custom-variant tablet (@media (max-width: 1023.98px) and (hover: none) and (pointer: coarse));
 
 /* ───────── 设计 Token ─────────
  * 所有颜色、圆角、阴影、动效均从这里取值，组件内不写死色值。
@@ -114,6 +118,7 @@
   --animate-fade-in: fade-in 180ms var(--ease-out);
   --animate-pop-in: pop-in 180ms var(--ease-out);
   --animate-slide-up: slide-up 220ms var(--ease-out);
+  --animate-sheet-up: sheet-up 240ms var(--ease-out);
   --animate-heart-pop: heart-pop 360ms var(--ease-out);
   --animate-bob: bob 2.8s ease-in-out infinite;
   --animate-twinkle: twinkle 2.4s ease-in-out infinite;
@@ -152,6 +157,34 @@
 @keyframes slide-up {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+/* 手机端：输入框字号 ≥16px，避免 iOS 聚焦时自动放大页面；关闭长按弹出系统菜单与点击高亮 */
+@media (max-width: 767.98px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+@media (hover: none) and (pointer: coarse) {
+  body {
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+/* 横向滚动条隐藏（Chip 行、继续观看等横滑列表） */
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @utility illust {

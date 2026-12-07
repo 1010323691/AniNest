@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P6 未识别本地番 · 手机端原型</title>
+<style>
+/* ===== AniNest 手机端原型通用样式（浅色 Token，与 src/styles/globals.css 一致） ===== */
+body{margin:0;background:#e9e8ee;font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",system-ui,sans-serif;color:#14161c}
+.wrap{box-sizing:border-box;max-width:1760px;margin:0 auto;padding:40px 24px 64px;display:flex;flex-direction:column;gap:32px}
+.hd h1{margin:0 0 6px;font-size:32px}.hd p{margin:0;font-size:15px;color:#586073;line-height:1.7}
+.row{display:flex;flex-wrap:wrap;gap:32px;align-items:flex-start}
+.scr{width:390px;display:flex;flex-direction:column;gap:10px}
+.cap{margin:0;font-size:15px;font-weight:600}.cap small{display:block;font-weight:400;font-size:13px;color:#586073;line-height:1.6;margin-top:2px}
+.ph{width:390px;height:844px;border-radius:40px;background:#f6f5f8;position:relative;overflow:hidden;box-shadow:0 0 0 8px #14161c,0 16px 40px rgb(16 19 28 / .22)}
+.body{position:absolute;inset:0;overflow:hidden;padding:47px 16px 100px;box-sizing:border-box;display:flex;flex-direction:column;gap:12px}
+.lt{display:flex;align-items:center;justify-content:space-between;min-height:48px}.lt b{font-size:28px}
+.nb{display:flex;align-items:center;gap:4px;height:48px;margin:0 -8px}.nb b{flex:1;font-size:17px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{width:44px;height:44px;border:0;border-radius:22px;background:transparent;display:flex;align-items:center;justify-content:center;color:#14161c;flex-shrink:0;padding:0}
+.ib.s{background:#fff}
+.srch{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:8px;padding:0 12px;font-size:16px;color:#586073}
+.chips{display:flex;gap:8px;overflow:hidden;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(90deg,#000 85%,transparent)}
+.chip{flex-shrink:0;height:34px;padding:0 14px;border-radius:17px;background:#fff;border:1px solid rgb(16 19 28 / .1);font-size:14px;display:flex;align-items:center;gap:4px;color:#14161c}
+.chip.on{background:#e5406a;border-color:#e5406a;color:#fff;font-weight:600}
+.chip i{font-style:normal;font-size:12px;opacity:.75}
+.meta{margin:0;font-size:12px;color:#586073}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 8px}
+.cv{position:relative;aspect-ratio:2/3;border-radius:10px;overflow:hidden}
+.c1{background:linear-gradient(160deg,#f7c6d3,#c9a3d9)}.c2{background:linear-gradient(160deg,#a9cdf2,#7f95d1)}.c3{background:linear-gradient(160deg,#9fdcc4,#5fa89a)}.c4{background:linear-gradient(160deg,#f6d49a,#e09a6b)}.c5{background:linear-gradient(160deg,#d8d0f0,#8f86c4)}.c6{background:linear-gradient(160deg,#f2b8b8,#c76d7e)}
+.sc{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:10px;background:rgb(16 19 28 / .6);color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center;gap:2px}
+.hrt{position:absolute;right:0;bottom:0;width:44px;height:44px;border:0;background:transparent;display:flex;align-items:flex-end;justify-content:flex-end;padding:6px;box-sizing:border-box}
+.hrt span{width:28px;height:28px;border-radius:14px;background:rgb(255 255 255 / .9);display:flex;align-items:center;justify-content:center;color:#586073}
+.hrt.on span{background:#e5406a;color:#fff}
+.ct{margin:6px 0 0;font-size:14px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cm{margin:3px 0 0;font-size:12px;color:#586073;display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
+.pb{height:3px;border-radius:2px;background:#eef0f4;margin-top:5px;overflow:hidden}.pb i{display:block;height:100%;background:#e5406a}.pb i.ok{background:#12a46b}.pb i.mu{background:#8a91a2}
+.tabs{position:absolute;left:0;right:0;bottom:0;height:83px;box-sizing:border-box;padding-bottom:34px;background:rgb(255 255 255 / .95);border-top:1px solid rgb(16 19 28 / .08);display:flex;z-index:2}
+.tab{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:#586073;text-decoration:none;position:relative}
+.tab.on{color:#e5406a;font-weight:600}
+.scrim{position:absolute;inset:0;background:rgb(16 19 28 / .42);z-index:3}
+.sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:20px 20px 0 0;padding:8px 16px 42px;z-index:4;display:flex;flex-direction:column;gap:12px;max-height:90%;box-sizing:border-box}
+.hdl{width:36px;height:5px;border-radius:3px;background:#d5d8df;margin:0 auto 2px}
+.sh{display:flex;align-items:center;justify-content:space-between}.sh b{font-size:17px}
+.btn{height:48px;border-radius:12px;border:0;font-size:16px;font-weight:600;background:#eef0f4;color:#14161c;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 16px}
+.btn.pri{background:#e5406a;color:#fff}.btn.dg{color:#dc3a3a}
+.bar{display:flex;gap:10px}.bar .btn{flex:1}
+.li{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:1px solid rgb(16 19 28 / .08);font-size:15px}
+.li:last-child{border-bottom:0}
+.rad{width:22px;height:22px;border-radius:11px;border:2px solid #c3c7d1;box-sizing:border-box;flex-shrink:0}.rad.on{border:7px solid #e5406a}
+.tag{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:11px;font-size:12px;background:#eef0f4;color:#586073;white-space:nowrap}
+.tag.ac{background:rgb(229 64 106 / .1);color:#c7335a}.tag.ok{background:rgb(18 164 107 / .12);color:#0d7a50}.tag.wa{background:rgb(201 138 7 / .14);color:#8a5d00}.tag.dg{background:rgb(220 58 58 / .1);color:#b52b2b}
+.sk{background:linear-gradient(90deg,#eceef3,#f4f5f8,#eceef3);border-radius:8px}
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:0 24px}
+.empty b{font-size:17px}.empty p{margin:0;font-size:14px;color:#586073;line-height:1.6}
+.ill{width:120px;height:120px;border-radius:60px;background:#f7c6d3;opacity:.6}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px}
+.nc{background:#fff;border-radius:16px;padding:20px 22px}
+.nc h2{margin:0 0 10px;font-size:17px}
+.nc ul{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:6px;font-size:14px;line-height:1.65}
+.nc table{width:100%;border-collapse:collapse;font-size:13px;line-height:1.55}
+.nc td,.nc th{padding:7px 8px;border-bottom:1px solid rgb(16 19 28 / .08);text-align:left;vertical-align:top}
+.nc th{color:#586073;font-weight:600;font-size:12px}
+.k{display:inline-block;min-width:34px;font-size:12px;font-weight:600;padding:1px 6px;border-radius:5px;text-align:center}
+.k.y{background:rgb(18 164 107 / .12);color:#0d7a50}.k.z{background:rgb(169 205 242 / .45);color:#2b5a8c}.k.r{background:rgb(246 212 154 / .5);color:#7a5200}
+/* ===== P4 / P6 追加 ===== */
+.sec{display:flex;align-items:center;justify-content:space-between}.sec b{font-size:17px}.sec span{font-size:14px;color:#586073}
+.cwr{display:flex;gap:10px;overflow:hidden;margin:0 -16px;padding:0 16px}
+.cw{flex-shrink:0;width:290px;box-sizing:border-box;background:#fff;border-radius:12px;padding:10px;display:flex;gap:10px;box-shadow:0 1px 2px rgb(16 19 28 / .04),0 4px 16px rgb(16 19 28 / .05)}
+.cw .cv{width:62px;flex-shrink:0;border-radius:8px}
+.cw .in{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.cw .in b{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cw .in p{margin:0;font-size:12px;color:#586073}
+.mini{height:36px;border-radius:18px;border:0;background:#e5406a;color:#fff;font-size:14px;font-weight:600;padding:0 14px;align-self:flex-start;display:flex;align-items:center;gap:4px}
+.tool{display:flex;gap:8px}.tool .srch{flex:1}
+.sortb{height:40px;border-radius:12px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;gap:4px;padding:0 12px;font-size:14px;color:#14161c;flex-shrink:0}
+.nw{position:absolute;left:6px;top:6px;height:20px;padding:0 6px;border-radius:6px;background:#e5406a;color:#fff;font-size:11px;font-weight:600;display:flex;align-items:center}
+.sb{position:absolute;right:0;top:0;width:44px;height:44px;border:0;background:transparent;padding:6px;box-sizing:border-box;display:flex;justify-content:flex-end;align-items:flex-start}
+.sb span{min-width:24px;height:24px;border-radius:12px;background:rgb(16 19 28 / .55);color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;padding:0 6px;box-sizing:border-box}
+.sb.wa span{background:#c98a07}
+.mt{margin-top:6px;width:100%;height:36px;border-radius:10px;border:1px solid rgb(229 64 106 / .4);background:rgb(229 64 106 / .08);color:#c7335a;font-size:14px;font-weight:600}
+.pop{position:absolute;z-index:3;background:#14161c;color:#fff;border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.55;width:210px;box-shadow:0 8px 32px rgb(16 19 28 / .3)}
+.pop b{display:block;font-size:14px;margin-bottom:2px}
+.crumb{display:flex;align-items:center;gap:4px;font-size:14px;color:#586073;overflow:hidden;white-space:nowrap}
+.crumb span{height:32px;padding:0 10px;border-radius:16px;background:#fff;display:flex;align-items:center}.crumb span.on{background:rgb(229 64 106 / .1);color:#c7335a;font-weight:600}
+.dl{background:#fff;border-radius:12px;padding:0 14px}
+.dl .li{gap:12px}
+.bot{position:absolute;left:0;right:0;bottom:0;background:rgb(255 255 255 / .96);border-top:1px solid rgb(16 19 28 / .08);padding:12px 16px 34px;display:flex;flex-direction:column;gap:6px;z-index:2}
+.epg{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.ep{position:relative;height:44px;border-radius:10px;background:#fff;border:1px solid rgb(16 19 28 / .08);display:flex;align-items:center;justify-content:center;font-size:14px;overflow:hidden;box-sizing:border-box}
+.ep.w{color:#586073}.ep.w::after{content:"✓";position:absolute;right:3px;top:1px;font-size:10px;color:#12a46b}
+.ep.p{border-color:#e5406a}.ep.cur{background:#e5406a;color:#fff;border-color:#e5406a;font-weight:600}
+.ep i{position:absolute;left:0;bottom:0;height:3px;background:#e5406a}
+.ep.no{border-style:dashed;color:#8a91a2;background:transparent}
+.of{background:#fff;border-radius:12px;padding:12px 14px;font-size:14px;display:flex;align-items:center;gap:10px}
+.hint{background:rgb(169 205 242 / .3);border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.6;color:#2b4a6b}
+.fr{display:flex;align-items:center;gap:10px;min-height:60px;border-bottom:1px solid rgb(16 19 28 / .08)}
+.fr .n{width:52px;flex-shrink:0;font-size:14px;font-weight:600}
+.fr .f{flex:1;min-width:0}.fr .f p{margin:0;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fr .f small{font-size:12px;color:#586073}
+.rr{display:flex;align-items:center;gap:12px;min-height:72px;border-bottom:1px solid rgb(16 19 28 / .08)}
+.rr .cv{width:40px;flex-shrink:0;border-radius:6px}
+.rr .f{flex:1;min-width:0}.rr .f p{margin:0;font-size:15px}.rr .f small{font-size:12px;color:#586073}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="hd">
+<h1>P6 未识别本地番 <span style="font-size:15px;font-weight:400;color:#586073">/library/item?title= · 390 × 844 · 浅色</span></h1>
+<p>目标：在手机上播放还没匹配到 Bangumi 的本地番剧、管理文件，并把它匹配到正确的条目。</p>
+</div>
+
+<div class="row">
+
+<!-- S1 默认 -->
+<div class="scr">
+<div class="ph">
+<div class="body" style="padding-bottom:130px">
+<div class="nb"><button class="ib" aria-label="返回"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b></b><span style="width:44px"></span></div>
+<div style="display:flex;gap:14px">
+<div class="cv c5" style="width:104px;flex-shrink:0"></div>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">
+<b style="font-size:20px;line-height:1.3">[文件夹名称 S01]</b>
+<p class="meta" style="font-size:13px">12 集 · 9.8 GB · 已看 3/12</p>
+<span class="tag wa" style="align-self:flex-start">未识别</span>
+</div>
+</div>
+<div class="hint">这部番还没有匹配到 Bangumi 条目。匹配后会自动追番、补齐缺的集，并显示简介、评分和剧集信息。</div>
+<div class="sec"><b>剧集</b><button class="ib" style="width:auto;padding:0 4px;font-size:14px;color:#e5406a">管理文件</button></div>
+<div class="epg">
+<span class="ep w">1</span><span class="ep w">2</span><span class="ep w">3</span><span class="ep p">4<i style="width:45%"></i></span><span class="ep">5</span><span class="ep">6</span>
+<span class="ep">7</span><span class="ep">8</span><span class="ep">9</span><span class="ep">10</span><span class="ep">11</span><span class="ep">12</span>
+</div>
+<div class="sec"><b style="font-size:15px">其他文件</b></div>
+<div class="of"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"></path><path d="M14 3v4h4"></path></svg><span style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">[NCOP 无字幕片头.mkv]</span><span class="meta">180 MB</span></div>
+</div>
+<div class="bot"><div class="bar"><button class="btn">匹配番剧</button><button class="btn pri"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>继续第 4 集</button></div></div>
+</div>
+<p class="cap">S1 默认<small>小封面在左、信息在右，不再左右挤压；匹配提示放在信息下方；剧集 6 列格子，每格 44px 高，带状态（已看勾、进度条、下一集描边）；「匹配番剧 / 继续第 N 集」固定在底部，二级页不显示 Tab。</small></p>
+</div>
+
+<!-- S2 集详情抽屉 -->
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="nb"><button class="ib"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b></b><span style="width:44px"></span></div>
+<div style="display:flex;gap:14px"><div class="cv c5" style="width:104px"></div><b style="font-size:20px">[文件夹名称 S01]</b></div>
+<div class="epg"><span class="ep w">1</span><span class="ep w">2</span><span class="ep w">3</span><span class="ep p">4</span><span class="ep">5</span><span class="ep">6</span></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="sh"><b>第 4 集</b><span class="tag ac">下一集</span></div>
+<div style="display:flex;flex-direction:column;gap:4px">
+<p style="margin:0;font-size:14px;line-height:1.5;word-break:break-all">[某字幕组] [文件夹名称] - 04 [1080p].mkv</p>
+<p class="meta">1.2 GB · 看到 10:48 / 24:00</p>
+<div class="pb" style="margin-top:4px"><i style="width:45%"></i></div>
+</div>
+<button class="btn pri"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5v14l12-7z"></path></svg>继续播放</button>
+<div class="bar"><button class="btn">标记为已看</button><button class="btn dg">删除</button></div>
+</div>
+</div>
+<p class="cap">S2 点击单集 · 详情抽屉<small>PC 上集名、文件名、大小和进度只在 Tooltip 里，手机上点格子弹出抽屉：显示完整文件名、大小和进度，提供播放、标记已看/未看、删除。也可以双击格子直接播放。</small></p>
+</div>
+
+<!-- S3 管理文件 + 操作表 -->
+<div class="scr">
+<div class="ph">
+<div class="body">
+<div class="nb"><span style="width:44px"></span><b>管理文件</b><button class="ib" style="width:auto;padding:0 8px;font-size:16px;color:#e5406a;font-weight:600">完成</button></div>
+<button class="btn" style="height:44px;font-size:15px">全部标为已看</button>
+<div class="dl">
+<div class="fr"><span class="n">第 1 集</span><div class="f"><p>[某字幕组] [名称] - 01 [1080p].mkv</p><small>820 MB · 已看完</small></div><button class="ib" aria-label="更多"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg></button></div>
+<div class="fr"><span class="n">第 2 集</span><div class="f"><p>[某字幕组] [名称] - 02 [1080p].mkv</p><small>815 MB · 已看完</small></div><button class="ib" aria-label="更多"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg></button></div>
+<div class="fr"><span class="n">第 3 集</span><div class="f"><p>[某字幕组] [名称] - 03 [1080p].mkv</p><small>830 MB · 已看完</small></div><button class="ib" aria-label="更多"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg></button></div>
+<div class="fr"><span class="n">第 4 集</span><div class="f"><p>[某字幕组] [名称] - 04 [1080p].mkv</p><small>1.2 GB · 看到 10:48 / 24:00</small></div><button class="ib" aria-label="更多"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg></button></div>
+<div class="fr" style="border:0"><span class="n">—</span><div class="f"><p>[NCOP 无字幕片头].mkv</p><small>180 MB</small></div><button class="ib" aria-label="更多"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"></circle><circle cx="12" cy="12" r="1.6"></circle><circle cx="19" cy="12" r="1.6"></circle></svg></button></div>
+</div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<p class="meta" style="text-align:center">第 3 集 · [名称] - 03 [1080p].mkv</p>
+<div>
+<div class="li">标记为未看（清除进度）</div>
+<div class="li" style="color:#dc3a3a">删除…</div>
+</div>
+<button class="btn">取消</button>
+</div>
+</div>
+<p class="cap">S3 管理文件 · 单个文件的操作<small>PC 每行有两个纯图标按钮，手机上改为每行一个「···」，点开操作表，选项带文字说明；顶部「全部标为已看 / 全部标为未看」改为整行按钮；「完成」返回剧集格子。</small></p>
+</div>
+
+<!-- S4 删除确认 -->
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="nb"><span style="width:44px"></span><b>管理文件</b><span style="width:44px"></span></div>
+<div class="dl"><div class="fr"><span class="n">第 3 集</span><div class="f"><p>[名称] - 03.mkv</p></div></div></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet">
+<div class="hdl"></div>
+<div class="sh"><b>删除这一集？</b></div>
+<p style="margin:0;font-size:14px;line-height:1.65;color:#586073">文件会移到媒体库的 .aninest-trash 目录，保留 30 天，期间可以恢复。观看记录会保留。删光这部番的文件会同时取消追番。</p>
+<div style="display:flex;flex-direction:column;gap:10px"><button class="btn pri" style="background:#dc3a3a">删除</button><button class="btn">取消</button></div>
+</div>
+</div>
+<p class="cap">S4 删除确认<small>危险确认用底部抽屉，点遮罩不会关闭；说明文案沿用 PC，只保留网页版相关的部分；红色主按钮在上，「取消」在下。</small></p>
+</div>
+
+<!-- S5 匹配番剧抽屉 -->
+<div class="scr">
+<div class="ph">
+<div class="body" style="filter:saturate(.6)">
+<div class="nb"><button class="ib"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m15 5-7 7 7 7"></path></svg></button><b></b><span style="width:44px"></span></div>
+</div>
+<div class="scrim"></div>
+<div class="sheet" style="top:70px;max-height:none">
+<div class="hdl"></div>
+<div class="sh"><b>匹配到 Bangumi 条目</b><button class="ib" aria-label="关闭"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"></path></svg></button></div>
+<p style="margin:-6px 0 0;font-size:13px;line-height:1.6;color:#586073">选中后这些文件归到该番剧下并自动追番，缺的集会补齐；只改归属，不移动、不改名文件。</p>
+<div class="srch" style="color:#14161c;border-color:#e5406a"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path></svg>[文件夹名称]</div>
+<div style="flex:1;overflow:hidden">
+<div class="rr"><span class="rad on"></span><div class="cv c5"></div><div class="f"><p>[番剧标题]</p><small>2025年4月 · 12 集 · ★ 7.8</small></div></div>
+<div class="rr"><span class="rad"></span><div class="cv c2"></div><div class="f"><p>[番剧标题] 第二季</p><small>2026年1月 · 12 集 · ★ 7.5</small></div></div>
+<div class="rr"><span class="rad"></span><div class="cv c3"></div><div class="f"><p>[番剧标题] 剧场版</p><small>2025年11月 · 剧场版 · ★ 8.0</small></div></div>
+<div class="rr" style="border:0"><span class="rad"></span><div class="cv c6"></div><div class="f"><p>[番剧标题 OVA]</p><small>2025年8月 · OVA</small></div></div>
+</div>
+<div class="bar"><button class="btn">取消</button><button class="btn pri">匹配</button></div>
+</div>
+</div>
+<p class="cap">S5 匹配番剧<small>原 560px 弹窗改为接近全屏的抽屉；搜索框默认填入文件夹名，并自动搜索；结果行带封面、年月、集数和评分，整行可点单选；没有结果时显示「没有找到，换个名字试试」；匹配成功后跳到番剧详情，并弹 Toast「已把 N 个文件匹配到『X』，并已追番」。</small></p>
+</div>
+
+</div>
+
+<div class="notes">
+<div class="nc">
+<h2>PC 内容取舍</h2>
+<table>
+<tr><th>PC 内容</th><th>手机</th><th>理由</th></tr>
+<tr><td>虚化背景 + 208px 封面与信息横排（不换行）</td><td><span class="k z">重组</span></td><td>改为 104px 小封面加信息左右排布，去掉虚化背景以减少重绘。</td></tr>
+<tr><td>标题、集数 · 大小 · 已看</td><td><span class="k y">保留</span></td><td>标题 20px，最多两行。</td></tr>
+<tr><td>播放按钮 + 匹配按钮</td><td><span class="k z">重组</span></td><td>固定在底部操作栏（拇指区），播放为主按钮。</td></tr>
+<tr><td>匹配提示</td><td><span class="k y">保留</span></td><td>改为浅蓝色提示块。</td></tr>
+<tr><td>剧集格子（Tooltip 显示集详情）</td><td><span class="k z">重组</span></td><td>6 列，点击格子弹出集详情抽屉。</td></tr>
+<tr><td>其他文件宽格子</td><td><span class="k y">保留</span></td><td>改为整行，显示文件名和大小。</td></tr>
+<tr><td>管理文件：两个纯图标按钮</td><td><span class="k z">重组</span></td><td>每行一个「···」，操作表里带文字说明。</td></tr>
+<tr><td>删除确认弹窗</td><td><span class="k z">重组</span></td><td>改为底部抽屉，文案沿用。</td></tr>
+<tr><td>匹配弹窗</td><td><span class="k z">重组</span></td><td>接近全屏的抽屉，搜索框自动填入文件夹名。</td></tr>
+</table>
+</div>
+<div class="nc">
+<h2>关键交互</h2>
+<ul>
+<li><b>返回</b>：左上角按钮、左边缘右滑或系统返回键，回到我的番剧并保留滚动位置。URL 带 <code>?anime=</code> 时直接跳转详情，与 PC 一致。</li>
+<li><b>单击格子</b>弹出集详情；<b>双击格子</b>直接播放；缺失的文件显示虚线格子，详情里写「文件不存在」。</li>
+<li><b>继续第 N 集</b>：按 PC 的规则选出下一集（播放 / 继续第 N 集 / 播放第 N 集）。</li>
+<li><b>管理文件</b>：进入后顶栏变为「管理文件 · 完成」，列表替换格子区域。</li>
+<li><b>删除</b>：成功后 Toast「已删除，可从回收站恢复」；删光所有文件后返回我的番剧。</li>
+<li><b>匹配</b>：输入 300ms 后自动搜索；加载中显示骨架行；失败时在列表区显示错误并提供「重试」。</li>
+</ul>
+</div>
+<div class="nc">
+<h2>与 PC 的差异 · 组件与接口</h2>
+<ul>
+<li>新增：<code>EpisodeSheet</code>（集详情抽屉，P5 番剧详情页共用）、底部固定操作栏 <code>BottomBar</code>、二级页顶栏 <code>NavBar</code>。</li>
+<li>修改：<code>LibraryItemPage</code> 布局、<code>EpisodeGrid</code> 与 <code>OtherFiles</code>（点击行为、6 列）、<code>FileList</code>（「···」操作表）、<code>MatchDialog</code>（手机上改为抽屉）、<code>ConfirmDialog</code>（手机上改为抽屉）。</li>
+<li>接口：不变（<code>listLibrary</code>、<code>listLibraryFiles</code>、<code>setWatched</code>、<code>deleteMediaFile</code>、<code>searchAnime</code>、<code>matchLibraryTitle</code>）。</li>
+</ul>
+</div>
+</div>
+</div>
+</body>
+</html>
