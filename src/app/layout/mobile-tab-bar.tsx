@@ -47,11 +47,11 @@ export function MobileTabBar() {
               <span className="relative">
                 <Icon className="size-6" strokeWidth={isActive ? 2.1 : 1.8} />
                 {key === "download" && active > 0 && (
-                  <span className="absolute -top-1 left-4 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-accent px-1 text-[11px] leading-none font-semibold text-accent-fg tabular-nums">
+                  <span className="absolute -top-1.5 left-3.5 box-content flex h-[17px] min-w-[17px] items-center justify-center rounded-full border-[1.5px] border-surface bg-accent px-1 text-[11px] leading-none font-semibold text-accent-fg tabular-nums">
                     {active > 99 ? "99+" : active}
                   </span>
                 )}
-                {key === "settings" && hasUpdate && <span aria-hidden className="absolute -top-0.5 -right-1 size-2 rounded-full bg-accent" />}
+                {key === "settings" && hasUpdate && <span aria-hidden className="absolute -top-0.5 -right-1 box-content size-2 rounded-full border-[1.5px] border-surface bg-accent" />}
               </span>
               <span>{t(`nav.${key}`)}</span>
             </>

@@ -17,7 +17,7 @@ import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
 import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
 import { needsMpv, videoSrc } from "./player-route";
-import { GestureLayer, TouchControls, useBrightness, useTouchControls } from "./web-player-touch";
+import { GestureLayer, MobilePlayerInfo, TouchControls, useBrightness, useTouchControls, type TouchPanel } from "./web-player-touch";
 import { useSetWatched } from "./episodes";
 import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
 
@@ -47,8 +47,8 @@ function regionAt(skip: SkipTimes | null, t: number): SkipKind | null {
 type Breakpoint = { wide: boolean; large: boolean; mobile: boolean };
 function gridFor(layout: PlayerLayout, { wide, large, mobile }: Breakpoint): CSSProperties {
   if (layout === "immersive") return { gridTemplateColumns: "minmax(0,1fr)", gridTemplateRows: "minmax(0,1fr)", gridTemplateAreas: '"st"' };
-  // 手机竖屏：播放区通栏贴顶（吸顶），下方选集与番剧信息留 16px 边距
-  if (mobile) return { gridTemplateColumns: "minmax(0,1fr)", gridTemplateAreas: '"st" "sd" "in"', padding: "0 0 calc(40px + env(safe-area-inset-bottom))" };
+  // 手机竖屏：播放区通栏贴顶，下方区域（in）单独滚动，选项面板只盖住这块
+  if (mobile) return { gridTemplateColumns: "minmax(0,1fr)", gridTemplateRows: "auto minmax(0,1fr)", gridTemplateAreas: '"st" "in"' };
   if (!wide) return { gridTemplateColumns: "minmax(0,1fr)", gridTemplateAreas: '"st" "sd" "in"', padding: "16px 16px 40px" };
   const side = large ? 411 : 350;
   const minus = layout === "theater" ? (large ? 735 : 650) : large ? 505 : 470;
@@ -302,11 +302,56 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const historyPushed = useRef(false);
   const closeRef = useRef<() => void>(() => {});
   const open_ = !!file;
+  // 触屏选项面板（字幕、倍速、选集、更多）：打开时也压一条记录，返回键先关面板
+  const [panel, setPanelState] = useState<TouchPanel | null>(null);
+  const panelPushed = useRef(false);
+  /** 自己调 history.back / go 撤记录时，忽略随之而来的那次 popstate */
+  const ignorePop = useRef(false);
+  /** 后退 n 条自己压入的记录。播放页可能随即卸载、onPop 不在了，所以另挂一个一次性监听复位标志 */
+  const goBack = (n: number, then?: () => void) => {
+    ignorePop.current = true;
+    window.addEventListener(
+      "popstate",
+      () => {
+        ignorePop.current = false;
+        then?.();
+      },
+      { once: true },
+    );
+    window.history.go(-n);
+  };
+  const setPanel = (next: TouchPanel | null) => {
+    if (next && touch && !panelPushed.current) {
+      window.history.pushState({ aninestPlayerPanel: true }, "");
+      panelPushed.current = true;
+    } else if (!next && panelPushed.current) {
+      panelPushed.current = false;
+      goBack(1);
+    }
+    setPanelState(next);
+  };
+  // 竖屏面板渲染进视频下方区域
+  const [lower, setLower] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!open_) {
+      setPanelState(null);
+      panelPushed.current = false;
+    }
+  }, [open_]);
   useEffect(() => {
     if (!open_ || !touch) return;
     window.history.pushState({ aninestPlayer: true }, "");
     historyPushed.current = true;
     const onPop = () => {
+      if (ignorePop.current) {
+        ignorePop.current = false;
+        return;
+      }
+      if (panelPushed.current) {
+        panelPushed.current = false;
+        setPanelState(null);
+        return;
+      }
       // 关闭按钮已撤掉记录并关闭过播放页，这次返回不再重复关闭
       if (!historyPushed.current) return;
       historyPushed.current = false;
@@ -416,14 +461,25 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     subs.setSelected(id);
     rememberSubtitle(file, subs.tracks.find((t) => t.id === id) ?? null);
   };
+  /** 撤掉播放页与面板压入的历史记录；then：撤完之后再做的事（如跳到番剧详情） */
+  const unwindHistory = (then?: () => void) => {
+    const n = (historyPushed.current ? 1 : 0) + (panelPushed.current ? 1 : 0);
+    historyPushed.current = false;
+    panelPushed.current = false;
+    if (!n) return then?.();
+    goBack(n, then);
+  };
   /** 触屏关闭按钮：退出全屏，并撤掉打开时压入的历史记录 */
   const closeFromUi = () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    if (historyPushed.current) {
-      historyPushed.current = false;
-      window.history.back();
-    }
+    unwindHistory();
     close();
+  };
+  /** 关闭播放页并打开番剧详情 */
+  const leaveTo = (to: string) => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    close();
+    unwindHistory(() => onNavigate(to));
   };
   const togglePip = () => {
     const v = video.current as (HTMLVideoElement & { webkitSetPresentationMode?: (m: string) => void; webkitPresentationMode?: string }) | null;
@@ -470,6 +526,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   };
 
   const immersive = layout === "immersive";
+  const portrait = mobile && !immersive;
   const subtitleOptions = subs.tracks.length
     ? [{ value: SUB_OFF, label: t("player.subtitlesOff") }, ...subs.tracks.map((s) => ({ value: s.id, label: s.embedded ? t("player.subtitleEmbedded", { label: s.label }) : s.label }))]
     : [];
@@ -483,12 +540,11 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       ref={scroller}
       className={cn(
         "fixed inset-0 z-50",
-        immersive ? "dark flex flex-col overflow-hidden bg-black" : "overflow-y-auto bg-bg",
-        mobile && !immersive && "overscroll-contain pt-[env(safe-area-inset-top)]",
+        immersive ? "dark flex flex-col overflow-hidden bg-black" : portrait ? "flex flex-col overflow-hidden bg-bg pt-[env(safe-area-inset-top)]" : "overflow-y-auto bg-bg",
       )}
     >
         {/* 手机竖屏：状态栏区域盖一条黑底，吸顶的播放区上方不露出滚动内容 */}
-        {mobile && !immersive && <div aria-hidden className="fixed inset-x-0 top-0 z-20 h-[env(safe-area-inset-top)] bg-black" />}
+        {portrait && <div aria-hidden className="fixed inset-x-0 top-0 z-20 h-[env(safe-area-inset-top)] bg-black" />}
         {/* 顶栏照 B 站：字标、主导航、搜索。网页全屏时与 B 站一样不显示，播放器铺满窗口；手机上改由播放区左上角的关闭按钮离开 */}
         {!immersive && !mobile && (
           <PlayerHeader
@@ -499,16 +555,16 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           />
         )}
 
-      <div className={cn("grid", immersive && "min-h-0 w-full flex-1")} style={gridFor(layout, { wide, large, mobile: mobile && !immersive })}>
+      <div className={cn("grid", (immersive || portrait) && "min-h-0 w-full flex-1")} style={gridFor(layout, { wide, large, mobile: portrait })}>
 
         {/* 播放区占位：决定网格里的尺寸；真正的播放区在里面，小窗时脱离占位浮到右下角（同一个元素，不打断播放） */}
         <div
           ref={slot}
-          style={{ gridArea: "st", top: mobile && !immersive ? "env(safe-area-inset-top)" : undefined }}
+          style={{ gridArea: "st" }}
           className={cn(
             "relative min-h-0 bg-black",
             !immersive && "aspect-video overflow-hidden rounded-xl shadow-card",
-            mobile && !immersive && "sticky z-10 rounded-none shadow-none",
+            portrait && "z-10 rounded-none shadow-none",
           )}
         >
         {mini && <p className="absolute inset-0 flex items-center justify-center text-[13px] text-white/50">{t("player.miniPlaying")}</p>}
@@ -625,6 +681,9 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           )}
           {touch ? (
             <TouchControls
+              panel={panel}
+              onPanel={setPanel}
+              portal={portrait ? lower : null}
               video={video}
               mediaKey={file.id}
               visible={controlsVisible && !failed}
@@ -687,7 +746,31 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
         </div>
         </div>
 
-        {!immersive && (
+        {portrait && (
+          // 手机竖屏：视频下方区域单独滚动；字幕、倍速、选集等面板渲染进这里，只盖住这块
+          <div ref={setLower} style={{ gridArea: "in" }} className="relative min-h-0">
+            <div className="absolute inset-0 overflow-y-auto overscroll-contain">
+              <MobilePlayerInfo
+                video={video}
+                file={file}
+                current={current}
+                slots={slots}
+                detail={detail}
+                onPanel={setPanel}
+                onPlay={playFile}
+                hasSubtitles={subtitleOptions.length > 1}
+                watched={!!(current?.file ?? file).finished}
+                onToggleWatched={() => markWatched.mutate({ ids: [file.id], watched: !(current?.file ?? file).finished })}
+                onPip={canPip ? togglePip : null}
+                onCopyLink={remoteBackend ? copy : null}
+                linkCopied={copied}
+                onDetail={file.animeId != null ? () => leaveTo(`/anime/${file.animeId}`) : null}
+              />
+            </div>
+          </div>
+        )}
+
+        {!immersive && !portrait && (
           <>
             <div style={{ gridArea: "in" }} className={cn("flex min-w-0 flex-col gap-4 pt-4", mobile && "px-4")}>
               <NowPlaying file={file} slots={slots} playing={playing} />

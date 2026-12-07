@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-/** 搜索框：输入停顿 400ms 后触发；Esc 清空。 */
-export function SearchInput({ value, onChange, placeholder, className }: { value: string; onChange: (v: string) => void; placeholder: string; className?: string }) {
+/** 搜索框：输入停顿 400ms 后触发；Esc 清空。`pill`：手机顶栏里的灰底胶囊样式 */
+export function SearchInput({ value, onChange, placeholder, className, pill }: { value: string; onChange: (v: string) => void; placeholder: string; className?: string; pill?: boolean }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   useEffect(() => {
@@ -28,7 +28,10 @@ export function SearchInput({ value, onChange, placeholder, className }: { value
             onChange("");
           }
         }}
-        className="h-9 w-full mobile:h-11 rounded-lg border border-border-strong bg-surface-2 pr-9 pl-9 text-[13px] text-fg transition-colors placeholder:text-fg-subtle hover:border-fg-subtle focus-visible:border-accent focus-visible:outline-none [&::-webkit-search-cancel-button]:hidden"
+        className={cn(
+          "h-9 w-full rounded-lg border border-border-strong bg-surface-2 pr-9 pl-9 text-[13px] text-fg transition-colors placeholder:text-fg-subtle hover:border-fg-subtle focus-visible:border-accent focus-visible:outline-none [&::-webkit-search-cancel-button]:hidden",
+          pill ? "rounded-full border-transparent bg-surface-3 focus-visible:bg-surface-2" : "mobile:h-11",
+        )}
       />
       {draft && (
         <button
@@ -37,7 +40,7 @@ export function SearchInput({ value, onChange, placeholder, className }: { value
             setDraft("");
             onChange("");
           }}
-          className="absolute top-1/2 right-2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-3 hover:text-fg"
+          className="absolute top-1/2 right-1 flex size-8 -translate-y-1/2 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-3 hover:text-fg"
         >
           <X className="size-3.5" />
         </button>

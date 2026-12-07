@@ -301,6 +301,14 @@
       "note": "改动在下次打开播放器时生效。拖动进度后插帧需要 2～6 秒恢复。",
       "bothNote": "超分和插帧同时开启对显卡要求更高：核显上 720p 片源一般能同时开，1080p 片源建议只开一个。改动在下次打开播放器时生效。",
       "mpvNote": "开启超分或插帧后改用独立的 mpv 窗口播放，播放页不支持这两项。"
+    },
+    "mobile": {
+      "appearance": "外观与语言",
+      "groupSubscribe": "追番与下载",
+      "groupOther": "其他",
+      "selectionHint": "排除词、等待更好版本、降级顺序",
+      "downloadHint": "下载目录、限速、做种",
+      "networkHint": "代理、Bangumi 镜像"
     }
   },
   "anime": {
@@ -308,6 +316,9 @@
     "epsAiring": "{{aired}} / {{count}} 集",
     "epsUpTo": "更新至 {{aired}}/{{count}} 集",
     "epsSoFar": "更新至 {{aired}} 集",
+    "cardUpTo": "更新至 {{n}}",
+    "cardUpcoming": "即将开播",
+    "cardFollowed": "已追",
     "epsAll": "全 {{count}} 集",
     "eps": "{{count}} 集",
     "airDate": "{{date}} 开播",
@@ -316,6 +327,9 @@
     "nextIn": "下一集 · {{when}}",
     "inDays": "还有 {{count}} 天",
     "inHours": "还有 {{count}} 小时",
+    "updatedTo": "更新至第 {{n}} 集",
+    "bangumiScore": "Bangumi 评分",
+    "nextNotice": "第 {{n}} 集 {{weekday}} {{time}} 更新",
     "nextAt": "第 {{n}} 集 · {{weekday}} {{time}}",
     "watchedStat": "已看 {{watched}}/{{total}}",
     "downloadedStat": "已下载 {{count}} 集",
@@ -376,6 +390,11 @@
     "summer": "夏季",
     "autumn": "秋季",
     "olderSeasons": "更早季度",
+    "thisSeason": "本季",
+    "older": "更早",
+    "heroRank": "本季热度 No.{{n}}",
+    "found": "找到 {{count}} 部",
+    "yearMonth": "{{year}}年{{month}}月",
     "total": "共 {{count}} 部",
     "season": "季度",
     "loadFailed": "无法加载番剧列表",
@@ -418,7 +437,11 @@
       "5": "周五",
       "6": "周六",
       "7": "周日"
-    }
+    },
+    "weekTotal": "本周共 {{count}} 部",
+    "inMinutes": "还有 {{m}} 分钟",
+    "inHours": "还有 {{h}} 小时 {{m}} 分",
+    "premiere": "首播"
   },
   "subscription": {
     "episodePending": "集号待确认",
@@ -687,6 +710,11 @@
     "watchingEp": "看到第 {{n}} 集",
     "finishedEp": "看完第 {{n}} 集",
     "allWatched": "已看完",
+    "sortManage": "排序与管理",
+    "watchedShort": "看到 {{n}}",
+    "notWatched": "未看",
+    "resume": "继续播放",
+    "epShort": "第 {{n}} 集",
     "inProgress": "看过部分",
     "match": "匹配番剧",
     "matchHint": "这部番还没有匹配到 Bangumi 条目。匹配后会自动追番、补齐缺的集，并显示简介、评分和剧集信息。",
@@ -789,7 +817,12 @@
     "seekBack": "快退 {{n}} 秒",
     "seekForward": "快进 {{n}} 秒",
     "speedTitle": "倍速",
-    "subtitleTitle": "字幕"
+    "subtitleTitle": "字幕",
+    "missingHint": "未下载的集不能在这里播放",
+    "animeDetail": "番剧详情",
+    "autoPlayNext": "自动播放下一集",
+    "totalEps": "共 {{n}} 集",
+    "copyLinkShort": "复制链接"
   },
   "sources": {
     "all": "全部资源站"
@@ -1014,5 +1047,12 @@
     "current": "当前：{{label}}",
     "currentAuto": "当前：自动选种",
     "change": "更换字幕组"
+  },
+  "episodeBadge": {
+    "downloaded": "已下载",
+    "new": "新",
+    "unaired": "未播出",
+    "missing": "未下载",
+    "watched": "已看完"
   }
 }

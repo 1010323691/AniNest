@@ -9,7 +9,7 @@ import { PickGroupDialog } from "./pick-group-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
-import { useIsTouch } from "@/hooks/useMedia";
+import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
 import { useLongPress } from "@/hooks/useLongPress";
 import { useSettings } from "@/hooks/useSettings";
 import { useSubscribe, useSubscriptions, useUnsubscribe, useUpdateSubscription } from "@/hooks/useSubscriptions";
@@ -64,6 +64,49 @@ export function AnimeCard({ anime, followed, meta, airing, slot }: { anime: Anim
   const longPress = useLongPress(touch ? () => setActions(true) : undefined);
   // 选组弹窗渲染在 Link 之外，免得弹窗里的触摸事件冒泡到卡片的长按处理
   const follow = useFollowAction(anime);
+  const mobile = useIsMobile();
+
+  if (mobile) {
+    // 手机：3:4 封面，评分与更新进度压在封面底部渐变上；左上状态角标，右上爱心；下方标题两行 + 一行元信息
+    const shortProgress = soon
+      ? t("anime.airsOn", { date: monthDay(anime.airDate!, i18n.language) })
+      : anime.eps && aired != null
+        ? t("anime.cardUpTo", { n: aired })
+        : anime.eps
+          ? finished
+            ? t("anime.epsAll", { count: anime.eps })
+            : t("anime.eps", { count: anime.eps })
+          : soFar
+            ? t("anime.cardUpTo", { n: soFar })
+            : null;
+    const badge = soon ? { label: t("anime.cardUpcoming"), className: "bg-[#2f9bd9]" } : platformKind ? { label: anime.platform, className: "bg-black/55" } : null;
+    const month = anime.airDate ? monthOnly(anime.airDate, i18n.language) : null;
+    const info = meta ?? [slot, month, platformKind ? null : anime.platform].filter(Boolean).join(" · ");
+    return (
+      <>
+        <Link to={`/anime/${anime.id}`} className="flex min-w-0 flex-col gap-1.5 rounded-lg outline-offset-4 active:scale-[0.97] transition-transform" aria-label={title} {...longPress}>
+          <div className="relative overflow-hidden rounded-lg">
+            <Cover src={anime.cover} alt={title} className="aspect-[3/4] rounded-lg ring-1 ring-border" />
+            {badge && <span className={cn("absolute top-1.5 left-1.5 flex h-[18px] max-w-[70%] items-center truncate rounded px-1.5 text-[11px] font-semibold text-white", badge.className)}>{badge.label}</span>}
+            {(anime.score != null || shortProgress) && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between gap-1 bg-gradient-to-t from-black/65 to-transparent px-1.5 pt-5 pb-1 text-[11px] whitespace-nowrap text-white tabular-nums">
+                <span className="flex items-center gap-0.5">{anime.score != null && <><Star className="size-2.5 fill-current" />{anime.score.toFixed(1)}</>}</span>
+                <span className="truncate">{shortProgress}</span>
+              </div>
+            )}
+            <TouchHeart follow={follow} followed={followed} pop={pop} onPopEnd={() => setPop(false)} onOpenActions={() => setActions(true)} corner="top" />
+          </div>
+          <h3 className="line-clamp-2 min-h-[2.7em] text-[13.5px] leading-[1.35]" title={title}>{title}</h3>
+          <p className="flex min-w-0 items-center gap-1 text-[11.5px] whitespace-nowrap text-fg-subtle">
+            {followed && <span className="shrink-0 rounded bg-accent-soft px-1 text-[11px] leading-[18px] font-medium text-accent">{t("anime.cardFollowed")}</span>}
+            <span className="truncate tabular-nums">{info}</span>
+          </p>
+        </Link>
+        <CardActions anime={anime} followed={followed} follow={follow} open={actions} onOpenChange={setActions} />
+        {follow.dialog}
+      </>
+    );
+  }
 
   return (
     <>
@@ -120,7 +163,7 @@ export function AnimeCard({ anime, followed, meta, airing, slot }: { anime: Anim
 }
 
 /** 触屏：封面右下角常显的爱心（44px 点击区）。未追番点了直接追番；已追番点了打开操作表，不会一点就取消 */
-function TouchHeart({ follow, followed, pop, onPopEnd, onOpenActions }: { follow: FollowAction; followed: boolean; pop: boolean; onPopEnd: () => void; onOpenActions: () => void }) {
+function TouchHeart({ follow, followed, pop, onPopEnd, onOpenActions, corner = "bottom" }: { follow: FollowAction; followed: boolean; pop: boolean; onPopEnd: () => void; onOpenActions: () => void; corner?: "top" | "bottom" }) {
   const { t } = useTranslation();
   const stop = (e: MouseEvent) => {
     e.preventDefault();
@@ -137,7 +180,7 @@ function TouchHeart({ follow, followed, pop, onPopEnd, onOpenActions }: { follow
           if (followed) onOpenActions();
           else follow.run();
         }}
-        className="absolute right-0 bottom-0 flex size-11 items-end justify-end p-1.5"
+        className={cn("absolute right-0 flex size-11 justify-end p-1.5", corner === "top" ? "top-0 items-start" : "bottom-0 items-end")}
       >
         <span
           onAnimationEnd={onPopEnd}
@@ -269,6 +312,12 @@ function upcoming(airDate: string | null): boolean {
   return !!y && !!m && !!d && new Date(y, m - 1, d).getTime() > Date.now();
 }
 
+/** 「10月」「Oct」 */
+function monthOnly(airDate: string, locale: string): string {
+  const [y, m] = airDate.split("-").map(Number);
+  return y && m ? new Intl.DateTimeFormat(locale, { month: "short" }).format(new Date(y, m - 1, 1)) : "";
+}
+
 /** 「1月10日」「Jan 10」 */
 function monthDay(airDate: string, locale: string): string {
   const [y, m, d] = airDate.split("-").map(Number);
@@ -276,7 +325,7 @@ function monthDay(airDate: string, locale: string): string {
 }
 
 export function AnimeGrid({ children }: { children: React.ReactNode }) {
-  return <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-5 gap-y-7 mobile:grid-cols-3 mobile:gap-x-2 mobile:gap-y-4">{children}</div>;
+  return <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-5 gap-y-7 mobile:grid-cols-3 mobile:gap-x-2 mobile:gap-y-3">{children}</div>;
 }
 
 export function AnimeGridSkeleton({ count = 12 }: { count?: number }) {
@@ -284,7 +333,7 @@ export function AnimeGridSkeleton({ count = 12 }: { count?: number }) {
     <AnimeGrid>
       {Array.from({ length: count }, (_, i) => (
         <div key={i} className="flex flex-col gap-2.5">
-          <Skeleton className="aspect-[2/3] rounded-lg" />
+          <Skeleton className="aspect-[2/3] rounded-lg mobile:aspect-[3/4]" />
           <Skeleton className="h-4 w-4/5" />
           <Skeleton className="h-3 w-2/5" />
         </div>

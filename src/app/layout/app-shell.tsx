@@ -5,7 +5,7 @@ import { TitleBar } from "./title-bar";
 import { MobileTabBar } from "./mobile-tab-bar";
 
 /** 手机端隐藏底部 Tab 的二级页：返回顶栏 + 底部主操作栏占据底部 */
-const isSecondary = (pathname: string) => pathname.startsWith("/anime/") || pathname.startsWith("/library/item");
+const isSecondary = (pathname: string) => pathname.startsWith("/anime/") || pathname.startsWith("/library/item") || pathname.startsWith("/settings/");
 
 export function AppShell() {
   const { pathname } = useLocation();

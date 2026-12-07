@@ -16,6 +16,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip } from "@/components/ui/tooltip";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
+import { MobileTopBar } from "@/components/mobile/top-bar";
+import { TextTabs } from "@/components/mobile/text-tabs";
 import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
 import { sheetActionsOnMobile, sheetOnMobile } from "@/lib/mobile";
 import { formatBytes, formatDuration, formatSpeed } from "@/lib/format";
@@ -63,14 +65,37 @@ export function DownloadPage() {
   const count = (f: Filter) => entries.filter((x) => (f === "done" ? isDone(x.task) : !isDone(x.task))).length;
 
   return (
-    <Page title={t("pages.download.title")} subtitle={o ? <EngineStatus overview={o} /> : undefined} onRefresh={() => query.refetch()}>
+    <Page
+      title={t("pages.download.title")}
+      subtitle={o ? <EngineStatus overview={o} /> : undefined}
+      onRefresh={() => query.refetch()}
+      mobileHeader={
+        <>
+          <MobileTopBar title={t("pages.download.title")} />
+          {/* 手机：速度、上传、剩余空间、BT 端口压成一行统计条，下面是进行中 / 已完成 Tab */}
+          {o && <MobileStatBar overview={o} />}
+          <TextTabs
+            aria-label={t("pages.download.title")}
+            value={filter}
+            onChange={setFilter}
+            options={(["active", "done"] as const).map((f) => ({ value: f, label: t(`download.filter.${f}`), count: query.data ? count(f) : undefined }))}
+          />
+        </>
+      }
+    >
+      {mobile && o && o.engine.state !== "running" && (
+        <div className="mb-3 self-start text-[13px]">
+          <EngineStatus overview={o} />
+        </div>
+      )}
       {query.isPending ? (
         <DownloadSkeleton />
       ) : query.isError ? (
         <ErrorState message={query.error.message} onRetry={() => void query.refetch()} />
       ) : (
         <div className="flex flex-1 flex-col gap-6 mobile:gap-4">
-          <StatCards overview={query.data} updatedAt={query.dataUpdatedAt} />
+          {!mobile && <StatCards overview={query.data} updatedAt={query.dataUpdatedAt} />}
+          {!mobile && (
           <div role="tablist" aria-label={t("pages.download.title")} className="inline-flex self-start rounded-lg bg-surface-3 p-0.5 mobile:flex mobile:self-stretch">
             {(["active", "done"] as const).map((f) => (
               <button
@@ -88,10 +113,11 @@ export function DownloadPage() {
               </button>
             ))}
           </div>
+          )}
           {list.length === 0 ? (
             <EmptyState illustration={filter === "active" ? "download" : undefined} icon={Download} title={filter === "active" ? t("pages.download.emptyTitle") : t("download.noneDone")} description={filter === "active" ? t("pages.download.emptyDesc") : undefined} />
           ) : (
-            <ul className="flex flex-col gap-3">
+            <ul className="flex flex-col gap-3 mobile:gap-2.5">
               {list.map((e) =>
                 mobile ? (
                   e.sources.length > 1 ? (
@@ -154,6 +180,70 @@ function StatCards({ overview: o, updatedAt }: { overview: DownloadOverview; upd
         <span className={big}>{o.freeSpace != null ? formatBytes(o.freeSpace) : "—"}</span>
       </div>
       <PortCard overview={o} className={card} head={head} big={big} />
+    </div>
+  );
+}
+
+/** 手机：一行四列统计（下载、上传、剩余空间、BT 端口）；端口一列点开看监听与连通性详情 */
+function MobileStatBar({ overview: o }: { overview: DownloadOverview }) {
+  const { t } = useTranslation();
+  const seeding = o.tasks.filter((x) => x.state === "seeding").length;
+  const n = o.network;
+  const failed = !!n && (!!n.listenError || n.listenPort === 0);
+  const details = n
+    ? [
+        failed ? t("download.port.listenFailed", { reason: n.listenError ?? "" }) : t("download.port.listening", { port: n.listenPort }),
+        mappingLine(n, t),
+        n.reachable ? t("download.port.reachableHint") : t("download.port.unreachableHint"),
+        n.portLocked ? t("download.port.locked") : null,
+      ].filter(Boolean)
+    : [];
+  const col = "flex min-w-0 flex-1 flex-col gap-0.5";
+  const head = "flex items-center gap-1 text-[11px] text-fg-muted [&_svg]:size-3";
+  const big = "truncate text-[15px] leading-tight font-bold tabular-nums";
+  const port = (
+    <div className={cn(col, "text-left")}>
+      <span className={head}>
+        <Globe />
+        {t("download.stat.port")}
+      </span>
+      <span className="flex items-center gap-1">
+        {n && <span aria-hidden className={cn("size-[7px] shrink-0 rounded-full", failed ? "bg-warning" : n.reachable ? "bg-success" : "bg-fg-subtle")} />}
+        <span className={big}>{n && !failed ? n.listenPort : "—"}</span>
+      </span>
+    </div>
+  );
+  return (
+    <div className="flex gap-2 border-b border-border px-4 pt-1 pb-2.5">
+      <div className={col}>
+        <span className={head}>
+          <ArrowDown />
+          {t("download.stat.down")}
+        </span>
+        <span className={big}>{formatSpeed(o.downloadSpeed)}</span>
+      </div>
+      <div className={col}>
+        <span className={head}>
+          <ArrowUp />
+          {t("download.stat.up")}
+        </span>
+        <span className={big}>{formatSpeed(o.uploadSpeed)}</span>
+        {seeding > 0 && <span className="text-[11px] text-fg-muted">{t("download.stat.seeding", { count: seeding })}</span>}
+      </div>
+      <div className={col}>
+        <span className={head}>
+          <HardDrive />
+          {t("download.stat.free")}
+        </span>
+        <span className={big}>{o.freeSpace != null ? formatBytes(o.freeSpace) : "—"}</span>
+      </div>
+      {n ? (
+        <InfoTip label={t("download.stat.port")} side="bottom" className="flex min-w-0 flex-1 items-start" content={<span className="block whitespace-pre-line break-all">{details.join("\n")}</span>}>
+          {port}
+        </InfoTip>
+      ) : (
+        port
+      )}
     </div>
   );
 }
@@ -745,18 +835,26 @@ function MoreButton({ onClick }: { onClick: () => void }) {
   );
 }
 
-/** 卡片头部：封面（有番剧时点击进入详情）+ 标题（最多两行）+ 状态胶囊 */
-function MobileCardHead({ task, title, pill }: { task: DownloadTask; title: string; pill: React.ReactNode }) {
+/** 卡片头部：封面缩略图（有番剧时点击进入详情）+ 番名一行 + 「第 N 集 · 状态」一行 + 右上「···」 */
+function MobileCardHead({ task, title, pill, onMore }: { task: DownloadTask; title: string; pill: React.ReactNode; onMore: () => void }) {
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const go = task.animeId != null ? () => void navigate(`/anime/${task.animeId}`) : undefined;
+  const name = task.animeTitle ?? task.title;
   return (
-    <div className="flex gap-3">
+    <div className="flex gap-2.5">
       <button type="button" disabled={!go} onClick={go} aria-label={title} className="shrink-0 disabled:cursor-default">
-        <Cover src={task.cover} alt={title} className="h-[60px] w-[42px] rounded-md" />
+        <Cover src={task.cover} alt={title} className="h-[58px] w-11 rounded-[5px]" />
       </button>
-      <div className="min-w-0 flex-1">
-        <p className="line-clamp-2 text-[15px] leading-snug font-semibold">{title}</p>
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">{pill}</div>
+      <div className="flex min-w-0 flex-1 flex-col justify-center gap-1">
+        <p className={cn("text-[15px] leading-snug font-semibold", task.animeTitle ? "truncate" : "line-clamp-2 break-all")}>{name}</p>
+        <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-fg-muted">
+          {task.animeTitle && task.episode != null && <span>{t("anime.episodeN", { n: task.episode })}</span>}
+          {pill}
+        </div>
+      </div>
+      <div className="-mt-1.5 shrink-0 self-start">
+        <MoreButton onClick={onMore} />
       </div>
     </div>
   );
@@ -829,20 +927,19 @@ function MobileTaskCard({ task }: { task: DownloadTask }) {
   const canReset = task.resettable && !isDone(task);
 
   return (
-    <li className="animate-fade-in rounded-xl bg-surface-2 p-3.5 shadow-card">
-      <MobileCardHead task={task} title={title} pill={<StatePill tone={pillTone(task, failed, waiting, parked)} label={stateLabel} />} />
-      <Progress value={task.progress} tone={tone} className="mt-3" />
-      <p className="mt-2 text-xs text-fg-muted tabular-nums">{stats.join(" · ")}</p>
+    <li className="animate-fade-in rounded-xl bg-surface-2 p-3 shadow-card">
+      <MobileCardHead task={task} title={title} pill={<StatePill tone={pillTone(task, failed, waiting, parked)} label={stateLabel} />} onMore={() => setSheet({ kind: "more" })} />
+      <Progress value={task.progress} tone={tone} className="mt-2.5" />
+      <div className="mt-1.5 flex min-h-11 items-center gap-2">
+        <p className="min-w-0 flex-1 text-xs text-fg-muted tabular-nums">{stats.join(" · ")}</p>
+        {primary && <PrimaryAction label={primary.label} icon={primary.icon} onClick={primary.onClick} tone={fix && !task.superseded && !task.racing ? "primary" : "secondary"} />}
+      </div>
       {message && (
         <p data-selectable className={cn("mt-1.5 line-clamp-2 text-[13px] break-all", failed ? "font-medium text-danger" : task.organizeError ? "text-warning" : "text-fg-muted")}>
           {message}
         </p>
       )}
-      <div className="mt-2 flex min-h-11 items-center gap-2">
-        <p className="min-w-0 flex-1 text-xs text-fg-muted tabular-nums">{extra.join(" · ")}</p>
-        {primary && <PrimaryAction label={primary.label} icon={primary.icon} onClick={primary.onClick} tone={fix && !task.superseded && !task.racing ? "primary" : "secondary"} />}
-        <MoreButton onClick={() => setSheet({ kind: "more" })} />
-      </div>
+      {extra.length > 0 && <p className="mt-1 text-xs text-fg-muted tabular-nums">{extra.join(" · ")}</p>}
 
       <Sheet open={sheet?.kind === "more"} onOpenChange={(o) => !o && close()} title={title} description={<span data-selectable className="line-clamp-3 break-all">{task.title}</span>}>
         <div className="flex flex-col">
@@ -913,7 +1010,7 @@ function MobileGroupCard({ primary, sources }: { primary: DownloadTask; sources:
   const canReset = primary.resettable && !isDone(primary);
 
   return (
-    <li className="animate-fade-in rounded-xl bg-surface-2 p-3.5 shadow-card">
+    <li className="animate-fade-in rounded-xl bg-surface-2 p-3 shadow-card">
       <MobileCardHead
         task={primary}
         title={title}
@@ -923,9 +1020,13 @@ function MobileGroupCard({ primary, sources }: { primary: DownloadTask; sources:
             label={running ? t("download.state.parallel") : parked ? t("download.state.parked") : paused ? t("download.state.paused") : t("download.state.queued")}
           />
         }
+        onMore={() => setSheet({ kind: "more" })}
       />
-      <Progress value={best} tone={running ? "accent" : "muted"} className="mt-3" />
-      <p className="mt-2 text-xs text-fg-muted tabular-nums">{stats.join(" · ")}</p>
+      <Progress value={best} tone={running ? "accent" : "muted"} className="mt-2.5" />
+      <div className="mt-1.5 flex min-h-11 items-center gap-2">
+        <p className="min-w-0 flex-1 text-xs text-fg-muted tabular-nums">{stats.join(" · ")}</p>
+        {toggle && <PrimaryAction label={toggle.label} icon={toggle.icon} onClick={toggle.onClick} />}
+      </div>
       <p className="mt-1 text-[13px] text-fg-muted">{parked ? t("download.parkedHint") : t("download.parallelHint")}</p>
       <ul className="mt-3 flex flex-col gap-3 border-l-2 border-border pl-3">
         {sources.map((s, i) => {
@@ -967,10 +1068,6 @@ function MobileGroupCard({ primary, sources }: { primary: DownloadTask; sources:
           );
         })}
       </ul>
-      <div className="mt-1 flex min-h-11 items-center justify-end gap-2">
-        {toggle && <PrimaryAction label={toggle.label} icon={toggle.icon} onClick={toggle.onClick} />}
-        <MoreButton onClick={() => setSheet({ kind: "more" })} />
-      </div>
 
       <Sheet open={sheet?.kind === "more"} onOpenChange={(o) => !o && close()} title={title}>
         <div className="flex flex-col">

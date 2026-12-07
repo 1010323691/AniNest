@@ -27,6 +27,7 @@ import { FileList, ManageToggle, OtherFiles, PlayButton, PlayerNotice, useLibrar
 import { EpisodeGrid } from "./episode-grid";
 import { SubscriptionPanel } from "./subscription-panel";
 import { Summary } from "./summary";
+import { MobileDetail } from "./mobile-detail";
 
 export function AnimePage() {
   const { t } = useTranslation();
@@ -34,6 +35,9 @@ export function AnimePage() {
   const id = Number(useParams().id);
   const query = useQuery<AnimeDetail, AppError>({ queryKey: queryKeys.anime(id), queryFn: () => ipc.getAnime(id), enabled: Number.isInteger(id) && id > 0 });
   const mobile = useIsMobile();
+
+  // 手机：模糊封面头图 + 主操作卡 + 横滑选集（v2），自带滚动容器与顶栏
+  if (mobile && query.data) return <MobileDetail anime={query.data} />;
 
   return (
     <div className="relative h-full overflow-y-auto overscroll-contain">
@@ -76,7 +80,7 @@ function MobileTopBar({ title, onBack, actions }: { title: string; onBack: () =>
 }
 
 /** 手机顶栏「···」：立即检查（已追番时）与在 Bangumi 查看；追番状态相关操作在底部栏的追番按钮里 */
-function MoreMenu({ anime }: { anime: AnimeDetail }) {
+export function MoreMenu({ anime }: { anime: AnimeDetail }) {
   const { t } = useTranslation();
   const refresh = useRefreshSubscription();
   const sub = anime.subscription;
@@ -321,7 +325,7 @@ function NextUp({ next }: { next: NonNullable<ReturnType<typeof nextEpisode>> })
  * 追番状态按钮：标签就是当前状态（追番中 / 已暂停 / 已归档），点开是追番相关的全部操作。
  * 取消追番会删除文件，放在菜单最下面、用危险色，并且仍要二次确认
  */
-function SubscriptionMenu({ anime, className }: { anime: AnimeDetail; className?: string }) {
+export function SubscriptionMenu({ anime, className }: { anime: AnimeDetail; className?: string }) {
   const { t } = useTranslation();
   const sub = anime.subscription!;
   const update = useUpdateSubscription();

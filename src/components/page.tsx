@@ -12,6 +12,8 @@ interface PageProps {
   mobileActions?: ReactNode;
   /** 手机端下拉刷新 */
   onRefresh?: () => Promise<unknown>;
+  /** 手机上替换标题区的吸顶头部（顶栏 + 文字 Tab），给了它就不再显示大标题与 actions */
+  mobileHeader?: ReactNode;
   children: ReactNode;
 }
 
@@ -19,7 +21,7 @@ interface PageProps {
  * 页面容器：统一的标题区、内容宽度与滚动区域。
  * 手机上（< 768）：左右 16px、28px 大标题，操作区换到标题下方一行，底部给 Tab 栏让位，可下拉刷新。
  */
-export function Page({ title, subtitle, actions, mobileActions, onRefresh, children }: PageProps) {
+export function Page({ title, subtitle, actions, mobileActions, onRefresh, mobileHeader, children }: PageProps) {
   const { t } = useTranslation();
   const mobile = useIsMobile();
   const scroller = useRef<HTMLDivElement>(null);
@@ -27,6 +29,7 @@ export function Page({ title, subtitle, actions, mobileActions, onRefresh, child
 
   return (
     <div ref={scroller} className="flex h-full flex-col overflow-y-auto overscroll-contain">
+      {mobile && mobileHeader && <div className="sticky top-0 z-20 shrink-0 bg-surface">{mobileHeader}</div>}
       {mobile && onRefresh && (pull > 0 || refreshing) && (
         <div className="flex shrink-0 items-end justify-center overflow-hidden text-xs text-fg-muted" style={{ height: pull }} aria-live="polite">
           <span className="mb-2 flex items-center gap-1.5">
@@ -35,7 +38,8 @@ export function Page({ title, subtitle, actions, mobileActions, onRefresh, child
           </span>
         </div>
       )}
-      <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-8 pt-3 pb-10 mobile:px-4 mobile:pt-2 mobile:pb-[calc(5.5rem+env(safe-area-inset-bottom))]">
+      <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-8 pt-3 pb-10 mobile:px-3 mobile:pt-2.5 mobile:pb-[calc(5.5rem+env(safe-area-inset-bottom))]">
+        {!(mobile && mobileHeader) && (
         <header className="mb-6 flex items-end justify-between gap-4 mobile:mb-4 mobile:flex-col mobile:items-stretch mobile:gap-3">
           <div className="flex min-w-0 items-start justify-between gap-2">
             <div className="min-w-0">
@@ -46,6 +50,7 @@ export function Page({ title, subtitle, actions, mobileActions, onRefresh, child
           </div>
           {actions && <div className="flex items-center gap-2 mobile:flex-wrap">{actions}</div>}
         </header>
+        )}
         {children}
       </div>
     </div>

@@ -13,7 +13,7 @@ export function Summary({ text }: { text: string }) {
   const [clamped, setClamped] = useState(false);
   const clampRef = useRef<HTMLParagraphElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  // 手机：原位展开 / 收起，不用浮层（窄屏上浮层会盖住整屏）
+  // 手机：3 行截断，原位展开 / 收起，不用浮层（窄屏上浮层会盖住整屏）
   const mobile = useIsMobile();
   const [inline, setInline] = useState(false);
 
@@ -45,7 +45,7 @@ export function Summary({ text }: { text: string }) {
   if (mobile) {
     return (
       <div className="relative">
-        <p ref={clampRef} data-selectable className={cn(body, !inline && "line-clamp-4")}>
+        <p ref={clampRef} data-selectable className={cn(body, "leading-[1.7]", !inline && "line-clamp-3")}>
           {text}
         </p>
         {(clamped || inline) && (

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Collapsible } from "radix-ui";
 import { ChevronDown, FileText, FolderCog, RotateCcw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router";
+import { Navigate, useParams, useSearchParams } from "react-router";
 import { Page } from "@/components/page";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -32,19 +32,35 @@ import { ModeSection } from "./mode-section";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/useMedia";
 import { useUiStore } from "@/stores/ui";
+import { MobileTopBar } from "@/components/mobile/top-bar";
+import { MOBILE_SECTIONS, MobileSettingsHome, SectionHeader, sectionAvailable, useSectionTitle } from "./mobile-settings";
 
 export function SettingsPage() {
   const { t } = useTranslation();
   const { data, error, refetch, isPending } = useSettings();
+  const mobile = useIsMobile();
+  const sectionTitle = useSectionTitle();
+  const { section: param } = useParams();
+  const [params] = useSearchParams();
+  const section = MOBILE_SECTIONS.find((k) => k === param && sectionAvailable(k));
+
+  // 二级页只在手机上用：PC 或无效的分组回到设置首页
+  if (param && (!mobile || !section)) return <Navigate to="/settings" replace />;
+  // 从「无法访问 Bangumi」弹窗过来（?focus=network）：手机直接进网络设置
+  if (mobile && !param && params.get("focus") === "network") return <Navigate to="/settings/network" replace />;
+
+  const mobileHeader = section ? <SectionHeader title={sectionTitle(section)} /> : <MobileTopBar title={t("settings.title")} />;
 
   return (
-    <Page title={t("settings.title")} subtitle={t("settings.subtitle")}>
+    <Page title={t("settings.title")} subtitle={t("settings.subtitle")} mobileHeader={mobile ? mobileHeader : undefined}>
       {isPending ? (
         <SettingsSkeleton />
       ) : error || !data ? (
         <ErrorState title={t("settings.loadFailed")} message={error?.message} onRetry={() => void refetch()} />
+      ) : mobile && !section ? (
+        <MobileSettingsHome settings={data} />
       ) : (
-        <SettingsForm settings={data} />
+        <SettingsForm settings={data} section={mobile ? section : undefined} />
       )}
     </Page>
   );
@@ -265,7 +281,10 @@ function SettingsSkeleton() {
   );
 }
 
-function SettingsForm({ settings: s }: { settings: Settings }) {
+/** 手机设置首页的条目，也是二级页 /settings/:section 的取值 */
+export type MobileSection = "general" | "security" | "storage" | "sites" | "preference" | "selection" | "download" | "player" | "enhance" | "network" | "notification" | "data";
+
+function SettingsForm({ settings: s, section }: { settings: Settings; section?: MobileSection }) {
   const { t } = useTranslation();
   const { patch, error } = useUpdateSettings();
   const [localErrors, setLocalErrors] = useState<Record<string, string>>({});
@@ -354,12 +373,10 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
     { id: "settings-about", label: t("settings.about.title") },
   ];
 
-  return (
-    <div className="flex items-start gap-10">
-      <Toc items={toc} />
-      <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-8 mobile:gap-6">
-      {isTauri && <ModeSection />}
-
+  const adv = useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNumber, commitPort, pickDir, error });
+  const blocks = {
+    storage: (
+      <>
       <SettingsSection id="settings-storage" title={t("settings.sections.storage")}>
         <SettingRow stacked label={t("settings.storage.libraryDir")} hint={t("settings.storage.libraryDirHint")} error={dirError("libraryDir")} htmlFor="library-dir">
           <DirectoryField
@@ -370,9 +387,11 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
           />
         </SettingRow>
       </SettingsSection>
-
-      <SitesSection settings={s} patch={patch} />
-
+      </>
+    ),
+    sites: <SitesSection settings={s} patch={patch} />,
+    preference: (
+      <>
       <SettingsSection id="settings-preference" title={t("settings.sections.preference")}>
         <SettingRow label={t("settings.preference.selectionMode")} hint={t("settings.preference.selectionModeHint")}>
           <Segmented
@@ -411,7 +430,10 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
           />
         </SettingRow>
       </SettingsSection>
-
+      </>
+    ),
+    general: (
+      <>
       <SettingsSection id="settings-general" title={t("settings.sections.general")}>
         <SettingRow label={t("settings.appearance.theme")}>
           <Segmented
@@ -456,14 +478,42 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
           </>
         )}
       </SettingsSection>
+      </>
+    ),
+    security: remoteBackend ? <SecuritySection /> : null,
+  };
+
+  // 手机二级页：只显示这一组设置，分组标题用小号灰字
+  if (section) {
+    const content: Record<MobileSection, ReactNode> = { ...blocks, ...adv, data: (<>{adv.data}{adv.reset}</>) };
+    return (
+      <div className="flex flex-col gap-6">
+        <NestedSections.Provider value={true}>{content[section]}</NestedSections.Provider>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-start gap-10">
+      <Toc items={toc} />
+      <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-8 mobile:gap-6">
+      {isTauri && <ModeSection />}
+
+      {blocks.storage}
+
+      {blocks.sites}
+
+      {blocks.preference}
+
+      {blocks.general}
 
       {remoteBackend && (
         <div id="settings-security" className="scroll-mt-6">
-          <SecuritySection />
+          {blocks.security}
         </div>
       )}
 
-      <AdvancedSettings s={s} patch={patch} fieldError={fieldError} dirError={dirError} commitInt={commitInt} commitNumber={commitNumber} commitPort={commitPort} pickDir={pickDir} error={error} />
+      <AdvancedSettings blocks={adv} error={error} />
 
       <AboutSection />
       </div>
@@ -562,42 +612,14 @@ interface AdvancedProps {
 /** 高级设置里的字段：后端校验报错落在这些字段上时自动展开，免得错误藏在折叠里 */
 const ADVANCED_FIELDS = /^(download\.|network\.|notification\.|diagnostics\.|storage\.(downloadDir|organizeMode)|subscription\.(excludeWords|refreshIntervalMinutes|waitMinutes|switch|autoUpgrade|resolutionFallback|subtitleFallback))/;
 
-/** 非必要配置统一收纳于此，默认折叠，每次进入设置页都收起 */
-function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNumber, commitPort, pickDir, error }: AdvancedProps) {
+/** 高级设置的各分组：PC 收在折叠区里依次显示，手机上各自是一个二级页 */
+function useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNumber, commitPort, pickDir }: AdvancedProps) {
   const { t } = useTranslation();
-  // 从「无法访问 Bangumi」弹窗过来（?focus=network）：展开并滚动到网络设置
-  const [params] = useSearchParams();
-  const focus = params.get("focus");
-  const [open, setOpen] = useState(focus === "network");
   const reset = useResetSettings();
-  const failedField = error?.code === "validation" ? error.field : undefined;
-  useEffect(() => {
-    if (failedField && ADVANCED_FIELDS.test(failedField)) setOpen(true);
-  }, [failedField]);
-  useEffect(() => {
-    if (focus !== "network") return;
-    setOpen(true);
-    const frame = requestAnimationFrame(() => document.getElementById("settings-network")?.scrollIntoView({ behavior: "smooth", block: "start" }));
-    return () => cancelAnimationFrame(frame);
-  }, [focus]);
-
-  const mobile = useIsMobile();
   const openLocation = (loc: Location) => ipc.openLocation(loc).catch((e: AppError) => toast.error(t("common.errorTitle"), e.message));
-
-  return (
-    <Collapsible.Root id="settings-advanced" className="scroll-mt-6" open={open} onOpenChange={setOpen}>
-      <h2 className="mb-3 text-base font-bold">{t("settings.advanced.title")}</h2>
-      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none mobile:min-h-14 mobile:px-4">
-        <div>
-          <div className="text-[14px] font-medium">{t("settings.advanced.expand")}</div>
-          <div className="mt-0.5 text-xs text-fg-subtle">{t("settings.advanced.hint")}</div>
-        </div>
-        <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
-      </Collapsible.Trigger>
-
-      <Collapsible.Content className="flex flex-col gap-8 rounded-b-xl border-t border-border bg-surface-2/50 px-4 pt-6 pb-5 shadow-card mobile:gap-6 mobile:px-2 mobile:pt-3">
-        <NestedSections.Provider value={true}>
-        {mobile && <AdvancedJump />}
+  return {
+    selection: (
+      <>
         <SettingsSection id="settings-adv-selection" title={t("settings.advanced.selection")}>
           <SettingRow label={t("settings.preference.excludeWords")} hint={t("settings.preference.excludeWordsHint")} error={fieldError("subscription.excludeWords")} htmlFor="global-exclude">
             <CommitInput
@@ -625,7 +647,10 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
             <CommitInput id="refresh" type="number" min={10} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.refreshIntervalMinutes")} value={s.subscription.refreshIntervalMinutes} onCommit={(r) => commitInt("subscription.refreshIntervalMinutes", r, 10, 1440, (n) => void patch("subscription", { refreshIntervalMinutes: n }))} />
           </SettingRow>
         </SettingsSection>
-
+      </>
+    ),
+    download: (
+      <>
         <SettingsSection id="settings-adv-download" title={t("settings.advanced.download")}>
           <SettingRow stacked label={t("settings.storage.downloadDir")} hint={t("settings.storage.downloadDirHint")} error={dirError("downloadDir")} htmlFor="download-dir">
             <DirectoryField id="download-dir" value={s.storage.downloadDir} onPick={() => void pickDir("downloadDir", t("settings.storage.pickTitleDownload"))} />
@@ -686,7 +711,10 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
             </SettingRow>
           )}
         </SettingsSection>
-
+      </>
+    ),
+    player: (
+      <>
         <SettingsSection id="settings-adv-player" title={t("settings.sections.player")}>
           <SettingRow label={t("settings.player.autoPlayNext")} htmlFor="auto-play-next">
             <Switch id="auto-play-next" checked={s.player.autoPlayNext} onCheckedChange={(v) => void patch("player", { autoPlayNext: v })} />
@@ -713,10 +741,12 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
             </SettingRow>
           )}
         </SettingsSection>
-
-        {/* 超分与插帧作用于桌面本地模式的 mpv */}
-        {isDesktopLocal() && <EnhanceSection s={s} patch={patch} />}
-
+      </>
+    ),
+    // 超分与插帧作用于桌面本地模式的 mpv
+    enhance: isDesktopLocal() ? <EnhanceSection s={s} patch={patch} /> : null,
+    network: (
+      <>
         <SettingsSection id="settings-network" title={t("settings.advanced.network")}>
           <SettingRow stacked label={t("settings.advanced.proxy")} hint={t("settings.advanced.proxyHint")} error={fieldError("network.proxyUrl")} htmlFor="proxy">
             <CommitInput id="proxy" className="w-full font-mono" placeholder="http://127.0.0.1:7890" invalid={!!fieldError("network.proxyUrl")} value={s.network.proxyUrl} onCommit={(r) => void patch("network", { proxyUrl: r })} />
@@ -748,11 +778,16 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
             <Switch id="bangumi-web" checked={s.network.bangumiWeb} onCheckedChange={(v) => void patch("network", { bangumiWeb: v })} />
           </SettingRow>
         </SettingsSection>
-
+      </>
+    ),
+    notification: (
+      <>
         <NotificationChannelsSection s={s} patch={patch} fieldError={fieldError} />
-
         <NotificationEventsSection s={s} patch={patch} />
-
+      </>
+    ),
+    data: (
+      <>
         <DataSection>
           <SettingRow label={t("settings.advanced.logLevel")} hint={t("settings.advanced.logLevelHint")}>
             <Select
@@ -775,7 +810,10 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
             )}
           </div>}
         </DataSection>
-
+      </>
+    ),
+    reset: (
+      <>
         <div className="flex justify-end px-1 mobile:[&>button]:w-full">
           <ConfirmDialog
             danger
@@ -791,31 +829,54 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
             }
           />
         </div>
+      </>
+    ),
+  };
+}
+
+type AdvancedBlocks = ReturnType<typeof useAdvancedBlocks>;
+
+/** 非必要配置统一收纳于此，默认折叠，每次进入设置页都收起 */
+function AdvancedSettings({ blocks, error }: { blocks: AdvancedBlocks; error: AppError | null | undefined }) {
+  const { t } = useTranslation();
+  // 从「无法访问 Bangumi」弹窗过来（?focus=network）：展开并滚动到网络设置
+  const [params] = useSearchParams();
+  const focus = params.get("focus");
+  const [open, setOpen] = useState(focus === "network");
+  const failedField = error?.code === "validation" ? error.field : undefined;
+  useEffect(() => {
+    if (failedField && ADVANCED_FIELDS.test(failedField)) setOpen(true);
+  }, [failedField]);
+  useEffect(() => {
+    if (focus !== "network") return;
+    setOpen(true);
+    const frame = requestAnimationFrame(() => document.getElementById("settings-network")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    return () => cancelAnimationFrame(frame);
+  }, [focus]);
+
+  return (
+    <Collapsible.Root id="settings-advanced" className="scroll-mt-6" open={open} onOpenChange={setOpen}>
+      <h2 className="mb-3 text-base font-bold">{t("settings.advanced.title")}</h2>
+      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none mobile:min-h-14 mobile:px-4">
+        <div>
+          <div className="text-[14px] font-medium">{t("settings.advanced.expand")}</div>
+          <div className="mt-0.5 text-xs text-fg-subtle">{t("settings.advanced.hint")}</div>
+        </div>
+        <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
+      </Collapsible.Trigger>
+
+      <Collapsible.Content className="flex flex-col gap-8 rounded-b-xl border-t border-border bg-surface-2/50 px-4 pt-6 pb-5 shadow-card mobile:gap-6 mobile:px-2 mobile:pt-3">
+        <NestedSections.Provider value={true}>
+          {blocks.selection}
+          {blocks.download}
+          {blocks.player}
+          {blocks.enhance}
+          {blocks.network}
+          {blocks.notification}
+          {blocks.data}
+          {blocks.reset}
         </NestedSections.Provider>
       </Collapsible.Content>
     </Collapsible.Root>
-  );
-}
-
-/** 手机：高级设置展开后顶部的分组跳转条，点一下滚到对应分组（PC 有左侧目录，不需要） */
-function AdvancedJump() {
-  const { t } = useTranslation();
-  const groups = [
-    { id: "settings-adv-selection", label: t("settings.advanced.selection") },
-    { id: "settings-adv-download", label: t("settings.advanced.download") },
-    { id: "settings-adv-player", label: t("settings.sections.player") },
-    { id: "settings-network", label: t("settings.advanced.network") },
-    { id: "settings-adv-notification", label: t("settings.sections.notification") },
-    { id: "settings-adv-events", label: t("settings.advanced.notifyEvents") },
-    { id: "settings-adv-data", label: t("settings.data.title") },
-  ];
-  return (
-    <nav aria-label={t("settings.advanced.title")} className="no-scrollbar -mx-2 flex gap-2 overflow-x-auto px-2">
-      {groups.map((g) => (
-        <Chip key={g.id} onClick={() => document.getElementById(g.id)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
-          {g.label}
-        </Chip>
-      ))}
-    </nav>
   );
 }

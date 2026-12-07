@@ -301,6 +301,14 @@
       "note": "Changes apply the next time the player opens. Interpolation takes 2–6 s to recover after seeking.",
       "bothNote": "Upscaling and interpolation together need more GPU power: integrated GPUs usually handle both at 720p; at 1080p turn on only one. Changes apply the next time the player opens.",
       "mpvNote": "With upscaling or interpolation on, videos play in a separate mpv window; the built-in player doesn’t support them."
+    },
+    "mobile": {
+      "appearance": "Appearance & language",
+      "groupSubscribe": "Following & downloads",
+      "groupOther": "Other",
+      "selectionHint": "Exclude words, waiting, fallback order",
+      "downloadHint": "Folder, speed limits, seeding",
+      "networkHint": "Proxy, Bangumi mirror"
     }
   },
   "anime": {
@@ -308,6 +316,9 @@
     "epsAiring": "{{aired}} / {{count}} eps",
     "epsUpTo": "{{aired}}/{{count}} eps",
     "epsSoFar": "Up to ep {{aired}}",
+    "cardUpTo": "Ep {{n}}",
+    "cardUpcoming": "Upcoming",
+    "cardFollowed": "Following",
     "epsAll": "All {{count}} eps",
     "eps": "{{count}} eps",
     "airDate": "Aired {{date}}",
@@ -316,6 +327,9 @@
     "nextIn": "Next episode · {{when}}",
     "inDays": "in {{count}} days",
     "inHours": "in {{count}} hours",
+    "updatedTo": "Up to ep {{n}}",
+    "bangumiScore": "Bangumi score",
+    "nextNotice": "Ep {{n}} airs {{weekday}} {{time}}",
     "nextAt": "Ep {{n}} · {{weekday}} {{time}}",
     "watchedStat": "Watched {{watched}}/{{total}}",
     "downloadedStat": "{{count}} downloaded",
@@ -376,6 +390,11 @@
     "summer": "Summer",
     "autumn": "Fall",
     "olderSeasons": "Earlier",
+    "thisSeason": "This season",
+    "older": "Earlier",
+    "heroRank": "No.{{n}} this season",
+    "found": "{{count}} found",
+    "yearMonth": "{{month}}/{{year}}",
     "total": "{{count}} titles",
     "season": "Season",
     "loadFailed": "Could not load anime",
@@ -418,7 +437,11 @@
       "5": "Fri",
       "6": "Sat",
       "7": "Sun"
-    }
+    },
+    "weekTotal": "{{count}} this week",
+    "inMinutes": "in {{m}} min",
+    "inHours": "in {{h}}h {{m}}m",
+    "premiere": "Premiere"
   },
   "subscription": {
     "episodePending": "Episode number pending",
@@ -687,6 +710,11 @@
     "watchingEp": "Watching Ep {{n}}",
     "finishedEp": "Finished Ep {{n}}",
     "allWatched": "All watched",
+    "sortManage": "Sort & manage",
+    "watchedShort": "At ep {{n}}",
+    "notWatched": "Unwatched",
+    "resume": "Resume",
+    "epShort": "Ep {{n}}",
     "inProgress": "In progress",
     "match": "Match anime",
     "matchHint": "This show isn't matched to a Bangumi entry yet. Once matched it's followed automatically, missing episodes are downloaded, and its summary, score and episode list are shown.",
@@ -789,7 +817,12 @@
     "seekBack": "Back {{n}}s",
     "seekForward": "Forward {{n}}s",
     "speedTitle": "Playback speed",
-    "subtitleTitle": "Subtitles"
+    "subtitleTitle": "Subtitles",
+    "missingHint": "Episodes not downloaded can't be played here",
+    "animeDetail": "Details",
+    "autoPlayNext": "Autoplay next episode",
+    "totalEps": "{{n}} episodes",
+    "copyLinkShort": "Copy link"
   },
   "sources": {
     "all": "All sources"
@@ -1014,5 +1047,12 @@
     "current": "Current: {{label}}",
     "currentAuto": "Current: automatic",
     "change": "Change group"
+  },
+  "episodeBadge": {
+    "downloaded": "Saved",
+    "new": "New",
+    "unaired": "Upcoming",
+    "missing": "Not saved",
+    "watched": "Watched"
   }
 }

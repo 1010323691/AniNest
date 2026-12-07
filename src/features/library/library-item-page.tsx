@@ -15,7 +15,10 @@ import { queryKeys } from "@/services/queryClient";
 import type { AppError } from "@/types/app";
 import type { LibraryEntry } from "@/types/library";
 import { MatchDialog } from "./match-dialog";
-import { EpisodeSheet, EpisodeTile, FileList, ManageToggle, OtherFiles, PlayButton, PlayerNotice, SectionHead, fileDetail, useLibraryPlayback, useManaging } from "./episodes";
+import { EpisodeSheet, EpisodeTile, FileList, ManageToggle, OtherFiles, PlayButton, PlayerNotice, SectionHead, fileDetail, fileName, useLibraryPlayback, useManaging } from "./episodes";
+import { EpisodeCard, EpisodeStrip } from "@/components/mobile/episode-card";
+import { Block, BlockHead, Cell, EpisodesSheet, MobileActionCard, MobileHero, MobileHeroPage, MobilePlayButton } from "@/features/anime/mobile-detail";
+import type { MediaFile } from "@/types/library";
 
 /**
  * 没有对应 Bangumi 条目的本地番剧（导入或扫描进来、未识别出番剧）。
@@ -24,8 +27,130 @@ import { EpisodeSheet, EpisodeTile, FileList, ManageToggle, OtherFiles, PlayButt
 export function LibraryItemPage() {
   const [params] = useSearchParams();
   const anime = params.get("anime");
+  const mobile = useIsMobile();
   if (anime) return <Navigate replace to={`/anime/${anime}`} />;
-  return <LocalAnime title={params.get("title") ?? ""} />;
+  // 手机：与番剧详情同一套头图 + 主操作卡 + 横滑选集
+  return mobile ? <MobileLocalAnime title={params.get("title") ?? ""} /> : <LocalAnime title={params.get("title") ?? ""} />;
+}
+
+function MobileLocalAnime({ title }: { title: string }) {
+  const { t } = useTranslation();
+  const pb = useLibraryPlayback(null, title);
+  const library = useQuery<LibraryEntry[], AppError>({ queryKey: queryKeys.library, queryFn: ipc.listLibrary });
+  const cover = library.data?.find((e) => e.animeId == null && e.title === title)?.cover ?? null;
+  const [managing, toggleManaging] = useManaging(pb);
+  const [sheet, setSheet] = useState(false);
+  const [detail, setDetail] = useState<number | null>(null);
+  const files = pb.list;
+  const numbered = files.filter((f) => f.episode != null).sort((a, b) => (a.episode ?? 0) - (b.episode ?? 0));
+  const others = files.filter((f) => f.episode == null);
+  const detailFile = numbered.find((f) => f.id === detail);
+  const watched = files.filter((f) => f.finished).length;
+  const current = files.find((f) => f.id === pb.playingId) ?? pb.next;
+  const meta = [
+    t("library.episodes", { count: files.length }),
+    files.length > 0 && formatBytes(files.reduce((s, f) => s + f.size, 0)),
+    watched > 0 && t("library.watchedCount", { watched, total: files.length }),
+  ].filter(Boolean) as string[];
+  const toggle = <ManageToggle pb={pb} managing={managing} onManage={toggleManaging} />;
+  const tap = (f: MediaFile) => {
+    if (!f.missing && pb.canPlay) {
+      setSheet(false);
+      pb.play(f);
+    } else setDetail(f.id);
+  };
+  const card = (f: MediaFile) => {
+    const playing = f.id === current?.id;
+    return (
+      <EpisodeCard
+        key={f.id}
+        n={f.episode ?? 0}
+        title={fileName(f)}
+        badge={f.missing ? "missing" : "downloaded"}
+        watched={!!f.finished}
+        playing={playing}
+        progress={playing && f.duration ? (f.position ?? 0) / f.duration : undefined}
+        dim={f.missing}
+        onClick={() => tap(f)}
+      />
+    );
+  };
+
+  return (
+    <MobileHeroPage
+      title={title}
+      cover={cover}
+      hero={
+        <MobileHero cover={cover} title={title}>
+          <h1 data-selectable className="line-clamp-3 text-xl leading-tight font-bold break-all">
+            {title}
+          </h1>
+          <p className="text-[12.5px] opacity-90">{meta.join(" · ")}</p>
+        </MobileHero>
+      }
+    >
+      <MobileActionCard>
+        <div className="flex gap-2.5">
+          {pb.list.length > 0 && <MobilePlayButton pb={pb} className="flex-[1.4]" />}
+          <MatchDialog
+            title={title}
+            trigger={
+              <Button variant="secondary" size="lg" className="h-11 min-w-0 flex-1 rounded-full text-[15px]">
+                {t("library.match")}
+              </Button>
+            }
+          />
+        </div>
+        <p className="text-[13px] leading-relaxed text-fg-muted">{t("library.matchHint")}</p>
+      </MobileActionCard>
+
+      <div className="flex flex-col gap-2.5 px-3 pt-2.5 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+        <PlayerNotice pb={pb} />
+        {pb.files.isPending ? (
+          <Block>
+            <Skeleton className="h-[62px] rounded-lg" />
+          </Block>
+        ) : pb.files.isError ? (
+          <ErrorState message={pb.files.error.message} onRetry={() => void pb.files.refetch()} />
+        ) : managing ? (
+          <Block>
+            <FileList files={files} action={toggle} />
+          </Block>
+        ) : (
+          <>
+            {numbered.length > 0 && (
+              <Block>
+                <BlockHead title={t("player.episodes")} note={t("library.episodes", { count: numbered.length })} onClick={() => setSheet(true)} />
+                <EpisodeStrip>{numbered.map(card)}</EpisodeStrip>
+              </Block>
+            )}
+            {others.length > 0 && (
+              <Block>
+                <OtherFiles title={numbered.length ? t("library.otherFiles") : t("anime.episodes")} files={others} pb={pb} />
+              </Block>
+            )}
+            {files.length > 0 && (
+              <Block className="overflow-hidden p-0">
+                <Cell label={t("anime.files")} value={meta.slice(0, 2).join(" · ")} onClick={toggleManaging} />
+              </Block>
+            )}
+          </>
+        )}
+      </div>
+
+      {numbered.length > 0 && (
+        <EpisodesSheet open={sheet} onOpenChange={setSheet} count={numbered.length} renderCard={(i) => card(numbered[i]!)} onManage={() => (setSheet(false), !managing && toggleManaging())} />
+      )}
+      <EpisodeSheet
+        open={!!detailFile}
+        onOpenChange={(v) => !v && setDetail(null)}
+        title={detailFile ? t("anime.episodeN", { n: detailFile.episode }) : ""}
+        found
+        file={detailFile}
+        pb={pb}
+      />
+    </MobileHeroPage>
+  );
 }
 
 function LocalAnime({ title }: { title: string }) {

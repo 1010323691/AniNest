@@ -25,7 +25,21 @@ import type { GroupSummary, Release, Subscription, SubscriptionPatch } from "@/t
 import { cn } from "@/lib/utils";
 import { toast } from "@/stores/toast";
 
-export function SubscriptionPanel({ subscription: sub, settingsOpen, onSettingsOpenChange }: { subscription: Subscription; settingsOpen?: boolean; onSettingsOpenChange?: (open: boolean) => void }) {
+export function SubscriptionPanel({
+  subscription: sub,
+  settingsOpen,
+  onSettingsOpenChange,
+  withSettings = true,
+  bare,
+}: {
+  subscription: Subscription;
+  settingsOpen?: boolean;
+  onSettingsOpenChange?: (open: boolean) => void;
+  /** 手机端把资源列表与订阅设置拆进两个抽屉：资源抽屉里不带设置 */
+  withSettings?: boolean;
+  /** 放进抽屉时去掉卡片外观 */
+  bare?: boolean;
+}) {
   const { t, i18n } = useTranslation();
   const releases = useQuery<Release[], AppError>({ queryKey: queryKeys.releases(sub.id), queryFn: () => ipc.listReleases(sub.id) });
   const touch = useIsTouch();
@@ -45,11 +59,12 @@ export function SubscriptionPanel({ subscription: sub, settingsOpen, onSettingsO
   );
 
   return (
-    <section className="flex flex-col gap-5 rounded-xl bg-surface-2 p-5 shadow-card mobile:gap-4 mobile:p-4">
+    <section className={cn("flex flex-col gap-5", bare ? "gap-4" : "rounded-xl bg-surface-2 p-5 shadow-card mobile:gap-4 mobile:p-4")}>
       {/* 错误状态与「上次检查」共用同一行，出错时原位替换，详情悬停查看，不插入横幅推挤下方内容 */}
       <div className="flex h-6 items-center justify-between gap-4 mobile:h-auto mobile:min-h-8">
         <h2 className="flex items-baseline gap-2.5 text-[17px] font-bold">
-          {t("subscription.releases")}
+          {/* 抽屉里标题已在抽屉顶部，只留数量 */}
+          {!bare && t("subscription.releases")}
           {releases.data && <span className="text-[13px] font-normal text-fg-muted">{t("anime.releaseCount", { count: releases.data.length })}</span>}
         </h2>
         {statusText ? (
@@ -78,7 +93,7 @@ export function SubscriptionPanel({ subscription: sub, settingsOpen, onSettingsO
       <div className="min-h-[185px] mobile:min-h-0">
         <ReleaseList subscriptionId={sub.id} checked={sub.lastCheckedAt != null || sub.status !== "active"} releases={releases.data} loading={releases.isPending} error={releases.isError && !releases.data ? releases.error : null} onRetry={() => void releases.refetch()} />
       </div>
-      <SubscriptionSettings sub={sub} open={settingsOpen} onOpenChange={onSettingsOpenChange} />
+      {withSettings && <SubscriptionSettings sub={sub} open={settingsOpen} onOpenChange={onSettingsOpenChange} />}
     </section>
   );
 }
@@ -307,6 +322,25 @@ function EpisodeConfirmation({ release, pending, onChoose }: { release: Release;
 /** 单部番剧的订阅细节，属于非必要配置，默认折叠。 */
 function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const { t } = useTranslation();
+  return (
+    <Collapsible.Root id="subscription-settings" className="scroll-mt-6" open={open} onOpenChange={onOpenChange}>
+      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none mobile:px-4 mobile:active:bg-surface-3">
+        <div>
+          <div className="text-[14px] font-medium">{t("subscription.settings")}</div>
+          <div className="mt-0.5 text-xs text-fg-subtle mobile:text-fg-muted">{t("subscription.settingsHint")}</div>
+        </div>
+        <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
+      </Collapsible.Trigger>
+      <Collapsible.Content className="rounded-b-xl border border-t-0 border-border bg-surface/50 px-4 pt-5 pb-5 mobile:px-2.5 mobile:pt-4">
+        <SubscriptionSettingsFields sub={sub} />
+      </Collapsible.Content>
+    </Collapsible.Root>
+  );
+}
+
+/** 订阅设置的各项（匹配、来源）：PC 放在折叠卡里，手机放在「订阅设置」抽屉里 */
+export function SubscriptionSettingsFields({ sub }: { sub: Subscription }) {
+  const { t } = useTranslation();
   const update = useUpdateSubscription();
   const settings = useSettings();
   const pinnedMode = settings.data?.subscription.selectionMode === "pinnedGroup";
@@ -346,15 +380,6 @@ function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; 
   };
 
   return (
-    <Collapsible.Root id="subscription-settings" className="scroll-mt-6" open={open} onOpenChange={onOpenChange}>
-      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none mobile:px-4 mobile:active:bg-surface-3">
-        <div>
-          <div className="text-[14px] font-medium">{t("subscription.settings")}</div>
-          <div className="mt-0.5 text-xs text-fg-subtle mobile:text-fg-muted">{t("subscription.settingsHint")}</div>
-        </div>
-        <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
-      </Collapsible.Trigger>
-      <Collapsible.Content className="rounded-b-xl border border-t-0 border-border bg-surface/50 px-4 pt-5 pb-5 mobile:px-2.5 mobile:pt-4">
         <NestedSections.Provider value={true}>
         <SettingsSection title={t("subscription.matching")}>
           {/* 指定了版本时清晰度与字幕由版本限定，这两项不起作用 */}
@@ -461,8 +486,6 @@ function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; 
           </SettingRow>
         </SettingsSection>
         </NestedSections.Provider>
-      </Collapsible.Content>
-    </Collapsible.Root>
   );
 }
 

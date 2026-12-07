@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type MouseEvent } from "react";
 import { ChevronRight, Heart, Star } from "lucide-react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -10,6 +10,11 @@ import { FreshnessHint } from "@/components/feedback/freshness-hint";
 import { ListLoading } from "@/components/feedback/list-loading";
 import { Switch } from "@/components/ui/switch";
 import { Sheet } from "@/components/ui/sheet";
+import { MobileTopBar } from "@/components/mobile/top-bar";
+import { TextTabs } from "@/components/mobile/text-tabs";
+import { PickGroupDialog } from "@/components/anime/pick-group-dialog";
+import { useSettings } from "@/hooks/useSettings";
+import { useSubscribe } from "@/hooks/useSubscriptions";
 import { useIsMobile } from "@/hooks/useMedia";
 import { useCacheFirst } from "@/hooks/useCacheFirst";
 import { useNow } from "@/hooks/useNow";
@@ -101,7 +106,7 @@ export function SchedulePage() {
       window.setTimeout(resolve, 700);
     });
   const onlyFollowedSwitch = (
-    <label className="flex h-10 cursor-pointer items-center gap-2.5 rounded-lg bg-surface-2 px-3.5 text-[13px] font-medium shadow-card mobile:h-11 mobile:bg-transparent mobile:px-2 mobile:text-sm mobile:shadow-none">
+    <label className="flex h-10 cursor-pointer items-center gap-2.5 rounded-lg bg-surface-2 px-3.5 text-[13px] font-medium shadow-card mobile:h-11 mobile:flex-row-reverse mobile:bg-transparent mobile:px-2 mobile:text-sm mobile:font-normal mobile:text-fg-muted mobile:shadow-none">
       <Switch checked={onlyFollowed} onCheckedChange={setOnlyFollowed} />
       {t("schedule.onlyFollowed")}
       <span className="text-xs font-normal text-fg-subtle tabular-nums mobile:hidden">{t("schedule.count", { count: followedAll.length })}</span>
@@ -119,10 +124,30 @@ export function SchedulePage() {
         </div>
       }
       actions={mobile ? undefined : onlyFollowedSwitch}
-      mobileActions={onlyFollowedSwitch}
       onRefresh={onRefresh}
+      mobileHeader={
+        <>
+          <MobileTopBar title={t("pages.schedule.title")} actions={onlyFollowedSwitch} />
+          {/* 手机：星期文字 Tab 等分一行，日期作小字；今天写「今天」 */}
+          <TextTabs
+            spread
+            aria-label={t("pages.schedule.title")}
+            value={String(weekday)}
+            onChange={(v) => setWeekday(Number(v))}
+            options={[1, 2, 3, 4, 5, 6, 7].map((w) => ({ value: String(w), label: w === today() ? t("schedule.today") : weekName(w), sub: dayFmt.format(dateOf(w, now)) }))}
+          />
+        </>
+      }
     >
-      {/* 手机：7 天日期条紧凑排布，放不下时可横滑 */}
+      {/* 手机：标题区换成吸顶头部，这里补上本周日期范围与数据新鲜度 */}
+      {mobile && (
+        <div className="mb-2.5 flex items-center gap-1 px-1 text-xs text-fg-muted">
+          <span className="shrink-0">{`${rangeFmt.format(dateOf(1, now))} – ${rangeFmt.format(dateOf(7, now))}`}</span>
+          {query.data?.fetchedAt != null && <span aria-hidden>·</span>}
+          <FreshnessHint inline freshness={freshness} fetchedAt={query.data?.fetchedAt} busy={busy} onRefresh={refreshNow} />
+        </div>
+      )}
+      {!mobile && (
       <div
         role="tablist"
         aria-label={t("pages.schedule.title")}
@@ -156,6 +181,7 @@ export function SchedulePage() {
           );
         })}
       </div>
+      )}
       {query.isPending ? (
         <ListLoading name={t("freshness.calendarName")} progress={progress} count={8} />
       ) : query.isError ? (
@@ -167,8 +193,9 @@ export function SchedulePage() {
             {items.length === 0 ? (
               <EmptyState illustration="schedule" title={onlyFollowed ? t("schedule.noneFollowed") : t("schedule.none")} />
             ) : (
-              <Timeline key={`${weekday}-${onlyFollowed}`} items={items} isToday={weekday === today()} now={now} followed={followed} weekName={weekName} />
+              <Timeline key={`${weekday}-${onlyFollowed}`} items={items} isToday={weekday === today()} now={now} followed={followed} weekName={weekName} mobile={mobile} />
             )}
+            {mobile && onlyFollowed && followedAll.length > 0 && <p className="mt-3 text-center text-[13px] text-fg-muted">{t("schedule.weekTotal", { count: followedAll.length })}</p>}
           </div>
           {!mobile && <Rail items={followedAll} now={now} weekName={weekName} />}
         </div>
@@ -178,7 +205,7 @@ export function SchedulePage() {
 }
 
 /** 按放送时刻分组的时间线；今天在当前时刻处画一条「现在」线，已播的时刻变灰 */
-function Timeline({ items, isToday, now, followed, weekName }: { items: Item[]; isToday: boolean; now: Date; followed: Set<number>; weekName: (w: number) => string }) {
+function Timeline({ items, isToday, now, followed, weekName, mobile }: { items: Item[]; isToday: boolean; now: Date; followed: Set<number>; weekName: (w: number) => string; mobile?: boolean }) {
   const { t } = useTranslation();
   const groups: { label: string; at: Date | null; items: Item[] }[] = [];
   for (const i of items) {
@@ -193,7 +220,14 @@ function Timeline({ items, isToday, now, followed, weekName }: { items: Item[]; 
   const nowIndex = nowAt === -1 ? groups.length : nowAt;
   const nextId = isToday ? items.find((i) => i.slot && i.slot.at.getTime() > now.getTime())?.anime.id : undefined;
 
-  const nowLine = (
+  // 手机：「现在 HH:mm」+ 一条主色细线，横跨整行
+  const nowLine = mobile ? (
+    <li key="now" aria-label={t("schedule.now", { time: nowLabel })} className="flex items-center gap-2 py-1.5 text-xs font-semibold text-accent tabular-nums">
+      <span aria-hidden className="size-[7px] shrink-0 rounded-full bg-accent" />
+      {t("schedule.now", { time: nowLabel })}
+      <span aria-hidden className="h-px flex-1 bg-accent/40" />
+    </li>
+  ) : (
     <li key="now" aria-label={t("schedule.now", { time: nowLabel })} className="flex h-9 items-center">
       <span className="w-[72px] shrink-0 text-[13px] font-bold text-accent tabular-nums mobile:w-12 mobile:text-xs">
         <span className="mobile:hidden">{t("schedule.now", { time: nowLabel })}</span>
@@ -208,6 +242,18 @@ function Timeline({ items, isToday, now, followed, weekName }: { items: Item[]; 
     <ol className="flex animate-fade-in flex-col">
       {groups.map((g, gi) => {
         const past = isToday && !!g.at && g.at.getTime() <= now.getTime();
+        if (mobile)
+          return [
+            gi === nowIndex ? nowLine : null,
+            <li key={g.label} className="flex gap-2.5 pb-3">
+              <span className={cn("w-11 shrink-0 pt-3 text-[15px] font-semibold tabular-nums", past ? "text-fg-subtle" : "text-fg", !g.at && "text-xs text-fg-subtle")}>{g.label}</span>
+              <div className="flex min-w-0 flex-1 flex-col gap-2">
+                {g.items.map((i) => (
+                  <MobileShowRow key={i.anime.id} item={i} now={now} next={i.anime.id === nextId} followed={followed.has(i.anime.id)} />
+                ))}
+              </div>
+            </li>,
+          ];
         return [
           gi === nowIndex ? nowLine : null,
           <li key={g.label} className="flex min-h-28 mobile:min-h-0">
@@ -226,6 +272,91 @@ function Timeline({ items, isToday, now, followed, weekName }: { items: Item[]; 
       })}
       {isToday && nowIndex === groups.length && nowLine}
     </ol>
+  );
+}
+
+/** 手机：时间轴里的一行（封面 + 标题 + 集数与倒计时 + 状态标签），行尾爱心直接追番 */
+function MobileShowRow({ item, now, next, followed }: { item: Item; now: Date; next: boolean; followed: boolean }) {
+  const { t } = useTranslation();
+  const { anime, slot } = item;
+  const n = episodeAt(item);
+  const aired = !!slot && slot.at.getTime() <= now.getTime();
+  const left = slot ? slot.at.getTime() - now.getTime() : 0;
+  // 今天还没播的显示还有多久（24 小时内）
+  const countdown =
+    slot && !aired && left < DAY_MS
+      ? left < 3600_000
+        ? t("schedule.inMinutes", { m: Math.max(1, Math.round(left / 60_000)) })
+        : t("schedule.inHours", { h: Math.floor(left / 3600_000), m: Math.floor((left % 3600_000) / 60_000) })
+      : null;
+  const line = [n != null ? t("schedule.ep", { n }) : null, countdown].filter(Boolean).join(" · ");
+  const kind = anime.platform && anime.platform.toUpperCase() !== "TV" ? anime.platform : null;
+  return (
+    <div className={cn("flex items-center gap-1 rounded-xl bg-surface-2 p-2 shadow-card", next && "ring-1 ring-accent/50")}>
+      <Link to={`/anime/${anime.id}`} className="flex min-w-0 flex-1 items-center gap-3 active:opacity-80">
+        <Cover src={anime.cover} alt="" className="h-[70px] w-[52px] shrink-0 rounded-md" />
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="line-clamp-2 text-[15px] leading-snug font-semibold">{displayName(anime)}</span>
+          {line && <span className="text-xs text-fg-muted tabular-nums">{line}</span>}
+          <span className="flex flex-wrap gap-1">
+            {aired && <Tag tone="success">{t("schedule.updated")}</Tag>}
+            {next && !aired && <Tag tone="accent">{t("schedule.soon")}</Tag>}
+            {n === 1 && <Tag tone="info">{t("schedule.premiere")}</Tag>}
+            {kind && <Tag>{kind}</Tag>}
+            {anime.score != null && (
+              <span className="flex h-[18px] items-center gap-0.5 text-[11px] text-fg-muted tabular-nums">
+                <Star className="size-3 fill-amber-400 text-amber-400" />
+                {anime.score.toFixed(1)}
+              </span>
+            )}
+          </span>
+        </span>
+      </Link>
+      <FollowHeart anime={anime} followed={followed} />
+    </div>
+  );
+}
+
+function Tag({ tone, children }: { tone?: "success" | "accent" | "info"; children: React.ReactNode }) {
+  return (
+    <span
+      className={cn(
+        "flex h-[18px] items-center rounded px-1.5 text-[11px] font-medium whitespace-nowrap",
+        tone === "success" ? "bg-success/12 text-success" : tone === "accent" ? "bg-accent-soft text-accent" : tone === "info" ? "bg-[#2f9bd9]/12 text-[#1f84c0]" : "bg-surface-3 text-fg-muted",
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+/** 行尾爱心：未追时点了直接追番（指定字幕组模式先选组）；已追为实心，不在这里取消 */
+function FollowHeart({ anime, followed }: { anime: AnimeSummary; followed: boolean }) {
+  const { t } = useTranslation();
+  const subscribe = useSubscribe();
+  const settings = useSettings();
+  const [picking, setPicking] = useState(false);
+  const pinned = settings.data?.subscription.selectionMode === "pinnedGroup";
+  const onClick = (e: MouseEvent) => {
+    e.preventDefault();
+    if (followed) return;
+    if (pinned) setPicking(true);
+    else subscribe.mutate(anime);
+  };
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={followed ? t("follow.following") : t("follow.follow")}
+        aria-pressed={followed}
+        disabled={subscribe.isPending}
+        onClick={onClick}
+        className={cn("flex size-11 shrink-0 items-center justify-center rounded-full", followed ? "text-accent" : "text-fg-subtle active:bg-surface-3", subscribe.isPending && "opacity-60")}
+      >
+        <Heart className={cn("size-5", followed && "fill-current")} />
+      </button>
+      {picking && <PickGroupDialog anime={anime} open={picking} onOpenChange={setPicking} />}
+    </>
   );
 }
 

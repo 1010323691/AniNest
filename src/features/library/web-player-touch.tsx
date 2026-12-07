@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type PointerEvent as ReactPointerEvent } from "react";
-import { Check, ChevronLeft, Ellipsis, Link2, Lock, LockOpen, Maximize, Minimize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, ChevronLeft, ChevronRight, Ellipsis, Info, Link2, Lock, LockOpen, Maximize, Minimize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import type { MediaFile } from "@/types/library";
 import type { SubtitleOption } from "./web-player-controls";
-import { EpisodePanel, type EpisodeSlot } from "./web-player-parts";
+import { freshIds, type EpisodeSlot } from "./web-player-parts";
+import { EpisodeCard, EpisodeCardGrid, EpisodeStrip, episodeRanges } from "@/components/mobile/episode-card";
+import { FollowButton } from "@/components/anime/follow-button";
+import { Switch } from "@/components/ui/switch";
+import { useSettings, useUpdateSettings } from "@/hooks/useSettings";
+import type { AnimeDetail } from "@/types/anime";
+import { fileName } from "./episodes";
 
 /**
  * 触屏播放器（手机与平板）：手势层 + 点击打开的控制层，替代 PC 依赖悬停和键盘的控制栏。
@@ -420,7 +427,15 @@ function OptionList<T extends string | number>({ options, value, onPick, dark }:
   );
 }
 
+/** 触屏播放器的选项面板：竖屏渲染在视频下方区域，横屏 / 全屏渲染在播放区右侧 */
+export type TouchPanel = "subtitle" | "speed" | "episodes" | "more";
+
 interface TouchControlsProps {
+  /** 当前打开的面板（由播放页持有，视频下方的信息区也能打开） */
+  panel: TouchPanel | null;
+  onPanel: (panel: TouchPanel | null) => void;
+  /** 竖屏：面板渲染进这个容器（视频下方区域）；没有时退回底部抽屉 */
+  portal?: HTMLElement | null;
   video: RefObject<HTMLVideoElement | null>;
   mediaKey: unknown;
   visible: boolean;
@@ -451,7 +466,7 @@ interface TouchControlsProps {
 }
 
 /** 视频的播放状态（换集时 video 元素会换掉，用 mediaKey 重新订阅） */
-function useVideoState(video: RefObject<HTMLVideoElement | null>, mediaKey: unknown) {
+export function useVideoState(video: RefObject<HTMLVideoElement | null>, mediaKey: unknown) {
   const [s, setS] = useState({ playing: false, time: 0, duration: 0, buffered: 0, rate: 1 });
   useEffect(() => {
     const v = video.current;
@@ -477,9 +492,11 @@ export function TouchControls(p: TouchControlsProps) {
   const { t } = useTranslation();
   const s = useVideoState(p.video, p.mediaKey);
   const [scrub, setScrub] = useState<number | null>(null);
-  const [panel, setPanel] = useState<"subtitle" | "speed" | "episodes" | "more" | null>(null);
+  const panel = p.panel;
+  const setPanel = p.onPanel;
   const ratio = scrub ?? (s.duration ? s.time / s.duration : 0);
-  const show = p.visible && !panel;
+  // 竖屏面板只盖视频下方，控制层照常显示；横屏面板盖在播放区上，打开时收起控制层
+  const show = p.visible && !(panel && (p.expanded || !p.portal));
 
   const toggle = () => {
     const el = p.video.current;
@@ -713,16 +730,17 @@ export function TouchControls(p: TouchControlsProps) {
       )}
       {p.expanded && panel === "episodes" && (
         <SidePanel title={t("player.episodes")} onClose={() => setPanel(null)}>
-          <EpisodePanel
-            slots={p.episodes}
-            currentId={p.currentId}
-            playing={s.playing}
-            onPlay={(f) => {
-              setPanel(null);
-              p.onPlayEpisode(f);
-            }}
-            className="bg-transparent shadow-none"
-          />
+          <div className="px-3">
+            <EpisodesBody
+              slots={p.episodes}
+              currentId={p.currentId}
+              progress={s.duration ? s.time / s.duration : 0}
+              onPlay={(f) => {
+                setPanel(null);
+                p.onPlayEpisode(f);
+              }}
+            />
+          </div>
         </SidePanel>
       )}
       {p.expanded && panel === "more" && (
@@ -731,8 +749,31 @@ export function TouchControls(p: TouchControlsProps) {
         </SidePanel>
       )}
 
-      {/* 竖屏：底部抽屉 */}
-      {!p.expanded && (
+      {/* 竖屏：面板渲染在视频下方区域，视频不被遮住 */}
+      {!p.expanded &&
+        p.portal &&
+        panel &&
+        createPortal(
+          <LowerPanel title={panel === "subtitle" ? subtitleTitle : panel === "speed" ? speedTitle : panel === "episodes" ? t("player.episodes") : p.title} onClose={() => setPanel(null)}>
+            {panel === "subtitle" && <OptionList options={p.subtitles} value={p.subtitle} onPick={pickSubtitle} />}
+            {panel === "speed" && <OptionList options={rateOptions} value={s.rate} onPick={pickRate} />}
+            {panel === "more" && <div className="flex flex-col">{moreItems}</div>}
+            {panel === "episodes" && (
+              <EpisodesBody
+                slots={p.episodes}
+                currentId={p.currentId}
+                progress={s.duration ? s.time / s.duration : 0}
+                onPlay={(f) => {
+                  setPanel(null);
+                  p.onPlayEpisode(f);
+                }}
+              />
+            )}
+          </LowerPanel>,
+          p.portal,
+        )}
+      {/* 没有视频下方区域时（平板竖屏等）：底部抽屉 */}
+      {!p.expanded && !p.portal && (
         <>
           <Sheet open={panel === "subtitle"} onOpenChange={(o) => !o && setPanel(null)} title={subtitleTitle}>
             <OptionList options={p.subtitles} value={p.subtitle} onPick={pickSubtitle} />
@@ -743,7 +784,212 @@ export function TouchControls(p: TouchControlsProps) {
           <Sheet open={panel === "more"} onOpenChange={(o) => !o && setPanel(null)} title={p.title}>
             <div className="flex flex-col">{moreItems}</div>
           </Sheet>
+          <Sheet open={panel === "episodes"} onOpenChange={(o) => !o && setPanel(null)} title={t("player.episodes")}>
+            <EpisodesBody
+              slots={p.episodes}
+              currentId={p.currentId}
+              progress={s.duration ? s.time / s.duration : 0}
+              onPlay={(f) => {
+                setPanel(null);
+                p.onPlayEpisode(f);
+              }}
+            />
+          </Sheet>
         </>
+      )}
+    </div>
+  );
+}
+
+/** 竖屏：盖住视频下方区域的面板（顶部圆角 + 拖拽条），视频保持可见可操作 */
+function LowerPanel({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
+  const { t } = useTranslation();
+  return (
+    <div role="dialog" aria-label={typeof title === "string" ? title : undefined} className="absolute inset-0 z-30 flex animate-sheet-up flex-col rounded-t-xl bg-surface-2 shadow-pop">
+      <div aria-hidden className="mx-auto mt-1.5 h-1 w-9 shrink-0 rounded-full bg-border-strong" />
+      <div className="flex shrink-0 items-center justify-between gap-2 py-1 pr-2 pl-4">
+        <h3 className="min-w-0 truncate text-[17px] font-semibold">{title}</h3>
+        <button aria-label={t("common.close")} className="flex size-11 shrink-0 items-center justify-center rounded-full text-fg-muted active:bg-surface-3" onClick={onClose}>
+          <X className="size-5" />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(1rem,env(safe-area-inset-bottom))]">{children}</div>
+    </div>
+  );
+}
+
+/** 一格选集的状态：有文件 = 已下载（新入库的标「新」），没有文件 = 未下载、置灰、不能在这里播放 */
+export function SlotCard({ slot, fresh, current, progress, onPlay, className }: { slot: EpisodeSlot; fresh: boolean; current: boolean; progress?: number; onPlay: (f: MediaFile) => void; className?: string }) {
+  const f = slot.file;
+  return (
+    <EpisodeCard
+      n={slot.ep != null ? slot.ep : slot.label}
+      title={slot.name || undefined}
+      badge={f ? (fresh ? "new" : "downloaded") : "missing"}
+      watched={!!f?.finished}
+      playing={current}
+      progress={current ? progress : undefined}
+      dim={!f}
+      onClick={f ? () => onPlay(f) : undefined}
+      className={className}
+    />
+  );
+}
+
+/** 选集面板内容：超过 24 集按 12 集分段，可倒序；两列集卡 */
+function EpisodesBody({ slots, currentId, progress, onPlay }: { slots: EpisodeSlot[]; currentId: number; progress: number; onPlay: (f: MediaFile) => void }) {
+  const { t } = useTranslation();
+  const fresh = useMemo(() => freshIds(slots), [slots]);
+  const ranges = episodeRanges(slots.length);
+  const currentIndex = slots.findIndex((x) => x.file?.id === currentId);
+  const [range, setRange] = useState(() => Math.max(0, ranges.findIndex(([a, b]) => currentIndex >= a && currentIndex < b)));
+  const [desc, setDesc] = useState(false);
+  const [a, b] = ranges[range] ?? [0, slots.length];
+  const shown = slots.slice(a, b);
+  if (desc) shown.reverse();
+  const downloaded = slots.filter((x) => x.file).length;
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="text-[13px] text-fg-muted">{t("player.downloadedOf", { n: downloaded, total: slots.length })} · {t("player.missingHint")}</p>
+      <div className="flex items-center gap-1.5">
+        <div className="no-scrollbar flex min-w-0 flex-1 gap-1.5 overflow-x-auto">
+          {ranges.map(([x, y], i) => (
+            <button
+              key={x}
+              className={cn("h-8 shrink-0 rounded-md px-3 text-sm tabular-nums", i === range ? "bg-accent-soft font-semibold text-accent" : "text-fg-muted")}
+              onClick={() => setRange(i)}
+            >
+              {slots[x]?.label}-{slots[y - 1]?.label}
+            </button>
+          ))}
+        </div>
+        <button className="flex h-8 shrink-0 items-center gap-1 rounded-md px-2 text-[13px] text-fg-muted active:bg-surface-3" onClick={() => setDesc(!desc)}>
+          {desc ? <ArrowUpNarrowWide className="size-4" /> : <ArrowDownWideNarrow className="size-4" />}
+          {t(desc ? "player.orderAsc" : "player.orderDesc")}
+        </button>
+      </div>
+      <EpisodeCardGrid>
+        {shown.map((slot) => (
+          <SlotCard key={slot.key} slot={slot} fresh={!!slot.file && fresh.has(slot.file.id)} current={slot.file?.id === currentId} progress={progress} onPlay={onPlay} />
+        ))}
+      </EpisodeCardGrid>
+    </div>
+  );
+}
+
+/** 手机竖屏信息区的图标操作 */
+function InfoAction({ icon, label, on, onClick }: { icon: ReactNode; label: string; on?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      className={cn("flex min-w-0 flex-1 flex-col items-center gap-1.5 rounded-lg py-1 text-xs active:bg-surface-3 [&_svg]:size-6", on ? "text-accent" : "text-fg-muted")}
+    >
+      {icon}
+      <span className="max-w-full truncate">{label}</span>
+    </button>
+  );
+}
+
+/**
+ * 手机竖屏：视频下方的信息区。标题与所属番剧、一排图标操作、横滑选集与自动连播、番剧卡。
+ * 选集、字幕等面板由播放页渲染在这块区域之上。
+ */
+export function MobilePlayerInfo({
+  video,
+  file,
+  current,
+  slots,
+  detail,
+  onPanel,
+  onPlay,
+  hasSubtitles,
+  watched,
+  onToggleWatched,
+  onPip,
+  onCopyLink,
+  linkCopied,
+  onDetail,
+}: {
+  video: RefObject<HTMLVideoElement | null>;
+  file: MediaFile;
+  current: EpisodeSlot | undefined;
+  slots: EpisodeSlot[];
+  detail: AnimeDetail | undefined;
+  onPanel: (panel: TouchPanel) => void;
+  onPlay: (f: MediaFile) => void;
+  hasSubtitles: boolean;
+  watched: boolean;
+  onToggleWatched: () => void;
+  onPip: (() => void) | null;
+  onCopyLink: (() => void) | null;
+  linkCopied: boolean;
+  onDetail: (() => void) | null;
+}) {
+  const { t } = useTranslation();
+  const s = useVideoState(video, file.id);
+  const fresh = useMemo(() => freshIds(slots), [slots]);
+  const autoPlayNext = useSettings().data?.player.autoPlayNext ?? true;
+  const { patch } = useUpdateSettings();
+  const title = [file.episode != null ? t("anime.episodeN", { n: current?.label ?? file.episode }) : null, current?.name || (file.episode == null ? fileName(file) : null)].filter(Boolean).join(" · ");
+  const animeTitle = detail?.nameCn || detail?.name || file.title;
+  const downloaded = slots.filter((x) => x.file).length;
+  const watchedCount = slots.filter((x) => x.file?.finished).length;
+  const total = detail?.eps || slots.length;
+  const meta = [animeTitle, detail?.eps ? t("player.totalEps", { n: detail.eps }) : null, t("player.watchedOf", { n: watchedCount, total })].filter(Boolean).join(" · ");
+
+  return (
+    <div className="flex flex-col gap-2.5 p-2.5 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+      <section className="flex flex-col gap-3 rounded-[10px] bg-surface p-3.5">
+        <div className="min-w-0">
+          <h2 className="text-[17px] leading-snug font-bold">{title || file.title}</h2>
+          <button type="button" disabled={!onDetail} onClick={onDetail ?? undefined} className="mt-1 flex max-w-full items-center gap-0.5 text-left text-[12.5px] text-fg-muted">
+            <span className="truncate">{meta}</span>
+            {onDetail && <ChevronRight className="size-3.5 shrink-0" />}
+          </button>
+        </div>
+        <div className="flex">
+          <InfoAction icon={<Check />} label={t(watched ? "player.markedWatched" : "player.markWatched")} on={watched} onClick={onToggleWatched} />
+          {hasSubtitles && <InfoAction icon={<Captions />} label={t("player.subtitles")} onClick={() => onPanel("subtitle")} />}
+          {onPip && <InfoAction icon={<PictureInPicture2 />} label={t("player.pip")} onClick={onPip} />}
+          {onCopyLink && <InfoAction icon={<Link2 />} label={t(linkCopied ? "player.linkCopied" : "player.copyLinkShort")} on={linkCopied} onClick={onCopyLink} />}
+          {onDetail && <InfoAction icon={<Info />} label={t("player.animeDetail")} onClick={onDetail} />}
+        </div>
+      </section>
+
+      {slots.length > 0 && (
+        <section className="flex flex-col gap-3 rounded-[10px] bg-surface p-3">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="shrink-0 text-base font-bold">{t("player.episodes")}</h3>
+            <button type="button" onClick={() => onPanel("episodes")} className="-my-2 flex h-10 min-w-0 items-center gap-0.5 text-[12.5px] text-fg-muted">
+              <span className="truncate">{t("player.downloadedOf", { n: downloaded, total: slots.length })}</span>
+              <ChevronRight className="size-3.5 shrink-0" />
+            </button>
+          </div>
+          <EpisodeStrip key={file.id}>
+            {slots.map((slot) => (
+              <SlotCard key={slot.key} slot={slot} fresh={!!slot.file && fresh.has(slot.file.id)} current={slot.file?.id === file.id} progress={s.duration ? s.time / s.duration : 0} onPlay={onPlay} />
+            ))}
+          </EpisodeStrip>
+          <label className="flex items-center gap-2.5 text-[13px] text-fg-muted">
+            <Switch checked={autoPlayNext} onCheckedChange={(v) => void patch("player", { autoPlayNext: v })} />
+            {t("player.autoPlayNext")}
+          </label>
+        </section>
+      )}
+
+      {detail && (
+        <section className="flex items-center gap-3 rounded-[10px] bg-surface p-3">
+          <button type="button" disabled={!onDetail} onClick={onDetail ?? undefined} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+            <span className="h-[72px] w-[54px] shrink-0 overflow-hidden rounded-md bg-surface-3">{detail.cover && <img src={detail.cover} alt="" className="size-full object-cover" />}</span>
+            <span className="flex min-w-0 flex-col gap-1">
+              <b className="truncate text-[15px] font-semibold">{animeTitle}</b>
+              {detail.summary && <span className="line-clamp-2 text-[12.5px] leading-relaxed text-fg-muted">{detail.summary}</span>}
+            </span>
+          </button>
+          <FollowButton anime={detail} followed={!!detail.subscription} size="sm" variant="outline" className="h-8 shrink-0 rounded-full px-3" />
+        </section>
       )}
     </div>
   );
