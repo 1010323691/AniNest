@@ -384,10 +384,13 @@ impl Default for SearchTiming {
 
 /// 标签至少要有这么多人打才参与判断：个别用户误打的「剧场版」等标签不能把正篇当成特别篇
 const MIN_TAG_VOTES: u32 = 3;
+/// 标签票数还要达到条目最高票标签的这个比例（分母）：热门番里少数人打的标签
+/// （如重制剧场版剧情的 TV 番「龙珠超 比鲁斯」上 7 票的「剧场版」，最高票 93）不算数
+const TAG_SHARE: u32 = 4;
 
 impl RawTag {
-    fn trusted(&self) -> bool {
-        self.count.is_none_or(|n| n >= MIN_TAG_VOTES)
+    fn trusted(&self, top: u32) -> bool {
+        self.count.is_none_or(|n| n >= MIN_TAG_VOTES && n.saturating_mul(TAG_SHARE) >= top)
     }
 }
 
@@ -662,7 +665,10 @@ fn is_recap(subject: &RawSubject) -> bool {
 fn is_special(subject: &RawSubject) -> bool {
     [subject.name.as_str(), subject.name_cn.as_str()]
         .into_iter()
-        .chain(subject.tags.iter().filter(|tag| tag.trusted()).map(|tag| tag.name.as_str()))
+        .chain({
+            let top = subject.tags.iter().filter_map(|tag| tag.count).max().unwrap_or(0);
+            subject.tags.iter().filter(move |tag| tag.trusted(top)).map(|tag| tag.name.as_str())
+        })
         .any(|s| {
             let lower = s.to_lowercase();
             // 英文标记按整词比较，避免「ROAD」「NOVA」这类番名被误判
@@ -1303,7 +1309,9 @@ impl Bangumi {
         let today = Utc::now().date_naive();
         let subject = self.subject(id).await?;
         let Some(mut before) = date(subject.date.as_deref()).filter(|_| is_regular_tv(&subject)) else {
-            return Ok(None);
+            // 不是普通 TV 季度时推不出续作偏移；但根本没有前传的作品（如同系列重制的新作）不是续作，从 1 编号
+            let standalone = neighbors(&self.relations(id).await?, "前传").is_empty();
+            return Ok(standalone.then_some(0));
         };
         let (mut current, mut child, mut offset) = (id, None, 0);
         let mut visited = HashSet::from([id]);
@@ -1656,6 +1664,15 @@ pub(crate) mod tests {
         assert!(is_regular_tv(&tv("兽装机攻断空我NOVA")));
         assert!(!is_regular_tv(&tv("Show OVA")));
         assert!(!is_regular_tv(&tv("Show 総集編")));
+        // 少数人打的「剧场版」标签不能推翻 TV 正篇（龙珠超 比鲁斯：TV 66 票、剧场版 7 票）
+        let tagged = |tags: serde_json::Value| {
+            serde_json::from_value::<RawSubject>(json!({"id": 1, "name": "ドラゴンボール超 ビルス", "platform": "TV", "tags": tags})).unwrap()
+        };
+        assert!(is_regular_tv(&tagged(
+            json!([{"name": "2026年10月", "count": 93}, {"name": "TV", "count": 66}, {"name": "剧场版", "count": 7}])
+        )));
+        assert!(!is_regular_tv(&tagged(json!([{"name": "总集篇", "count": 40}, {"name": "TV", "count": 66}]))));
+        assert!(!is_regular_tv(&tagged(json!([{"name": "剧场版"}]))));
     }
 
     #[tokio::test]
@@ -1747,6 +1764,18 @@ pub(crate) mod tests {
         )
         .await;
         assert!(bangumi.chain_offset(262897).await.is_err());
+
+        // 被判成特别篇的条目：没有前传时不是续作，偏移为 0；有前传则推不出
+        cache(
+            &db,
+            "/v0/subjects/555",
+            json!({"id": 555, "name": "Show 総集編", "date": "2026-10-11", "eps": 12, "platform": "TV"}),
+        )
+        .await;
+        cache(&db, "/v0/subjects/555/subjects", json!([{"id":132220,"type":2,"relation":"不同演绎"}])).await;
+        assert_eq!(bangumi.chain_offset(555).await.unwrap(), Some(0));
+        cache(&db, "/v0/subjects/555/subjects", json!([{"id":207195,"type":2,"relation":"前传"}])).await;
+        assert_eq!(bangumi.chain_offset(555).await.unwrap(), None);
     }
 
     #[test]
