@@ -6,7 +6,7 @@ AniNest runs in two forms with the same features, sharing one backend and interf
 
 | Form | For | Interface | Playback |
 |---|---|---|---|
-| Desktop edition | Windows and macOS personal computers | App window (Tauri); supports Local Standalone Mode and Remote Client Mode | Unified built-in player (live HLS remuxing for MKV on macOS); automatically hands off to bundled mpv for FSR/RIFE enhancement or unsupported codecs |
+| Desktop edition | Windows and macOS personal computers | App window (Tauri); supports Local Standalone Mode and Remote Client Mode | Unified built-in player (live HLS remuxing for MKV on macOS); Local Mode automatically hands off to bundled mpv for FSR/RIFE enhancement or unsupported codecs, while Remote Mode supports signed external player links |
 | Server edition | NAS (UGREEN, Synology, QNAP, etc.), an always-on computer at home, any Windows / macOS / Linux machine with Docker | Open `http://<host-address>:8686` in a browser | Plays directly in the browser; for codecs the browser can't handle, copy the playback link into VLC / mpv / Infuse |
 
 For installing the desktop edition, see [Getting Started](getting-started.en.md) and [Windows Desktop Edition](windows.en.md); for building and releasing, see [Local Build and Release](../dev/release.md) (in Chinese). The rest of this page covers the server edition.
