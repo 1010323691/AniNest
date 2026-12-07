@@ -43,8 +43,8 @@ pub fn spawn_sse(client: Arc<RemoteClient>, cancel: CancellationToken) {
                 Ok(r) if r.status().is_success() => {
                     backoff = MIN_BACKOFF;
                     if connected_once {
-                        // 断线重连后重新探测一次服务端版本（例如 Docker 更新器重建容器完成）
-                        let _ = client.probe_active().await;
+                        // 断线重连后重新探测一次服务端版本（不触发 notify_reconnect，避免打断当前 SSE 流）
+                        let _ = client.probe_active_without_notify().await;
                         client.emit(EVENT_REMOTE_RECONNECTED);
                     } else {
                         let ver = client.server_version().await.unwrap_or_default();
