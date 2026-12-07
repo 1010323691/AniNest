@@ -9,7 +9,7 @@
 | 平台 | 形态 | 怎么装 |
 | --- | --- | --- |
 | Windows 10 / 11（x64） | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_x64-setup.exe` 双击安装，自带 mpv 播放器。详见 [Windows 桌面版](windows.md) |
-| macOS（Apple 芯片） | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_aarch64.dmg`，拖进「应用程序」 |
+| macOS（Apple 芯片） | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_aarch64.dmg`，拖进「应用程序」（macOS 15+ 自带 mpv） |
 | NAS / Docker（linux/amd64） | 服务端版 | `docker compose up -d`，浏览器打开 `http://<主机地址>:8686`。详见 [NAS / Docker 部署](deploy.md) |
 
 安装包附带 `.sha256` 校验文件。
@@ -28,7 +28,11 @@ docker compose up -d
 
 ## 首次启动引导
 
-第一次打开会进入三步引导（服务端版先设置网页访问密码）：
+桌面版全新安装首次打开会先让你选择**运行模式**：
+- **本地一体模式**：在本机独立追番、下载与播放，选定后进入下方三步引导（老版本升级默认保留本地模式与原有数据）。
+- **远程客户端模式**：填写家里 NAS / Docker 服务端地址并测试连通性，保存后直接登录共享服务端番剧库，不启动本地下载内核。
+
+本地模式与服务端版随后进入三步引导（服务端版先设置网页访问密码）：
 
 1. **选择存放位置**：下载目录与媒体库目录。两者放在同一块磁盘上，整理时用硬链接，不占双份空间。
 2. **添加资源站**：粘贴你常用的资源站链接，自动识别格式。AniNest 不内置任何资源站，这一步不做就只能浏览、不会下载。见 [资源站](sources.md)。

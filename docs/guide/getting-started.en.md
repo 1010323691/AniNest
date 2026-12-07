@@ -9,7 +9,7 @@
 | Platform | Edition | How to install |
 | --- | --- | --- |
 | Windows 10 / 11 (x64) | Desktop | Download `AniNest_<version>_x64-setup.exe` from [Releases](https://github.com/1010323691/AniNest/releases) and double-click to install; the mpv player is bundled. See [Windows desktop](windows.en.md) |
-| macOS (Apple silicon) | Desktop | Download `AniNest_<version>_aarch64.dmg` from [Releases](https://github.com/1010323691/AniNest/releases) and drag it into "Applications" |
+| macOS (Apple silicon) | Desktop | Download `AniNest_<version>_aarch64.dmg` from [Releases](https://github.com/1010323691/AniNest/releases) and drag it into "Applications" (mpv bundled on macOS 15+) |
 | NAS / Docker (linux/amd64) | Server | `docker compose up -d`, then open `http://<host>:8686` in a browser. See [NAS / Docker deployment](deploy.en.md) |
 
 Each installer comes with a `.sha256` checksum file.
@@ -28,7 +28,11 @@ To build from source: for the desktop edition see the [development guide](../dev
 
 ## First-launch setup
 
-On first launch you go through a three-step setup (the server edition first asks you to set a web access password):
+On a fresh desktop install, AniNest first asks you to choose a **run mode**:
+- **Local Standalone Mode**: runs tracking, downloading and playback locally, then walks through the three-step setup below (existing users keep Local Mode and all existing data on upgrade).
+- **Remote Client Mode**: enter your NAS / Docker server URL, test the connection and sign in to share the server's library without starting a local download engine.
+
+Local Mode and the server edition then go through a three-step setup (the server edition first asks you to set a web access password):
 
 1. **Choose where to store anime**: the download directory and the library directory. Put both on the same disk so organizing uses hard links and does not take up double the space.
 2. **Add a source site**: paste the links of the source sites you use and the format is detected automatically. AniNest has no built-in source sites; skip this step and you can only browse, not download. See [Source sites](sources.en.md).

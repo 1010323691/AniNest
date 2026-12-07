@@ -6,7 +6,7 @@ AniNest runs in two forms with the same features, sharing one backend and interf
 
 | Form | For | Interface | Playback |
 |---|---|---|---|
-| Desktop edition | Windows and macOS personal computers | App window (Tauri) | Built-in mpv in a separate window |
+| Desktop edition | Windows and macOS personal computers | App window (Tauri); supports Local Standalone Mode and Remote Client Mode | Unified built-in player (live HLS remuxing for MKV on macOS); automatically hands off to bundled mpv for FSR/RIFE enhancement or unsupported codecs |
 | Server edition | NAS (UGREEN, Synology, QNAP, etc.), an always-on computer at home, any Windows / macOS / Linux machine with Docker | Open `http://<host-address>:8686` in a browser | Plays directly in the browser; for codecs the browser can't handle, copy the playback link into VLC / mpv / Infuse |
 
 For installing the desktop edition, see [Getting Started](getting-started.en.md) and [Windows Desktop Edition](windows.en.md); for building and releasing, see [Local Build and Release](../dev/release.md) (in Chinese). The rest of this page covers the server edition.
@@ -94,3 +94,16 @@ ANINEST_WEB_DIR=../dist ./target/release/aninest-server
 ```
 
 Environment variables: `ANINEST_BIND` (default `0.0.0.0:8686`), `ANINEST_AUTH` (`off` disables access control), `ANINEST_BROWSE_ROOT` (root for directory selection on the web, defaults to the media root or the user's home directory), `ANINEST_DATA_DIR` (data directory), `ANINEST_MEDIA_DIR` (media root), `ANINEST_WEB_DIR` (web files directory).
+
+## Connecting from Windows / macOS desktop (Remote Client Mode)
+
+In addition to browser access, the Windows and macOS desktop apps can connect directly to your Docker server in **Remote Client Mode**:
+
+1. **Fresh install**: choose **Remote Client Mode** on first launch, enter your server URL (`http://` or `https://`, IP, domain and custom port supported, e.g. `http://192.168.1.10:8686`), click **Test** to verify reachability and API compatibility, then save and sign in.
+2. **Existing desktop users**: open **Settings → Run Mode & Remote Server**, add and test your server profile, then click **Switch to Remote**. AniNest checks for active local downloads, gracefully stops the local engine and restarts in Remote Mode.
+3. **Data and storage isolation**:
+   - In Remote Mode the desktop app never starts a local download engine, scheduler or local business database; closing the app or shutting down your computer does not affect tasks on the Docker server.
+   - Session tokens are stored securely in the OS keychain (macOS Keychain / Windows Credential Manager) and removed automatically when a profile is deleted.
+   - Connection errors or expired sessions never fall back to Local Mode automatically, preventing cross-mode data pollution.
+   - Local Mode blocks network/NAS mounts (SMB/NFS/UNC) and symlinks pointing to them; use Remote Client Mode instead.
+   - Desktop client updates and remote Docker server updates are managed independently: check server updates right from **Settings → Run Mode & Remote Server**.
