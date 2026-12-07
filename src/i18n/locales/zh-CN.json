@@ -335,7 +335,12 @@
     "expand": "展开",
     "collapse": "收起",
     "episodes": "剧集",
-    "episodeN": "第 {{n}} 集"
+    "episodeN": "第 {{n}} 集",
+    "airedOn": "放送日期 {{date}}",
+    "notAired": "尚未播出",
+    "releaseFound": "已找到资源，正在等待下载",
+    "notDownloadedYet": "这一集还没有下载",
+    "episodeDetail": "第 {{n}} 集详情"
   },
   "follow": {
     "follow": "追番",
@@ -358,7 +363,8 @@
     "unfollowDeleteDesc": "将停止追番，并删除这部番的下载任务、已下载的文件和媒体库里的番剧目录。删除后无法恢复。",
     "archive": "归档",
     "unarchive": "取消归档",
-    "archived": "已归档"
+    "archived": "已归档",
+    "viewDetail": "查看详情"
   },
   "discovery": {
     "searchPlaceholder": "搜索番剧",
@@ -502,7 +508,9 @@
     "imported": "导入完成",
     "importedDesc": "新增 {{added}} 部，已在追跳过 {{skipped}} 部，失败 {{failed}} 部",
     "importFailed": "导入失败",
-    "importInvalid": "文件不是有效的 JSON"
+    "importInvalid": "文件不是有效的 JSON",
+    "reasonLabel": "选中理由",
+    "statusDetail": "查看详情"
   },
   "whatsNew": {
     "title": "小巢升级啦",
@@ -627,7 +635,9 @@
       "trackerOk": "Tracker 正常",
       "trackerError": "Tracker 失败",
       "dhtOnly": "仅 DHT"
-    }
+    },
+    "viewAnime": "查看番剧详情",
+    "viewReason": "查看原因"
   },
   "library": {
     "continueWatching": "继续观看",
@@ -694,7 +704,10 @@
       "missing": "缺集",
       "error": "出错",
       "archived": "已归档"
-    }
+    },
+    "matchShort": "匹配",
+    "unmatchedHint": "还没有关联到 Bangumi 条目。点「匹配」选一下对应的番剧，之后会自动追番、补齐缺的集。",
+    "needsMatchTouch": "{{count}} 部未能识别，已筛出，点卡片下方的「匹配」即可关联"
   },
   "player": {
     "play": "播放",
@@ -762,14 +775,30 @@
     "exitFullscreen": "退出全屏",
     "prevRanges": "往前翻",
     "mpvHandoff": "播放页无法解码这个文件，已改用 mpv 播放",
-    "desktopUnsupported": "播放页无法解码这个文件的编码（常见于 HEVC），也没有找到 mpv。装好 mpv 后再试。"
+    "desktopUnsupported": "播放页无法解码这个文件的编码（常见于 HEVC），也没有找到 mpv。装好 mpv 后再试。",
+    "close": "关闭播放",
+    "more": "更多",
+    "lock": "锁定屏幕",
+    "unlock": "解锁屏幕",
+    "speedHold": "2× 倍速播放中",
+    "brightness": "亮度",
+    "volumeKeyHint": "请用手机侧边的音量键调节音量",
+    "pip": "画中画",
+    "pipAssHint": "画中画中不显示特效字幕",
+    "copyLinkHint": "7 天内有效，修改密码后失效",
+    "seekBack": "快退 {{n}} 秒",
+    "seekForward": "快进 {{n}} 秒",
+    "speedTitle": "倍速",
+    "subtitleTitle": "字幕"
   },
   "sources": {
     "all": "全部资源站"
   },
   "dirPicker": {
     "up": "上一级",
-    "choose": "选择此目录"
+    "choose": "选择此目录",
+    "path": "当前路径",
+    "chooseThis": "选择此目录"
   },
   "freshness": {
     "updated": "更新于{{time}}",

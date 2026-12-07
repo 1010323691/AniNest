@@ -35,16 +35,16 @@ export function Page({ title, subtitle, actions, mobileActions, onRefresh, child
           </span>
         </div>
       )}
-      <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-8 pt-3 pb-10 max-md:px-4 max-md:pt-2 max-md:pb-[calc(5.5rem+env(safe-area-inset-bottom))]">
-        <header className="mb-6 flex items-end justify-between gap-4 max-md:mb-4 max-md:flex-col max-md:items-stretch max-md:gap-3">
+      <div className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col px-8 pt-3 pb-10 mobile:px-4 mobile:pt-2 mobile:pb-[calc(5.5rem+env(safe-area-inset-bottom))]">
+        <header className="mb-6 flex items-end justify-between gap-4 mobile:mb-4 mobile:flex-col mobile:items-stretch mobile:gap-3">
           <div className="flex min-w-0 items-start justify-between gap-2">
             <div className="min-w-0">
-              <h1 className="text-[26px] leading-tight font-semibold tracking-tight max-md:text-[28px] max-md:font-bold">{title}</h1>
-              {subtitle && <div className="mt-1 text-[13px] text-fg-muted max-md:text-xs">{subtitle}</div>}
+              <h1 className="text-[26px] leading-tight font-semibold tracking-tight mobile:text-[28px] mobile:font-bold">{title}</h1>
+              {subtitle && <div className="mt-1 text-[13px] text-fg-muted mobile:text-xs">{subtitle}</div>}
             </div>
             {mobile && mobileActions && <div className="-mr-2 flex shrink-0 items-center">{mobileActions}</div>}
           </div>
-          {actions && <div className="flex items-center gap-2 max-md:flex-wrap">{actions}</div>}
+          {actions && <div className="flex items-center gap-2 mobile:flex-wrap">{actions}</div>}
         </header>
         {children}
       </div>

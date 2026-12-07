@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Heart, Star } from "lucide-react";
+import { ChevronRight, Heart, Star } from "lucide-react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Page } from "@/components/page";
@@ -9,6 +9,8 @@ import { ErrorState } from "@/components/feedback/error-state";
 import { FreshnessHint } from "@/components/feedback/freshness-hint";
 import { ListLoading } from "@/components/feedback/list-loading";
 import { Switch } from "@/components/ui/switch";
+import { Sheet } from "@/components/ui/sheet";
+import { useIsMobile } from "@/hooks/useMedia";
 import { useCacheFirst } from "@/hooks/useCacheFirst";
 import { useNow } from "@/hooks/useNow";
 import { useFollowedIds } from "@/hooks/useSubscriptions";
@@ -92,6 +94,19 @@ export function SchedulePage() {
   const dayFmt = new Intl.DateTimeFormat(i18n.language, { month: "numeric", day: "numeric" });
   const rangeFmt = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric" });
   const weekName = (w: number) => t(`schedule.weekday.${w}` as "schedule.weekday.1");
+  const mobile = useIsMobile();
+  const onRefresh = () =>
+    new Promise<void>((resolve) => {
+      refreshNow();
+      window.setTimeout(resolve, 700);
+    });
+  const onlyFollowedSwitch = (
+    <label className="flex h-10 cursor-pointer items-center gap-2.5 rounded-lg bg-surface-2 px-3.5 text-[13px] font-medium shadow-card mobile:h-11 mobile:bg-transparent mobile:px-2 mobile:text-sm mobile:shadow-none">
+      <Switch checked={onlyFollowed} onCheckedChange={setOnlyFollowed} />
+      {t("schedule.onlyFollowed")}
+      <span className="text-xs font-normal text-fg-subtle tabular-nums mobile:hidden">{t("schedule.count", { count: followedAll.length })}</span>
+    </label>
+  );
 
   return (
     <Page
@@ -103,15 +118,16 @@ export function SchedulePage() {
           <FreshnessHint inline freshness={freshness} fetchedAt={query.data?.fetchedAt} busy={busy} onRefresh={refreshNow} />
         </div>
       }
-      actions={
-        <label className="flex h-10 cursor-pointer items-center gap-2.5 rounded-lg bg-surface-2 px-3.5 text-[13px] font-medium shadow-card">
-          <Switch checked={onlyFollowed} onCheckedChange={setOnlyFollowed} />
-          {t("schedule.onlyFollowed")}
-          <span className="text-xs font-normal text-fg-subtle tabular-nums">{t("schedule.count", { count: followedAll.length })}</span>
-        </label>
-      }
+      actions={mobile ? undefined : onlyFollowedSwitch}
+      mobileActions={onlyFollowedSwitch}
+      onRefresh={onRefresh}
     >
-      <div role="tablist" aria-label={t("pages.schedule.title")} className="mb-6 grid grid-cols-7 gap-2">
+      {/* 手机：7 天日期条紧凑排布，放不下时可横滑 */}
+      <div
+        role="tablist"
+        aria-label={t("pages.schedule.title")}
+        className="mb-6 grid grid-cols-7 gap-2 mobile:no-scrollbar mobile:-mx-4 mobile:mb-3 mobile:flex mobile:gap-1 mobile:overflow-x-auto mobile:px-4"
+      >
         {[1, 2, 3, 4, 5, 6, 7].map((w) => {
           const on = w === weekday;
           const n = pick(grouped.get(w) ?? []).length;
@@ -123,14 +139,16 @@ export function SchedulePage() {
               onClick={() => setWeekday(w)}
               className={cn(
                 "relative flex cursor-pointer flex-col items-center gap-0.5 rounded-xl px-1 pt-2.5 pb-3 transition-colors",
-                on ? "bg-accent text-accent-fg shadow-card" : "text-fg-muted hover:bg-surface-2 hover:text-fg",
+                "mobile:min-w-[3.25rem] mobile:flex-1 mobile:shrink-0 mobile:gap-0 mobile:rounded-[10px] mobile:px-0.5 mobile:pt-1.5 mobile:pb-2",
+                on ? "bg-accent text-accent-fg shadow-card" : "text-fg-muted hover:bg-surface-2 hover:text-fg touch:hover:bg-transparent",
+                !on && w === today() && "mobile:ring-1 mobile:ring-accent/50",
               )}
             >
-              <span className="text-[13px] font-semibold">{weekName(w)}</span>
-              <span className={cn("text-xl leading-tight font-bold tabular-nums", !on && "text-fg")}>{dayFmt.format(dateOf(w, now))}</span>
-              <span className={cn("text-xs", on ? "text-accent-fg/85" : "text-fg-subtle")}>{n ? t("schedule.count", { count: n }) : t("schedule.noneShort")}</span>
+              <span className="text-[13px] font-semibold mobile:text-xs">{mobile && w === today() ? t("schedule.today") : weekName(w)}</span>
+              <span className={cn("text-xl leading-tight font-bold tabular-nums mobile:text-lg", !on && "text-fg")}>{dayFmt.format(dateOf(w, now))}</span>
+              <span className={cn("text-xs", on ? "text-accent-fg/85" : "text-fg-subtle mobile:text-fg-muted")}>{n ? t("schedule.count", { count: n }) : t("schedule.noneShort")}</span>
               {w === today() && (
-                <span className={cn("absolute top-2 right-2 h-[18px] rounded-full px-1.5 text-[11px] leading-[18px] font-bold", on ? "bg-white/25 text-accent-fg" : "bg-accent-soft text-accent")}>
+                <span className={cn("absolute top-2 right-2 h-[18px] rounded-full px-1.5 text-[11px] leading-[18px] font-bold mobile:hidden", on ? "bg-white/25 text-accent-fg" : "bg-accent-soft text-accent")}>
                   {t("schedule.today")}
                 </span>
               )}
@@ -143,15 +161,16 @@ export function SchedulePage() {
       ) : query.isError ? (
         <ErrorState title={t("discovery.loadFailed")} message={query.error.message} onRetry={() => void query.refetch()} />
       ) : (
-        <div className="flex flex-wrap items-start gap-6">
-          <div className="min-w-0 flex-[999_1_560px]">
+        <div className="flex flex-wrap items-start gap-6 mobile:flex-col mobile:flex-nowrap mobile:items-stretch mobile:gap-3">
+          {mobile && <MobileRail items={followedAll} now={now} weekName={weekName} />}
+          <div className="min-w-0 flex-[999_1_560px] mobile:flex-none">
             {items.length === 0 ? (
               <EmptyState illustration="schedule" title={onlyFollowed ? t("schedule.noneFollowed") : t("schedule.none")} />
             ) : (
               <Timeline key={`${weekday}-${onlyFollowed}`} items={items} isToday={weekday === today()} now={now} followed={followed} weekName={weekName} />
             )}
           </div>
-          <Rail items={followedAll} now={now} weekName={weekName} />
+          {!mobile && <Rail items={followedAll} now={now} weekName={weekName} />}
         </div>
       )}
     </Page>
@@ -176,8 +195,11 @@ function Timeline({ items, isToday, now, followed, weekName }: { items: Item[]; 
 
   const nowLine = (
     <li key="now" aria-label={t("schedule.now", { time: nowLabel })} className="flex h-9 items-center">
-      <span className="w-[72px] shrink-0 text-[13px] font-bold text-accent tabular-nums">{t("schedule.now", { time: nowLabel })}</span>
-      <span aria-hidden className="ml-[11px] size-[11px] shrink-0 rounded-full bg-accent shadow-[0_0_0_4px_var(--color-accent-soft)]" />
+      <span className="w-[72px] shrink-0 text-[13px] font-bold text-accent tabular-nums mobile:w-12 mobile:text-xs">
+        <span className="mobile:hidden">{t("schedule.now", { time: nowLabel })}</span>
+        <span className="md:hidden">{nowLabel}</span>
+      </span>
+      <span aria-hidden className="ml-[11px] size-[11px] shrink-0 rounded-full bg-accent shadow-[0_0_0_4px_var(--color-accent-soft)] mobile:ml-[5px]" />
       <span aria-hidden className="h-0.5 flex-1 bg-accent/60" />
     </li>
   );
@@ -188,13 +210,13 @@ function Timeline({ items, isToday, now, followed, weekName }: { items: Item[]; 
         const past = isToday && !!g.at && g.at.getTime() <= now.getTime();
         return [
           gi === nowIndex ? nowLine : null,
-          <li key={g.label} className="flex min-h-28">
-            <span className={cn("w-[72px] shrink-0 pt-3 text-[15px] font-bold tabular-nums", past ? "text-fg-subtle" : "text-fg", !g.at && "text-[13px] font-semibold text-fg-subtle")}>{g.label}</span>
-            <span aria-hidden className="relative w-[33px] shrink-0">
-              <span className="absolute top-0 bottom-0 left-4 w-px bg-border" />
-              <span className={cn("absolute top-[17px] left-3 size-[9px] rounded-full border-2", past || !g.at ? "border-fg-subtle bg-fg-subtle" : "border-accent bg-surface-2")} />
+          <li key={g.label} className="flex min-h-28 mobile:min-h-0">
+            <span className={cn("w-[72px] shrink-0 pt-3 text-[15px] font-bold tabular-nums mobile:w-12 mobile:text-sm", past ? "text-fg-subtle" : "text-fg", !g.at && "text-[13px] font-semibold text-fg-subtle mobile:text-xs")}>{g.label}</span>
+            <span aria-hidden className="relative w-[33px] shrink-0 mobile:w-5">
+              <span className="absolute top-0 bottom-0 left-4 w-px bg-border mobile:left-2.5" />
+              <span className={cn("absolute top-[17px] left-3 size-[9px] rounded-full border-2 mobile:left-1.5", past || !g.at ? "border-fg-subtle bg-fg-subtle" : "border-accent bg-surface-2")} />
             </span>
-            <div className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fill,minmax(260px,1fr))] content-start gap-3 pb-4">
+            <div className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fill,minmax(260px,1fr))] content-start gap-3 pb-4 mobile:grid-cols-1 mobile:gap-2 mobile:pb-3">
               {g.items.map((i) => (
                 <ShowCard key={i.anime.id} item={i} past={past} next={i.anime.id === nextId} followed={followed.has(i.anime.id)} isToday={isToday} weekName={weekName} />
               ))}
@@ -233,16 +255,17 @@ function ShowCard({ item, past, next, followed, isToday, weekName }: { item: Ite
       to={`/anime/${anime.id}`}
       className={cn(
         "group flex min-w-0 items-center gap-3.5 rounded-xl bg-surface-2 py-2.5 pr-4 pl-2.5 shadow-card transition-[transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-pop",
+        "touch:hover:translate-y-0 touch:hover:shadow-card touch:active:scale-[0.98] mobile:gap-3 mobile:pr-3",
         past && "opacity-75 hover:opacity-100",
         next && "ring-2 ring-accent/50",
       )}
     >
-      <Cover src={anime.cover} alt="" className="h-20 w-14 shrink-0 rounded-lg" />
+      <Cover src={anime.cover} alt="" className="h-20 w-14 shrink-0 rounded-lg mobile:h-[72px] mobile:w-[50px]" />
       <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <span className="truncate font-semibold transition-colors group-hover:text-accent" title={title}>
+        <span className="truncate font-semibold transition-colors group-hover:text-accent touch:group-hover:text-fg mobile:text-[15px]" title={title}>
           {title}
         </span>
-        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-fg-subtle">
+        <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-fg-subtle mobile:text-fg-muted">
           {anime.score != null && (
             <span className="flex items-center gap-1">
               <Star className="size-3 fill-amber-400 text-amber-400" />
@@ -271,10 +294,8 @@ function ShowCard({ item, past, next, followed, isToday, weekName }: { item: Ite
   );
 }
 
-/** 右栏：下一部要更新的追番（倒计时）与本周追番一览 */
-function Rail({ items, now, weekName }: { items: Item[]; now: Date; weekName: (w: number) => string }) {
-  const { t } = useTranslation();
-  if (items.length === 0) return null;
+/** 下一部要更新的追番与倒计时 */
+function nextUpOf(items: Item[], now: Date) {
   const timed = items.filter((i): i is Item & { slot: Slot } => !!i.slot);
   // 本周这一次已播的，下一次在下周同一时刻
   const nextAt = (i: Item & { slot: Slot }) => (i.slot.at.getTime() > now.getTime() ? i.slot.at.getTime() : i.slot.at.getTime() + WEEK_MS);
@@ -284,6 +305,52 @@ function Rail({ items, now, weekName }: { items: Item[]; now: Date; weekName: (w
   const minutes = Math.floor((left % 3600_000) / 60_000);
   const upcomingEp = upcoming ? weeklyCount(upcoming.anime.airing!.start, new Date(nextAt(upcoming))) : null;
   const sameDay = (a: Date) => lateNightWeekday(a) === lateNightWeekday(now) && Math.abs(a.getTime() - now.getTime()) < DAY_MS;
+  return { upcoming, nextAt, hours, minutes, upcomingEp, sameDay };
+}
+
+/** 手机：右栏折叠为顶部一条「下一部更新」横幅，点开抽屉查看倒计时与本周追番 */
+function MobileRail({ items, now, weekName }: { items: Item[]; now: Date; weekName: (w: number) => string }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  if (items.length === 0) return null;
+  const { upcoming, nextAt, hours, minutes, sameDay } = nextUpOf(items, now);
+  const countdown = hours >= 24 ? `${Math.floor(hours / 24)} ${t("schedule.daysLater")}` : `${hours}:${String(minutes).padStart(2, "0")} ${t("schedule.hoursLater")}`;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        aria-haspopup="dialog"
+        className="flex min-h-12 items-center gap-3 rounded-xl bg-accent-soft px-3.5 py-2.5 text-left active:scale-[0.98]"
+      >
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-xs font-semibold text-accent">{upcoming ? `${t("schedule.nextUp")} · ${countdown}` : t("schedule.overview")}</span>
+          {upcoming && (
+            <span className="truncate text-sm font-semibold">
+              {displayName(upcoming.anime)}
+              <span className="ml-1.5 text-xs font-normal text-fg-muted">
+                {`${sameDay(new Date(nextAt(upcoming))) ? t("schedule.today") : weekName(upcoming.slot.weekday)} ${upcoming.slot.label}`}
+              </span>
+            </span>
+          )}
+        </span>
+        <span className="shrink-0 text-xs text-fg-muted">{t("schedule.weekFollowing")} {items.length}</span>
+        <ChevronRight className="size-4 shrink-0 text-fg-muted" />
+      </button>
+      <Sheet open={open} onOpenChange={setOpen} title={t("schedule.overview")}>
+        <div onClick={(e) => (e.target as HTMLElement).closest("a") && setOpen(false)}>
+          <Rail items={items} now={now} weekName={weekName} />
+        </div>
+      </Sheet>
+    </>
+  );
+}
+
+/** 右栏：下一部要更新的追番（倒计时）与本周追番一览 */
+function Rail({ items, now, weekName }: { items: Item[]; now: Date; weekName: (w: number) => string }) {
+  const { t } = useTranslation();
+  if (items.length === 0) return null;
+  const { upcoming, nextAt, hours, minutes, upcomingEp, sameDay } = nextUpOf(items, now);
 
   return (
     <aside aria-label={t("schedule.overview")} className="flex min-w-0 flex-[1_1_280px] flex-col gap-4">
@@ -317,7 +384,7 @@ function Rail({ items, now, weekName }: { items: Item[]; now: Date; weekName: (w
             const aired = !!i.slot && i.slot.at.getTime() <= now.getTime();
             return (
               <li key={i.anime.id}>
-                <Link to={`/anime/${i.anime.id}`} className="flex items-center gap-3 rounded-lg p-2 transition-colors hover:bg-surface-3">
+                <Link to={`/anime/${i.anime.id}`} className="flex items-center gap-3 rounded-lg p-2 transition-colors hover:bg-surface-3 mobile:min-h-14 touch:active:bg-surface-3">
                   <Cover src={i.anime.cover} alt="" className="h-[52px] w-9 shrink-0 rounded-md" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate font-semibold">{displayName(i.anime)}</span>

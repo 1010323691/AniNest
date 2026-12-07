@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useIsMobile } from "@/hooks/useMedia";
+import { cn } from "@/lib/utils";
 
 /**
  * 番剧简介：默认显示 4 行。展开时全文浮在原位置上方（不推开下面的剧集等内容），
@@ -11,6 +13,9 @@ export function Summary({ text }: { text: string }) {
   const [clamped, setClamped] = useState(false);
   const clampRef = useRef<HTMLParagraphElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  // 手机：原位展开 / 收起，不用浮层（窄屏上浮层会盖住整屏）
+  const mobile = useIsMobile();
+  const [inline, setInline] = useState(false);
 
   useLayoutEffect(() => {
     const el = clampRef.current;
@@ -36,7 +41,21 @@ export function Summary({ text }: { text: string }) {
     };
   }, [open]);
 
-  const body = "text-[13.5px] leading-relaxed whitespace-pre-line text-fg-muted";
+  const body = "text-[13.5px] leading-relaxed whitespace-pre-line text-fg-muted mobile:text-sm";
+  if (mobile) {
+    return (
+      <div className="relative">
+        <p ref={clampRef} data-selectable className={cn(body, !inline && "line-clamp-4")}>
+          {text}
+        </p>
+        {(clamped || inline) && (
+          <button className="-my-2 h-11 text-sm text-accent" onClick={() => setInline((v) => !v)}>
+            {inline ? t("anime.collapse") : t("anime.expand")}
+          </button>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="relative mt-1 max-w-3xl">
       <p ref={clampRef} data-selectable className={`${body} line-clamp-4`} aria-hidden={open || undefined}>

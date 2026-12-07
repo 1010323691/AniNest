@@ -1,11 +1,19 @@
-import { useEffect, useRef, useState } from "react";
-import { Heart, Star } from "lucide-react";
-import { Link } from "react-router";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { ExternalLink, Heart, Info, Pause, Play, Star, Trash2 } from "lucide-react";
+import { Link, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
 import { airedEps, displayName, titleSeason, weeklyCount, weeksSince, type AnimeSummary } from "@/types/anime";
 import { Cover } from "./cover";
 import { FollowButton } from "./follow-button";
+import { PickGroupDialog } from "./pick-group-dialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Sheet, SheetItem } from "@/components/ui/sheet";
+import { useIsTouch } from "@/hooks/useMedia";
+import { useLongPress } from "@/hooks/useLongPress";
+import { useSettings } from "@/hooks/useSettings";
+import { useSubscribe, useSubscriptions, useUnsubscribe, useUpdateSubscription } from "@/hooks/useSubscriptions";
+import { ipc } from "@/services/ipc";
 import { cn } from "@/lib/utils";
 
 /**
@@ -47,49 +55,209 @@ export function AnimeCard({ anime, followed, meta, airing, slot }: { anime: Anim
         : anime.airDate?.slice(0, 7).replace("-", ".");
   const ratio = meta || soon || !anime.eps ? null : aired != null ? Math.min(1, aired / anime.eps) : finished ? 1 : 0;
   // 非 TV 条目（WEB 短片、OVA 等）标出类型，不显示季数
-  const kind = anime.platform && anime.platform.toUpperCase() !== "TV" ? anime.platform : t("anime.seasonNo", { n: titleSeason(anime) });
+  const platformKind = !!anime.platform && anime.platform.toUpperCase() !== "TV";
+  const kind = platformKind ? anime.platform : t("anime.seasonNo", { n: titleSeason(anime) });
   const left = meta ?? [slot, progressText].filter(Boolean).join(" · ");
+  // 触屏：悬停才出现的追番按钮改为封面右下角常显的爱心；长按卡片弹出操作表
+  const touch = useIsTouch();
+  const [actions, setActions] = useState(false);
+  const longPress = useLongPress(touch ? () => setActions(true) : undefined);
 
   return (
-    <Link to={`/anime/${anime.id}`} className="group flex flex-col gap-2.5 rounded-lg outline-offset-4" aria-label={title}>
-      <div className="relative">
-        <Cover
-          src={anime.cover}
-          alt={title}
-          className="aspect-[2/3] rounded-lg shadow-card ring-1 ring-border transition-[transform,box-shadow] duration-200 ease-out group-hover:-translate-y-1 group-hover:shadow-pop"
-        />
-        {anime.score != null && (
-          <span className="absolute top-2 left-2 flex h-5 items-center gap-1 rounded-full bg-white/75 px-2 text-[11px] font-semibold text-neutral-800 tabular-nums shadow-sm ring-1 ring-black/5 backdrop-blur-md backdrop-saturate-150 dark:bg-black/55 dark:text-white dark:ring-white/15">
-            <Star className="size-3 fill-amber-400 text-amber-400" />
-            {anime.score.toFixed(1)}
-          </span>
-        )}
-        {followed && (
-          <span aria-label={t("follow.following")} className={cn("absolute top-2 right-2 flex size-6 items-center justify-center rounded-full bg-accent text-accent-fg shadow-card", pop && "animate-heart-pop")}
-            onAnimationEnd={() => setPop(false)}
-          >
-            <Heart className="size-3.5 fill-current" />
-          </span>
-        )}
-        {!followed && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center rounded-b-lg bg-gradient-to-t from-black/70 to-transparent p-3 pt-10 opacity-0 transition-opacity duration-200 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
-            <FollowButton anime={anime} followed={false} size="sm" className="w-full" />
-          </div>
-        )}
-      </div>
-      <div className="min-w-0 px-0.5">
-        <h3 className="truncate text-[13.5px] leading-snug font-medium transition-colors group-hover:text-accent" title={title}>{title}</h3>
-        {ratio != null && (
-          <div aria-hidden className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-surface-3">
-            <div className={cn("h-full rounded-full", ratio >= 1 ? "bg-success" : followed ? "bg-accent" : "bg-fg-subtle/45")} style={{ width: `${ratio * 100}%` }} />
-          </div>
-        )}
-        <div className="mt-1.5 flex items-center justify-between gap-2 text-xs whitespace-nowrap text-fg-subtle">
-          <span className="min-w-0 truncate tabular-nums">{left}</span>
-          {!meta && <span className="shrink-0">{kind}</span>}
+    <>
+      <Link
+        to={`/anime/${anime.id}`}
+        className="group flex flex-col gap-2.5 rounded-lg outline-offset-4 touch:transition-transform touch:active:scale-[0.97] mobile:gap-1.5"
+        aria-label={title}
+        {...longPress}
+      >
+        <div className="relative">
+          <Cover
+            src={anime.cover}
+            alt={title}
+            className="aspect-[2/3] rounded-lg shadow-card ring-1 ring-border transition-[transform,box-shadow] duration-200 ease-out group-hover:-translate-y-1 group-hover:shadow-pop touch:group-hover:translate-y-0 touch:group-hover:shadow-card mobile:rounded-[10px]"
+          />
+          {anime.score != null && (
+            <span className="absolute top-2 left-2 flex h-5 items-center gap-1 rounded-full mobile:top-1.5 mobile:left-1.5 mobile:px-1.5 mobile:text-xs bg-white/75 px-2 text-[11px] font-semibold text-neutral-800 tabular-nums shadow-sm ring-1 ring-black/5 backdrop-blur-md backdrop-saturate-150 dark:bg-black/55 dark:text-white dark:ring-white/15">
+              <Star className="size-3 fill-amber-400 text-amber-400" />
+              {anime.score.toFixed(1)}
+            </span>
+          )}
+          {followed && (
+            <span aria-label={t("follow.following")} className={cn("absolute top-2 right-2 flex size-6 items-center justify-center rounded-full bg-accent text-accent-fg shadow-card touch:hidden", pop && "animate-heart-pop")}
+              onAnimationEnd={() => setPop(false)}
+            >
+              <Heart className="size-3.5 fill-current" />
+            </span>
+          )}
+          {!followed && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center rounded-b-lg bg-gradient-to-t from-black/70 to-transparent p-3 pt-10 opacity-0 transition-opacity duration-200 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 touch:hidden">
+              <FollowButton anime={anime} followed={false} size="sm" className="w-full" />
+            </div>
+          )}
+          {touch && <TouchHeart anime={anime} followed={followed} pop={pop} onPopEnd={() => setPop(false)} onOpenActions={() => setActions(true)} />}
         </div>
-      </div>
-    </Link>
+        <div className="min-w-0 px-0.5">
+          <h3 className="truncate text-[13.5px] leading-snug font-medium transition-colors group-hover:text-accent touch:group-hover:text-fg mobile:line-clamp-2 mobile:text-sm mobile:whitespace-normal" title={title}>{title}</h3>
+          {ratio != null && (
+            <div aria-hidden className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-surface-3">
+              <div className={cn("h-full rounded-full", ratio >= 1 ? "bg-success" : followed ? "bg-accent" : "bg-fg-subtle/45")} style={{ width: `${ratio * 100}%` }} />
+            </div>
+          )}
+          <div className="mt-1.5 flex items-center justify-between gap-2 text-xs whitespace-nowrap text-fg-subtle mobile:mt-1 mobile:gap-1 mobile:text-fg-muted">
+            <span className="min-w-0 truncate tabular-nums">{left}</span>
+            {/* 手机卡片窄：「第 N 季」让位给更新进度，WEB / OVA 等平台标记仍保留 */}
+            {!meta && <span className={cn("shrink-0", !platformKind && "mobile:hidden")}>{kind}</span>}
+          </div>
+        </div>
+      </Link>
+      {touch && <CardActions anime={anime} followed={followed} open={actions} onOpenChange={setActions} />}
+    </>
+  );
+}
+
+/** 触屏：封面右下角常显的爱心（44px 点击区）。未追番点了直接追番；已追番点了打开操作表，不会一点就取消 */
+function TouchHeart({ anime, followed, pop, onPopEnd, onOpenActions }: { anime: AnimeSummary; followed: boolean; pop: boolean; onPopEnd: () => void; onOpenActions: () => void }) {
+  const { t } = useTranslation();
+  const follow = useFollowAction(anime);
+  const stop = (e: MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={followed ? t("follow.following") : t("follow.follow")}
+        disabled={follow.pending}
+        onClick={(e) => {
+          stop(e);
+          if (followed) onOpenActions();
+          else follow.run();
+        }}
+        className="absolute right-0 bottom-0 flex size-11 items-end justify-end p-1.5"
+      >
+        <span
+          onAnimationEnd={onPopEnd}
+          className={cn(
+            "flex size-7 items-center justify-center rounded-full shadow-card",
+            followed ? "bg-accent text-accent-fg" : "bg-white/90 text-neutral-500 dark:bg-black/55 dark:text-white/85",
+            pop && "animate-heart-pop",
+            follow.pending && "opacity-60",
+          )}
+        >
+          <Heart className={cn("size-3.5", followed && "fill-current")} />
+        </span>
+      </button>
+      {follow.dialog}
+    </>
+  );
+}
+
+/** 追番：指定字幕组模式下先弹选组抽屉，否则直接追番 */
+function useFollowAction(anime: AnimeSummary) {
+  const subscribe = useSubscribe();
+  const settings = useSettings();
+  const [picking, setPicking] = useState(false);
+  const pinned = settings.data?.subscription.selectionMode === "pinnedGroup";
+  return {
+    pending: subscribe.isPending,
+    run: () => (pinned ? setPicking(true) : subscribe.mutate(anime)),
+    dialog: picking ? <PickGroupDialog anime={anime} open={picking} onOpenChange={setPicking} /> : null,
+  };
+}
+
+/** 长按卡片（或点已追番的爱心）弹出的操作表 */
+function CardActions({ anime, followed, open, onOpenChange }: { anime: AnimeSummary; followed: boolean; open: boolean; onOpenChange: (open: boolean) => void }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const follow = useFollowAction(anime);
+  const { data: subs } = useSubscriptions();
+  const sub = followed ? subs?.find((s) => s.animeId === anime.id) : undefined;
+  const update = useUpdateSubscription();
+  const unsubscribe = useUnsubscribe();
+  const title = displayName(anime);
+  const close = () => onOpenChange(false);
+  const meta = [anime.score != null ? `★ ${anime.score.toFixed(1)}` : null, anime.airDate?.slice(0, 7).replace("-", ".")].filter(Boolean).join(" · ");
+  return (
+    <>
+      <Sheet
+        open={open}
+        onOpenChange={onOpenChange}
+        title={
+          <span className="flex items-center gap-3">
+            <Cover src={anime.cover} alt="" className="h-[60px] w-10 shrink-0 rounded-md" />
+            <span className="flex min-w-0 flex-col">
+              <span className="line-clamp-2">{title}</span>
+              {meta && <span className="mt-0.5 text-[13px] font-normal text-fg-muted">{meta}</span>}
+            </span>
+          </span>
+        }
+      >
+        <div className="flex flex-col">
+          {!followed && (
+            <SheetItem
+              onSelect={() => {
+                close();
+                follow.run();
+              }}
+            >
+              <Heart />
+              {t("follow.follow")}
+            </SheetItem>
+          )}
+          <SheetItem
+            onSelect={() => {
+              close();
+              navigate(`/anime/${anime.id}`);
+            }}
+          >
+            <Info />
+            {t("follow.viewDetail")}
+          </SheetItem>
+          {sub && (
+            <SheetItem
+              onSelect={() => {
+                close();
+                update.mutate({ id: sub.id, patch: { status: sub.status === "paused" ? "active" : "paused" } });
+              }}
+            >
+              {sub.status === "paused" ? <Play /> : <Pause />}
+              {sub.status === "paused" ? t("follow.resume") : t("follow.pause")}
+            </SheetItem>
+          )}
+          <SheetItem
+            onSelect={() => {
+              close();
+              void ipc.openBangumi(anime.id);
+            }}
+          >
+            <ExternalLink />
+            {t("player.openBangumi")}
+          </SheetItem>
+          {sub && (
+            <ConfirmDialog
+              trigger={
+                // 作为 Radix 触发器需要原生按钮接收 onClick / ref，外观与 SheetItem 一致
+                <button type="button" className="flex min-h-[52px] w-full items-center gap-3 text-left text-base text-danger active:bg-surface-3 [&_svg]:size-5">
+                  <Trash2 />
+                  {t("follow.unfollow")}
+                </button>
+              }
+              title={t("follow.unfollowConfirmTitle", { name: title })}
+              description={t("follow.unfollowDeleteDesc")}
+              confirmLabel={t("follow.unfollowConfirm")}
+              danger
+              onConfirm={() => {
+                close();
+                unsubscribe.mutate(sub);
+              }}
+            />
+          )}
+        </div>
+      </Sheet>
+      {follow.dialog}
+    </>
   );
 }
 
@@ -107,7 +275,7 @@ function monthDay(airDate: string, locale: string): string {
 }
 
 export function AnimeGrid({ children }: { children: React.ReactNode }) {
-  return <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-5 gap-y-7">{children}</div>;
+  return <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-5 gap-y-7 mobile:grid-cols-3 mobile:gap-x-2 mobile:gap-y-4">{children}</div>;
 }
 
 export function AnimeGridSkeleton({ count = 12 }: { count?: number }) {

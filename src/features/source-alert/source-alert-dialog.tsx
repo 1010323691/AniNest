@@ -11,6 +11,7 @@ import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { mirrorEnabled } from "@/types/settings";
 import { cn } from "@/lib/utils";
+import { sheetOnMobile } from "@/lib/mobile";
 
 /** 设置页里网络设置的位置：高级设置自动展开并滚动到这里 */
 export const NETWORK_SETTINGS_PATH = "/settings?focus=network";
@@ -48,7 +49,7 @@ export function SourceAlertDialog({ pathname, onNavigate }: { pathname: string; 
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/40 backdrop-blur-[2px]" />
         <AlertDialog.Content
-          className="fixed top-1/2 left-1/2 z-50 w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in overflow-hidden rounded-[28px] border-2 border-accent/25 bg-surface-2 shadow-pop"
+          className={cn("fixed top-1/2 left-1/2 z-50 w-[min(400px,92vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in overflow-hidden rounded-[28px] border-2 border-accent/25 bg-surface-2 shadow-pop", sheetOnMobile)}
         >
           {/* 顶部：粉色渐变底 + 浮动的吉祥物 + 闪烁的小装饰 */}
           <div className="relative flex h-44 items-end justify-center overflow-hidden bg-[linear-gradient(180deg,var(--accent-soft),transparent)]">
@@ -63,7 +64,7 @@ export function SourceAlertDialog({ pathname, onNavigate }: { pathname: string; 
 
           <div className="px-7 pt-3 pb-6 text-center">
             <AlertDialog.Title className="text-[18px] font-bold tracking-wide text-fg">{t("sourceAlert.title")}</AlertDialog.Title>
-            <AlertDialog.Description className="mt-2 text-[13px] leading-relaxed text-balance text-fg-muted">{t("sourceAlert.desc")}</AlertDialog.Description>
+            <AlertDialog.Description className="mt-2 text-[13px] leading-relaxed text-balance text-fg-muted mobile:text-sm">{t("sourceAlert.desc")}</AlertDialog.Description>
 
             <ul className="mt-4 flex flex-col gap-2 text-left">
               <Tip icon={Globe}>{t("sourceAlert.tipProxy")}</Tip>

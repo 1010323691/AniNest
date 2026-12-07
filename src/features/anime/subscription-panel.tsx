@@ -9,6 +9,9 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip } from "@/components/ui/tooltip";
+import { InfoTip } from "@/components/ui/info-tip";
+import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
+import { sheetOnMobile } from "@/lib/mobile";
 import { CommitInput, NestedSections, SettingRow, SettingsSection } from "@/features/settings/components";
 import { useSettings } from "@/hooks/useSettings";
 import { useUpdateSubscription } from "@/hooks/useSubscriptions";
@@ -25,42 +28,54 @@ import { toast } from "@/stores/toast";
 export function SubscriptionPanel({ subscription: sub, settingsOpen, onSettingsOpenChange }: { subscription: Subscription; settingsOpen?: boolean; onSettingsOpenChange?: (open: boolean) => void }) {
   const { t, i18n } = useTranslation();
   const releases = useQuery<Release[], AppError>({ queryKey: queryKeys.releases(sub.id), queryFn: () => ipc.listReleases(sub.id) });
+  const touch = useIsTouch();
+  const statusText = sub.lastError ?? sub.lastNotice;
+  const badge = (
+    <span
+      role={sub.lastError ? "alert" : "status"}
+      tabIndex={touch ? undefined : 0}
+      className={cn(
+        "flex min-w-0 cursor-help items-center gap-1.5 rounded-md px-2 py-0.5 text-xs touch:min-h-8",
+        sub.lastError ? "bg-danger-soft text-danger" : "bg-surface-3 text-warning",
+      )}
+    >
+      {sub.lastError ? <AlertCircle className="size-3.5 shrink-0" /> : <Info className="size-3.5 shrink-0" />}
+      <span className="truncate">{sub.lastError ? t("subscription.hasError") : t("subscription.hasNotice")}</span>
+    </span>
+  );
 
   return (
-    <section className="flex flex-col gap-5 rounded-xl bg-surface-2 p-5 shadow-card">
+    <section className="flex flex-col gap-5 rounded-xl bg-surface-2 p-5 shadow-card mobile:gap-4 mobile:p-4">
       {/* 错误状态与「上次检查」共用同一行，出错时原位替换，详情悬停查看，不插入横幅推挤下方内容 */}
-      <div className="flex h-6 items-center justify-between gap-4">
+      <div className="flex h-6 items-center justify-between gap-4 mobile:h-auto mobile:min-h-8">
         <h2 className="flex items-baseline gap-2.5 text-[17px] font-bold">
           {t("subscription.releases")}
           {releases.data && <span className="text-[13px] font-normal text-fg-muted">{t("anime.releaseCount", { count: releases.data.length })}</span>}
         </h2>
-        {sub.lastError || sub.lastNotice ? (
-          <Tooltip side="left" content={<span className="block max-w-80 break-all">{sub.lastError ?? sub.lastNotice}</span>}>
-            <span
-              role={sub.lastError ? "alert" : "status"}
-              tabIndex={0}
-              className={cn(
-                "flex min-w-0 cursor-help items-center gap-1.5 rounded-md px-2 py-0.5 text-xs",
-                sub.lastError ? "bg-danger-soft text-danger" : "bg-surface-3 text-warning",
-              )}
-            >
-              {sub.lastError ? <AlertCircle className="size-3.5 shrink-0" /> : <Info className="size-3.5 shrink-0" />}
-              <span className="truncate">{sub.lastError ? t("subscription.hasError") : t("subscription.hasNotice")}</span>
-            </span>
-          </Tooltip>
+        {statusText ? (
+          // 触屏没有悬停：点徽标查看详情
+          touch ? (
+            <InfoTip label={t("subscription.statusDetail")} side="bottom" content={<span className="block break-all">{statusText}</span>}>
+              {badge}
+            </InfoTip>
+          ) : (
+            <Tooltip side="left" content={<span className="block max-w-80 break-all">{statusText}</span>}>
+              {badge}
+            </Tooltip>
+          )
         ) : (
           <span className="text-xs text-fg-subtle">{t("subscription.lastChecked", { time: formatRelative(sub.lastCheckedAt, i18n.language) })}</span>
         )}
       </div>
 
       {sub.missingEpisodes.length > 0 && (
-        <div role="status" className="-mt-2 flex items-start gap-2 rounded-lg bg-surface-3 px-3 py-2 text-xs text-warning">
+        <div role="status" className="-mt-2 flex items-start gap-2 rounded-lg bg-surface-3 px-3 py-2 text-xs text-warning mobile:mt-0 mobile:text-[13px]">
           <SearchX className="mt-px size-3.5 shrink-0" />
           <span>{t("subscription.missingDesc", { episodes: formatEpisodes(sub.missingEpisodes) })}</span>
         </div>
       )}
       {/* 列表区最少保留三行的高度：加载骨架换成结果（哪怕只有一行）时，下方的订阅设置不移动 */}
-      <div className="min-h-[185px]">
+      <div className="min-h-[185px] mobile:min-h-0">
         <ReleaseList subscriptionId={sub.id} checked={sub.lastCheckedAt != null || sub.status !== "active"} releases={releases.data} loading={releases.isPending} error={releases.isError && !releases.data ? releases.error : null} onRetry={() => void releases.refetch()} />
       </div>
       <SubscriptionSettings sub={sub} open={settingsOpen} onOpenChange={onSettingsOpenChange} />
@@ -153,6 +168,7 @@ function ReleaseList({
 
 function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pending: boolean; onChoose: (episode?: number) => void }) {
   const { t, i18n } = useTranslation();
+  const touch = useIsTouch();
   const { data: settings } = useSettings();
   const siteNames = new Map(settings?.subscription.sites.map((s) => [s.id, s.name]));
   const isSelected = !r.episodePending && r.status === "selected";
@@ -174,28 +190,49 @@ function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pendi
   const episode = r.episodePending || r.episode == null ? "—" : String(r.episode).padStart(2, "0");
 
   return (
-    <li className="group flex items-center gap-4 px-5 py-3">
-      <span className={cn("w-10 shrink-0 text-center text-[13px] font-semibold tabular-nums", isSelected ? "text-accent" : "text-fg-subtle")}>
+    <li className="group flex items-center gap-4 px-5 py-3 mobile:gap-3 mobile:px-3">
+      <span className={cn("w-10 shrink-0 text-center text-[13px] font-semibold tabular-nums mobile:w-8 mobile:text-sm", isSelected ? "text-accent" : "text-fg-subtle")}>
         {r.isBatch ? `${episode}+` : episode}
       </span>
       <div className="min-w-0 flex-1">
-        <p data-selectable className="truncate text-[13px]" title={r.title}>
+        <p data-selectable className="truncate text-[13px] mobile:line-clamp-2 mobile:text-sm mobile:break-all mobile:whitespace-normal" title={r.title}>
           {r.title}
         </p>
-        <p className="mt-0.5 truncate text-xs text-fg-subtle" title={isSelected && r.selectReason ? r.selectReason : undefined}>
+        <p className="mt-0.5 truncate text-xs text-fg-subtle mobile:line-clamp-2 mobile:whitespace-normal mobile:text-fg-muted" title={isSelected && r.selectReason ? r.selectReason : undefined}>
           {tags.join(" · ")}
         </p>
       </div>
       {/* 右侧固定宽度槽位：已选显示标记（悬停看理由），其他行悬停时出现「改用此版本」，切换时行宽不变 */}
-      <div className="flex w-28 shrink-0 justify-end">
+      <div className="flex w-28 shrink-0 justify-end mobile:w-auto">
         {r.episodePending && r.episode != null ? (
           <EpisodeConfirmation release={r} pending={pending} onChoose={onChoose} />
         ) : isSelected ? (
+          touch ? (
+            <InfoTip label={t("subscription.reasonLabel")} side="left" content={r.selectReason ?? t("subscription.selected")}>
+              <span
+              tabIndex={touch ? undefined : 0}
+              className={cn(
+                "cursor-help rounded-md px-2 py-0.5 text-xs touch:py-1.5",
+                r.downloadState === "downloaded"
+                  ? "bg-success/10 text-success"
+                  : r.downloadState === "failed"
+                    ? "bg-danger-soft text-danger"
+                    : "bg-accent-soft text-accent",
+              )}
+            >
+              {r.downloadState
+                ? t(`subscription.downloadState.${r.downloadState}`)
+                : r.locked
+                  ? t("subscription.manual")
+                  : t("subscription.selected")}
+            </span>
+            </InfoTip>
+          ) : (
           <Tooltip side="left" content={r.selectReason ?? t("subscription.selected")}>
             <span
-              tabIndex={0}
+              tabIndex={touch ? undefined : 0}
               className={cn(
-                "cursor-help rounded-md px-2 py-0.5 text-xs",
+                "cursor-help rounded-md px-2 py-0.5 text-xs touch:py-1.5",
                 r.downloadState === "downloaded"
                   ? "bg-success/10 text-success"
                   : r.downloadState === "failed"
@@ -210,6 +247,7 @@ function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pendi
                   : t("subscription.selected")}
             </span>
           </Tooltip>
+          )
         ) : !r.episodePending && r.episode != null ? (
           <ConfirmDialog
             title={t("subscription.useThisTitle")}
@@ -219,7 +257,7 @@ function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pendi
             trigger={
               <button
                 disabled={pending}
-                className="rounded-md px-2 py-0.5 text-xs text-fg-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 disabled:opacity-50"
+                className="rounded-md px-2 py-0.5 text-xs text-fg-muted opacity-0 transition-opacity group-hover:opacity-100 hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 disabled:opacity-50 touch:min-h-9 touch:bg-surface-3 touch:px-3 touch:text-[13px] touch:text-fg touch:opacity-100"
               >
                 {t("subscription.useThis")}
               </button>
@@ -240,17 +278,17 @@ function EpisodeConfirmation({ release, pending, onChoose }: { release: Release;
   return (
     <AlertDialog.Root>
       <AlertDialog.Trigger asChild>
-        <button disabled={pending} className="whitespace-nowrap rounded-md px-2 py-0.5 text-xs text-accent hover:bg-accent-soft disabled:opacity-50">
+        <button disabled={pending} className="whitespace-nowrap rounded-md px-2 py-0.5 text-xs text-accent hover:bg-accent-soft disabled:opacity-50 touch:min-h-9 touch:bg-accent-soft touch:px-3 touch:text-[13px]">
           {t("subscription.confirmEpisode")}
         </button>
       </AlertDialog.Trigger>
       <AlertDialog.Portal>
         <AlertDialog.Overlay className="fixed inset-0 z-50 bg-black/50" />
-        <AlertDialog.Content className="fixed top-1/2 left-1/2 z-50 w-[min(460px,90vw)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop">
+        <AlertDialog.Content className={cn("fixed top-1/2 left-1/2 z-50 w-[min(460px,90vw)] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop", sheetOnMobile)}>
           <AlertDialog.Title className="text-base font-semibold">{t("subscription.confirmEpisode")}</AlertDialog.Title>
           <AlertDialog.Description className="mt-2 text-[13px] text-fg-muted">{t("subscription.confirmEpisodeDesc")}</AlertDialog.Description>
-          <p className="mt-2 break-words text-[13px]">{release.title}</p>
-          <div className="mt-6 flex flex-wrap justify-end gap-2">
+          <p className="mt-2 break-words text-[13px] mobile:break-all mobile:text-sm">{release.title}</p>
+          <div className="mt-6 flex flex-wrap justify-end gap-2 mobile:flex-col-reverse mobile:[&>*]:h-12 mobile:[&>*]:w-full mobile:[&>*]:text-base">
             <AlertDialog.Cancel asChild><Button variant="ghost">{t("common.cancel")}</Button></AlertDialog.Cancel>
             {options.map(({ from, to }) => from != null && (
               <AlertDialog.Action key={from} asChild>
@@ -274,6 +312,8 @@ function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; 
   const pinnedMode = settings.data?.subscription.selectionMode === "pinnedGroup";
   const [switching, setSwitching] = useState(false);
   const pinned = pinLabel(t, sub);
+  // 手机：标签在上、控件在下占满一行（开关仍在行内）
+  const mobile = useIsMobile();
   const [offsetError, setOffsetError] = useState<string>();
   const [startError, setStartError] = useState<string>();
   const err = (field: string) => (update.error?.code === "validation" && update.error.field === field ? update.error.message : undefined);
@@ -307,20 +347,20 @@ function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; 
 
   return (
     <Collapsible.Root id="subscription-settings" className="scroll-mt-6" open={open} onOpenChange={onOpenChange}>
-      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none">
+      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none mobile:px-4 mobile:active:bg-surface-3">
         <div>
           <div className="text-[14px] font-medium">{t("subscription.settings")}</div>
-          <div className="mt-0.5 text-xs text-fg-subtle">{t("subscription.settingsHint")}</div>
+          <div className="mt-0.5 text-xs text-fg-subtle mobile:text-fg-muted">{t("subscription.settingsHint")}</div>
         </div>
         <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
       </Collapsible.Trigger>
-      <Collapsible.Content className="rounded-b-xl border border-t-0 border-border bg-surface/50 px-4 pt-5 pb-5">
+      <Collapsible.Content className="rounded-b-xl border border-t-0 border-border bg-surface/50 px-4 pt-5 pb-5 mobile:px-2.5 mobile:pt-4">
         <NestedSections.Provider value={true}>
         <SettingsSection title={t("subscription.matching")}>
           {/* 指定了版本时清晰度与字幕由版本限定，这两项不起作用 */}
           {sub.pinnedVersion == null && (
             <>
-            <SettingRow label={t("settings.preference.resolution")}>
+            <SettingRow stacked={mobile} label={t("settings.preference.resolution")}>
               <Segmented
                 aria-label={t("settings.preference.resolution")}
                 value={sub.resolution ?? "default"}
@@ -334,7 +374,7 @@ function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; 
                 ]}
               />
             </SettingRow>
-            <SettingRow label={t("settings.preference.subtitle")}>
+            <SettingRow stacked={mobile} label={t("settings.preference.subtitle")}>
               <Segmented
                 aria-label={t("settings.preference.subtitle")}
                 value={sub.subtitle ?? "default"}
@@ -357,7 +397,7 @@ function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; 
               <SwitchGroupDialog sub={sub} open={switching} onOpenChange={setSwitching} />
             </SettingRow>
           ) : (
-            <SettingRow label={t("subscription.group")} hint={sub.pinnedVersion != null && pinned ? t("pickGroup.current", { label: pinned }) : t("subscription.groupHint")}>
+            <SettingRow stacked={mobile} label={t("subscription.group")} hint={sub.pinnedVersion != null && pinned ? t("pickGroup.current", { label: pinned }) : t("subscription.groupHint")}>
               <GroupSelect sub={sub} onChange={(groupName) => save({ groupName })} />
             </SettingRow>
           )}
@@ -372,7 +412,7 @@ function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; 
               type="number"
               min={0}
               max={2000}
-              className="w-28 text-right"
+              className="w-28 text-right mobile:h-11 mobile:w-24"
               placeholder={t("subscription.auto")}
               invalid={!!(offsetError ?? err("episodeOffset"))}
               value={sub.episodeOffset ?? ""}
@@ -384,37 +424,37 @@ function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; 
               id="sub-start"
               type="number"
               min={1}
-              className="w-28 text-right"
+              className="w-28 text-right mobile:h-11 mobile:w-24"
               placeholder="1"
               invalid={!!(startError ?? err("startEpisode"))}
               value={sub.startEpisode ?? ""}
               onCommit={commitStart}
             />
           </SettingRow>
-          <SettingRow label={t("subscription.skipped")} hint={t("subscription.skippedHint")} error={err("skippedEpisodes")} htmlFor="sub-skipped">
+          <SettingRow stacked={mobile} label={t("subscription.skipped")} hint={t("subscription.skippedHint")} error={err("skippedEpisodes")} htmlFor="sub-skipped">
             <CommitInput
               id="sub-skipped"
-              className="w-56"
+              className="w-56 mobile:w-full"
               placeholder={t("subscription.skippedPlaceholder")}
               invalid={!!err("skippedEpisodes")}
               value={sub.skippedEpisodes}
               onCommit={(v) => save({ skippedEpisodes: v })}
             />
           </SettingRow>
-          <SettingRow label={t("subscription.include")} hint={t("subscription.wordsHint")} error={err("includeWords")} htmlFor="sub-include">
-            <CommitInput id="sub-include" className="w-56" invalid={!!err("includeWords")} value={sub.includeWords} onCommit={(v) => save({ includeWords: v })} />
+          <SettingRow stacked={mobile} label={t("subscription.include")} hint={t("subscription.wordsHint")} error={err("includeWords")} htmlFor="sub-include">
+            <CommitInput id="sub-include" className="w-56 mobile:w-full" invalid={!!err("includeWords")} value={sub.includeWords} onCommit={(v) => save({ includeWords: v })} />
           </SettingRow>
           <SettingRow label={t("subscription.includeAny")} hint={t("subscription.includeAnyHint")}>
             <Switch aria-label={t("subscription.includeAny")} checked={sub.includeAny} onCheckedChange={(v) => save({ includeAny: v })} />
           </SettingRow>
-          <SettingRow label={t("subscription.exclude")} hint={t("subscription.excludeHint")} error={err("excludeWords")} htmlFor="sub-exclude">
-            <CommitInput id="sub-exclude" className="w-56" invalid={!!err("excludeWords")} value={sub.excludeWords} onCommit={(v) => save({ excludeWords: v })} />
+          <SettingRow stacked={mobile} label={t("subscription.exclude")} hint={t("subscription.excludeHint")} error={err("excludeWords")} htmlFor="sub-exclude">
+            <CommitInput id="sub-exclude" className="w-56 mobile:w-full" invalid={!!err("excludeWords")} value={sub.excludeWords} onCommit={(v) => save({ excludeWords: v })} />
           </SettingRow>
         </SettingsSection>
         <div className="h-6" />
         <SettingsSection title={t("subscription.source")}>
-          <SettingRow label={t("subscription.keyword")} hint={t("subscription.keywordHint")} error={err("keyword")} htmlFor="sub-keyword">
-            <CommitInput id="sub-keyword" className="w-56" invalid={!!err("keyword")} value={sub.keyword} onCommit={(v) => save({ keyword: v })} />
+          <SettingRow stacked={mobile} label={t("subscription.keyword")} hint={t("subscription.keywordHint")} error={err("keyword")} htmlFor="sub-keyword">
+            <CommitInput id="sub-keyword" className="w-56 mobile:w-full" invalid={!!err("keyword")} value={sub.keyword} onCommit={(v) => save({ keyword: v })} />
           </SettingRow>
           <SettingRow stacked label={t("subscription.customFeed")} hint={sub.feedUrl ? t("subscription.currentFeed", { url: sub.feedUrl }) : t("subscription.customFeedHint")} error={err("feedUrl")} htmlFor="sub-feed">
             <CommitInput id="sub-feed" className="w-full font-mono" placeholder="https://" invalid={!!err("feedUrl")} value={sub.customFeedUrl ?? ""} onCommit={(v) => save({ customFeedUrl: v })} />
@@ -445,7 +485,7 @@ function GroupSelect({ sub, onChange }: { sub: Subscription; onChange: (group: s
   // 旧版本手填、当前资源中已不存在的字幕组也要能显示
   if (sub.groupName && !options.some((o) => o.value === sub.groupName)) options.push({ value: sub.groupName, label: sub.groupName });
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2 mobile:w-full">
       {groups.isError && (
         // 读取失败时列表不完整，不能当作「只有这些字幕组」：原位提示并可重试
         <Tooltip side="left" content={groups.error.message}>
@@ -456,7 +496,7 @@ function GroupSelect({ sub, onChange }: { sub: Subscription; onChange: (group: s
       )}
       <Select
         aria-label={t("subscription.group")}
-        className="w-56"
+        className="w-56 mobile:w-full"
         value={sub.groupName || AUTO}
         options={options}
         onChange={(v) => onChange(v === AUTO ? "" : v)}

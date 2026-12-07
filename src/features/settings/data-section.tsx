@@ -88,7 +88,7 @@ export function DataSection({ children }: { children?: ReactNode }) {
   };
 
   return (
-    <SettingsSection title={t("settings.data.title")}>
+    <SettingsSection id="settings-adv-data" title={t("settings.data.title")}>
       <SettingRow label={t("settings.data.backup")} hint={t("settings.data.backupHint")}>
         <Button size="sm" variant="outline" loading={busy === "export"} disabled={!!busy} onClick={() => void exportData()}>
           <Download />
@@ -221,7 +221,7 @@ export function SecuritySection() {
         <div className="flex w-full flex-wrap items-center gap-2">
           <Input id="pw-current" type="password" autoComplete="current-password" className="min-w-0 flex-1" placeholder={t("settings.security.current")} value={current} invalid={!!error} onChange={(e) => { setCurrent(e.target.value); setError(undefined); }} />
           <Input type="password" autoComplete="new-password" aria-label={t("settings.security.new")} className="min-w-0 flex-1" placeholder={t("settings.security.new")} value={next} invalid={!!error} onChange={(e) => { setNext(e.target.value); setError(undefined); }} />
-          <Button size="sm" loading={busy} disabled={busy || !current || !next} onClick={() => void change()}>
+          <Button size="sm" className="mobile:h-11 mobile:w-full" loading={busy} disabled={busy || !current || !next} onClick={() => void change()}>
             <KeyRound />
             {t("settings.security.save")}
           </Button>

@@ -13,7 +13,7 @@ export function SettingsSection({ title, id, children }: { title: string; id?: s
   const nested = useContext(NestedSections);
   return (
     <section id={id} className="animate-slide-up scroll-mt-6">
-      <h2 className={nested ? "mb-2 px-1 text-[13px] font-medium text-fg-muted" : "mb-3 text-base font-bold"}>{title}</h2>
+      <h2 className={nested ? "mb-2 px-1 text-[13px] font-medium text-fg-muted mobile:text-sm" : "mb-3 text-base font-bold mobile:mb-2 mobile:px-1 mobile:text-[15px]"}>{title}</h2>
       <div className={cn("divide-y divide-border overflow-hidden rounded-xl bg-surface-2 shadow-card", nested && "border border-border")}>{children}</div>
     </section>
   );
@@ -33,19 +33,27 @@ export function SettingRow(props: SettingRowProps) {
   // 传了 error 属性（即使当前为 undefined）的行都可能出错，始终预留消息槽
   const showMessage = !!hint || "error" in props;
   return (
-    <div className={cn("flex min-h-14 gap-6 px-5 py-3", stacked ? "flex-col gap-2.5" : "items-center justify-between")}>
+    <div
+      className={cn(
+        "flex min-h-14 gap-6 px-5 py-3 mobile:px-4",
+        stacked ? "flex-col gap-2.5" : "items-center justify-between mobile:flex-wrap mobile:gap-x-3 mobile:gap-y-2.5",
+        // 手机：文本输入框、超过 3 项的分段控件放不下一行，改为上下两栏、控件占满整行；开关、数字、短选项仍在行内
+        !stacked && "mobile:has-[input:not([type=number]):not([type=checkbox])]:flex-col mobile:has-[input:not([type=number]):not([type=checkbox])]:items-stretch",
+        !stacked && "mobile:has-[[role=radiogroup]]:flex-col mobile:has-[[role=radiogroup]]:items-stretch",
+      )}
+    >
       {/* 占满剩余宽度：提示文字是绝对定位的单行，宽度跟随这一列 */}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 mobile:min-w-[8.5rem]">
         {htmlFor ? (
-          <label htmlFor={htmlFor} className="block text-[14px]">
+          <label htmlFor={htmlFor} className="block text-[14px] mobile:text-[15px]">
             {label}
           </label>
         ) : (
-          <span className="block text-[14px]">{label}</span>
+          <span className="block text-[14px] mobile:text-[15px]">{label}</span>
         )}
         {showMessage && <FieldMessage hint={hint} error={error} />}
       </div>
-      <div className="flex shrink-0 items-center gap-2">{children}</div>
+      <div className="flex shrink-0 items-center gap-2 mobile:max-w-full mobile:flex-wrap mobile:[&_input:not([type=number])]:w-full mobile:[&>button:not([role=switch])]:h-10">{children}</div>
     </div>
   );
 }
@@ -58,16 +66,16 @@ export function DirectoryField({ id, value, onPick, onOpen }: { id: string; valu
         id={id}
         data-selectable
         title={value}
-        className="flex h-9 min-w-0 flex-1 items-center rounded-lg bg-surface-3 px-3 font-mono text-xs text-fg-muted"
+        className="flex h-9 min-w-0 flex-1 items-center rounded-lg bg-surface-3 px-3 font-mono text-xs text-fg-muted mobile:h-11 mobile:text-[13px]"
       >
         <span className="truncate">{value}</span>
       </div>
-      <Button size="sm" variant="outline" onClick={onPick}>
+      <Button size="sm" variant="outline" className="mobile:h-11" onClick={onPick}>
         <FolderOpen />
         {t("common.change")}
       </Button>
       {onOpen && (
-        <Button size="sm" variant="outline" onClick={onOpen}>
+        <Button size="sm" variant="outline" className="mobile:h-11" onClick={onOpen}>
           {t("common.open")}
         </Button>
       )}

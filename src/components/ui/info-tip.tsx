@@ -31,7 +31,7 @@ export function InfoTip({
           sideOffset={8}
           collisionPadding={12}
           onClick={(e) => e.stopPropagation()}
-          className="z-50 max-w-[min(320px,calc(100vw-24px))] animate-fade-in rounded-lg bg-overlay px-3 py-2.5 text-[13px] leading-relaxed text-fg shadow-pop backdrop-blur-xl max-md:text-sm"
+          className="z-50 max-w-[min(320px,calc(100vw-24px))] animate-fade-in rounded-lg bg-overlay px-3 py-2.5 text-[13px] leading-relaxed text-fg shadow-pop backdrop-blur-xl mobile:text-sm"
         >
           {content}
           <Popover.Arrow className="fill-[var(--overlay)]" />

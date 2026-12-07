@@ -335,7 +335,12 @@
     "expand": "More",
     "collapse": "Less",
     "episodes": "Episodes",
-    "episodeN": "Episode {{n}}"
+    "episodeN": "Episode {{n}}",
+    "airedOn": "Aired {{date}}",
+    "notAired": "Not aired yet",
+    "releaseFound": "Release found, waiting for download",
+    "notDownloadedYet": "This episode isn't downloaded yet",
+    "episodeDetail": "Episode {{n}} details"
   },
   "follow": {
     "follow": "Follow",
@@ -358,7 +363,8 @@
     "unfollowDeleteDesc": "Stops following and deletes its download tasks, downloaded files and its library folder. This cannot be undone.",
     "archive": "Archive",
     "unarchive": "Unarchive",
-    "archived": "Archived"
+    "archived": "Archived",
+    "viewDetail": "View details"
   },
   "discovery": {
     "searchPlaceholder": "Search anime",
@@ -502,7 +508,9 @@
     "imported": "Import finished",
     "importedDesc": "{{added}} added, {{skipped}} already followed, {{failed}} failed",
     "importFailed": "Import failed",
-    "importInvalid": "The file is not valid JSON"
+    "importInvalid": "The file is not valid JSON",
+    "reasonLabel": "Why this release",
+    "statusDetail": "Show details"
   },
   "whatsNew": {
     "title": "AniNest just got better",
@@ -627,7 +635,9 @@
       "trackerOk": "Tracker OK",
       "trackerError": "Tracker failed",
       "dhtOnly": "DHT only"
-    }
+    },
+    "viewAnime": "View anime",
+    "viewReason": "Details"
   },
   "library": {
     "continueWatching": "Continue watching",
@@ -694,7 +704,10 @@
       "missing": "Missing",
       "error": "Errors",
       "archived": "Archived"
-    }
+    },
+    "matchShort": "Match",
+    "unmatchedHint": "Not linked to a Bangumi entry yet. Tap “Match” to pick the right series; it will then be followed and missing episodes filled in.",
+    "needsMatchTouch": "{{count}} could not be identified and are filtered out — tap “Match” under a card to link it"
   },
   "player": {
     "play": "Play",
@@ -762,14 +775,30 @@
     "exitFullscreen": "Exit fullscreen",
     "prevRanges": "Earlier ranges",
     "mpvHandoff": "The player can’t decode this file, so it was opened in mpv",
-    "desktopUnsupported": "The player can’t decode this file’s format (common with HEVC), and mpv was not found. Install mpv and try again."
+    "desktopUnsupported": "The player can’t decode this file’s format (common with HEVC), and mpv was not found. Install mpv and try again.",
+    "close": "Close player",
+    "more": "More",
+    "lock": "Lock screen",
+    "unlock": "Unlock screen",
+    "speedHold": "Playing at 2×",
+    "brightness": "Brightness",
+    "volumeKeyHint": "Use the volume buttons on your phone",
+    "pip": "Picture in picture",
+    "pipAssHint": "Styled subtitles are hidden in picture in picture",
+    "copyLinkHint": "Valid for 7 days; changing the password revokes it",
+    "seekBack": "Back {{n}}s",
+    "seekForward": "Forward {{n}}s",
+    "speedTitle": "Playback speed",
+    "subtitleTitle": "Subtitles"
   },
   "sources": {
     "all": "All sources"
   },
   "dirPicker": {
     "up": "Up one level",
-    "choose": "Choose this folder"
+    "choose": "Choose this folder",
+    "path": "Current path",
+    "chooseThis": "Choose this folder"
   },
   "freshness": {
     "updated": "Updated {{time}}",

@@ -30,6 +30,8 @@ import { DataSection, SecuritySection } from "./data-section";
 import { EnhanceSection } from "./enhance-section";
 import { ModeSection } from "./mode-section";
 import { cn } from "@/lib/utils";
+import { useIsMobile } from "@/hooks/useMedia";
+import { useUiStore } from "@/stores/ui";
 
 export function SettingsPage() {
   const { t } = useTranslation();
@@ -81,10 +83,10 @@ export function SitesSection({ settings: s, patch, collapsible = true }: { setti
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="group flex min-h-14 w-full cursor-pointer items-center gap-4 px-5 py-3 text-left transition-colors hover:bg-surface-3"
+          className="group flex min-h-14 w-full cursor-pointer items-center gap-4 px-5 py-3 text-left transition-colors hover:bg-surface-3 mobile:px-4 mobile:active:bg-surface-3"
         >
           <div className="min-w-0 flex-1">
-            <div className="text-[14px]">{summary}</div>
+            <div className="text-[14px] mobile:text-[15px]">{summary}</div>
             <div className={cn("mt-0.5 truncate text-xs", enabled.length ? "text-fg-subtle" : "text-warning")}>{names}</div>
           </div>
           <ChevronDown className={cn("size-4 shrink-0 text-fg-subtle transition-transform duration-200", open && "rotate-180")} />
@@ -101,19 +103,19 @@ export function SitesSection({ settings: s, patch, collapsible = true }: { setti
           {sites.length === 0 ? (
             <div className="flex min-h-14 items-center px-5 py-3 text-[13px] text-fg-muted">{t("settings.sites.empty")}</div>
           ) : (
-            <div className={cn("divide-y divide-border", collapsible && "max-h-[26rem] overflow-y-auto")}>
+            <div className={cn("divide-y divide-border", collapsible && "max-h-[26rem] overflow-y-auto mobile:max-h-none")}>
               {shown.length === 0 && <div className="flex min-h-14 items-center px-5 py-3 text-[13px] text-fg-muted">{t("settings.sites.noMatch")}</div>}
               {shown.map((site) => (
-                <div key={site.id} className={cn("flex min-h-14 items-center gap-4 px-5 py-3", !site.enabled && "text-fg-subtle")}>
+                <div key={site.id} className={cn("flex min-h-14 items-center gap-4 px-5 py-3 mobile:gap-2 mobile:px-4", !site.enabled && "text-fg-subtle")}>
                   <div className="min-w-0 flex-1">
-                    <label htmlFor={`site-${site.id}`} className="block truncate text-[14px]">
+                    <label htmlFor={`site-${site.id}`} className="block truncate text-[14px] mobile:text-[15px]">
                       {site.name}
                     </label>
                     <div className="mt-0.5 truncate text-xs text-fg-subtle" title={site.url}>
                       {site.kind === "bangumiPage" ? t("settings.sites.kindPage") : t("settings.sites.kindSearch")} · {site.url}
                     </div>
                   </div>
-                  <Button size="sm" variant="ghost" aria-label={t("settings.sites.remove")} title={t("settings.sites.remove")} onClick={() => void patch("subscription", { sites: sites.filter((x) => x.id !== site.id) })}>
+                  <Button size="sm" variant="ghost" className="mobile:size-11 mobile:px-0" aria-label={t("settings.sites.remove")} title={t("settings.sites.remove")} onClick={() => void patch("subscription", { sites: sites.filter((x) => x.id !== site.id) })}>
                     <Trash2 />
                   </Button>
                   <Switch id={`site-${site.id}`} title={t("settings.sites.enable")} checked={site.enabled} onCheckedChange={(v) => update(site.id, { enabled: v })} />
@@ -167,7 +169,7 @@ function AddSiteRow({ sites, patch }: { sites: Site[]; patch: Patch }) {
 
   return (
     <SettingRow stacked label={t("settings.sites.add")} hint={result ?? t("settings.sites.addHint")} error={error} htmlFor="add-site">
-      <div className="flex w-full items-center gap-2">
+      <div className="flex w-full items-center gap-2 mobile:flex-col mobile:items-stretch">
         <Input
           id="add-site"
           className="min-w-0 flex-1 font-mono"
@@ -184,7 +186,7 @@ function AddSiteRow({ sites, patch }: { sites: Site[]; patch: Patch }) {
           }}
         />
         {/* 固定宽度：「识别中…」与「识别并添加」切换时不挤动输入框 */}
-        <Button size="sm" className="w-28" disabled={busy || !input.trim()} onClick={() => void add()}>
+        <Button size="sm" className="w-28 mobile:h-11 mobile:w-full" disabled={busy || !input.trim()} onClick={() => void add()}>
           {busy ? t("settings.sites.detecting") : t("settings.sites.detect")}
         </Button>
       </div>
@@ -195,7 +197,7 @@ function AddSiteRow({ sites, patch }: { sites: Site[]; patch: Patch }) {
 /** 按点选顺序排列的降级档位：点一下加到末尾，再点一下移除 */
 function FallbackOrder<T extends string>({ label, options, value, onChange }: { label: string; options: { value: T; label: string }[]; value: T[]; onChange: (next: T[]) => void }) {
   return (
-    <div role="group" aria-label={label} className="flex flex-wrap gap-2">
+    <div role="group" aria-label={label} className="flex flex-wrap gap-2 mobile:[&>button]:h-10">
       {options.map((o) => {
         const i = value.indexOf(o.value);
         return (
@@ -333,7 +335,10 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
     }
   };
 
-  const themeValue = desktopRemote ? (ctx.prefs?.theme ?? s.general.theme) : s.general.theme;
+  // 手机端主题按设备保存在本机（默认浅色），不写服务端，PC 照旧
+  const mobile = useIsMobile();
+  const { mobileTheme, setMobileTheme } = useUiStore();
+  const themeValue = mobile ? mobileTheme : desktopRemote ? (ctx.prefs?.theme ?? s.general.theme) : s.general.theme;
   const langValue = desktopRemote ? (ctx.prefs?.language ?? s.general.language) : s.general.language;
   const autostartValue = desktopRemote ? (ctx.prefs?.launchAtLogin ?? false) : s.general.launchAtLogin;
   const trayValue = desktopRemote ? (ctx.prefs?.minimizeToTray ?? true) : s.general.minimizeToTray;
@@ -352,7 +357,7 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
   return (
     <div className="flex items-start gap-10">
       <Toc items={toc} />
-      <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-8">
+      <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-8 mobile:gap-6">
       {isTauri && <ModeSection />}
 
       <SettingsSection id="settings-storage" title={t("settings.sections.storage")}>
@@ -412,7 +417,7 @@ function SettingsForm({ settings: s }: { settings: Settings }) {
           <Segmented
             aria-label={t("settings.appearance.theme")}
             value={themeValue}
-            onChange={(v) => void (desktopRemote ? updateClientPref({ theme: v }) : patch("general", { theme: v }))}
+            onChange={(v) => (mobile ? setMobileTheme(v) : void (desktopRemote ? updateClientPref({ theme: v }) : patch("general", { theme: v })))}
             options={[
               { value: "system", label: t("settings.appearance.themeSystem") },
               { value: "light", label: t("settings.appearance.themeLight") },
@@ -528,13 +533,13 @@ function AboutSection() {
   };
   return (
     <SettingsSection id="settings-about" title={t("settings.about.title")}>
-      <div className="flex min-h-16 items-center gap-4 px-5 py-3">
+      <div className="flex min-h-16 items-center gap-4 px-5 py-3 mobile:flex-wrap mobile:gap-3 mobile:px-4">
         <LogoMark className="size-10 shrink-0" />
         <div className="min-w-0 flex-1">
           <div className="text-[14px] font-medium">AniNest{version ? ` v${version}` : ""}</div>
           <div className="mt-0.5 text-xs text-fg-subtle">{available ? t("settings.about.available", { version: info.version }) : t("settings.about.credit")}</div>
         </div>
-        <Button size="sm" variant={available ? "primary" : "outline"} disabled={phase === "checking"} onClick={onCheck}>
+        <Button size="sm" className="mobile:h-10" variant={available ? "primary" : "outline"} disabled={phase === "checking"} onClick={onCheck}>
           {available ? t("updater.install") : t("updater.check")}
         </Button>
       </div>
@@ -576,12 +581,13 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
     return () => cancelAnimationFrame(frame);
   }, [focus]);
 
+  const mobile = useIsMobile();
   const openLocation = (loc: Location) => ipc.openLocation(loc).catch((e: AppError) => toast.error(t("common.errorTitle"), e.message));
 
   return (
     <Collapsible.Root id="settings-advanced" className="scroll-mt-6" open={open} onOpenChange={setOpen}>
       <h2 className="mb-3 text-base font-bold">{t("settings.advanced.title")}</h2>
-      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none">
+      <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none mobile:min-h-14 mobile:px-4">
         <div>
           <div className="text-[14px] font-medium">{t("settings.advanced.expand")}</div>
           <div className="mt-0.5 text-xs text-fg-subtle">{t("settings.advanced.hint")}</div>
@@ -589,9 +595,10 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
         <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
       </Collapsible.Trigger>
 
-      <Collapsible.Content className="flex flex-col gap-8 rounded-b-xl border-t border-border bg-surface-2/50 px-4 pt-6 pb-5 shadow-card">
+      <Collapsible.Content className="flex flex-col gap-8 rounded-b-xl border-t border-border bg-surface-2/50 px-4 pt-6 pb-5 shadow-card mobile:gap-6 mobile:px-2 mobile:pt-3">
         <NestedSections.Provider value={true}>
-        <SettingsSection title={t("settings.advanced.selection")}>
+        {mobile && <AdvancedJump />}
+        <SettingsSection id="settings-adv-selection" title={t("settings.advanced.selection")}>
           <SettingRow label={t("settings.preference.excludeWords")} hint={t("settings.preference.excludeWordsHint")} error={fieldError("subscription.excludeWords")} htmlFor="global-exclude">
             <CommitInput
               id="global-exclude"
@@ -619,7 +626,7 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           </SettingRow>
         </SettingsSection>
 
-        <SettingsSection title={t("settings.advanced.download")}>
+        <SettingsSection id="settings-adv-download" title={t("settings.advanced.download")}>
           <SettingRow stacked label={t("settings.storage.downloadDir")} hint={t("settings.storage.downloadDirHint")} error={dirError("downloadDir")} htmlFor="download-dir">
             <DirectoryField id="download-dir" value={s.storage.downloadDir} onPick={() => void pickDir("downloadDir", t("settings.storage.pickTitleDownload"))} />
           </SettingRow>
@@ -680,7 +687,7 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           )}
         </SettingsSection>
 
-        <SettingsSection title={t("settings.sections.player")}>
+        <SettingsSection id="settings-adv-player" title={t("settings.sections.player")}>
           <SettingRow label={t("settings.player.autoPlayNext")} htmlFor="auto-play-next">
             <Switch id="auto-play-next" checked={s.player.autoPlayNext} onCheckedChange={(v) => void patch("player", { autoPlayNext: v })} />
           </SettingRow>
@@ -769,7 +776,7 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
           </div>}
         </DataSection>
 
-        <div className="flex justify-end px-1">
+        <div className="flex justify-end px-1 mobile:[&>button]:w-full">
           <ConfirmDialog
             danger
             title={t("settings.advanced.resetConfirmTitle")}
@@ -777,7 +784,7 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
             confirmLabel={t("settings.advanced.reset")}
             onConfirm={() => reset.mutate()}
             trigger={
-              <Button size="sm" variant="ghost" disabled={reset.isPending}>
+              <Button size="sm" variant="ghost" className="mobile:h-11 mobile:w-full mobile:bg-surface-2 mobile:text-danger" disabled={reset.isPending}>
                 <RotateCcw />
                 {t("settings.advanced.reset")}
               </Button>
@@ -787,5 +794,28 @@ function AdvancedSettings({ s, patch, fieldError, dirError, commitInt, commitNum
         </NestedSections.Provider>
       </Collapsible.Content>
     </Collapsible.Root>
+  );
+}
+
+/** 手机：高级设置展开后顶部的分组跳转条，点一下滚到对应分组（PC 有左侧目录，不需要） */
+function AdvancedJump() {
+  const { t } = useTranslation();
+  const groups = [
+    { id: "settings-adv-selection", label: t("settings.advanced.selection") },
+    { id: "settings-adv-download", label: t("settings.advanced.download") },
+    { id: "settings-adv-player", label: t("settings.sections.player") },
+    { id: "settings-network", label: t("settings.advanced.network") },
+    { id: "settings-adv-notification", label: t("settings.sections.notification") },
+    { id: "settings-adv-events", label: t("settings.advanced.notifyEvents") },
+    { id: "settings-adv-data", label: t("settings.data.title") },
+  ];
+  return (
+    <nav aria-label={t("settings.advanced.title")} className="no-scrollbar -mx-2 flex gap-2 overflow-x-auto px-2">
+      {groups.map((g) => (
+        <Chip key={g.id} onClick={() => document.getElementById(g.id)?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+          {g.label}
+        </Chip>
+      ))}
+    </nav>
   );
 }

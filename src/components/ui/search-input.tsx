@@ -28,7 +28,7 @@ export function SearchInput({ value, onChange, placeholder, className }: { value
             onChange("");
           }
         }}
-        className="h-9 w-full rounded-lg border border-border-strong bg-surface-2 pr-9 pl-9 text-[13px] text-fg transition-colors placeholder:text-fg-subtle hover:border-fg-subtle focus-visible:border-accent focus-visible:outline-none [&::-webkit-search-cancel-button]:hidden"
+        className="h-9 w-full mobile:h-11 rounded-lg border border-border-strong bg-surface-2 pr-9 pl-9 text-[13px] text-fg transition-colors placeholder:text-fg-subtle hover:border-fg-subtle focus-visible:border-accent focus-visible:outline-none [&::-webkit-search-cancel-button]:hidden"
       />
       {draft && (
         <button

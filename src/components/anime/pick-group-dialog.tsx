@@ -8,6 +8,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { GroupVersionList, type GroupPick } from "@/components/anime/group-version-list";
 import { useConfirmSubscribe, useSwitchGroup } from "@/hooks/useSubscriptions";
 import { ipc } from "@/services/ipc";
+import { sheetOnMobile } from "@/lib/mobile";
+import { cn } from "@/lib/utils";
 import type { AppError } from "@/types/app";
 import { displayName, type AnimeSummary, type DraftStatus, type GroupSummary, type Subscription } from "@/types/anime";
 
@@ -41,9 +43,9 @@ function GroupPicker({ open, onOpenChange, title, description, searching, error,
         <Dialog.Overlay onClick={(e) => e.stopPropagation()} className="fixed inset-0 z-50 animate-fade-in bg-black/50" />
         <Dialog.Content
           onClick={(e) => e.stopPropagation()}
-          className="fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[min(600px,94vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop"
+          className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-[min(600px,94vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop", sheetOnMobile, "mobile:overflow-hidden mobile:px-4 mobile:pt-5")}
         >
-          <Dialog.Title className="text-base font-semibold">{title}</Dialog.Title>
+          <Dialog.Title className="text-base font-semibold mobile:text-[17px]">{title}</Dialog.Title>
           <Dialog.Description className="mt-1 text-[13px] text-fg-muted">{description}</Dialog.Description>
           <div className="mt-4 min-h-0 flex-1 overflow-y-auto">
             {searching ? (
@@ -78,14 +80,14 @@ function GroupPicker({ open, onOpenChange, title, description, searching, error,
               </div>
             )}
           </div>
-          <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
-            <Button variant="ghost" className="mr-auto" disabled={searching || pending} onClick={() => onConfirm(null)}>
+          <div className="mt-5 flex flex-wrap items-center justify-end gap-2 mobile:mt-3 mobile:[&>*]:h-12 mobile:[&>*]:text-base">
+            <Button variant="ghost" className="mr-auto mobile:mr-0 mobile:w-full mobile:h-11" disabled={searching || pending} onClick={() => onConfirm(null)}>
               {autoLabel}
             </Button>
-            <Button variant="secondary" disabled={pending} onClick={() => onOpenChange(false)}>
+            <Button variant="secondary" className="mobile:flex-1" disabled={pending} onClick={() => onOpenChange(false)}>
               {t("pickGroup.cancel")}
             </Button>
-            <Button variant="primary" disabled={!valid} loading={pending} onClick={() => valid && onConfirm(valid)}>
+            <Button variant="primary" className="mobile:flex-1" disabled={!valid} loading={pending} onClick={() => valid && onConfirm(valid)}>
               {confirmLabel}
             </Button>
           </div>

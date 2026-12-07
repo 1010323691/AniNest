@@ -1,12 +1,12 @@
 import { useSyncExternalStore } from "react";
 import { isWeb } from "@/services/runtime";
 
-/** 手机布局断点：与 Tailwind 的 `max-md:` 一致（< 768px） */
-export const MOBILE_QUERY = "(max-width: 767.98px)";
+/** 手机布局：宽度 < 768，或横屏手机（高度 ≤ 500 的触屏设备）。与 globals.css 重定义的 `mobile:` 一致 */
+export const MOBILE_QUERY = "(max-width: 767.98px), (max-height: 500px) and (hover: none) and (pointer: coarse)";
 /** 触屏设备：没有悬停、指针粗。与 globals.css 的 `touch:` 变体一致 */
 export const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
 /** 平板竖屏：宽度 < 1024 的触屏设备。与 globals.css 的 `tablet:` 变体一致 */
-export const TABLET_QUERY = "(max-width: 1023.98px) and (hover: none) and (pointer: coarse)";
+export const TABLET_QUERY = "(min-width: 768px) and (max-width: 1023.98px) and (min-height: 501px) and (hover: none) and (pointer: coarse)";
 
 function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(

@@ -24,8 +24,8 @@ export function ConfirmDialog({ trigger, title, description, confirmLabel, dange
         <AlertDialog.Content
           className={cn("fixed top-1/2 left-1/2 z-50 w-[min(420px,90vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop", sheetOnMobile)}
         >
-          <AlertDialog.Title className="text-base font-semibold max-md:text-[17px]">{title}</AlertDialog.Title>
-          <AlertDialog.Description className="mt-2 text-[13px] text-fg-muted max-md:text-sm">{description}</AlertDialog.Description>
+          <AlertDialog.Title className="text-base font-semibold mobile:text-[17px]">{title}</AlertDialog.Title>
+          <AlertDialog.Description className="mt-2 text-[13px] text-fg-muted mobile:text-sm">{description}</AlertDialog.Description>
           <div className={cn("mt-6 flex justify-end gap-2", sheetActionsOnMobile)}>
             <AlertDialog.Cancel asChild>
               <Button variant="ghost">{t("common.cancel")}</Button>
