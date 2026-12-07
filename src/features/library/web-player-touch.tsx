@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, ChevronLeft, ChevronRight, Ellipsis, Info, Link2, Lock, LockOpen, Maximize, Minimize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, ChevronLeft, ChevronRight, Ellipsis, EllipsisVertical, Info, Link2, Lock, LockOpen, Maximize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
@@ -44,6 +44,21 @@ function fmt(t: number): string {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * 强制横屏时播放器整体顺时针转了 90°（见 web-player 的 ROTATED_STYLE），触摸给的是屏幕坐标：
+ * 换成播放器自己的坐标系，手势和进度条才按「横过来」的方向工作。没旋转时原样返回。
+ */
+function rotated(el: Element): boolean {
+  return !!el.closest("[data-rotated]");
+}
+function localPoint(el: Element, x: number, y: number): { x: number; y: number } {
+  return rotated(el) ? { x: y, y: window.innerWidth - x } : { x, y };
+}
+function localRect(el: Element): { left: number; top: number; width: number; height: number } {
+  const r = el.getBoundingClientRect();
+  return rotated(el) ? { left: r.top, top: window.innerWidth - r.right, width: r.height, height: r.width } : { left: r.left, top: r.top, width: r.width, height: r.height };
+}
 
 /** iOS 上 video.volume 只读（始终为 1）：检测一次，决定右侧上下滑是调音量还是提示用音量键 */
 let volumeWritable: boolean | null = null;
@@ -201,14 +216,15 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
 
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!e.isPrimary) return;
-    const rect = e.currentTarget.getBoundingClientRect();
+    const rect = localRect(e.currentTarget);
+    const pt = localPoint(e.currentTarget, e.clientX, e.clientY);
     // 左边缘留给系统返回手势
-    if (e.clientX - rect.left < EDGE) return;
+    if (e.clientX - e.currentTarget.getBoundingClientRect().left < EDGE) return;
     const v = video.current;
     const state = {
       id: e.pointerId,
-      x: e.clientX,
-      y: e.clientY,
+      x: pt.x,
+      y: pt.y,
       w: rect.width,
       h: rect.height,
       left: rect.left,
@@ -236,8 +252,9 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
   const onMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const cur = g.current;
     if (!cur || cur.id !== e.pointerId || locked) return;
-    const dx = e.clientX - cur.x;
-    const dy = e.clientY - cur.y;
+    const pt = localPoint(e.currentTarget, e.clientX, e.clientY);
+    const dx = pt.x - cur.x;
+    const dy = pt.y - cur.y;
     const v = video.current;
     if (!v) return;
     if (cur.mode === "none") {
@@ -248,7 +265,7 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
         cur.mode = "seek";
       } else {
         // 上下 10% 留给系统下拉菜单与底部手势
-        const ry = (cur.y - (e.currentTarget.getBoundingClientRect().top ?? 0)) / cur.h;
+        const ry = (cur.y - localRect(e.currentTarget).top) / cur.h;
         if (ry < 0.1 || ry > 0.9) return;
         const right = cur.x - cur.left > cur.w / 2;
         if (right) {
@@ -388,7 +405,7 @@ function SidePanel({ title, onClose, children }: { title: string; onClose: () =>
       <div
         role="dialog"
         aria-label={title}
-        className="absolute inset-y-0 right-0 flex w-[min(340px,80%)] flex-col bg-[rgb(16_19_26/0.94)] pr-[env(safe-area-inset-right)] text-white shadow-pop"
+        className="absolute inset-y-0 right-0 flex w-[min(340px,80%)] flex-col bg-[rgb(16_19_26/0.94)] pr-[var(--sa-r,env(safe-area-inset-right))] text-white shadow-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <header className="flex h-12 shrink-0 items-center justify-between pl-4">
@@ -509,8 +526,8 @@ export function TouchControls(p: TouchControlsProps) {
   const seek = useCallback(
     (e: ReactPointerEvent<HTMLElement>) => {
       const el = e.currentTarget;
-      const rect = el.getBoundingClientRect();
-      const at = (ev: { clientX: number }) => clamp((ev.clientX - rect.left) / rect.width, 0, 1);
+      const rect = localRect(el);
+      const at = (ev: { clientX: number; clientY: number }) => clamp((localPoint(el, ev.clientX, ev.clientY).x - rect.left) / rect.width, 0, 1);
       el.setPointerCapture(e.pointerId);
       setScrub(at(e));
       const move = (ev: PointerEvent) => {
@@ -588,6 +605,35 @@ export function TouchControls(p: TouchControlsProps) {
 
   const subtitleTitle = t("player.subtitleTitle");
   const speedTitle = t("player.speedTitle");
+  /** 进度条：轨道 4px，命中区 32px 高 */
+  const slider = (
+    <div
+      role="slider"
+      aria-label={t("player.seek")}
+      aria-valuemin={0}
+      aria-valuemax={Math.round(s.duration)}
+      aria-valuenow={Math.round(ratio * s.duration)}
+      aria-valuetext={`${fmt(ratio * s.duration)} / ${fmt(s.duration)}`}
+      tabIndex={0}
+      className="pointer-events-auto relative flex h-8 min-w-0 flex-1 touch-none items-center"
+      onPointerDown={seek}
+    >
+      <div className="relative h-1 w-full rounded-full bg-white/25">
+        <div className="absolute inset-y-0 left-0 rounded-full bg-white/35" style={{ width: `${s.duration ? Math.min(1, s.buffered / s.duration) * 100 : 0}%` }} />
+        <div className="absolute inset-y-0 left-0 rounded-full bg-accent" style={{ width: `${ratio * 100}%` }} />
+        {s.duration > 0 &&
+          p.marks?.flatMap(([a, b]) => [a, b]).map((x, i) =>
+            x > 0 && x < s.duration ? <div key={i} className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-black/55" style={{ left: `${(x / s.duration) * 100}%` }} /> : null,
+          )}
+        <div className={cn("absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow", scrub != null ? "size-4" : "size-3")} style={{ left: `${ratio * 100}%` }} />
+      </div>
+      {scrub != null && s.duration > 0 && (
+        <span className="absolute bottom-8 -translate-x-1/2 rounded bg-black/75 px-1.5 py-0.5 text-xs text-white tabular-nums" style={{ left: `${scrub * 100}%` }}>
+          {fmt(scrub * s.duration)}
+        </span>
+      )}
+    </div>
+  );
 
   return (
     <div className="pointer-events-none absolute inset-0 z-[2] select-none">
@@ -596,11 +642,11 @@ export function TouchControls(p: TouchControlsProps) {
         <div className="h-full bg-accent" style={{ width: `${ratio * 100}%` }} />
       </div>
 
-      {/* 锁定：只显示解锁按钮（横屏左侧中间） */}
+      {/* 锁定：只显示解锁按钮（横屏右侧中间，左边缘留给系统返回手势） */}
       {p.expanded && (p.locked || show) && (
         <button
           aria-label={t(p.locked ? "player.unlock" : "player.lock")}
-          className={cn(ICON_BTN, "absolute top-1/2 left-[max(1rem,env(safe-area-inset-left))] -translate-y-1/2 bg-black/45")}
+          className={cn(ICON_BTN, "absolute top-1/2 right-[max(1rem,var(--sa-r,env(safe-area-inset-right)))] -translate-y-1/2 bg-black/35")}
           onClick={() => {
             p.onLock(!p.locked);
             p.onActivity();
@@ -613,11 +659,24 @@ export function TouchControls(p: TouchControlsProps) {
       {!p.locked && (
         <div className={cn("absolute inset-0 transition-opacity duration-200", show ? "opacity-100" : "invisible opacity-0")}>
           {/* 顶部：关闭 · 标题 · 更多 */}
-          <div className={cn("absolute inset-x-0 top-0 flex items-center gap-1 bg-[linear-gradient(rgb(0_0_0/0.55),rgb(0_0_0/0))] pt-1 pb-6", p.expanded ? "px-[max(0.5rem,env(safe-area-inset-left))]" : "px-1")}>
-            <button aria-label={t("player.close")} className={ICON_BTN} onClick={p.onClose}>
+          <div
+            className={cn(
+              "absolute inset-x-0 top-0 flex items-center gap-1 bg-[linear-gradient(rgb(0_0_0/0.55),rgb(0_0_0/0))]",
+              p.expanded
+                ? "pt-[max(0.5rem,var(--sa-t,env(safe-area-inset-top)))] pr-[max(0.75rem,var(--sa-r,env(safe-area-inset-right)))] pb-10 pl-[max(0.5rem,var(--sa-l,env(safe-area-inset-left)))]"
+                : "px-1 pt-1 pb-6",
+            )}
+          >
+            {/* 全屏时返回先退出全屏，和 App 播放器一致；横着拿手机但没进全屏时直接关闭播放页 */}
+            <button aria-label={t(p.expanded && p.fullscreen ? "player.exitFullscreen" : "player.close")} className={ICON_BTN} onClick={p.expanded && p.fullscreen ? p.onFullscreen : p.onClose}>
               <ChevronLeft className="!size-7" />
             </button>
-            <p className="min-w-0 flex-1 truncate text-[15px] font-medium text-white">{p.title}</p>
+            <p className={cn("min-w-0 flex-1 truncate font-medium text-white", p.expanded ? "text-[17px] font-semibold" : "text-[15px]")}>{p.title}</p>
+            {p.expanded && p.onPip && (
+              <button aria-label={t("player.pip")} className={ICON_BTN} onClick={p.onPip}>
+                <PictureInPicture2 />
+              </button>
+            )}
             {/* 竖屏播放区矮：字幕、倍速放在顶栏，底部只留进度一行 */}
             {!p.expanded && p.subtitles.length > 1 && (
               <button className={cn(TEXT_BTN, "text-sm")} onClick={() => setPanel("subtitle")}>
@@ -630,11 +689,12 @@ export function TouchControls(p: TouchControlsProps) {
               </button>
             )}
             <button aria-label={t("player.more")} className={ICON_BTN} onClick={() => setPanel("more")}>
-              <Ellipsis />
+              {p.expanded ? <EllipsisVertical /> : <Ellipsis />}
             </button>
           </div>
 
-          {/* 中间：上一集 · 播放 · 下一集 */}
+          {/* 中间：上一集 · 播放 · 下一集（竖屏；横屏把播放、下一集放到左下角，画面中间不挡） */}
+          {!p.expanded && (
           <div className="absolute inset-x-0 top-1/2 flex -translate-y-1/2 items-center justify-center gap-8">
             {p.onPrev ? (
               <button aria-label={t("player.prevEpisode")} className={ICON_BTN} onClick={p.onPrev}>
@@ -654,66 +714,62 @@ export function TouchControls(p: TouchControlsProps) {
               <span className="size-11" />
             )}
           </div>
+          )}
 
-          {/* 底部：进度条 + 时间 + 按钮 */}
-          <div className={cn("absolute inset-x-0 bottom-0 bg-[linear-gradient(rgb(0_0_0/0),rgb(0_0_0/0.7))]", p.expanded ? "pt-8" : "pt-5", p.expanded ? "px-[max(0.75rem,env(safe-area-inset-left))] pb-[max(0.5rem,env(safe-area-inset-bottom))]" : "px-2 pb-0.5")}>
-            <div className={cn("flex items-center gap-2", !p.expanded && "gap-1")}>
-              <span className="pointer-events-none shrink-0 pl-1 text-xs text-white/90 tabular-nums">{fmt(ratio * s.duration)}</span>
-              {/* 进度条：轨道 4px，命中区 32px 高 */}
-              <div
-                role="slider"
-                aria-label={t("player.seek")}
-                aria-valuemin={0}
-                aria-valuemax={Math.round(s.duration)}
-                aria-valuenow={Math.round(ratio * s.duration)}
-                aria-valuetext={`${fmt(ratio * s.duration)} / ${fmt(s.duration)}`}
-                tabIndex={0}
-                className="pointer-events-auto relative flex h-8 min-w-0 flex-1 touch-none items-center"
-                onPointerDown={seek}
-              >
-                <div className="relative h-1 w-full rounded-full bg-white/25">
-                  <div className="absolute inset-y-0 left-0 rounded-full bg-white/35" style={{ width: `${s.duration ? Math.min(1, s.buffered / s.duration) * 100 : 0}%` }} />
-                  <div className="absolute inset-y-0 left-0 rounded-full bg-accent" style={{ width: `${ratio * 100}%` }} />
-                  {s.duration > 0 &&
-                    p.marks?.flatMap(([a, b]) => [a, b]).map((x, i) =>
-                      x > 0 && x < s.duration ? <div key={i} className="absolute inset-y-0 w-0.5 -translate-x-1/2 bg-black/55" style={{ left: `${(x / s.duration) * 100}%` }} /> : null,
-                    )}
-                  <div className={cn("absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow", scrub != null ? "size-4" : "size-3")} style={{ left: `${ratio * 100}%` }} />
+          {p.expanded ? (
+            // 横屏 / 全屏：左上时间，整宽进度条，下一行左边播放、下一集，右边字幕、选集、倍速
+            <div className="absolute inset-x-0 bottom-0 bg-[linear-gradient(rgb(0_0_0/0),rgb(0_0_0/0.7))] pt-10 pr-[max(1rem,var(--sa-r,env(safe-area-inset-right)))] pb-[max(0.25rem,var(--sa-b,env(safe-area-inset-bottom)))] pl-[max(1rem,var(--sa-l,env(safe-area-inset-left)))]">
+              <span className="pointer-events-none block pl-0.5 text-[13px] text-white/95 tabular-nums">
+                {fmt(ratio * s.duration)}/{fmt(s.duration)}
+              </span>
+              {slider}
+              <div className="-mx-2 flex items-center justify-between">
+                <div className="flex items-center">
+                  <button aria-label={s.playing ? t("player.pause") : t("player.play")} className={ICON_BTN} onClick={toggle}>
+                    {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
+                  </button>
+                  {p.onNext && (
+                    <button aria-label={t("player.nextEpisode")} className={ICON_BTN} onClick={p.onNext}>
+                      <SkipForward className="fill-current" />
+                    </button>
+                  )}
                 </div>
-                {scrub != null && s.duration > 0 && (
-                  <span className="absolute bottom-8 -translate-x-1/2 rounded bg-black/75 px-1.5 py-0.5 text-xs text-white tabular-nums" style={{ left: `${scrub * 100}%` }}>
-                    {fmt(scrub * s.duration)}
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {p.subtitles.length > 1 && (
+                    <button className={TEXT_BTN} onClick={() => setPanel("subtitle")}>
+                      {p.subtitle === p.subtitles[0]?.value ? t("player.subtitles") : t("player.subtitlesOn")}
+                    </button>
+                  )}
+                  {p.episodes.length > 0 && (
+                    <button className={TEXT_BTN} onClick={() => setPanel("episodes")}>
+                      {t("player.episodes")}
+                    </button>
+                  )}
+                  <button className={TEXT_BTN} onClick={() => setPanel("speed")}>
+                    {s.rate === 1 ? t("player.speed") : `${s.rate}×`}
+                  </button>
+                  {/* 横着拿手机但还没全屏（如 Android 地址栏还在）：保留进入全屏的入口；全屏后由左上返回退出 */}
+                  {!p.fullscreen && (
+                    <button aria-label={t("player.fullscreen")} className={ICON_BTN} onClick={p.onFullscreen}>
+                      <Maximize className="!size-5" />
+                    </button>
+                  )}
+                </div>
               </div>
-              <span className="pointer-events-none shrink-0 text-xs text-white/90 tabular-nums">{fmt(s.duration)}</span>
-              {!p.expanded && (
+            </div>
+          ) : (
+            // 竖屏：一行进度，两端时间，右侧全屏
+            <div className="absolute inset-x-0 bottom-0 bg-[linear-gradient(rgb(0_0_0/0),rgb(0_0_0/0.7))] px-2 pt-5 pb-0.5">
+              <div className="flex items-center gap-1">
+                <span className="pointer-events-none shrink-0 pl-1 text-xs text-white/90 tabular-nums">{fmt(ratio * s.duration)}</span>
+                {slider}
+                <span className="pointer-events-none shrink-0 text-xs text-white/90 tabular-nums">{fmt(s.duration)}</span>
                 <button aria-label={t(p.fullscreen ? "player.exitFullscreen" : "player.fullscreen")} className={ICON_BTN} onClick={p.onFullscreen}>
                   <Maximize className="!size-5" />
                 </button>
-              )}
-            </div>
-            {p.expanded && (
-              <div className="flex items-center justify-end gap-1">
-                {p.episodes.length > 0 && (
-                  <button className={TEXT_BTN} onClick={() => setPanel("episodes")}>
-                    {t("player.episodes")}
-                  </button>
-                )}
-                {p.subtitles.length > 1 && (
-                  <button className={TEXT_BTN} onClick={() => setPanel("subtitle")}>
-                    {p.subtitle === p.subtitles[0]?.value ? t("player.subtitles") : t("player.subtitlesOn")}
-                  </button>
-                )}
-                <button className={TEXT_BTN} onClick={() => setPanel("speed")}>
-                  {s.rate === 1 ? t("player.speed") : `${s.rate}×`}
-                </button>
-                <button aria-label={t(p.fullscreen ? "player.exitFullscreen" : "player.fullscreen")} className={ICON_BTN} onClick={p.onFullscreen}>
-                  {p.fullscreen ? <Minimize /> : <Maximize />}
-                </button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
