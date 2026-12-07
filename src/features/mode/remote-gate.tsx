@@ -180,7 +180,11 @@ export function RemoteGate({ children }: { children: ReactNode }) {
       </div>
     );
     return (
-      <AuthGate header={authHeader} footer={authFooter}>
+      <AuthGate
+        key={`${ctx.activeProfile?.id ?? ""}:${ctx.activeProfile?.url ?? ""}`}
+        header={authHeader}
+        footer={authFooter}
+      >
         {children}
       </AuthGate>
     );
