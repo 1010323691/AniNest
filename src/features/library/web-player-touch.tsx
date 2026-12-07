@@ -236,6 +236,7 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
     };
     g.current = state;
     if (locked) return;
+    // 长按 2×：iPhone Safari 切倍速瞬间会停 250–470ms，是 WebKit 平台问题，已评估不再优化（见 docs/dev/adr/0008-unified-player.md 已知限制）
     state.holdTimer = setTimeout(() => {
       const cur = g.current;
       const el = video.current;
