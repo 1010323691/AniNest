@@ -1406,7 +1406,7 @@ fn map_episodes(
         parsed
             .iter()
             .zip(&interpretations)
-            .all(|(p, r)| p.numbered_range().is_none() || r[if p.season.is_some() { 0 } else { i }].is_some())
+            .all(|(p, r)| p.numbered_range().is_none() || if p.season.is_some() { r[0].or(r[1]).is_some() } else { r[i].is_some() })
     });
     let mapped: Vec<Option<i64>> = parsed
         .iter()
@@ -1415,7 +1415,8 @@ fn map_episodes(
             if single {
                 selected.or_else(|| p.episode.map(i64::from))
             } else if p.season.is_some() {
-                relative.map(|r| r.first)
+                // 分割放送按整季连续编号（第 3 部分合集写 S04E25–37）：本季编号放不下时用偏移换算后的集号
+                relative.or(absolute).map(|r| r.first)
             } else {
                 match consistent {
                     [true, false] => relative,
@@ -2184,6 +2185,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, [(1, "import".to_owned()), (2, "download".to_owned())]);
+    }
+
+    #[tokio::test]
+    async fn pack_with_season_continuous_numbering_maps_by_offset() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let downloads = Downloads { db: &db };
+        let download_dir = tmp.path().join("downloads");
+        let save = download_dir.join("aninest-1");
+        downloads.enqueue_selected(&download_dir).await.unwrap();
+        // 第 3 部分（13 集，前两部分共 24 集）的合集，文件按整季连续编号 S04E25–S04E27
+        sqlx::raw_sql(
+            "UPDATE anime SET eps=13, name='Dr.STONE SCIENCE FUTURE 第3クール', name_cn='石纪元 科学与未来 第3部分' WHERE id=1;
+            UPDATE subscription SET auto_offset=24 WHERE id=1;
+            UPDATE release SET episode=1, ep_to=13, is_batch=1, title='Dr STONE S04 | 25-37' WHERE id=1;
+            UPDATE download_task SET title='Dr STONE S04 | 25-37', episode=1 WHERE id=1;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let names: Vec<String> = (25..=27).map(|n| format!("Dr STONE 2025 S04E{n}-[1080p][BDRIP][AV1.OPUS].mkv")).collect();
+        std::fs::create_dir_all(&save).unwrap();
+        for name in &names {
+            std::fs::write(save.join(name), b"video").unwrap();
+        }
+        let engine = FilesEngine(names.iter().map(|n| TorrentFile::new(n.clone(), 5, 1.0)).collect());
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("library");
+        assert_eq!(downloads.organize(&engine, &settings, 1).await.unwrap(), 3);
+        let episodes: Vec<i64> = sqlx::query_scalar("SELECT episode FROM media_file ORDER BY episode")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(episodes, [1, 2, 3]);
     }
 
     #[test]

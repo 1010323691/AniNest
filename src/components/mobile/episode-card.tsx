@@ -7,8 +7,8 @@ import { cn } from "@/lib/utils";
 export type EpisodeBadge = "downloaded" | "new" | "unaired" | "missing" | null;
 
 const badgeClass: Record<Exclude<EpisodeBadge, null>, string> = {
-  downloaded: "bg-success text-white",
-  new: "bg-accent text-accent-fg",
+  downloaded: "bg-accent text-accent-fg",
+  new: "bg-warning text-white",
   unaired: "bg-[#2f9bd9] text-white",
   missing: "bg-fg-subtle/60 text-white",
 };
