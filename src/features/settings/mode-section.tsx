@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, HardDrive, Loader2, Plus, RefreshCw, Server, Trash2, Wifi, XCircle } from "lucide-react";
@@ -11,7 +11,7 @@ import { ipc } from "@/services/ipc";
 import { setRuntimeContext, useRuntimeContext } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import { cn } from "@/lib/utils";
-import type { AppError, ModeSwitchReadiness, RemoteConnectionTest, RemoteProfile, RunMode } from "@/types/app";
+import type { AppError, ModeSwitchReadiness, RemoteConnectionTest, RemoteProfile, RunMode, UpdateInfo } from "@/types/app";
 
 /** 设置页「运行模式与远程连接」分区（仅桌面版显示） */
 export function ModeSection() {
@@ -30,6 +30,45 @@ export function ModeSection() {
     profileId?: string;
     readiness: ModeSwitchReadiness;
   } | null>(null);
+  const [serverUpdate, setServerUpdate] = useState<UpdateInfo | null>(null);
+  const [checkingServerUpdate, setCheckingServerUpdate] = useState(false);
+  const [installingServerUpdate, setInstallingServerUpdate] = useState(false);
+
+  useEffect(() => {
+    setServerUpdate(null);
+  }, [ctx.activeProfile?.id, ctx.serverVersion]);
+
+  const checkServerUpdate = async () => {
+    if (checkingServerUpdate || installingServerUpdate) return;
+    setCheckingServerUpdate(true);
+    try {
+      const info = await ipc.remoteCheckServerUpdate();
+      setServerUpdate(info);
+      if (!info) toast.success(t("mode.serverUpToDate"), ctx.serverVersion ? `v${ctx.serverVersion}` : undefined);
+    } catch (e) {
+      toast.error(t("updater.checkFailed"), (e as AppError).message);
+    } finally {
+      setCheckingServerUpdate(false);
+    }
+  };
+
+  const installServerUpdate = async () => {
+    if (!serverUpdate || installingServerUpdate) return;
+    if (!serverUpdate.canInstall) {
+      toast.info(t("mode.serverManualUpdateTitle"), t("mode.serverManualUpdateHint"));
+      return;
+    }
+    setInstallingServerUpdate(true);
+    try {
+      await ipc.remoteInstallServerUpdate();
+      toast.success(t("mode.serverUpdatingTitle"), t("mode.serverUpdatingHint", { version: serverUpdate.version }));
+      setServerUpdate(null);
+    } catch (e) {
+      toast.error(t("common.errorTitle"), (e as AppError).message);
+    } finally {
+      setInstallingServerUpdate(false);
+    }
+  };
 
   const isRemote = ctx.mode === "remote";
   const profiles = boot.data?.profiles ?? [];
@@ -155,32 +194,71 @@ export function ModeSection() {
       </SettingRow>
 
       {isRemote && ctx.activeProfile && (
-        <SettingRow
-          label={t("mode.connectionStatus")}
-          hint={`${ctx.activeProfile.name} · ${ctx.activeProfile.url}${ctx.serverVersion ? ` · v${ctx.serverVersion}` : ""}`}
-        >
-          <div className="flex items-center gap-2">
-            <span
-              className={cn(
-                "text-[12px] font-medium",
-                conn?.state === "connected" ? "text-mint" : "text-warning",
-              )}
+        <>
+          <SettingRow
+            label={t("mode.connectionStatus")}
+            hint={`${ctx.activeProfile.name} · ${ctx.activeProfile.url}${ctx.serverVersion ? ` · v${ctx.serverVersion}` : ""}`}
+          >
+            <div className="flex items-center gap-2">
+              <span
+                className={cn(
+                  "text-[12px] font-medium",
+                  conn?.state === "connected" ? "text-mint" : "text-warning",
+                )}
+              >
+                {conn?.state === "connected" ? t("mode.statusConnected") : t("mode.statusAttention")}
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={async () => {
+                  await ipc.remoteReconnect().catch((e: AppError) => toast.error(t("common.errorTitle"), e.message));
+                  await refreshAll();
+                }}
+              >
+                <RefreshCw />
+                {t("mode.reconnect")}
+              </Button>
+            </div>
+          </SettingRow>
+
+          {conn?.state === "connected" && (
+            <SettingRow
+              label={t("mode.serverVersion")}
+              hint={
+                serverUpdate
+                  ? t("mode.serverUpdateAvailable", { version: serverUpdate.version })
+                  : ctx.serverVersion
+                    ? t("mode.serverVersionHint", { version: ctx.serverVersion })
+                    : t("mode.serverVersionUnknown")
+              }
             >
-              {conn?.state === "connected" ? t("mode.statusConnected") : t("mode.statusAttention")}
-            </span>
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={async () => {
-                await ipc.remoteReconnect().catch((e: AppError) => toast.error(t("common.errorTitle"), e.message));
-                await refreshAll();
-              }}
-            >
-              <RefreshCw />
-              {t("mode.reconnect")}
-            </Button>
-          </div>
-        </SettingRow>
+              <div className="flex items-center gap-2">
+                {serverUpdate ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={installingServerUpdate}
+                    onClick={() => void installServerUpdate()}
+                  >
+                    {serverUpdate.canInstall
+                      ? t("mode.updateServerNow", { version: serverUpdate.version })
+                      : t("mode.serverManualUpdateAction")}
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={checkingServerUpdate}
+                    onClick={() => void checkServerUpdate()}
+                  >
+                    {t("mode.checkServerUpdate")}
+                  </Button>
+                )}
+              </div>
+            </SettingRow>
+          )}
+        </>
       )}
 
       <div className="flex flex-col gap-3 px-5 py-4">

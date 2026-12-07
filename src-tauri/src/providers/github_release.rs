@@ -170,10 +170,29 @@ pub async fn for_version(http: &Http, version: &str) -> Option<ReleaseNotes> {
 /// 联网失败且缓存里没有当前版本时返回错误，界面下次启动再试。
 pub async fn since(http: &Http, since: Option<&str>, current: &str) -> AppResult<Vec<ReleaseNotes>> {
     let list = releases(http, current, false).await?;
-    Ok(list
-        .into_iter()
+    Ok(filter_since(list, since, current))
+}
+
+fn filter_since(list: Vec<ReleaseNotes>, since: Option<&str>, current: &str) -> Vec<ReleaseNotes> {
+    list.into_iter()
         .filter(|r| cmp(&r.version, current).is_le() && since.is_none_or(|s| cmp(&r.version, s).is_gt()))
-        .collect())
+        .collect()
+}
+
+/// 远程客户端模式：不依赖本地 SQLite 缓存，直接拉取 GitHub Releases 并按桌面端自身版本筛选
+#[cfg(feature = "desktop")]
+pub async fn since_direct(client: &reqwest::Client, since: Option<&str>, current: &str) -> AppResult<Vec<ReleaseNotes>> {
+    let res = client
+        .get(RELEASES_URL)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| crate::core::AppError::Network(format!("读取更新说明失败：{e}")))?;
+    if !res.status().is_success() {
+        return Err(crate::core::AppError::Network(format!("读取更新说明失败（HTTP {}）", res.status().as_u16())));
+    }
+    let body = res.text().await.map_err(|e| crate::core::AppError::Network(format!("读取更新说明失败：{e}")))?;
+    Ok(filter_since(parse(&body)?, since, current))
 }
 
 #[cfg(test)]

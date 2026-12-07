@@ -121,6 +121,10 @@ export const ipc = {
   switchRunMode: (targetMode: RunMode, profileId?: string | null) =>
     call<void>("switch_run_mode", { targetMode, profileId: profileId ?? null }),
   remoteReconnect: () => call<RemoteConnectionTest>("remote_reconnect"),
+  /** 远程客户端模式下独立检查/触发 Docker 服务端更新（与桌面客户端自身更新分离） */
+  remoteCheckServerUpdate: () => call<UpdateInfo | null>("remote_check_server_update"),
+  remoteInstallServerUpdate: () => call<void>("remote_install_server_update"),
+  remoteServerInstallStatus: () => call<AppError | null>("remote_server_install_status").then((e) => (e ? toAppError(e) : null)),
 
   getAppInfo: () => call<AppInfo>("get_app_info"),
   /** 上次运行的版本（不含）到当前版本（含）的 Release 更新说明，新版本在前 */

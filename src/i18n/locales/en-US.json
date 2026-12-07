@@ -832,7 +832,19 @@
     "noAutoFallbackHint": "To prevent cross-mode data pollution, AniNest will never automatically fall back to local mode. Retry, edit the address, or switch to local mode manually.",
     "editConnection": "Edit Address",
     "saveAndConnect": "Save & Reconnect",
-    "sidebarTooltip": "Remote mode: {{name}} ({{url}})"
+    "sidebarTooltip": "Remote mode: {{name}} ({{url}})",
+    "serverVersion": "Remote Server Version",
+    "serverVersionHint": "Connected Docker server is v{{version}} (updated independently from desktop client)",
+    "serverVersionUnknown": "Updated independently from desktop client",
+    "checkServerUpdate": "Check Server Update",
+    "serverUpToDate": "Remote server is up to date",
+    "serverUpdateAvailable": "Server update v{{version}} available",
+    "updateServerNow": "Update Server to v{{version}}",
+    "serverManualUpdateAction": "Manual Update",
+    "serverManualUpdateTitle": "Updater not configured on server",
+    "serverManualUpdateHint": "Run docker compose pull && docker compose up -d on your NAS to update.",
+    "serverUpdatingTitle": "Remote server update started",
+    "serverUpdatingHint": "The server is pulling v{{version}} and recreating the container. The client will reconnect automatically."
   },
   "errors": {
     "remoteUrlInvalid": "Invalid server URL. Enter a full http:// or https:// address",

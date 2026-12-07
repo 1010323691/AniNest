@@ -114,6 +114,10 @@ impl RemoteClient {
         })
     }
 
+    pub fn api_http(&self) -> &reqwest::Client {
+        &self.api_http
+    }
+
     pub fn stream_http(&self) -> &reqwest::Client {
         &self.stream_http
     }
@@ -345,8 +349,8 @@ impl RemoteClient {
         }
     }
 
-    /// 检查当前活跃连接的连通性、兼容性与认证状态，并刷新状态机
-    pub async fn probe_active(&self) -> AppResult<ConnectionTestResult> {
+    /// 检查当前活跃连接的连通性、兼容性与认证状态，并刷新状态机；不唤醒 SSE 重连（供 SSE 循环内部调用）
+    pub(crate) async fn probe_active_without_notify(&self) -> AppResult<ConnectionTestResult> {
         let Some(profile) = self.active_profile().await else {
             self.set_state(ConnectionState::Disconnected).await;
             return Err(AppError::conflict_t("remoteNotConfigured", "尚未配置远程服务端"));
@@ -376,7 +380,13 @@ impl RemoteClient {
             ConnectionState::AuthRequired { server_version: ver }
         };
         self.set_state(next).await;
-        if res.authenticated {
+        Ok(res)
+    }
+
+    /// 检查当前活跃连接的连通性、兼容性与认证状态，并刷新状态机（认证有效时唤醒 SSE 重连）
+    pub async fn probe_active(&self) -> AppResult<ConnectionTestResult> {
+        let res = self.probe_active_without_notify().await?;
+        if res.ok && res.authenticated {
             self.notify_reconnect();
         }
         Ok(res)
@@ -672,6 +682,16 @@ mod tests {
 
         // 3. 登录成功并写入凭据存储
         client.auth_login("secret123").await.unwrap();
+        // 消费掉 auth_login 触发的重连唤醒许可，再验证 probe_active_without_notify 不会产生新的唤醒许可
+        tokio::time::timeout(Duration::from_millis(200), client.wait_reconnect())
+            .await
+            .expect("auth_login 应触发重连通知");
+        let silent = client.probe_active_without_notify().await.unwrap();
+        assert!(silent.ok && silent.authenticated);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), client.wait_reconnect()).await.is_err(),
+            "probe_active_without_notify 不得向 SSE 存入重连许可"
+        );
         let resp = client.invoke("list_library", json!({ "ok": 1 })).await.unwrap();
         assert_eq!(resp["cmd"], "list_library");
         assert_eq!(resp["args"]["ok"], 1);
