@@ -832,7 +832,19 @@
     "noAutoFallbackHint": "为避免跨模式数据污染，远程连接异常时不会自动切回本地模式。你可以重试连接、修改地址，或手动切回本地模式。",
     "editConnection": "修改地址",
     "saveAndConnect": "保存并重连",
-    "sidebarTooltip": "远程模式：{{name}}（{{url}}）"
+    "sidebarTooltip": "远程模式：{{name}}（{{url}}）",
+    "serverVersion": "远程服务端版本",
+    "serverVersionHint": "当前连接的 Docker 服务端为 v{{version}}（与桌面客户端独立更新）",
+    "serverVersionUnknown": "与桌面客户端独立更新",
+    "checkServerUpdate": "检查服务端更新",
+    "serverUpToDate": "远程服务端已是最新版本",
+    "serverUpdateAvailable": "发现服务端新版本 v{{version}}",
+    "updateServerNow": "更新服务端至 v{{version}}",
+    "serverManualUpdateAction": "手动更新说明",
+    "serverManualUpdateTitle": "该服务端未配置自动更新器",
+    "serverManualUpdateHint": "请在 NAS 上运行 docker compose pull && docker compose up -d 完成升级。",
+    "serverUpdatingTitle": "已触发远程服务端更新",
+    "serverUpdatingHint": "服务端正在拉取 v{{version}} 并重建容器，完成后客户端会自动重连并同步版本号。"
   },
   "errors": {
     "remoteUrlInvalid": "服务端地址格式无效，请输入完整的 http:// 或 https:// 地址",

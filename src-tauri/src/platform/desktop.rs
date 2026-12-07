@@ -546,6 +546,35 @@ async fn api(app: AppHandle, desktop: tauri::State<'_, DesktopState>, cmd: Strin
             _ => crate::commands::dispatch(host, &cmd, args).await,
         },
         RuntimeKind::Remote(r) => match cmd.as_str() {
+            // 桌面远程模式的 `get_app_info` 返回桌面客户端自身版本与客户端独立目录，仅 `onboarding` 取自服务端业务态
+            "get_app_info" => {
+                let onboarding = r
+                    .client
+                    .invoke("get_app_info", json!({}))
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("onboarding").and_then(Value::as_bool))
+                    .unwrap_or(false);
+                Ok(json!({
+                    "name": "AniNest",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "platform": std::env::consts::OS,
+                    "mode": "desktop",
+                    "dataDir": r.paths.root,
+                    "logDir": r.paths.logs,
+                    "onboarding": onboarding,
+                }))
+            }
+            // 桌面客户端升级后的「更新内容」按桌面端自身版本拉取，避免被旧版服务端截断
+            "get_release_notes" => {
+                let since: Option<String> = opt_arg(&args, "since")?;
+                let notes = crate::providers::github_release::since_direct(r.client.api_http(), since.as_deref(), env!("CARGO_PKG_VERSION")).await?;
+                Ok(serde_json::to_value(notes)?)
+            }
+            // 远程 Docker 服务端的独立更新接口（与桌面客户端自身的 check_update / install_update 分离）
+            "remote_check_server_update" => r.client.invoke("check_update", json!({})).await,
+            "remote_install_server_update" => r.client.invoke("install_update", json!({})).await,
+            "remote_server_install_status" => r.client.invoke("install_status", json!({})).await,
             "get_media_base" => Ok(serde_json::to_value(&r.media_base)?),
             "pick_directory" => Err(AppError::validation_t(
                 "path",

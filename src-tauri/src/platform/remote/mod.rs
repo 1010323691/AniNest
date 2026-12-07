@@ -114,6 +114,10 @@ impl RemoteClient {
         })
     }
 
+    pub fn api_http(&self) -> &reqwest::Client {
+        &self.api_http
+    }
+
     pub fn stream_http(&self) -> &reqwest::Client {
         &self.stream_http
     }
