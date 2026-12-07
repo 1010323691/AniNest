@@ -60,7 +60,16 @@ See [Library organization](library.en.md).
 - **When the desktop app uses mpv instead**: with upscaling or interpolation on, and automatically when the built-in player can't decode a file (often HEVC, or DTS / TrueHD / AC-3 audio in MKV). macOS's WebView can't open MKV files, so the built-in player repackages them into HLS on the fly (no re-encoding, so almost no CPU). In the mpv window, `s` takes a screenshot and `>` / `<` switches episodes. The Windows and macOS (15 or later) installers bundle mpv.
 - **Web**: for codecs the browser doesn't support, you can copy a signed playback link and open it in VLC, mpv or Infuse.
 - **Skip intros and outros**: timestamps come from the community database [AniSkip](https://api.aniskip.com). When found, a skip button appears at the intro and outro, or turn on automatic skipping in "Settings → Advanced → Playback"; some shows have no data, in which case nothing is shown.
-- "Settings → Advanced → Playback" also lets you turn off auto-play next episode, resume playback and hardware decoding (desktop only).
+- **Video enhancement (desktop Local Mode)**: in "Settings → Advanced → Video enhancement" you can enable **FSR upscaling** and/or **2× RIFE frame interpolation** (Vulkan on Windows, VapourSynth + CoreML on Apple silicon macOS 15+; runtime downloaded on demand). Playback automatically hands off to mpv when either option is enabled.
+- "Settings → Advanced → Playback" also lets you turn off auto-play next episode, resume playback and hardware decoding (desktop Local Mode only).
+
+## Desktop dual run modes (Local / Remote)
+
+The Windows and macOS desktop editions support two strictly isolated run modes (chosen on first launch and switchable anytime in "Settings → Run Mode & Remote Server"; existing users keep Local Mode on upgrade):
+
+- **Local Standalone Mode**: runs the local download engine, scheduler, library and mpv independently. The backend blocks network/NAS mounts (SMB/NFS/UNC) and symlinks pointing to them so local mode never shares a business storage directory with a server.
+- **Remote Client Mode**: starts no local download engine or business database; connects to your NAS / Docker server over HTTP/HTTPS and SSE to share one library across devices. Session tokens are stored securely in the OS keychain, client logs and cache live under `<data_dir>/remote/`, and connection errors never fall back to Local Mode automatically.
+- **Independent updates**: in Remote Mode, "About" and the sidebar updater manage the desktop client itself, while "Settings → Run Mode & Remote Server" shows the remote server version and lets you check or trigger Docker server updates separately.
 
 ## Notifications
 

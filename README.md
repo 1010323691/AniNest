@@ -69,8 +69,8 @@
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/feature-play.webp" alt="" width="64" align="left">
-      <b>原生播放</b><br>
-      <sub>桌面版 mpv 独立窗口，网页版浏览器直接播；断点续播、自动下一集、跳过片头片尾</sub>
+      <b>应用内播放与画质增强</b><br>
+      <sub>三端统一播放页，纯 Rust 解析 MKV 字幕/字体、macOS/Safari 实时转封装 HLS；桌面本地模式支持 FSR 超分与 2× RIFE 插帧及随包 mpv 自动接管</sub>
     </td>
   </tr>
   <tr>
@@ -80,9 +80,9 @@
       <sub>新集入库、缺集、下载失败等事件推送到系统通知、Telegram 或 Bark</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/feature-sync.webp" alt="" width="64" align="left">
-      <b>三端一套界面</b><br>
-      <sub>简体中文 / English，浅色 / 深色；应用内一键更新，设置与追番可导出迁移</sub>
+      <img src="docs/images/feature-dualmode.webp" alt="" width="64" align="left">
+      <b>双运行模式与多端协同</b><br>
+      <sub>桌面端支持本地一体与远程客户端模式直连 NAS / Docker 服务端，数据严格隔离；中英双语、浅/深色、应用内一键更新</sub>
     </td>
   </tr>
 </table>
@@ -103,7 +103,7 @@
     <td width="33%" align="center" valign="top">
       <img src="docs/images/platform-macos.webp" alt="macOS 桌面版" width="100%"><br>
       <b>macOS 桌面版</b><br>
-      <sub>Apple 芯片 · 播放需另装 mpv</sub><br><br>
+      <sub>Apple 芯片 · 自带 mpv（macOS 15+）</sub><br><br>
       <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/badge/下载-dmg-e8578a?style=for-the-badge" alt="下载 macOS dmg"></a><br>
       <sub><a href="docs/guide/getting-started.md#安装">安装注意事项</a></sub>
     </td>
@@ -117,7 +117,7 @@
   </tr>
 </table>
 
-首次启动会引导你选择存放位置、添加资源站、检测网络，详见 [快速上手](docs/guide/getting-started.md)。
+桌面版首次启动可先选择「本地一体模式」或「远程客户端模式」；本地模式随后引导你选择存放位置、添加资源站、检测网络，详见 [快速上手](docs/guide/getting-started.md)。
 
 ## 文档
 

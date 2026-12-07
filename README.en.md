@@ -69,8 +69,8 @@
     </td>
     <td width="50%" valign="top">
       <img src="docs/images/feature-play.webp" alt="" width="64" align="left">
-      <b>Native playback</b><br>
-      <sub>mpv on desktop, in the browser on the web edition; resume, auto-next, skip intros and outros</sub>
+      <b>Built-in playback &amp; enhancement</b><br>
+      <sub>Unified in-app player with pure-Rust MKV subtitle/font parsing and live HLS remuxing on macOS/Safari; desktop Local Mode adds FSR upscaling, 2× RIFE interpolation &amp; bundled mpv handoff</sub>
     </td>
   </tr>
   <tr>
@@ -80,9 +80,9 @@
       <sub>New, missing and failed episodes pushed to system notifications, Telegram or Bark</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/images/feature-sync.webp" alt="" width="64" align="left">
-      <b>One UI everywhere</b><br>
-      <sub>English / Chinese, light / dark; in-app updates; settings and follows move between devices</sub>
+      <img src="docs/images/feature-dualmode.webp" alt="" width="64" align="left">
+      <b>Dual modes &amp; multi-device</b><br>
+      <sub>Switch between Local Standalone Mode and Remote Client Mode for your NAS / Docker server with strict data isolation; EN/ZH, light/dark, in-app updates</sub>
     </td>
   </tr>
 </table>
@@ -103,7 +103,7 @@
     <td width="33%" align="center" valign="top">
       <img src="docs/images/platform-macos.webp" alt="macOS desktop edition" width="100%"><br>
       <b>macOS desktop</b><br>
-      <sub>Apple silicon · install mpv for playback</sub><br><br>
+      <sub>Apple silicon · mpv included (macOS 15+)</sub><br><br>
       <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/badge/download-dmg-e8578a?style=for-the-badge" alt="Download the macOS dmg"></a><br>
       <sub><a href="docs/guide/getting-started.en.md#installation">macOS notes</a></sub>
     </td>
@@ -117,7 +117,7 @@
   </tr>
 </table>
 
-On first launch a short guide helps you pick storage folders, add sources and test the network. See [Getting started](docs/guide/getting-started.en.md).
+On first launch, the desktop app lets you choose between Local Standalone Mode and Remote Client Mode; Local Mode then walks you through storage folders, sources and network testing. See [Getting started](docs/guide/getting-started.en.md).
 
 ## Documentation
 
