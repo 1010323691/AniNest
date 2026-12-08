@@ -22,6 +22,11 @@ pub async fn list_subtitles(state: &Host, id: i64) -> AppResult<Vec<crate::web_s
     crate::media_http::list_subtitles(state, id).await
 }
 
+/// 播放页：主音轨的编码，以及服务器能否把它转成 AAC
+pub async fn media_audio(state: &Host, id: i64) -> AppResult<crate::media_http::AudioInfo> {
+    crate::media_http::audio_info(state, id).await
+}
+
 /// 播放页 ASS 字幕要用的字体
 pub async fn subtitle_fonts(state: &Host, id: i64) -> AppResult<crate::web_subtitles::SubtitleFonts> {
     crate::media_http::subtitle_fonts(state, id).await

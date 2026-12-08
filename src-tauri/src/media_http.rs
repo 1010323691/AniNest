@@ -2,6 +2,7 @@
 //!
 //! - `GET /api/media/{id}`：媒体库文件，支持 Range
 //! - `GET /api/media/{id}/hls/{index.m3u8 | init.mp4 | n.m4s}`：MKV 实时转封装成的 HLS（见 [`crate::hls`]），给播不了 MKV 的 WebKit 用
+//! - `GET /api/media/{id}/hls-aac/{同上}`：同样的 HLS，但杜比音轨也转成 AAC，给 Chromium 上的 hls.js 用
 //! - `GET /api/media/{id}/subtitles/{track}`、`/api/media/{id}/fonts/{name}`、`/api/fonts/fallback`：字幕与字体（见 [`crate::web_subtitles`]）
 //!
 //! 桌面版的媒体服务（[`spawn_local`]）：监听 `127.0.0.1` 的随机端口，路径前缀是每次启动随机生成的令牌，
@@ -75,7 +76,15 @@ async fn media(State(host): State<Host>, Path(id): Path<i64>, req: Request) -> R
 const HLS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// MKV 转封装的 HLS：播放列表、初始化段、媒体段。不支持的文件回 415，播放页据此转到 mpv
-async fn hls_file(State(host): State<Host>, Path((id, name)): Path<(i64, String)>) -> Result<Response, AppError> {
+async fn hls_file(state: State<Host>, path: Path<(i64, String)>) -> Result<Response, AppError> {
+    hls_part(state, path, hls::Target::Native).await
+}
+
+async fn hls_aac_file(state: State<Host>, path: Path<(i64, String)>) -> Result<Response, AppError> {
+    hls_part(state, path, hls::Target::Mse).await
+}
+
+async fn hls_part(State(host): State<Host>, Path((id, name)): Path<(i64, String)>, target: hls::Target) -> Result<Response, AppError> {
     let video = media_path(&host, id).await?;
     let path = crate::library::fsutil::long_path(&video);
     enum Part {
@@ -89,9 +98,9 @@ async fn hls_file(State(host): State<Host>, Path((id, name)): Path<(i64, String)
         n => Part::Segment(n.strip_suffix(".m4s").and_then(|n| n.parse().ok()).ok_or(AppError::NotFound)?),
     };
     let task = tokio::task::spawn_blocking(move || match part {
-        Part::Playlist => hls::playlist(&path).map(|t| ("application/vnd.apple.mpegurl", t.into_bytes())),
-        Part::Init => hls::init(&path).map(|b| ("video/mp4", b)),
-        Part::Segment(n) => hls::segment(&path, n).map(|b| ("video/iso.segment", b)),
+        Part::Playlist => hls::playlist(&path, target).map(|t| ("application/vnd.apple.mpegurl", t.into_bytes())),
+        Part::Init => hls::init(&path, target).map(|b| ("video/mp4", b)),
+        Part::Segment(n) => hls::segment(&path, n, target).map(|b| ("video/iso.segment", b)),
     });
     // 网络盘卡住时读取不会返回：请求按时失败，播放页报错，不一直转圈（阻塞线程无法取消）
     let res = tokio::time::timeout(HLS_TIMEOUT, task)
@@ -105,6 +114,13 @@ async fn hls_file(State(host): State<Host>, Path((id, name)): Path<(i64, String)
             Ok((axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE, reason).into_response())
         }
         Err(hls::Error::NotFound) => Err(AppError::NotFound),
+        // hls.js 与 Safari 对 5xx 会重试，对 4xx 直接判为失败
+        Err(hls::Error::Retry) => Ok((
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "1")],
+            "转码正在切换位置，请重试",
+        )
+            .into_response()),
         Err(hls::Error::Io(e)) => Err(e.into()),
     }
 }
@@ -137,9 +153,39 @@ where
     Router::new()
         .route("/api/media/{id}", get(media))
         .route("/api/media/{id}/hls/{name}", get(hls_file))
+        .route("/api/media/{id}/hls-aac/{name}", get(hls_aac_file))
         .route("/api/media/{id}/subtitles/{track}", get(subtitle))
         .route("/api/media/{id}/fonts/{name}", get(attachment_font))
         .route("/api/fonts/fallback", get(fallback_font))
+}
+
+/// 播放页决定怎么取流要用的信息
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioInfo {
+    /// 主音轨的 Matroska CodecID（如 `A_EAC3`）；不是 MKV 或没有音轨时为空
+    pub codec: Option<String>,
+    /// 这台服务器能不能把音轨转成 AAC（有没有 ffmpeg）
+    pub can_transcode: bool,
+}
+
+pub async fn audio_info(host: &Host, id: i64) -> AppResult<AudioInfo> {
+    let video = media_path(host, id).await?;
+    let path = crate::library::fsutil::long_path(&video);
+    // 网络盘卡住时不让播放页一直等：读不出来就当作不知道，播放页照旧读原文件
+    let codec = match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || hls::main_audio_codec(&path)),
+    )
+    .await
+    {
+        Ok(Ok(Ok(codec))) => codec,
+        _ => None,
+    };
+    Ok(AudioInfo {
+        codec,
+        can_transcode: crate::audio_transcode::ffmpeg().is_some(),
+    })
 }
 
 /// 列出一个媒体文件的字幕轨道

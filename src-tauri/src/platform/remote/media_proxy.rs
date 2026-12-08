@@ -85,6 +85,11 @@ async fn hls_file(State(client): State<Arc<RemoteClient>>, Path((id, name)): Pat
     proxy_get(&client, &format!("/api/media/{id}/hls/{encoded}"), req).await
 }
 
+async fn hls_aac_file(State(client): State<Arc<RemoteClient>>, Path((id, name)): Path<(i64, String)>, req: Request) -> Response {
+    let encoded = percent_encoding::utf8_percent_encode(&name, PATH_SEGMENT);
+    proxy_get(&client, &format!("/api/media/{id}/hls-aac/{encoded}"), req).await
+}
+
 async fn subtitle(State(client): State<Arc<RemoteClient>>, Path((id, track)): Path<(i64, String)>, req: Request) -> Response {
     let encoded = percent_encoding::utf8_percent_encode(&track, PATH_SEGMENT);
     proxy_get(&client, &format!("/api/media/{id}/subtitles/{encoded}"), req).await
@@ -111,6 +116,7 @@ pub fn spawn_media_proxy(client: Arc<RemoteClient>, cancel: CancellationToken) -
     let routes = Router::new()
         .route("/api/media/{id}", get(media))
         .route("/api/media/{id}/hls/{name}", get(hls_file))
+        .route("/api/media/{id}/hls-aac/{name}", get(hls_aac_file))
         .route("/api/media/{id}/subtitles/{track}", get(subtitle))
         .route("/api/media/{id}/fonts/{name}", get(attachment_font))
         .route("/api/fonts/fallback", get(fallback_font))

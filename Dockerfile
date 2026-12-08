@@ -31,6 +31,30 @@ COPY scripts/fetch-deps.sh scripts/third-party-licenses.mjs /build/scripts/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     node /build/scripts/third-party-licenses.mjs
 
+# 精简的 ffmpeg：Safari 解不了的音轨（DTS、TrueHD、MP3 等）转成 AAC 用（见 src-tauri/src/audio_transcode.rs）。
+# 只编进 MKV 解封装、音频解码和 AAC 编码，没有任何视频编解码，约几 MB；按 LGPL 构建（不开 --enable-gpl / --enable-nonfree）。
+# 改版本或选项时同步 scripts/third-party-licenses.mjs 里的 FFMPEG_NOTICE
+FROM debian:bookworm-slim AS ffmpeg
+ARG FFMPEG_VER=8.1.4
+ARG FFMPEG_SHA256=8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl xz-utils gcc make libc6-dev nasm \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+RUN curl -fL --retry 3 -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER}.tar.xz" \
+    && echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c - \
+    && tar -xf ffmpeg.tar.xz --strip-components=1 \
+    && ./configure --disable-everything --disable-autodetect --disable-doc --disable-debug \
+       --disable-ffplay --disable-ffprobe --disable-network --disable-avdevice --disable-swscale --enable-small \
+       --enable-protocol=file,pipe --enable-demuxer=matroska --enable-muxer=adts --enable-encoder=aac \
+       --enable-decoder=dca,truehd,mlp,mp3,mp3float,mp2,mp1,vorbis,alac,wmav2,aac,ac3,eac3,flac,opus \
+       --enable-decoder=pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_s16be,pcm_s24be,pcm_u8 \
+       --enable-parser=dca,mlp,mpegaudio,vorbis,aac,ac3,flac,opus \
+       --enable-filter=aresample,aformat,anull \
+    && make -j"$(nproc)" ffmpeg \
+    && strip ffmpeg \
+    && ./ffmpeg -hide_banner -version
+
 FROM debian:bookworm-slim
 # 文泉驿微米黑：ASS 字幕的中文后备字体（见 src-tauri/src/web_subtitles.rs）。MKV 内封字幕由程序自己解析，不需要 ffmpeg
 RUN apt-get update \
@@ -41,6 +65,8 @@ COPY --from=server /usr/local/bin/aninest-server /usr/local/bin/aninest-server
 COPY --from=web /app/dist /app/web
 COPY LICENSE /usr/share/doc/aninest/
 COPY --from=server /build/THIRD_PARTY_LICENSES.txt /usr/share/doc/aninest/
+COPY --from=ffmpeg /src/ffmpeg /usr/local/bin/ffmpeg
+COPY --from=ffmpeg /src/COPYING.LGPLv2.1 /usr/share/doc/aninest/FFMPEG_COPYING.LGPLv2.1
 # /config：数据库、设置与日志；/data：下载目录与媒体库（同一挂载点，整理时才能硬链接不占双份空间）
 ENV ANINEST_DATA_DIR=/config \
     ANINEST_MEDIA_DIR=/data \
