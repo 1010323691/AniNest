@@ -178,6 +178,6 @@ AniNest 只是在本地运行的工具软件，**不提供、不托管、不分�
 
 AniNest 以 [GNU 通用公共许可证第 3 版（GPL-3.0-only）](LICENSE) 发布：可以自由使用、修改和再分发；分发修改版本时须同样以 GPL-3.0 开源并保留版权与许可声明。随应用分发的第三方组件各自遵循其许可证。
 
-<p align="center"><img src="docs/images/mascot-wave.webp" alt="吉祥物小巢" width="240"></p>
+<p align="center"><img src="docs/images/mascot-wave.webp" alt="吉祥物番栖" width="240"></p>
 
-<p align="center"><sub>Made with ❤ for anime fans · 吉祥物「小巢」与 README 配图为本项目专门制作</sub></p>
+<p align="center"><sub>Made with ❤ for anime fans · 吉祥物「番栖」与 README 配图为本项目专门制作</sub></p>

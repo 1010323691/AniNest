@@ -536,7 +536,7 @@
     "statusDetail": "查看详情"
   },
   "whatsNew": {
-    "title": "小巢升级啦",
+    "title": "番栖升级啦",
     "subtitle": "这次带来了这些新变化",
     "supportTitle": "喜欢 AniNest 吗？",
     "supportDesc": "去 GitHub 点一颗 Star 吧，这是对开发者最大的鼓励～",
@@ -545,7 +545,7 @@
   },
   "updater": {
     "title": "发现新版本",
-    "subtitle": "小巢学会了新本领，更新一下吧",
+    "subtitle": "番栖学会了新本领，更新一下吧",
     "install": "立即更新",
     "later": "稍后",
     "retry": "重试",
@@ -847,8 +847,8 @@
   },
   "sourceAlert": {
     "title": "呜…连不上 Bangumi 啦",
-    "desc": "番剧资料都来自 Bangumi（bgm.tv），可是现在的网络访问不了官方数据源，小巢被网线缠住了～",
-    "tipProxy": "打开科学上网后点「确定」，小巢马上再试一次",
+    "desc": "番剧资料都来自 Bangumi（bgm.tv），可是现在的网络访问不了官方数据源，番栖被网线缠住了～",
+    "tipProxy": "打开科学上网后点「确定」，番栖马上再试一次",
     "tipMirror": "或者去设置页切换一个备用数据源",
     "openSettings": "去设置切换备用源",
     "ok": "确定"

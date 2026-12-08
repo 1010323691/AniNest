@@ -847,7 +847,7 @@
   },
   "sourceAlert": {
     "title": "Oops… can't reach Bangumi",
-    "desc": "All anime info comes from Bangumi (bgm.tv), but the official source can't be reached from your network. Nest got tangled in the cable!",
+    "desc": "All anime info comes from Bangumi (bgm.tv), but the official source can't be reached from your network. Fanqi got tangled in the cable!",
     "tipProxy": "Turn on your proxy or VPN, then press OK to try again",
     "tipMirror": "Or switch to a mirror source in Settings",
     "openSettings": "Switch source in Settings",

@@ -149,7 +149,7 @@ export function WhatsNewDialog() {
             ))}
           </div>
 
-          {/* 求支持：抱爱心的小巢 + 去 GitHub 点 Star */}
+          {/* 求支持：抱爱心的番栖 + 去 GitHub 点 Star */}
           <div className="shrink-0 px-6 pt-1 pb-5 mobile:px-4 mobile:pb-0">
             <div className="flex items-center gap-3 rounded-xl bg-sakura-soft px-3 py-3">
               <Illustration name="subscription" className="size-14" />
