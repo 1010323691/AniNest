@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { sheetOnMobile } from "@/lib/mobile";
 import { cn } from "@/lib/utils";
 
-/** 取消追番的二次确认：会删除已下载的文件与媒体库目录 */
+/** 取消追番：同时删除下载任务、已下载的文件和媒体库里的番剧目录 */
 export function UnfollowDialog({ name, open, onOpenChange, onConfirm }: { name: string; open: boolean; onOpenChange: (v: boolean) => void; onConfirm: () => void }) {
   const { t } = useTranslation();
   return (

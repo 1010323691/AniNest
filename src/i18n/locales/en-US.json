@@ -1056,7 +1056,8 @@
     "watched": "Watched"
   },
   "downgrade": {
-    "title": "{{count}} episodes of “{{name}}” have no release matching your settings",
+    "title_one": "{{count}} episode of “{{name}}” has no release matching your settings",
+    "title_other": "{{count}} episodes of “{{name}}” have no release matching your settings",
     "desc": "Of the {{needed}} aired episodes still to download, episode(s) {{missing}} have no release matching “{{prefs}}”. Accepting the downgrades below fills episode(s) {{fillable}}.",
     "descPartial": "Episodes with no release at all will download automatically once sites post them.",
     "tiersLabel": "Requires",
@@ -1073,6 +1074,14 @@
       "720p": "720P"
     },
     "row": "Accepted downgrades",
-    "revoke": "Revoke"
+    "rowHint": "Cleared when you change this anime’s resolution or subtitle setting",
+    "tierShort": {
+      "unknown": "Unlabeled subtitles",
+      "zh-Hant": "Traditional Chinese",
+      "zh-Hans": "Simplified Chinese",
+      "2160p": "4K",
+      "1080p": "1080P",
+      "720p": "720P"
+    }
   }
 }

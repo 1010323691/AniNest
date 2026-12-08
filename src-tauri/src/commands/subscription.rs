@@ -130,7 +130,7 @@ pub async fn confirm_subscribe(state: &Host, draft_id: i64, group: Option<String
 }
 
 /// 追番后首次搜索完成时检查：已播出的集里按当前要求找不到版本、接受降级后能补上的（见 [`SubscriptionService::downgrade_offer`]）。
-/// 还没搜索过、草稿、暂停或不知道已播集数时为 None
+/// 还没搜索过、草稿、暂停、不知道已播集数，或这部番单独指定了清晰度或字幕（用户明确只要这一种）时为 None
 pub async fn downgrade_offer(state: &Host, id: i64) -> AppResult<Option<DowngradeOffer>> {
     let svc = SubscriptionService { db: &state.db };
     let sub = svc.get(id).await?;
@@ -141,7 +141,11 @@ pub async fn downgrade_offer(state: &Host, id: i64) -> AppResult<Option<Downgrad
         return Ok(None);
     };
     state.bangumi.data.annotate(std::slice::from_mut(&mut view.anime));
-    let Some(aired) = aired_count(&view.anime, chrono::Utc::now()) else {
+    // 与缺集提示同一口径：播出超过宽限期（字幕组通常一两天内发布），且总集数已知（长寿番按开播日推算的集数不准）
+    if view.anime.eps.is_none_or(|e| e <= 0) {
+        return Ok(None);
+    }
+    let Some(aired) = aired_count(&view.anime, chrono::Utc::now() - MISSING_GRACE) else {
         return Ok(None);
     };
     let have: BTreeSet<i64> = view.selected_episodes.iter().chain(&view.downloaded_episodes).copied().collect();

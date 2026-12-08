@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Dialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -26,12 +26,19 @@ function episodeRanges(list: number[]): string {
  */
 export function DowngradePrompt({ sub }: { sub: Subscription | null }) {
   const { t } = useTranslation();
-  const offer = useDowngradeOffer(sub).data;
+  const query = useDowngradeOffer(sub);
+  const offer = query.data;
   const settings = useSettings().data;
   const accept = useAcceptDowngrade();
   const unsubscribe = useUnsubscribe();
   const [dismissed, setDismissed] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const id = sub?.id;
+  // 首次检查不需要降级、接受降级或取消追番后，别的页面不再为它弹窗
+  const settled = query.isSuccess && !offer;
+  useEffect(() => {
+    if (id != null && (settled || accept.isSuccess || unsubscribe.isSuccess)) useFollowWatch.getState().remove(id);
+  }, [id, settled, accept.isSuccess, unsubscribe.isSuccess]);
   if (!sub || !offer) return null;
 
   const resolution = sub.resolution ?? settings?.subscription.preferredResolution;
@@ -82,7 +89,15 @@ export function DowngradePrompt({ sub }: { sub: Subscription | null }) {
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
-      <UnfollowDialog name={displayName(sub.anime)} open={confirming} onOpenChange={setConfirming} onConfirm={() => unsubscribe.mutate(sub)} />
+      <UnfollowDialog
+        name={displayName(sub.anime)}
+        open={confirming}
+        onOpenChange={setConfirming}
+        onConfirm={() => {
+          setDismissed(true);
+          unsubscribe.mutate(sub);
+        }}
+      />
     </>
   );
 }

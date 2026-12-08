@@ -52,6 +52,9 @@ pub struct SubscriptionRow {
     /// 指定的版本（与 group_name 一起生效）
     #[serde(default)]
     pub pinned_version: Option<String>,
+    /// 接受的降级档位（逗号分隔）
+    #[serde(default)]
+    pub accepted_downgrade: String,
 }
 
 /// 观看进度按（番剧，集数）记录：两台机器上的文件路径不同
@@ -109,7 +112,7 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
     .fetch_all(&state.db)
     .await?;
     let subscriptions = sqlx::query_as::<_, SubscriptionRow>(
-        "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, pinned_version
+        "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, pinned_version, accepted_downgrade
          FROM subscription WHERE draft = 0 ORDER BY id",
     )
     .fetch_all(&state.db)
@@ -202,8 +205,8 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         }
         let status = if s.status == "paused" { "paused" } else { "active" };
         let added = sqlx::query(
-            "INSERT INTO subscription (anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, pinned_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING",
+            "INSERT INTO subscription (anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, pinned_version, accepted_downgrade)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING",
         )
         .bind(s.anime_id)
         .bind(status)
@@ -216,6 +219,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         .bind(&s.exclude_words)
         .bind(s.episode_offset)
         .bind(s.group_name.as_ref().and(s.pinned_version.as_ref()))
+        .bind(&s.accepted_downgrade)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -468,7 +472,7 @@ mod tests {
         .unwrap();
         assert!(!detect_first_run(&db).await.unwrap());
         let subs = sqlx::query_as::<_, SubscriptionRow>(
-            "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, pinned_version FROM subscription",
+            "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, pinned_version, accepted_downgrade FROM subscription",
         )
         .fetch_all(&db)
         .await

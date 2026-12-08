@@ -415,17 +415,13 @@ export function SubscriptionSettingsFields({ sub }: { sub: Subscription }) {
             </>
           )}
           {sub.pinnedVersion == null && sub.acceptedDowngrade !== "" && (
-            <SettingRow
-              stacked={mobile}
-              label={t("downgrade.row")}
-              hint={sub.acceptedDowngrade
-                .split(",")
-                .map((tier) => t(`downgrade.tier.${tier}` as "downgrade.tier.unknown", { defaultValue: tier }))
-                .join("、")}
-            >
-              <Button size="sm" variant="secondary" onClick={() => save({ acceptedDowngrade: "" })}>
-                {t("downgrade.revoke")}
-              </Button>
+            <SettingRow stacked={mobile} label={t("downgrade.row")} hint={t("downgrade.rowHint")}>
+              <span className="text-[13px] text-fg-muted">
+                {sub.acceptedDowngrade
+                  .split(",")
+                  .map((tier) => t(`downgrade.tierShort.${tier}` as "downgrade.tierShort.unknown", { defaultValue: tier }))
+                  .join("、")}
+              </span>
             </SettingRow>
           )}
           {pinnedMode ? (

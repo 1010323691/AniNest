@@ -1047,6 +1047,10 @@ impl SubscriptionService<'_> {
             // 手动改了字幕组、清晰度或字幕：原先指定的版本不再适用
             sub.pinned_version = None;
         }
+        if patch.resolution.is_some() || patch.subtitle.is_some() {
+            // 改了清晰度或字幕要求：之前接受的降级作废
+            sub.accepted_downgrade = String::new();
+        }
         if let Some(g) = patch.group_name {
             sub.group_name = opt(g);
         }
@@ -2036,9 +2040,10 @@ impl SubscriptionService<'_> {
 
     /// 追番后首次搜索完：`needed` 里（已播出、要追、还没有版本的集）按当前要求找不到可选版本的集中，
     /// 有哪些接受降级后能补上，以及需要接受哪些降级档位。每集取需要档位最少的版本（字幕降级优先于清晰度降级），
-    /// 合并成一组档位后再核对一遍能补上的集。没有能补上的集，或指定了版本时为 None。
+    /// 合并成一组档位后再核对一遍能补上的集。没有能补上的集，或指定了版本、清晰度、字幕时为 None。
     pub async fn downgrade_offer(&self, sub: &Subscription, settings: &Settings, needed: &[i64]) -> AppResult<Option<DowngradeOffer>> {
-        if sub.pinned_version.is_some() || needed.is_empty() {
+        // 指定了版本，或单独指定了清晰度、字幕：用户明确只要这一种，不劝降级
+        if sub.pinned_version.is_some() || sub.resolution.is_some() || sub.subtitle.is_some() || needed.is_empty() {
             return Ok(None);
         }
         let prefs = self.prefs(sub, settings).await?;
@@ -3392,6 +3397,16 @@ mod tests {
         };
         let (view, _) = svc.update_with_delta(id, clear).await.expect("clear");
         assert_eq!(view.subscription.accepted_downgrade, "");
+
+        // 单独指定字幕：之前接受的降级作废，也不再劝降级
+        svc.accept_downgrade(id, &["unknown".to_owned()]).await.expect("accept");
+        let strict = SubscriptionPatch {
+            subtitle: Some("zh-Hans".into()),
+            ..Default::default()
+        };
+        let (view, _) = svc.update_with_delta(id, strict).await.expect("strict");
+        assert_eq!(view.subscription.accepted_downgrade, "");
+        assert_eq!(svc.downgrade_offer(&view.subscription, &settings, &[10, 11]).await.expect("offer"), None);
     }
 
     #[tokio::test]

@@ -390,5 +390,3 @@ export function SubscriptionMenu({ anime, className }: { anime: AnimeDetail; cla
     </>
   );
 }
-
-/** 取消追番：同时删除下载任务、已下载的文件和媒体库里的番剧目录 */
