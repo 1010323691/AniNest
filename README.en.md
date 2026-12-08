@@ -178,6 +178,6 @@ And many other open-source libraries such as Tokio, axum, SQLx, React and Vite. 
 
 AniNest is released under the [GNU General Public License v3.0 (GPL-3.0-only)](LICENSE): you may use, modify and redistribute it freely; if you distribute a modified version, it must also be open source under GPL-3.0 and keep the copyright and license notices. Third-party components shipped with the app follow their own licenses.
 
-<p align="center"><img src="docs/images/mascot-wave.webp" alt="The mascot Xiaochao" width="240"></p>
+<p align="center"><img src="docs/images/mascot-wave.webp" alt="The mascot Fanqi" width="240"></p>
 
-<p align="center"><sub>Made with ❤ for anime fans · The mascot "Xiaochao" and the README artwork were made for this project</sub></p>
+<p align="center"><sub>Made with ❤ for anime fans · The mascot "Fanqi" and the README artwork were made for this project</sub></p>

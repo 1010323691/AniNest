@@ -97,7 +97,7 @@ h2{font-size:22px;margin:0 0 6px}
 <main>
 <section class="band">
   <h1>AniNest 美化方案：克制的萌</h1>
-  <p class="lead">界面主体保持精致中性，吉祥物「小巢」只出现在品牌位、空状态、错误页和少量微交互里。下方两个窗口用的是应用里同一套设计 token，分别是浅色与深色主题。</p>
+  <p class="lead">界面主体保持精致中性，吉祥物「番栖」只出现在品牌位、空状态、错误页和少量微交互里。下方两个窗口用的是应用里同一套设计 token，分别是浅色与深色主题。</p>
   <div class="windows" id="windows"></div>
 </section>
 
@@ -159,7 +159,7 @@ const A='../../src/assets/illustrations/';
 const icons={compass:'<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/>',cal:'<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',heart:'<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',dl:'<path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 20h14"/>',lib:'<path d="M5 4v16M10 4v16M14.5 4.5l4.5 15"/>',set:'<circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>'};
 const nav=[['compass','发现'],['cal','番表'],['heart','订阅'],['dl','下载',1],['lib','媒体库']];
 const win=(dark)=>`<div><div class="app${dark?' dark':''}">
-<aside class="side"><div class="brand"><img src="../../src/assets/app-icon.png" alt=""><b>AniNest</b><small>番巢</small></div>
+<aside class="side"><div class="brand"><img src="../../src/assets/app-icon.png" alt=""><b>AniNest</b><small>番栖</small></div>
 <nav class="nav">${nav.map(([i,l,on])=>`<a class="${on?'on':''}"><svg viewBox="0 0 24 24">${icons[i]}</svg><span>${l}</span></a>`).join('')}</nav>
 <nav class="nav" style="flex:none;border-top:1px solid var(--border);padding-top:8px"><a><svg viewBox="0 0 24 24">${icons.set}</svg><span>设置</span></a></nav></aside>
 <div class="main"><div class="bar"><span>—</span><span>☐</span><span>✕</span></div>
