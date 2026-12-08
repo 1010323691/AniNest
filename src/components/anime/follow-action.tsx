@@ -103,7 +103,7 @@ function RangeDialog({ anime, onCancel, onConfirm }: { anime: AnimeSummary; onCa
             <Button variant="ghost" className="mobile:bg-surface-3" onClick={onCancel}>
               {t("range.cancel")}
             </Button>
-            <Button variant="primary" disabled={!valid} onClick={() => onConfirm({ start, end })}>
+            <Button variant="primary" disabled={!valid} onClick={() => onConfirm({ start, end: end >= total ? null : end })}>
               {t("range.confirm")}
             </Button>
           </div>

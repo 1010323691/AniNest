@@ -43,14 +43,8 @@ pub fn annotate(state: &Host, view: &mut SubscriptionView, now: chrono::DateTime
 /// 一键追番：建立订阅后在后台立即刷新一次资源。
 /// `range` 是追番弹窗里选的下载范围（长番必选），在首次刷新之前写入；已追番时忽略
 pub async fn subscribe(state: &Host, anime_id: i64, range: Option<EpisodeRange>) -> AppResult<SubscriptionView> {
-    let svc = SubscriptionService { db: &state.db };
-    let followed = svc.find_by_anime(anime_id).await?.is_some();
-    let mut view = svc.subscribe(&state.bangumi, anime_id).await?;
+    let view = SubscriptionService { db: &state.db }.subscribe(&state.bangumi, anime_id, range).await?;
     let id = view.subscription.id;
-    if let Some(range) = range.filter(|_| !followed) {
-        svc.set_episode_range(id, range).await?;
-        view = svc.find_by_anime(anime_id).await?.ok_or(crate::core::AppError::NotFound)?;
-    }
     let host = state.clone();
     Host::spawn(async move {
         if let Err(e) = scheduler::refresh_one(&host, id).await {
@@ -121,6 +115,9 @@ fn parse_version(group: &Option<String>, version: Option<String>) -> AppResult<O
 /// 确认追番：草稿转正，按选定的字幕组与版本（都为空则按自动选种）选源并开始下载
 pub async fn confirm_subscribe(state: &Host, draft_id: i64, group: Option<String>, version: Option<String>, range: Option<EpisodeRange>) -> AppResult<SubscriptionView> {
     let version = parse_version(&group, version)?;
+    if let Some(range) = range {
+        range.validate()?;
+    }
     let svc = SubscriptionService { db: &state.db };
     let _guard = state.refresh_lock.lock().await;
     let was_draft = svc.get(draft_id).await?.draft;
@@ -436,7 +433,7 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
             report.skipped += 1;
             continue;
         }
-        let view = match svc.subscribe(&state.bangumi, item.anime_id).await {
+        let view = match svc.subscribe(&state.bangumi, item.anime_id, None).await {
             Ok(v) => v,
             Err(e) => {
                 report.failed.push(format!("{label}：{e}"));
