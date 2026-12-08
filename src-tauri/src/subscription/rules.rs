@@ -193,16 +193,64 @@ fn parse_time(s: &Option<String>) -> Option<DateTime<Utc>> {
     s.as_deref().and_then(|t| DateTime::parse_from_rfc3339(t).ok()).map(|t| t.with_timezone(&Utc))
 }
 
+/// 候选的字幕需要哪个降级档位才能选用：`None` 为首选（或偏好不限）
+fn subtitle_downgrade(p: &Prefs, c: &Candidate) -> Option<&'static str> {
+    match (p.subtitle, c.subtitle.as_deref()) {
+        (_, None) => Some("unknown"),
+        (SubtitleLanguage::ZhHans, Some("zh-Hant")) => Some("zh-Hant"),
+        (SubtitleLanguage::ZhHant, Some("zh-Hans")) => Some("zh-Hans"),
+        _ => None,
+    }
+}
+
 /// 候选的字幕落在哪个降级档位：`None` 为首选（或偏好不限），`Some(i)` 为第 i 个降级档位。
 /// 返回 `Err(())` 表示不在任何开启的档位内。未标注字幕（生肉、日语等）只能作为降级档位。
 fn subtitle_tier(p: &Prefs, c: &Candidate) -> Result<Option<usize>, ()> {
-    let tier = match (p.subtitle, c.subtitle.as_deref()) {
-        (_, None) => "unknown",
-        (SubtitleLanguage::ZhHans, Some("zh-Hant")) => "zh-Hant",
-        (SubtitleLanguage::ZhHant, Some("zh-Hans")) => "zh-Hans",
-        _ => return Ok(None),
-    };
+    let Some(tier) = subtitle_downgrade(p, c) else { return Ok(None) };
     p.subtitle_fallback.iter().position(|t| *t == tier).map(Some).ok_or(())
+}
+
+/// 订阅可以额外接受的降级档位：字幕（`unknown` 未标注、`zh-Hant`、`zh-Hans`）与清晰度（`2160p`、`1080p`、`720p`）
+pub fn downgrade_tier(s: &str) -> Option<&'static str> {
+    ["unknown", "zh-Hant", "zh-Hans", "2160p", "1080p", "720p"].into_iter().find(|t| *t == s)
+}
+
+impl Prefs {
+    /// 在降级顺序末尾追加额外接受的档位（已有的不重复）
+    pub fn with_downgrade(mut self, tiers: &[&'static str]) -> Self {
+        for &tier in tiers {
+            let list = if tier.ends_with('p') {
+                &mut self.resolution_fallback
+            } else {
+                &mut self.subtitle_fallback
+            };
+            if !list.contains(&tier) {
+                list.push(tier);
+            }
+        }
+        self
+    }
+}
+
+/// 候选按当前要求能否选用（不含等待窗口与合集规则）
+pub fn acceptable(p: &Prefs, c: &Candidate) -> bool {
+    passes_filters(p, c) && subtitle_ok(p, c)
+}
+
+/// 候选按当前要求不能选用、但接受哪些降级档位后就能选用；字幕组、关键字等其他条件不满足或本来就能选用时为 None
+pub fn missing_tiers(p: &Prefs, c: &Candidate) -> Option<Vec<&'static str>> {
+    if p.version.is_some() || acceptable(p, c) {
+        return None;
+    }
+    let mut need = Vec::new();
+    if subtitle_tier(p, c).is_err() {
+        need.push(subtitle_downgrade(p, c)?);
+    }
+    if resolution_tier(p, c).is_err() {
+        need.push(downgrade_tier(c.resolution.as_deref()?)?);
+    }
+    let relaxed = p.clone().with_downgrade(&need);
+    (!need.is_empty() && acceptable(&relaxed, c)).then_some(need)
 }
 
 /// 档位次序：0 为首选，i + 1 为第 i 个降级档位；不在开启档位内的排在所有档位之后，
@@ -730,6 +778,24 @@ mod tests {
         let sel = upgrade(&p, &p2160, &[p1080], true).expect("洗回首选");
         assert_eq!(sel.id, 1);
         assert!(upgrade(&p, &p2160, &[p720], true).is_none(), "不会洗到更靠后的档位");
+    }
+
+    #[test]
+    fn missing_tiers_names_the_downgrades_a_candidate_needs() {
+        let p = prefs();
+        let mut c = c(1, "G", 1, "1080p", "zh-Hans", "2026-01-01");
+        assert_eq!(missing_tiers(&p, &c), None, "本来就能选用");
+        c.subtitle = None;
+        assert_eq!(missing_tiers(&p, &c), Some(vec!["unknown"]));
+        c.resolution = Some("720p".into());
+        assert_eq!(missing_tiers(&p, &c), Some(vec!["unknown", "720p"]));
+        c.resolution = Some("480p".into());
+        assert_eq!(missing_tiers(&p, &c), None, "无法作为降级档位的清晰度");
+        let mut excluded = p.clone();
+        excluded.exclude = words("G");
+        c.resolution = Some("1080p".into());
+        assert_eq!(missing_tiers(&excluded, &c), None, "其他条件不满足时降级也没用");
+        assert!(acceptable(&p.clone().with_downgrade(&["unknown"]), &c));
     }
 
     #[test]

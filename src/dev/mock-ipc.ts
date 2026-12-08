@@ -120,7 +120,7 @@ export function installMockIpc() {
             id: nextSubId++, animeId, status: "active", feedUrl: null, customFeedUrl: null, keyword: s.name_cn || s.name,
             groupName: null, resolution: null, subtitle: null, includeWords: "", excludeWords: "", createdAt: new Date().toISOString(),
             lastCheckedAt: null, lastError: null, lastNotice: null, episodeOffset: null, autoOffset: 0, offsetSource: "chain", anime: summary(s), releaseCount: 0, selectedEpisodes: [],
-            startEpisode: null, skippedEpisodes: "", includeAny: false, archivedAt: null, pinnedVersion: null, downloadedEpisodes: [], watchedCount: 0, airedEpisodes: null, missingEpisodes: [],
+            startEpisode: null, skippedEpisodes: "", includeAny: false, archivedAt: null, pinnedVersion: null, acceptedDowngrade: "", downloadedEpisodes: [], watchedCount: 0, airedEpisodes: null, missingEpisodes: [],
           };
           Object.assign(sub, extra);
           subs.set(sub.id, sub);
@@ -224,6 +224,16 @@ export function installMockIpc() {
         if (!d) throw { code: "notFound", message: "草稿不存在", field: null };
         const checked = Date.now() >= d.readyAt;
         return { checked, error: null, notice: null, groups: checked ? mockGroups : [] };
+      }
+      case "downgrade_offer": {
+        const sub = subs.get((args as { id: number }).id);
+        return sub && !sub.acceptedDowngrade ? { needed: 4, missing: [2, 3, 4], fillable: [2, 3], tiers: ["unknown"] } : null;
+      }
+      case "accept_downgrade": {
+        const { id, tiers } = args as { id: number; tiers: string[] };
+        const next = { ...subs.get(id)!, acceptedDowngrade: tiers.join(",") };
+        subs.set(id, next);
+        return next;
       }
       case "cancel_subscribe":
         drafts.delete((args as { draftId: number }).draftId);

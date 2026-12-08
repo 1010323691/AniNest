@@ -4,8 +4,16 @@ import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
-import { displayName, type AnimeDetail, type AnimeSummary, type Subscription, type SubscriptionPatch } from "@/types/anime";
+import { displayName, type AnimeDetail, type AnimeSummary, type DowngradeOffer, type Subscription, type SubscriptionPatch } from "@/types/anime";
+import { create } from "zustand";
 import { useTauriEvent } from "./useTauriEvent";
+
+/** 本次打开应用后点追番、还没看过降级提示的订阅：首次搜索完成后在任何页面提示；关掉一次后只在进入详情页时再提示 */
+export const useFollowWatch = create<{ ids: number[]; add: (id: number) => void; remove: (id: number) => void }>((set) => ({
+  ids: [],
+  add: (id) => set((s) => (s.ids.includes(id) ? s : { ids: [...s.ids, id] })),
+  remove: (id) => set((s) => ({ ids: s.ids.filter((x) => x !== id) })),
+}));
 
 export function useSubscriptions() {
   return useQuery<Subscription[], AppError>({ queryKey: queryKeys.subscriptions, queryFn: ipc.listSubscriptions, staleTime: 10_000 });
@@ -83,6 +91,7 @@ export function useSubscribe() {
     mutationFn: (anime) => ipc.subscribe(anime.id),
     onSuccess: (sub, anime) => {
       invalidate(anime.id, sub);
+      useFollowWatch.getState().add(sub.id);
       toast.success(t("follow.followed", { name: displayName(sub.anime) }), t("follow.followedDesc"));
     },
     onError: (e) => toast.error(t("follow.failed"), e.message),
@@ -97,6 +106,7 @@ export function useConfirmSubscribe() {
     mutationFn: ({ draftId, group, version }) => ipc.confirmSubscribe(draftId, group, version),
     onSuccess: (sub) => {
       invalidate(sub.animeId, sub);
+      useFollowWatch.getState().add(sub.id);
       toast.success(t("follow.followed", { name: displayName(sub.anime) }), t("follow.followedDesc"));
     },
     onError: (e) => toast.error(t("follow.failed"), e.message),
@@ -112,6 +122,33 @@ export function useSwitchGroup() {
     onSuccess: (sub) => {
       invalidate(sub.animeId, sub);
       toast.success(t("pickGroup.switched"));
+    },
+    onError: (e) => toast.error(t("common.errorTitle"), e.message),
+  });
+}
+
+/**
+ * 按当前要求缺集、接受降级能补上时的提示内容。首次搜索完成后才检查；资源、已选集或接受的降级变化时重新检查，
+ * 接受降级或取消追番后自然不再出现
+ */
+export function useDowngradeOffer(sub: Subscription | null | undefined) {
+  const ready = !!sub && sub.status === "active" && sub.lastCheckedAt != null;
+  return useQuery<DowngradeOffer | null, AppError>({
+    queryKey: ["downgrade-offer", sub?.id, sub?.lastCheckedAt, sub?.releaseCount, sub?.selectedEpisodes.length, sub?.downloadedEpisodes.length, sub?.acceptedDowngrade],
+    queryFn: () => ipc.downgradeOffer(sub!.id),
+    enabled: ready,
+    staleTime: Infinity,
+  });
+}
+
+export function useAcceptDowngrade() {
+  const { t } = useTranslation();
+  const invalidate = useInvalidateSubscriptionData();
+  return useMutation<Subscription, AppError, { id: number; tiers: string[] }>({
+    mutationFn: ({ id, tiers }) => ipc.acceptDowngrade(id, tiers),
+    onSuccess: (sub) => {
+      invalidate(sub.animeId, sub);
+      toast.success(t("downgrade.accepted"));
     },
     onError: (e) => toast.error(t("common.errorTitle"), e.message),
   });

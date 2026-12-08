@@ -1054,5 +1054,34 @@
     "unaired": "Upcoming",
     "missing": "Not saved",
     "watched": "Watched"
+  },
+  "downgrade": {
+    "title_one": "{{count}} episode of “{{name}}” has no release matching your settings",
+    "title_other": "{{count}} episodes of “{{name}}” have no release matching your settings",
+    "desc": "Of the {{needed}} aired episodes still to download, episode(s) {{missing}} have no release matching “{{prefs}}”. Accepting the downgrades below fills episode(s) {{fillable}}.",
+    "descPartial": "Episodes with no release at all will download automatically once sites post them.",
+    "tiersLabel": "Requires",
+    "persistHint": "If you close this, it will show again next time you open this anime, until you accept or unfollow.",
+    "accept": "Accept downgrade",
+    "unfollow": "Unfollow",
+    "accepted": "Downgrade accepted, filling missing episodes",
+    "tier": {
+      "unknown": "Unlabeled subtitles (common for Chinese animation and raws)",
+      "zh-Hant": "Traditional Chinese subtitles",
+      "zh-Hans": "Simplified Chinese subtitles",
+      "2160p": "4K",
+      "1080p": "1080P",
+      "720p": "720P"
+    },
+    "row": "Accepted downgrades",
+    "rowHint": "Cleared when you change this anime’s resolution or subtitle setting",
+    "tierShort": {
+      "unknown": "Unlabeled subtitles",
+      "zh-Hant": "Traditional Chinese",
+      "zh-Hans": "Simplified Chinese",
+      "2160p": "4K",
+      "1080p": "1080P",
+      "720p": "720P"
+    }
   }
 }

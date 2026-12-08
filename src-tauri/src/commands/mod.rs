@@ -66,6 +66,8 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "draft_status" => subscription::draft_status, draft_id: i64;
         "confirm_subscribe" => subscription::confirm_subscribe, draft_id: i64, group: Option<String>, version: Option<String>;
         "cancel_subscribe" => subscription::cancel_subscribe, draft_id: i64;
+        "downgrade_offer" => subscription::downgrade_offer, id: i64;
+        "accept_downgrade" => subscription::accept_downgrade, id: i64, tiers: Vec<String>;
         "switch_group" => subscription::switch_group, id: i64, group: Option<String>, version: Option<String>;
         "export_subscriptions" => subscription::export_subscriptions;
         "import_subscriptions" => subscription::import_subscriptions, data: Value;

@@ -7,7 +7,7 @@ use crate::scheduler::{self, EVENT_SUBSCRIPTIONS_CHANGED};
 use crate::subscription::groups::GroupSummary;
 use crate::subscription::rules::VersionPin;
 use crate::subscription::service::{
-    MISSING_GRACE, RefreshOutcome, ReleaseView, SubscriptionPatch, SubscriptionService, SubscriptionView, aired_count, missing_episodes,
+    DowngradeOffer, MISSING_GRACE, RefreshOutcome, ReleaseView, SubscriptionPatch, SubscriptionService, SubscriptionView, aired_count, missing_episodes,
 };
 use std::collections::BTreeSet;
 
@@ -122,6 +122,49 @@ pub async fn confirm_subscribe(state: &Host, draft_id: i64, group: Option<String
     }
     drop(_guard);
     let anime_id = svc.get(draft_id).await?.anime_id;
+    let mut view = svc.find_by_anime(anime_id).await?.ok_or(crate::core::AppError::NotFound)?;
+    annotate(state, &mut view, chrono::Utc::now());
+    state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
+    state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(view)
+}
+
+/// 追番后首次搜索完成时检查：已播出的集里按当前要求找不到版本、接受降级后能补上的（见 [`SubscriptionService::downgrade_offer`]）。
+/// 还没搜索过、草稿、暂停、不知道已播集数，或这部番单独指定了清晰度或字幕（用户明确只要这一种）时为 None
+pub async fn downgrade_offer(state: &Host, id: i64) -> AppResult<Option<DowngradeOffer>> {
+    let svc = SubscriptionService { db: &state.db };
+    let sub = svc.get(id).await?;
+    if sub.draft || sub.status != "active" || sub.last_checked_at.is_none() {
+        return Ok(None);
+    }
+    let Some(mut view) = svc.find_by_anime(sub.anime_id).await? else {
+        return Ok(None);
+    };
+    state.bangumi.data.annotate(std::slice::from_mut(&mut view.anime));
+    // 与缺集提示同一口径：播出超过宽限期（字幕组通常一两天内发布），且总集数已知（长寿番按开播日推算的集数不准）
+    if view.anime.eps.is_none_or(|e| e <= 0) {
+        return Ok(None);
+    }
+    let Some(aired) = aired_count(&view.anime, chrono::Utc::now() - MISSING_GRACE) else {
+        return Ok(None);
+    };
+    let have: BTreeSet<i64> = view.selected_episodes.iter().chain(&view.downloaded_episodes).copied().collect();
+    let needed = missing_episodes(&view.subscription, aired, &have);
+    let settings = state.settings.read().await.clone();
+    svc.downgrade_offer(&view.subscription, &settings, &needed).await
+}
+
+/// 接受降级：记入订阅后按新要求重新选集
+pub async fn accept_downgrade(state: &Host, id: i64, tiers: Vec<String>) -> AppResult<SubscriptionView> {
+    let svc = SubscriptionService { db: &state.db };
+    let _guard = state.refresh_lock.lock().await;
+    svc.accept_downgrade(id, &tiers).await?;
+    let settings = state.settings.read().await.clone();
+    if svc.reevaluate(id, &settings).await? > 0 {
+        state.download_notify.notify_one();
+    }
+    drop(_guard);
+    let anime_id = svc.get(id).await?.anime_id;
     let mut view = svc.find_by_anime(anime_id).await?.ok_or(crate::core::AppError::NotFound)?;
     annotate(state, &mut view, chrono::Utc::now());
     state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
@@ -300,6 +343,9 @@ pub struct ExportedSubscription {
     /// 指定的版本（与 group_name 一起生效）
     #[serde(default)]
     pub pinned_version: Option<String>,
+    /// 接受的降级档位（逗号分隔）
+    #[serde(default)]
+    pub accepted_downgrade: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -346,6 +392,7 @@ pub async fn export_subscriptions(state: &Host) -> AppResult<SubscriptionExport>
                 start_episode: s.start_episode,
                 skipped_episodes: s.skipped_episodes,
                 pinned_version: s.pinned_version,
+                accepted_downgrade: s.accepted_downgrade,
             }
         })
         .collect();
@@ -399,6 +446,7 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
             skipped_episodes: Some(item.skipped_episodes),
             include_any: Some(item.include_any),
             archived: Some(item.archived),
+            accepted_downgrade: Some(item.accepted_downgrade),
         };
         let pin = item.pinned_version.as_deref().and_then(VersionPin::parse);
         let group = item.group_name.clone();

@@ -414,6 +414,16 @@ export function SubscriptionSettingsFields({ sub }: { sub: Subscription }) {
             </SettingRow>
             </>
           )}
+          {sub.pinnedVersion == null && sub.acceptedDowngrade !== "" && (
+            <SettingRow stacked={mobile} label={t("downgrade.row")} hint={t("downgrade.rowHint")}>
+              <span className="text-[13px] text-fg-muted">
+                {sub.acceptedDowngrade
+                  .split(",")
+                  .map((tier) => t(`downgrade.tierShort.${tier}` as "downgrade.tierShort.unknown", { defaultValue: tier }))
+                  .join("、")}
+              </span>
+            </SettingRow>
+          )}
           {pinnedMode ? (
             <SettingRow label={t("subscription.group")} hint={pinned ? t("pickGroup.current", { label: pinned }) : t("pickGroup.currentAuto")}>
               <Button size="sm" variant="secondary" onClick={() => setSwitching(true)}>

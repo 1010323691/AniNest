@@ -4,6 +4,7 @@ import { RouterProvider } from "react-router";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/feedback/toaster";
 import { DirectoryPickerHost } from "@/components/directory-picker";
+import { FollowDowngradePrompts } from "@/components/anime/downgrade-dialog";
 import { WebPlayer } from "@/features/library/web-player";
 import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
 import { UpdateDialog } from "@/features/updater/update-dialog";
@@ -52,6 +53,7 @@ function Main() {
       <SourceAlertDialog pathname={pathname} onNavigate={(to) => void router.navigate(to)} />
       <WhatsNewDialog />
       <UpdateDialog />
+      <FollowDowngradePrompts pathname={pathname} />
       {isRemoteBackend() && <DirectoryPickerHost />}
       <WebPlayer onNavigate={(to) => void router.navigate(to)} />
     </>

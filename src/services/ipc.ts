@@ -20,7 +20,7 @@ import type {
 } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
-import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DraftStatus, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
+import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
 
@@ -185,6 +185,9 @@ export const ipc = {
   /** group 为 null 表示按自动选种追番 */
   confirmSubscribe: (draftId: number, group: string | null, version: string | null) => call<Subscription>("confirm_subscribe", { draftId, group, version }),
   cancelSubscribe: (draftId: number) => call<void>("cancel_subscribe", { draftId }),
+  /** 首次搜索完后，按当前要求缺的集里接受降级能补上的；没有时为 null */
+  downgradeOffer: (id: number) => call<DowngradeOffer | null>("downgrade_offer", { id }),
+  acceptDowngrade: (id: number, tiers: string[]) => call<Subscription>("accept_downgrade", { id, tiers }),
   /** 中途换字幕组：已下载完成的集保留，其余集按新字幕组重新选；group 为 null 回到自动选种 */
   switchGroup: (id: number, group: string | null, version: string | null) => call<Subscription>("switch_group", { id, group, version }),
   /** 同时删除已下载的文件与媒体库里的番剧目录 */
