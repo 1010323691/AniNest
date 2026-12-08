@@ -179,6 +179,25 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const [miniOff, setMiniOff] = useState(false);
   // 手机上播放区吸顶，不需要小窗
   const mini = !mobile && layout !== "immersive" && outOfView && !miniOff;
+  // 黑底播放（网页全屏 / 横屏铺满 / 手机竖屏）时，状态栏和页面底色跟着变黑：
+  // iPad 等设备的状态栏区域取 theme-color 与页面底色，浅色主题下会在视频上方露出一条白边
+  const blackChrome = !!file && (layout === "immersive" || mobile);
+  useEffect(() => {
+    if (!blackChrome) return;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    const html = document.documentElement;
+    const prevHtml = html.style.backgroundColor;
+    const prevBody = document.body.style.backgroundColor;
+    meta?.setAttribute("content", "#000000");
+    html.style.backgroundColor = "#000";
+    document.body.style.backgroundColor = "#000";
+    return () => {
+      // 按当前主题恢复（播放期间可能切过主题）
+      meta?.setAttribute("content", html.classList.contains("dark") ? "#10131a" : "#ffffff");
+      html.style.backgroundColor = prevHtml;
+      document.body.style.backgroundColor = prevBody;
+    };
+  }, [blackChrome]);
   const files = useQuery({
     queryKey: queryKeys.libraryFiles(file?.animeId ?? null, file?.title ?? ""),
     queryFn: () => ipc.listLibraryFiles(file?.animeId ?? null, file?.title ?? ""),
