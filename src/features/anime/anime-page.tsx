@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AlertDialog } from "radix-ui";
 import { Archive, ArchiveRestore, CalendarClock, ChevronDown, ChevronLeft, ExternalLink, MoreHorizontal, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Cover, CoverBackdrop } from "@/components/anime/cover";
 import { FollowButton } from "@/components/anime/follow-button";
+import { DowngradePrompt } from "@/components/anime/downgrade-dialog";
+import { UnfollowDialog } from "@/components/anime/unfollow-dialog";
 import { ErrorState } from "@/components/feedback/error-state";
 import { Button } from "@/components/ui/button";
 import { subtitleLabel } from "@/components/anime/group-version-list";
@@ -22,7 +23,6 @@ import { displayName, isCompleted, type AnimeDetail } from "@/types/anime";
 import { nextEpisode } from "@/lib/airing";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/useMedia";
-import { sheetOnMobile } from "@/lib/mobile";
 import { FileList, ManageToggle, OtherFiles, PlayButton, PlayerNotice, useLibraryPlayback, useManaging } from "@/features/library/episodes";
 import { EpisodeGrid } from "./episode-grid";
 import { SubscriptionPanel } from "./subscription-panel";
@@ -37,9 +37,19 @@ export function AnimePage() {
   const mobile = useIsMobile();
 
   // 手机：模糊封面头图 + 主操作卡 + 横滑选集（v2），自带滚动容器与顶栏
-  if (mobile && query.data) return <MobileDetail anime={query.data} />;
+  // 按当前要求缺集、接受降级能补上时提示；关掉后下次进入这一页还会提示，直到接受降级或取消追番
+  const prompt = <DowngradePrompt key={id} sub={query.data?.subscription ?? null} />;
+  if (mobile && query.data)
+    return (
+      <>
+        <MobileDetail anime={query.data} />
+        {prompt}
+      </>
+    );
 
   return (
+    <>
+    {prompt}
     <div className="relative h-full overflow-y-auto overscroll-contain">
       {/* 手机：吸顶的返回顶栏（‹ 返回 · 标题 · 「···」），代替页内的「返回」按钮 */}
       {mobile && <MobileTopBar title={query.data ? displayName(query.data) : ""} onBack={() => navigate(-1)} actions={query.data ? <MoreMenu anime={query.data} /> : null} />}
@@ -62,6 +72,7 @@ export function AnimePage() {
         )}
       </div>
     </div>
+    </>
   );
 }
 
@@ -381,30 +392,3 @@ export function SubscriptionMenu({ anime, className }: { anime: AnimeDetail; cla
 }
 
 /** 取消追番：同时删除下载任务、已下载的文件和媒体库里的番剧目录 */
-function UnfollowDialog({ name, open, onOpenChange, onConfirm }: { name: string; open: boolean; onOpenChange: (v: boolean) => void; onConfirm: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <AlertDialog.Root open={open} onOpenChange={onOpenChange}>
-      <AlertDialog.Portal>
-        <AlertDialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/50" />
-        <AlertDialog.Content className={cn("fixed top-1/2 left-1/2 z-50 w-[min(440px,90vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop", sheetOnMobile)}>
-          <AlertDialog.Title className="text-base font-semibold mobile:text-[17px]">{t("follow.unfollowConfirmTitle", { name })}</AlertDialog.Title>
-          <AlertDialog.Description className="mt-2 text-[13px] text-fg-muted mobile:text-sm">
-            {t("follow.unfollowDeleteDesc")}
-          </AlertDialog.Description>
-          {/* 手机：危险按钮在上、取消在下，各占满一行 */}
-          <div className="mt-6 flex justify-end gap-2 mobile:flex-col-reverse mobile:[&>*]:h-12 mobile:[&>*]:w-full mobile:[&>*]:text-base">
-            <AlertDialog.Cancel asChild>
-              <Button variant="ghost" className="mobile:bg-surface-3">{t("common.cancel")}</Button>
-            </AlertDialog.Cancel>
-            <AlertDialog.Action asChild>
-              <Button variant="danger" className="mobile:bg-danger mobile:text-white" onClick={onConfirm}>
-                {t("follow.unfollowConfirm")}
-              </Button>
-            </AlertDialog.Action>
-          </div>
-        </AlertDialog.Content>
-      </AlertDialog.Portal>
-    </AlertDialog.Root>
-  );
-}

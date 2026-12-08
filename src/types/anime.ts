@@ -101,6 +101,8 @@ export interface Subscription {
   archivedAt: string | null;
   /** 指定的版本「清晰度|字幕|字幕形式」，与 groupName 一起生效；null 为不限定 */
   pinnedVersion: string | null;
+  /** 追番后在弹窗里接受的降级档位，逗号分隔（unknown / zh-Hant / zh-Hans / 2160p / 1080p / 720p） */
+  acceptedDowngrade: string;
   anime: AnimeSummary;
   releaseCount: number;
   selectedEpisodes: number[];
@@ -203,6 +205,8 @@ export interface SubscriptionPatch {
   skippedEpisodes?: string;
   includeAny?: boolean;
   archived?: boolean;
+  /** 接受的降级档位，逗号分隔；空串为撤销 */
+  acceptedDowngrade?: string;
 }
 
 export interface ImportReport {
@@ -285,4 +289,13 @@ export function weeksSince(airDate: string, now = new Date()): number | null {
   if (!y || !m || !d) return null;
   const days = Math.floor((now.getTime() - new Date(y, m - 1, d).getTime()) / 86_400_000);
   return days < 0 ? null : Math.floor(days / 7) + 1;
+}
+
+/** 追番后按当前要求缺的集，以及接受哪些降级档位后能补上 */
+export interface DowngradeOffer {
+  /** 已播出、要追、还没有版本的集数 */
+  needed: number;
+  missing: number[];
+  fillable: number[];
+  tiers: string[];
 }

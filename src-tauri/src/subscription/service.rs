@@ -62,6 +62,8 @@ pub struct Subscription {
     /// 草稿：指定字幕组模式下追番前的预览，确认后才转正
     #[serde(skip)]
     pub draft: bool,
+    /// 追番后在弹窗里接受的降级档位（逗号分隔，见 [`rules::downgrade_tier`]），追加在降级顺序末尾
+    pub accepted_downgrade: String,
 }
 
 impl Subscription {
@@ -83,12 +85,33 @@ impl Subscription {
         self.start_episode.is_some_and(|s| episode < s) || episode_set(&self.skipped_episodes).is_ok_and(|set| set.contains(&episode))
     }
 
+    /// 接受的降级档位（忽略无法识别的旧值）
+    pub fn downgrade_tiers(&self) -> Vec<&'static str> {
+        self.accepted_downgrade.split(',').filter_map(|t| rules::downgrade_tier(t.trim())).collect()
+    }
+
     /// 不追的集，按范围给出（单集 from == to），用于自动选集时视同已有
     fn skipped_ranges(&self) -> Vec<(i64, i64)> {
         let mut out: Vec<(i64, i64)> = self.start_episode.filter(|s| *s > 1).map(|s| (1, s - 1)).into_iter().collect();
         out.extend(episode_set(&self.skipped_episodes).unwrap_or_default().into_iter().map(|e| (e, e)));
         out
     }
+}
+
+/// 解析逗号分隔的降级档位，去重并保持顺序
+fn parse_tiers(s: &str) -> AppResult<Vec<&'static str>> {
+    let mut out = Vec::new();
+    for t in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+        let tier = rules::downgrade_tier(t).ok_or_else(|| AppError::validation("acceptedDowngrade", format!("「{t}」不是有效的降级档位")))?;
+        if !out.contains(&tier) {
+            out.push(tier);
+        }
+    }
+    Ok(out)
+}
+
+fn join_tiers(tiers: &[&str]) -> String {
+    tiers.join(",")
 }
 
 /// 集号上限：与集数偏移上限一致，防止误填的大范围
@@ -383,6 +406,8 @@ pub struct SubscriptionPatch {
     pub include_any: Option<bool>,
     /// 归档（同时暂停）或取消归档（恢复追番）
     pub archived: Option<bool>,
+    /// 接受的降级档位，逗号分隔；空串表示撤销
+    pub accepted_downgrade: Option<String>,
 }
 
 impl SubscriptionPatch {
@@ -397,7 +422,19 @@ impl SubscriptionPatch {
             || self.start_episode.is_some()
             || self.skipped_episodes.is_some()
             || self.include_any.is_some()
+            || self.accepted_downgrade.is_some()
     }
+}
+
+/// 追番后可接受的降级：按当前要求缺 `missing` 这些集，接受 `tiers` 后能补上 `fillable`
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DowngradeOffer {
+    /// 已播出、要追、还没有版本的集数
+    pub needed: usize,
+    pub missing: Vec<i64>,
+    pub fillable: Vec<i64>,
+    pub tiers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1038,6 +1075,9 @@ impl SubscriptionService<'_> {
         if let Some(any) = patch.include_any {
             sub.include_any = any;
         }
+        if let Some(list) = patch.accepted_downgrade {
+            sub.accepted_downgrade = join_tiers(&parse_tiers(&list)?);
+        }
         if let Some(n) = patch.start_episode {
             if n > MAX_EPISODE {
                 return Err(AppError::validation("startEpisode", format!("起始集需在 1 到 {MAX_EPISODE} 之间")));
@@ -1076,7 +1116,7 @@ impl SubscriptionService<'_> {
         }
         sqlx::query(
             "UPDATE subscription SET status = ?, keyword = ?, feed_url = ?, custom_feed_url = ?, group_name = ?, resolution = ?, subtitle = ?, include_words = ?, exclude_words = ?, episode_offset = ?,
-             start_episode = ?, skipped_episodes = ?, include_any = ?, archived_at = ?, pinned_version = ? WHERE id = ?",
+             start_episode = ?, skipped_episodes = ?, include_any = ?, archived_at = ?, pinned_version = ?, accepted_downgrade = ? WHERE id = ?",
         )
         .bind(&sub.status)
         .bind(&sub.keyword)
@@ -1093,6 +1133,7 @@ impl SubscriptionService<'_> {
         .bind(sub.include_any)
         .bind(&sub.archived_at)
         .bind(&sub.pinned_version)
+        .bind(&sub.accepted_downgrade)
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -1909,7 +1950,7 @@ impl SubscriptionService<'_> {
             }
             list
         };
-        Ok(Prefs {
+        let prefs = Prefs {
             resolution,
             subtitle,
             group: sub.group_name.clone(),
@@ -1922,7 +1963,8 @@ impl SubscriptionService<'_> {
             wait: Duration::minutes(i64::from(settings.subscription.wait_minutes)),
             completed: is_completed(air_date.as_deref(), eps, ended_at, Utc::now()),
             total_eps: eps.and_then(|e| u32::try_from(e).ok()),
-        })
+        };
+        Ok(prefs.with_downgrade(&sub.downgrade_tiers()))
     }
 
     /// 为缺失的集数自动选择资源（不受资源列表的展示上限影响）。
@@ -1990,6 +2032,77 @@ impl SubscriptionService<'_> {
         }
         tx.commit().await?;
         Ok(picks.len())
+    }
+
+    /// 追番后首次搜索完：`needed` 里（已播出、要追、还没有版本的集）按当前要求找不到可选版本的集中，
+    /// 有哪些接受降级后能补上，以及需要接受哪些降级档位。每集取需要档位最少的版本（字幕降级优先于清晰度降级），
+    /// 合并成一组档位后再核对一遍能补上的集。没有能补上的集，或指定了版本时为 None。
+    pub async fn downgrade_offer(&self, sub: &Subscription, settings: &Settings, needed: &[i64]) -> AppResult<Option<DowngradeOffer>> {
+        if sub.pinned_version.is_some() || needed.is_empty() {
+            return Ok(None);
+        }
+        let prefs = self.prefs(sub, settings).await?;
+        let rows: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? AND episode_pending = 0 AND status = 'available' AND trusted = 1"
+        )))
+        .bind(sub.id)
+        .fetch_all(self.db)
+        .await?;
+        let candidates: Vec<Candidate> = rows.iter().map(candidate).collect();
+        // 降级只补单集：自动选集不会选降级档位的合集
+        let singles = |e: i64| candidates.iter().filter(move |c| !c.is_batch && c.episode.is_some_and(|x| i64::from(x) == e));
+        let covers = |c: &Candidate, e: i64| match (c.episode, c.ep_to) {
+            (Some(a), Some(b)) => (i64::from(a)..=i64::from(b)).contains(&e),
+            (Some(a), None) => i64::from(a) == e,
+            _ => false,
+        };
+        let strict = |e: i64| {
+            singles(e).any(|c| rules::acceptable(&prefs, c))
+                || (prefs.completed && candidates.iter().any(|c| c.is_batch && covers(c, e) && rules::acceptable(&prefs, c) && !rules::degraded(&prefs, c)))
+        };
+        let missing: Vec<i64> = needed.iter().copied().filter(|e| !strict(*e)).collect();
+        let mut tiers: Vec<&'static str> = Vec::new();
+        for &e in &missing {
+            let best = singles(e)
+                .filter_map(|c| rules::missing_tiers(&prefs, c))
+                .min_by_key(|need| (need.len(), need.iter().any(|t| t.ends_with('p')), need.contains(&"unknown")));
+            for tier in best.into_iter().flatten() {
+                if !tiers.contains(&tier) {
+                    tiers.push(tier);
+                }
+            }
+        }
+        if tiers.is_empty() {
+            return Ok(None);
+        }
+        let relaxed = prefs.clone().with_downgrade(&tiers);
+        let fillable: Vec<i64> = missing.iter().copied().filter(|e| singles(*e).any(|c| rules::acceptable(&relaxed, c))).collect();
+        if fillable.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(DowngradeOffer {
+            needed: needed.len(),
+            missing,
+            fillable,
+            tiers: tiers.into_iter().map(str::to_owned).collect(),
+        }))
+    }
+
+    /// 接受降级档位（与已接受的合并），之后由调用方重新选集
+    pub async fn accept_downgrade(&self, id: i64, tiers: &[String]) -> AppResult<()> {
+        let sub = self.get(id).await?;
+        let mut list = sub.downgrade_tiers();
+        for tier in parse_tiers(&tiers.join(","))? {
+            if !list.contains(&tier) {
+                list.push(tier);
+            }
+        }
+        sqlx::query("UPDATE subscription SET accepted_downgrade = ? WHERE id = ?")
+            .bind(join_tiers(&list))
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
     }
 
     /// 下载停滞或种子坏了的版本该换成什么：单集按 [`rules::fallback`] 挑同一集符合要求的替代版本，
@@ -2759,6 +2872,7 @@ mod tests {
             archived_at: None,
             pinned_version: None,
             draft: false,
+            accepted_downgrade: String::new(),
         };
         let have: std::collections::BTreeSet<i64> = [1, 2, 4].into();
         assert_eq!(missing_episodes(&sub, 6, &have), vec![3, 5, 6]);
@@ -3244,6 +3358,40 @@ mod tests {
         let rel = svc.releases(id).await.expect("releases");
         let ep8 = rel.iter().find(|r| r.episode == Some(8) && r.status == "selected").expect("ep8");
         assert_eq!(ep8.group_name.as_deref(), Some("云光字幕组"), "繁体版本被排除");
+    }
+
+    #[tokio::test]
+    async fn downgrade_offer_lists_tiers_that_fill_missing_episodes() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        insert(&db, id, "a", "【喵萌奶茶屋】[学生会也有洞][07][1080p][简日双语]", "2026-11-23T14:45:00+00:00").await;
+        insert(&db, id, "b", "[Doomdos] - 学生会也有洞 - 第08话 - [1080p WEB-DL]", "2026-11-30T14:45:00+00:00").await;
+        insert(&db, id, "c", "【喵萌奶茶屋】[学生会也有洞][09][1080p][繁日双语]", "2026-12-07T14:45:00+00:00").await;
+        let settings = quick_settings();
+        let sub = svc.get(id).await.expect("get");
+        let offer = svc.downgrade_offer(&sub, &settings, &[7, 8, 9, 10]).await.expect("offer").expect("some");
+        assert_eq!(offer.missing, vec![8, 9, 10], "第 7 集按要求有版本，第 10 集没有任何版本");
+        assert_eq!(offer.fillable, vec![8, 9]);
+        assert_eq!(offer.tiers, vec!["unknown".to_owned(), "zh-Hant".to_owned()]);
+        assert_eq!(svc.downgrade_offer(&sub, &settings, &[7, 10]).await.expect("offer"), None, "降级也补不上时不提示");
+
+        svc.accept_downgrade(id, &offer.tiers).await.expect("accept");
+        let sub = svc.get(id).await.expect("get");
+        assert_eq!(sub.accepted_downgrade, "unknown,zh-Hant");
+        assert_eq!(svc.auto_select(&sub, &settings).await.expect("select"), 3);
+        assert_eq!(svc.downgrade_offer(&sub, &settings, &[10]).await.expect("offer"), None);
+
+        let bad = SubscriptionPatch {
+            accepted_downgrade: Some("480p".into()),
+            ..Default::default()
+        };
+        assert!(svc.update_with_delta(id, bad).await.is_err());
+        let clear = SubscriptionPatch {
+            accepted_downgrade: Some(String::new()),
+            ..Default::default()
+        };
+        let (view, _) = svc.update_with_delta(id, clear).await.expect("clear");
+        assert_eq!(view.subscription.accepted_downgrade, "");
     }
 
     #[tokio::test]
