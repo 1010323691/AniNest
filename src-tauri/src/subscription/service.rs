@@ -158,6 +158,29 @@ pub fn format_episode_set(set: &std::collections::BTreeSet<i64>) -> String {
     parts.join(",")
 }
 
+/// 追番时选的下载范围：第 `start` 集起；`end` 为空表示一直追到最新，否则只下到第 `end` 集
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeRange {
+    pub start: i64,
+    pub end: Option<i64>,
+}
+
+impl EpisodeRange {
+    /// 换算成起始集与跳过的集：`end` 之后到总集数为止的集记为跳过（不知道总集数时不跳过）
+    pub fn to_fields(self, eps: Option<i64>) -> AppResult<(Option<i64>, String)> {
+        let valid = |n: i64| (1..=MAX_EPISODE).contains(&n);
+        if !valid(self.start) || self.end.is_some_and(|e| !valid(e) || e < self.start) {
+            return Err(AppError::validation("range", "下载范围无效"));
+        }
+        let skipped = match (self.end, eps) {
+            (Some(end), Some(eps)) if eps > end => format_episode_set(&(end + 1..=eps.min(MAX_EPISODE)).collect()),
+            _ => String::new(),
+        };
+        Ok(((self.start > 1).then_some(self.start), skipped))
+    }
+}
+
 /// 播出多久仍没有选到版本才算缺集：字幕组通常一天内发布
 pub const MISSING_GRACE: Duration = Duration::days(2);
 
@@ -937,6 +960,23 @@ impl SubscriptionService<'_> {
         }
         self.set_pin(id, group, version).await?;
         sqlx::query("UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 写入追番时选的下载范围（覆盖起始集与跳过的集）
+    pub async fn set_episode_range(&self, id: i64, range: EpisodeRange) -> AppResult<()> {
+        let (eps,): (Option<i64>,) = sqlx::query_as("SELECT a.eps FROM subscription s JOIN anime a ON a.id = s.anime_id WHERE s.id = ?")
+            .bind(id)
+            .fetch_optional(self.db)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let (start, skipped) = range.to_fields(eps.filter(|e| *e > 0))?;
+        sqlx::query("UPDATE subscription SET start_episode = ?, skipped_episodes = ? WHERE id = ?")
+            .bind(start)
+            .bind(skipped)
             .bind(id)
             .execute(self.db)
             .await?;
@@ -2865,6 +2905,18 @@ mod tests {
         assert!(episode_set("9-3").is_err());
         assert!(episode_set("abc").is_err());
         assert!(episode_set("1-99999").is_err());
+    }
+
+    #[test]
+    fn episode_range_maps_to_start_and_skipped() {
+        let r = |start, end| EpisodeRange { start, end };
+        assert_eq!(r(1, None).to_fields(Some(52)).expect("all"), (None, String::new()));
+        assert_eq!(r(1, Some(10)).to_fields(Some(52)).expect("first"), (None, "11-52".into()));
+        assert_eq!(r(43, None).to_fields(Some(52)).expect("last"), (Some(43), String::new()));
+        assert_eq!(r(5, Some(51)).to_fields(Some(52)).expect("custom"), (Some(5), "52".into()));
+        assert_eq!(r(1, Some(10)).to_fields(None).expect("unknown total"), (None, String::new()));
+        assert!(r(0, None).to_fields(Some(52)).is_err());
+        assert!(r(10, Some(9)).to_fields(Some(52)).is_err());
     }
 
     #[test]

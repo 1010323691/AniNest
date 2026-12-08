@@ -60,11 +60,11 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "search_anime" => discovery::search_anime, keyword: String, offset: Option<i64>;
         "get_anime" => discovery::get_anime, id: i64;
         "list_subscriptions" => subscription::list_subscriptions;
-        "subscribe" => subscription::subscribe, anime_id: i64;
+        "subscribe" => subscription::subscribe, anime_id: i64, range: Option<crate::subscription::service::EpisodeRange>;
         "unsubscribe" => subscription::unsubscribe, id: i64;
         "prepare_subscribe" => subscription::prepare_subscribe, anime_id: i64;
         "draft_status" => subscription::draft_status, draft_id: i64;
-        "confirm_subscribe" => subscription::confirm_subscribe, draft_id: i64, group: Option<String>, version: Option<String>;
+        "confirm_subscribe" => subscription::confirm_subscribe, draft_id: i64, group: Option<String>, version: Option<String>, range: Option<crate::subscription::service::EpisodeRange>;
         "cancel_subscribe" => subscription::cancel_subscribe, draft_id: i64;
         "downgrade_offer" => subscription::downgrade_offer, id: i64;
         "accept_downgrade" => subscription::accept_downgrade, id: i64, tiers: Vec<String>;

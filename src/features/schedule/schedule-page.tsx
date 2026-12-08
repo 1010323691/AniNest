@@ -12,9 +12,7 @@ import { Switch } from "@/components/ui/switch";
 import { Sheet } from "@/components/ui/sheet";
 import { MobileTopBar } from "@/components/mobile/top-bar";
 import { TextTabs } from "@/components/mobile/text-tabs";
-import { PickGroupDialog } from "@/components/anime/pick-group-dialog";
-import { useSettings } from "@/hooks/useSettings";
-import { useSubscribe } from "@/hooks/useSubscriptions";
+import { useFollowAction } from "@/components/anime/follow-action";
 import { useIsMobile } from "@/hooks/useMedia";
 import { useCacheFirst } from "@/hooks/useCacheFirst";
 import { useNow } from "@/hooks/useNow";
@@ -333,15 +331,11 @@ function Tag({ tone, children }: { tone?: "success" | "accent" | "info"; childre
 /** 行尾爱心：未追时点了直接追番（指定字幕组模式先选组）；已追为实心，不在这里取消 */
 function FollowHeart({ anime, followed }: { anime: AnimeSummary; followed: boolean }) {
   const { t } = useTranslation();
-  const subscribe = useSubscribe();
-  const settings = useSettings();
-  const [picking, setPicking] = useState(false);
-  const pinned = settings.data?.subscription.selectionMode === "pinnedGroup";
+  const follow = useFollowAction(anime);
   const onClick = (e: MouseEvent) => {
     e.preventDefault();
     if (followed) return;
-    if (pinned) setPicking(true);
-    else subscribe.mutate(anime);
+    follow.run();
   };
   return (
     <>
@@ -349,13 +343,13 @@ function FollowHeart({ anime, followed }: { anime: AnimeSummary; followed: boole
         type="button"
         aria-label={followed ? t("follow.following") : t("follow.follow")}
         aria-pressed={followed}
-        disabled={subscribe.isPending}
+        disabled={follow.pending}
         onClick={onClick}
-        className={cn("flex size-11 shrink-0 items-center justify-center rounded-full", followed ? "text-accent" : "text-fg-subtle active:bg-surface-3", subscribe.isPending && "opacity-60")}
+        className={cn("flex size-11 shrink-0 items-center justify-center rounded-full", followed ? "text-accent" : "text-fg-subtle active:bg-surface-3", follow.pending && "opacity-60")}
       >
         <Heart className={cn("size-5", followed && "fill-current")} />
       </button>
-      {picking && <PickGroupDialog anime={anime} open={picking} onOpenChange={setPicking} />}
+      {follow.dialog}
     </>
   );
 }

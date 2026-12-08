@@ -114,6 +114,9 @@ export function installMockIpc() {
   mockIPC((ipcCmd, ipcArgs) => {
     // 桌面版所有命令都经由 `api` 转发
     const { cmd, args } = (ipcCmd === "api" ? ipcArgs : { cmd: ipcCmd, args: ipcArgs }) as { cmd: string; args: Record<string, unknown> };
+    // 追番时选的下载范围：只模拟起始集与结束集之后的一段跳过（总集数按 999 算）
+    const mockRange = (range?: { start: number; end: number | null } | null): Partial<Subscription> =>
+      range ? { startEpisode: range.start > 1 ? range.start : null, skippedEpisodes: range.end ? `${range.end + 1}-999` : "" } : {};
     const createSub = (animeId: number, extra: Partial<Subscription> = {}) =>
       bgm(`/v0/subjects/${animeId}`).then((s) => {
           const sub: Subscription = {
@@ -190,8 +193,10 @@ export function installMockIpc() {
       }
       case "list_subscriptions":
         return [...subs.values()];
-      case "subscribe":
-        return createSub((args as { animeId: number }).animeId);
+      case "subscribe": {
+        const { animeId, range } = args as { animeId: number; range?: { start: number; end: number | null } | null };
+        return createSub(animeId, mockRange(range));
+      }
       case "unsubscribe":
         subs.delete((args as { id: number }).id);
         return null;
@@ -239,11 +244,11 @@ export function installMockIpc() {
         drafts.delete((args as { draftId: number }).draftId);
         return null;
       case "confirm_subscribe": {
-        const { draftId, group, version } = args as { draftId: number; group: string | null; version: string | null };
+        const { draftId, group, version, range } = args as { draftId: number; group: string | null; version: string | null; range?: { start: number; end: number | null } | null };
         const d = drafts.get(draftId);
         if (!d) throw { code: "notFound", message: "草稿不存在", field: null };
         drafts.delete(draftId);
-        return createSub(d.animeId, { groupName: group, pinnedVersion: group ? version : null });
+        return createSub(d.animeId, { groupName: group, pinnedVersion: group ? version : null, ...mockRange(range) });
       }
       case "switch_group": {
         const { id, group, version } = args as { id: number; group: string | null; version: string | null };

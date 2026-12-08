@@ -4,7 +4,7 @@ import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
-import { displayName, type AnimeDetail, type AnimeSummary, type DowngradeOffer, type Subscription, type SubscriptionPatch } from "@/types/anime";
+import { displayName, type AnimeDetail, type AnimeSummary, type DowngradeOffer, type EpisodeRange, type Subscription, type SubscriptionPatch } from "@/types/anime";
 import { create } from "zustand";
 import { useTauriEvent } from "./useTauriEvent";
 
@@ -87,9 +87,9 @@ function useInvalidateSubscriptionData() {
 export function useSubscribe() {
   const { t } = useTranslation();
   const invalidate = useInvalidateSubscriptionData();
-  return useMutation<Subscription, AppError, AnimeSummary>({
-    mutationFn: (anime) => ipc.subscribe(anime.id),
-    onSuccess: (sub, anime) => {
+  return useMutation<Subscription, AppError, { anime: AnimeSummary; range: EpisodeRange | null }>({
+    mutationFn: ({ anime, range }) => ipc.subscribe(anime.id, range),
+    onSuccess: (sub, { anime }) => {
       invalidate(anime.id, sub);
       useFollowWatch.getState().add(sub.id);
       toast.success(t("follow.followed", { name: displayName(sub.anime) }), t("follow.followedDesc"));
@@ -102,8 +102,8 @@ export function useSubscribe() {
 export function useConfirmSubscribe() {
   const { t } = useTranslation();
   const invalidate = useInvalidateSubscriptionData();
-  return useMutation<Subscription, AppError, { draftId: number; group: string | null; version: string | null }>({
-    mutationFn: ({ draftId, group, version }) => ipc.confirmSubscribe(draftId, group, version),
+  return useMutation<Subscription, AppError, { draftId: number; group: string | null; version: string | null; range: EpisodeRange | null }>({
+    mutationFn: ({ draftId, group, version, range }) => ipc.confirmSubscribe(draftId, group, version, range),
     onSuccess: (sub) => {
       invalidate(sub.animeId, sub);
       useFollowWatch.getState().add(sub.id);

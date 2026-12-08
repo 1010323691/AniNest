@@ -7,6 +7,7 @@ use crate::scheduler::{self, EVENT_SUBSCRIPTIONS_CHANGED};
 use crate::subscription::groups::GroupSummary;
 use crate::subscription::rules::VersionPin;
 use crate::subscription::service::{
+    EpisodeRange,
     DowngradeOffer, MISSING_GRACE, RefreshOutcome, ReleaseView, SubscriptionPatch, SubscriptionService, SubscriptionView, aired_count, missing_episodes,
 };
 use std::collections::BTreeSet;
@@ -40,9 +41,16 @@ pub fn annotate(state: &Host, view: &mut SubscriptionView, now: chrono::DateTime
 }
 
 /// 一键追番：建立订阅后在后台立即刷新一次资源。
-pub async fn subscribe(state: &Host, anime_id: i64) -> AppResult<SubscriptionView> {
-    let view = SubscriptionService { db: &state.db }.subscribe(&state.bangumi, anime_id).await?;
+/// `range` 是追番弹窗里选的下载范围（长番必选），在首次刷新之前写入；已追番时忽略
+pub async fn subscribe(state: &Host, anime_id: i64, range: Option<EpisodeRange>) -> AppResult<SubscriptionView> {
+    let svc = SubscriptionService { db: &state.db };
+    let followed = svc.find_by_anime(anime_id).await?.is_some();
+    let mut view = svc.subscribe(&state.bangumi, anime_id).await?;
     let id = view.subscription.id;
+    if let Some(range) = range.filter(|_| !followed) {
+        svc.set_episode_range(id, range).await?;
+        view = svc.find_by_anime(anime_id).await?.ok_or(crate::core::AppError::NotFound)?;
+    }
     let host = state.clone();
     Host::spawn(async move {
         if let Err(e) = scheduler::refresh_one(&host, id).await {
@@ -111,11 +119,15 @@ fn parse_version(group: &Option<String>, version: Option<String>) -> AppResult<O
 }
 
 /// 确认追番：草稿转正，按选定的字幕组与版本（都为空则按自动选种）选源并开始下载
-pub async fn confirm_subscribe(state: &Host, draft_id: i64, group: Option<String>, version: Option<String>) -> AppResult<SubscriptionView> {
+pub async fn confirm_subscribe(state: &Host, draft_id: i64, group: Option<String>, version: Option<String>, range: Option<EpisodeRange>) -> AppResult<SubscriptionView> {
     let version = parse_version(&group, version)?;
     let svc = SubscriptionService { db: &state.db };
     let _guard = state.refresh_lock.lock().await;
+    let was_draft = svc.get(draft_id).await?.draft;
     svc.confirm_draft(draft_id, group.as_deref(), version.as_ref()).await?;
+    if let Some(range) = range.filter(|_| was_draft) {
+        svc.set_episode_range(draft_id, range).await?;
+    }
     let settings = state.settings.read().await.clone();
     if svc.reevaluate(draft_id, &settings).await? > 0 {
         state.download_notify.notify_one();
