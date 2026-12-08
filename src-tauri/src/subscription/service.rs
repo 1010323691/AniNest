@@ -2056,16 +2056,15 @@ impl SubscriptionService<'_> {
         let candidates: Vec<Candidate> = rows.iter().map(candidate).collect();
         // 降级只补单集：自动选集不会选降级档位的合集
         let singles = |e: i64| candidates.iter().filter(move |c| !c.is_batch && c.episode.is_some_and(|x| i64::from(x) == e));
-        let covers = |c: &Candidate, e: i64| match (c.episode, c.ep_to) {
-            (Some(a), Some(b)) => (i64::from(a)..=i64::from(b)).contains(&e),
-            (Some(a), None) => i64::from(a) == e,
+        // 与自动选集同口径：已完结时只有覆盖全部缺集的首选档位合集才会被选中，选中后就不缺集了；只覆盖部分集的合集不算
+        let covers_all = |c: &Candidate| match (c.episode, c.ep_to) {
+            (Some(a), Some(b)) => needed.iter().all(|e| (i64::from(a)..=i64::from(b)).contains(e)),
             _ => false,
         };
-        let strict = |e: i64| {
-            singles(e).any(|c| rules::acceptable(&prefs, c))
-                || (prefs.completed && candidates.iter().any(|c| c.is_batch && covers(c, e) && rules::acceptable(&prefs, c) && !rules::degraded(&prefs, c)))
-        };
-        let missing: Vec<i64> = needed.iter().copied().filter(|e| !strict(*e)).collect();
+        if prefs.completed && candidates.iter().any(|c| c.is_batch && covers_all(c) && rules::acceptable(&prefs, c) && !rules::degraded(&prefs, c)) {
+            return Ok(None);
+        }
+        let missing: Vec<i64> = needed.iter().copied().filter(|e| !singles(*e).any(|c| rules::acceptable(&prefs, c))).collect();
         let mut tiers: Vec<&'static str> = Vec::new();
         for &e in &missing {
             let best = singles(e)
@@ -3407,6 +3406,26 @@ mod tests {
         let (view, _) = svc.update_with_delta(id, strict).await.expect("strict");
         assert_eq!(view.subscription.accepted_downgrade, "");
         assert_eq!(svc.downgrade_offer(&view.subscription, &settings, &[10, 11]).await.expect("offer"), None);
+    }
+
+    #[tokio::test]
+    async fn downgrade_offer_ignores_packs_that_do_not_cover_every_missing_episode() {
+        let (_tmp, db, id) = setup().await;
+        let svc = SubscriptionService { db: &db };
+        sqlx::query("UPDATE anime SET air_date = '2025-01-01' WHERE id = 1")
+            .execute(&db)
+            .await
+            .expect("completed");
+        insert(&db, id, "p", "[LoliHouse] 学生会也有洞 [01-06][1080p][简繁]", "2025-04-01T00:00:00+00:00").await;
+        insert(&db, id, "t", "【喵萌奶茶屋】[学生会也有洞][03][1080p][繁日双语]", "2025-04-01T00:00:00+00:00").await;
+        let settings = quick_settings();
+        let sub = svc.get(id).await.expect("get");
+        let needed: Vec<i64> = (1..=12).collect();
+        let offer = svc.downgrade_offer(&sub, &settings, &needed).await.expect("offer").expect("部分合集不会被选，第 3 集要降级");
+        assert_eq!(offer.fillable, vec![3]);
+        assert_eq!(offer.tiers, vec!["zh-Hant".to_owned()]);
+        insert(&db, id, "all", "[LoliHouse] 学生会也有洞 [01-12][1080p][简繁]", "2025-04-02T00:00:00+00:00").await;
+        assert_eq!(svc.downgrade_offer(&sub, &settings, &needed).await.expect("offer"), None, "覆盖全部缺集的合集会被选中");
     }
 
     #[tokio::test]
