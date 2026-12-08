@@ -306,6 +306,8 @@ struct Hints {
     aliases: Vec<String>,
     /// 数据表明是第二季以后
     sequel: bool,
+    /// 续作所属系列第一季的番名：番名只写篇章名（「吞噬星空 宇宙篇」）时，靠它按系列名搜索
+    root_series: Option<String>,
 }
 
 impl Hints {
@@ -317,6 +319,7 @@ impl Hints {
             hant: e.hant.clone(),
             aliases: e.aliases.clone(),
             sequel: e.season.is_some(),
+            root_series: None,
         }
     }
 
@@ -346,6 +349,18 @@ impl Hints {
         });
         list
     }
+}
+
+/// 续作再按系列名搜一次：不写季数、按绝对集数发布的资源搜「某某 第二季」搜不到，取回后按集数判断季度。
+/// 系列名先取订阅关键字去掉季数；关键字里没有季数（只写篇章名，如「吞噬星空 宇宙篇」）时取系列第一季的番名
+fn series_keyword(keyword: &str, root_series: Option<&str>) -> Option<String> {
+    let keyword = keyword.trim();
+    let differs = |s: &str| !s.is_empty() && super::matching::normalize(s) != super::matching::normalize(keyword);
+    let own = strip_season(keyword);
+    if differs(&own) {
+        return Some(own);
+    }
+    root_series.map(str::trim).filter(|s| differs(s)).map(str::to_owned)
 }
 
 /// 条目自己的别名（Bangumi 信息框等）：续作只取带季数的写法，不带季数的多半是系列名，会把前几季的资源当成本番
@@ -1383,9 +1398,7 @@ impl SubscriptionService<'_> {
         let page_site = list.iter().position(|s| s.kind == SiteKind::BangumiPage);
         let mut failed = Vec::new();
         let keyword = sub.keyword.clone();
-        // 续作再按系列名搜一次：不写季数、按绝对集数发布的资源搜「某某 第二季」搜不到，取回后按集数判断季度
-        let series = strip_season(&keyword);
-        let series = (!series.is_empty() && series != keyword.trim()).then_some(series);
+        let series = series_keyword(&keyword, hints.root_series.as_deref());
         let mut set = tokio::task::JoinSet::new();
         for (index, site) in list.iter().enumerate().filter(|(i, _)| Some(*i) != page_site) {
             for kw in hints.keywords(site, &keyword, original, series.as_deref()) {
@@ -1503,7 +1516,11 @@ impl SubscriptionService<'_> {
                 tracing::warn!(id = sub.anime_id, error = %e, "写入番剧信息文件失败");
             }
         }
-        let hints = Hints::new(extra.as_ref());
+        let mut hints = Hints::new(extra.as_ref());
+        hints.root_series = crate::library::series::root(self.db, sub.anime_id)
+            .await?
+            .filter(|r| r.id != sub.anime_id)
+            .map(|r| r.series_name());
         let selected = settings.subscription.selected_sites();
         let (batches, failed) = if let Some(url) = &sub.custom_feed_url {
             let batch = Batch {
@@ -3380,6 +3397,22 @@ mod tests {
         let rel = svc.releases(id).await.expect("releases");
         let ep8 = rel.iter().find(|r| r.episode == Some(8) && r.status == "selected").expect("ep8");
         assert_eq!(ep8.group_name.as_deref(), Some("云光字幕组"), "繁体版本被排除");
+    }
+
+    #[test]
+    fn sequel_searches_by_series_name() {
+        assert_eq!(
+            series_keyword("凡人修仙传 第五季", Some("凡人修仙传 年番")).as_deref(),
+            Some("凡人修仙传"),
+            "关键字去掉季数优先"
+        );
+        assert_eq!(
+            series_keyword("吞噬星空 宇宙篇", Some("吞噬星空")).as_deref(),
+            Some("吞噬星空"),
+            "只写篇章名时用系列第一季的番名"
+        );
+        assert_eq!(series_keyword("吞噬星空 宇宙篇", None), None, "不是续作");
+        assert_eq!(series_keyword("吞噬星空", Some("吞噬星空")), None, "与关键字相同不重复搜");
     }
 
     #[tokio::test]
