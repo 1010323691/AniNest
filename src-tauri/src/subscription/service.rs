@@ -80,20 +80,22 @@ impl Subscription {
         Numbering::for_subject(self.effective_offset(), eps, self.auto_offset == Some(0), names)
     }
 
-    /// 用户不追的集：起始集之前的与跳过的
-    pub fn is_skipped(&self, episode: i64) -> bool {
-        self.start_episode.is_some_and(|s| episode < s) || episode_set(&self.skipped_episodes).is_ok_and(|set| set.contains(&episode))
-    }
-
     /// 接受的降级档位（忽略无法识别的旧值）
     pub fn downgrade_tiers(&self) -> Vec<&'static str> {
         self.accepted_downgrade.split(',').filter_map(|t| rules::downgrade_tier(t.trim())).collect()
     }
 
-    /// 不追的集，按范围给出（单集 from == to），用于自动选集时视同已有
+    /// 不追的集，按范围给出（连续的合并，单集 from == to），用于自动选集时视同已有
     fn skipped_ranges(&self) -> Vec<(i64, i64)> {
         let mut out: Vec<(i64, i64)> = self.start_episode.filter(|s| *s > 1).map(|s| (1, s - 1)).into_iter().collect();
-        out.extend(episode_set(&self.skipped_episodes).unwrap_or_default().into_iter().map(|e| (e, e)));
+        let mut runs: Vec<(i64, i64)> = Vec::new();
+        for e in episode_set(&self.skipped_episodes).unwrap_or_default() {
+            match runs.last_mut() {
+                Some(last) if last.1 + 1 == e => last.1 = e,
+                _ => runs.push((e, e)),
+            }
+        }
+        out.extend(runs);
         out
     }
 }
@@ -158,6 +160,34 @@ pub fn format_episode_set(set: &std::collections::BTreeSet<i64>) -> String {
     parts.join(",")
 }
 
+/// 追番时选的下载范围：第 `start` 集起；`end` 为空表示一直追到最新，否则只下到第 `end` 集
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeRange {
+    pub start: i64,
+    pub end: Option<i64>,
+}
+
+impl EpisodeRange {
+    pub fn validate(self) -> AppResult<()> {
+        let valid = |n: i64| (1..=MAX_EPISODE).contains(&n);
+        if !valid(self.start) || self.end.is_some_and(|e| !valid(e) || e < self.start) {
+            return Err(AppError::validation("range", "下载范围无效"));
+        }
+        Ok(())
+    }
+
+    /// 换算成起始集与跳过的集：`end` 之后的集一直跳过到集号上限（总集数日后上调也不会多下）
+    pub fn to_fields(self) -> AppResult<(Option<i64>, String)> {
+        self.validate()?;
+        let skipped = match self.end {
+            Some(end) if end < MAX_EPISODE => format_episode_set(&(end + 1..=MAX_EPISODE).collect()),
+            _ => String::new(),
+        };
+        Ok(((self.start > 1).then_some(self.start), skipped))
+    }
+}
+
 /// 播出多久仍没有选到版本才算缺集：字幕组通常一天内发布
 pub const MISSING_GRACE: Duration = Duration::days(2);
 
@@ -185,8 +215,9 @@ pub fn aired_count(anime: &AnimeSummary, at: chrono::DateTime<Utc>) -> Option<i6
 
 /// 缺集：起始集到 `aired` 之间、没有跳过、既没选到版本也不在媒体库里的集
 pub fn missing_episodes(sub: &Subscription, aired: i64, have: &std::collections::BTreeSet<i64>) -> Vec<i64> {
+    let skipped = episode_set(&sub.skipped_episodes).unwrap_or_default();
     (sub.start_episode.unwrap_or(1).max(1)..=aired)
-        .filter(|e| !have.contains(e) && !sub.is_skipped(*e))
+        .filter(|e| !have.contains(e) && !skipped.contains(e))
         .collect()
 }
 
@@ -873,11 +904,18 @@ impl SubscriptionService<'_> {
     }
 
     /// 追番。已追则直接返回现有订阅（幂等）；有未确认的草稿时直接转正。
-    pub async fn subscribe(&self, bangumi: &Bangumi, anime_id: i64) -> AppResult<SubscriptionView> {
+    /// `range` 是追番时选的下载范围，与建订阅写在同一条语句里（定时刷新不会先按「全部」选集）；已追番时忽略
+    pub async fn subscribe(&self, bangumi: &Bangumi, anime_id: i64, range: Option<EpisodeRange>) -> AppResult<SubscriptionView> {
         if let Some(existing) = self.find_by_anime(anime_id).await? {
             return Ok(existing);
         }
-        sqlx::query("UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP WHERE anime_id = ? AND draft = 1")
+        let (start, skipped) = match range {
+            Some(r) => r.to_fields()?,
+            None => (None, String::new()),
+        };
+        sqlx::query("UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP, start_episode = ?, skipped_episodes = ? WHERE anime_id = ? AND draft = 1")
+            .bind(start)
+            .bind(&skipped)
             .bind(anime_id)
             .execute(self.db)
             .await?;
@@ -887,9 +925,11 @@ impl SubscriptionService<'_> {
         let detail = bangumi.detail(anime_id).await?;
         self.upsert_anime(&detail.base).await?;
         self.save_aliases(anime_id, &detail.aliases).await?;
-        sqlx::query("INSERT INTO subscription (anime_id, keyword) VALUES (?, ?) ON CONFLICT(anime_id) DO NOTHING")
+        sqlx::query("INSERT INTO subscription (anime_id, keyword, start_episode, skipped_episodes) VALUES (?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING")
             .bind(anime_id)
             .bind(detail.base.display_name())
+            .bind(start)
+            .bind(&skipped)
             .execute(self.db)
             .await?;
         self.find_by_anime(anime_id).await?.ok_or(AppError::NotFound)
@@ -937,6 +977,18 @@ impl SubscriptionService<'_> {
         }
         self.set_pin(id, group, version).await?;
         sqlx::query("UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP WHERE id = ?")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 写入追番时选的下载范围（覆盖起始集与跳过的集）
+    pub async fn set_episode_range(&self, id: i64, range: EpisodeRange) -> AppResult<()> {
+        let (start, skipped) = range.to_fields()?;
+        sqlx::query("UPDATE subscription SET start_episode = ?, skipped_episodes = ? WHERE id = ?")
+            .bind(start)
+            .bind(skipped)
             .bind(id)
             .execute(self.db)
             .await?;
@@ -2868,6 +2920,16 @@ mod tests {
     }
 
     #[test]
+    fn episode_range_maps_to_start_and_skipped() {
+        let r = |start, end| EpisodeRange { start, end };
+        assert_eq!(r(1, None).to_fields().expect("all"), (None, String::new()));
+        assert_eq!(r(1, Some(10)).to_fields().expect("first"), (None, format!("11-{MAX_EPISODE}")));
+        assert_eq!(r(43, None).to_fields().expect("last"), (Some(43), String::new()));
+        assert!(r(0, None).to_fields().is_err());
+        assert!(r(10, Some(9)).to_fields().is_err());
+    }
+
+    #[test]
     fn aired_count_and_missing_episodes() {
         let mut a = anime(1); // 2026-10-03 开播，12 集
         let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).expect("t").with_timezone(&Utc);
@@ -2921,6 +2983,9 @@ mod tests {
         sub.skipped_episodes = "6".into();
         assert_eq!(missing_episodes(&sub, 6, &have), vec![5]);
         assert!(missing_episodes(&sub, 0, &have).is_empty());
+        // 连续的跳过集合并成一段，选集时不逐集展开
+        sub.skipped_episodes = "2,11-3000".into();
+        assert_eq!(sub.skipped_ranges(), vec![(1, 3), (2, 2), (11, 3000)]);
     }
 
     #[tokio::test]

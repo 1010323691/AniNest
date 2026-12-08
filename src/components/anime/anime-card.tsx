@@ -5,14 +5,13 @@ import { useTranslation } from "react-i18next";
 import { airedEps, displayName, titleSeason, weeklyCount, weeksSince, type AnimeSummary } from "@/types/anime";
 import { Cover } from "./cover";
 import { FollowButton } from "./follow-button";
-import { PickGroupDialog } from "./pick-group-dialog";
+import { useFollowAction } from "./follow-action";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
 import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
 import { useLongPress } from "@/hooks/useLongPress";
-import { useSettings } from "@/hooks/useSettings";
-import { useSubscribe, useSubscriptions, useUnsubscribe, useUpdateSubscription } from "@/hooks/useSubscriptions";
+import { useSubscriptions, useUnsubscribe, useUpdateSubscription } from "@/hooks/useSubscriptions";
 import { ipc } from "@/services/ipc";
 import { cn } from "@/lib/utils";
 
@@ -198,20 +197,7 @@ function TouchHeart({ follow, followed, pop, onPopEnd, onOpenActions, corner = "
   );
 }
 
-/** 追番：指定字幕组模式下先弹选组抽屉，否则直接追番 */
 type FollowAction = ReturnType<typeof useFollowAction>;
-
-function useFollowAction(anime: AnimeSummary) {
-  const subscribe = useSubscribe();
-  const settings = useSettings();
-  const [picking, setPicking] = useState(false);
-  const pinned = settings.data?.subscription.selectionMode === "pinnedGroup";
-  return {
-    pending: subscribe.isPending,
-    run: () => (pinned ? setPicking(true) : subscribe.mutate(anime)),
-    dialog: picking ? <PickGroupDialog anime={anime} open={picking} onOpenChange={setPicking} /> : null,
-  };
-}
 
 /** 长按卡片（或点已追番的爱心）弹出的操作表 */
 function CardActions({ anime, followed, follow, open, onOpenChange }: { anime: AnimeSummary; followed: boolean; follow: FollowAction; open: boolean; onOpenChange: (open: boolean) => void }) {

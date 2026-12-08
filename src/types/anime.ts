@@ -181,6 +181,12 @@ export interface GroupVersion {
   releaseCount: number;
 }
 
+/** 追番时选的下载范围：第 start 到第 end 集（end 为空表示不限） */
+export interface EpisodeRange {
+  start: number;
+  end: number | null;
+}
+
 /** 追番前搜索资源的进度（指定字幕组模式） */
 export interface DraftStatus {
   checked: boolean;

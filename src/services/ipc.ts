@@ -20,7 +20,7 @@ import type {
 } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
-import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
+import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
 
@@ -178,12 +178,12 @@ export const ipc = {
   getAnime: (id: number) => call<AnimeDetail>("get_anime", { id }),
 
   listSubscriptions: () => call<Subscription[]>("list_subscriptions"),
-  subscribe: (animeId: number) => call<Subscription>("subscribe", { animeId }),
+  subscribe: (animeId: number, range: EpisodeRange | null = null) => call<Subscription>("subscribe", { animeId, range }),
   /** 指定字幕组模式：先建草稿并后台搜索资源，确认后才算追番 */
   prepareSubscribe: (animeId: number) => call<{ draftId: number; followed: boolean }>("prepare_subscribe", { animeId }),
   draftStatus: (draftId: number) => call<DraftStatus>("draft_status", { draftId }),
   /** group 为 null 表示按自动选种追番 */
-  confirmSubscribe: (draftId: number, group: string | null, version: string | null) => call<Subscription>("confirm_subscribe", { draftId, group, version }),
+  confirmSubscribe: (draftId: number, group: string | null, version: string | null, range: EpisodeRange | null = null) => call<Subscription>("confirm_subscribe", { draftId, group, version, range }),
   cancelSubscribe: (draftId: number) => call<void>("cancel_subscribe", { draftId }),
   /** 首次搜索完后，按当前要求缺的集里接受降级能补上的；没有时为 null */
   downgradeOffer: (id: number) => call<DowngradeOffer | null>("downgrade_offer", { id }),

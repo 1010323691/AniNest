@@ -1083,5 +1083,25 @@
       "1080p": "1080P",
       "720p": "720P"
     }
+  },
+  "range": {
+    "title": "\"{{name}}\" has many episodes — choose what to download",
+    "desc": "{{total}} episodes. Pick the episodes to download before following; without a choice the show is not followed.",
+    "descAiring": "{{total}} episodes, aired up to episode {{aired}}. Pick the episodes to download before following; without a choice the show is not followed.",
+    "all": "All",
+    "first10": "First 10",
+    "last10": "Last 10",
+    "last20": "Last 20",
+    "from": "Episodes",
+    "to": "to",
+    "unit": "",
+    "fromLabel": "First episode",
+    "toLabel": "Last episode",
+    "required": "Use a shortcut above or enter the first and last episode.",
+    "invalid": "Enter episodes between 1 and {{total}}, with the last not before the first.",
+    "bounded": "Episodes {{start}}–{{end}} will be downloaded",
+    "pending": "; unaired ones download once they air",
+    "cancel": "Don't follow",
+    "confirm": "Follow"
   }
 }

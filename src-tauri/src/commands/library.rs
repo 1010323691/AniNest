@@ -40,7 +40,7 @@ async fn follow_matched(state: &Host, ids: &[i64]) -> usize {
                 continue;
             }
         }
-        match super::subscription::subscribe(state, id).await {
+        match super::subscription::subscribe(state, id, None).await {
             Ok(_) => {
                 tracing::info!(id, "有了本地文件，自动追番并补齐缺集");
                 followed += 1;

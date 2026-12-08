@@ -11,7 +11,7 @@ import { ipc } from "@/services/ipc";
 import { sheetOnMobile } from "@/lib/mobile";
 import { cn } from "@/lib/utils";
 import type { AppError } from "@/types/app";
-import { displayName, type AnimeSummary, type DraftStatus, type GroupSummary, type Subscription } from "@/types/anime";
+import { displayName, type AnimeSummary, type DraftStatus, type EpisodeRange, type GroupSummary, type Subscription } from "@/types/anime";
 
 interface PickerProps {
   open: boolean;
@@ -98,7 +98,7 @@ function GroupPicker({ open, onOpenChange, title, description, searching, error,
 }
 
 /** 指定字幕组模式下点「追番」：先建草稿并搜索资源，选定字幕组与版本后确认才算追番；关闭即放弃 */
-export function PickGroupDialog({ anime, open, onOpenChange }: { anime: AnimeSummary; open: boolean; onOpenChange: (open: boolean) => void }) {
+export function PickGroupDialog({ anime, range = null, open, onOpenChange }: { anime: AnimeSummary; range?: EpisodeRange | null; open: boolean; onOpenChange: (open: boolean) => void }) {
   const { t } = useTranslation();
   const confirm = useConfirmSubscribe();
   const [draft, setDraft] = useState<number | null>(null);
@@ -164,6 +164,7 @@ export function PickGroupDialog({ anime, open, onOpenChange }: { anime: AnimeSum
             draftId: draft,
             group: pick?.group ?? null,
             version: pick?.version ?? null,
+            range,
           },
           {
             onSuccess: () => {
