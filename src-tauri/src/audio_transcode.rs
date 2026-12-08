@@ -85,8 +85,9 @@ impl Output {
 
 #[derive(Debug)]
 pub enum Error {
-    /// 等待期间转码被别的请求改到了别处（用户又拖动了）：这个请求作废
-    Superseded,
+    /// 等待期间转码被别的请求改到了别处（用户又拖动了，或另一处在看同一集的别的位置），
+    /// 或转码中途停了：这个请求作废，客户端重试即可
+    Retry,
     Failed(String),
 }
 
@@ -179,7 +180,7 @@ impl Transcoder {
                 // 先放开缓冲的锁再看代次：别处是先锁代次、再锁缓冲
                 drop(st);
                 if !enough && superseded() {
-                    return Err(Error::Superseded);
+                    return Err(Error::Retry);
                 }
                 st = buf.state.lock().unwrap_or_else(|e| e.into_inner());
                 break;
@@ -190,11 +191,14 @@ impl Transcoder {
             let (guard, _) = buf.ready.wait_timeout(st, left.min(Duration::from_secs(1))).unwrap_or_else(|e| e.into_inner());
             drop(guard);
             if superseded() {
-                return Err(Error::Superseded);
+                return Err(Error::Retry);
             }
             st = buf.state.lock().unwrap_or_else(|e| e.into_inner());
         }
         let have = start + st.ends.len() as u64;
+        if st.done && st.stopped && to.is_none_or(|t| have < t) {
+            return Err(Error::Retry);
+        }
         if st.done && st.ends.is_empty() {
             return Err(Error::Failed("ffmpeg 没有输出音频（可能不支持这种编码）".into()));
         }
@@ -204,32 +208,42 @@ impl Transcoder {
             return Ok(out);
         }
         let first = (from - start) as usize;
-        let mut at = if first == 0 { 0 } else { st.ends[first - 1] };
-        st.file.seek(SeekFrom::Start(at))?;
-        for i in first..(end - start) as usize {
-            let mut data = vec![0u8; (st.ends[i] - at) as usize];
-            st.file.read_exact(&mut data)?;
-            at = st.ends[i];
-            out.push(data);
-        }
-        // 写入端按“当前位置在文件末尾”追加：读完把位置放回去
+        let read = |st: &mut Frames, out: &mut Vec<Vec<u8>>| -> io::Result<()> {
+            let mut at = if first == 0 { 0 } else { st.ends[first - 1] };
+            st.file.seek(SeekFrom::Start(at))?;
+            for i in first..(end - start) as usize {
+                let mut data = vec![0u8; (st.ends[i] - at) as usize];
+                st.file.read_exact(&mut data)?;
+                at = st.ends[i];
+                out.push(data);
+            }
+            Ok(())
+        };
+        let res = read(&mut st, &mut out);
+        // 写入端按“当前位置在文件末尾”追加：不论读成没读成，都把位置放回去
         st.file.seek(SeekFrom::End(0))?;
+        res?;
         Ok(out)
     }
 
     /// 能给出第 `[from, to)` 帧的转码进程：现有的进程已经转到或很快转到那里就用它，否则从 `from` 重启
     fn job_for(&self, from: u64, to: Option<u64>) -> Result<(u64, u64, Arc<Buffer>), Error> {
         let mut slot = self.job.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(job) = &slot.1 {
+        let generation = slot.0;
+        if let Some(job) = slot.1.as_mut() {
+            // 读完了输出不等于转到了结尾：ffmpeg 中途被杀或出错退出时，后面还得重新转
+            let exited_ok = job.child.try_wait().ok().flatten().is_some_and(|s| s.success());
             let st = job.buf.state.lock().unwrap_or_else(|e| e.into_inner());
             let have = job.start + st.ends.len() as u64;
             let lookahead = LOOKAHEAD_SECS * u64::from(self.output.sample_rate) / FRAME_SAMPLES;
             let covered = to.is_some_and(|t| t <= have);
-            // 转到了音轨结尾（或出错）：它之后的位置就是音轨末尾之后，不必重启
-            let ended = st.done && !st.stopped;
+            // 转到了音轨结尾：它之后的位置就是音轨末尾之后，不必重启
+            let ended = st.done && !st.stopped && exited_ok;
             let soon = !st.done && from <= have + lookahead;
             if from >= job.start && (covered || ended || soon) {
-                return Ok((slot.0, job.start, job.buf.clone()));
+                let buf = job.buf.clone();
+                drop(st);
+                return Ok((generation, job.start, buf));
             }
         }
         slot.1 = None; // 先结束旧进程
@@ -241,15 +255,19 @@ impl Transcoder {
 
     fn spawn(&self, start: u64) -> Result<Job, Error> {
         let mut cmd = Command::new(&self.ffmpeg);
-        cmd.args(["-nostdin", "-v", "error"]);
+        // 格子按 MKV 里的绝对时间排（分片的视频时间也是）。ffmpeg 默认把时间戳减去文件最早的时间戳、
+        // -ss 也从那里算，文件不从 0 开始时就会错开；所以保留原始时间戳（-copyts），-ss 按绝对时间（-seek_timestamp）
+        cmd.args(["-nostdin", "-v", "error", "-copyts"]);
         if start > 0 {
             let secs = (start * FRAME_SAMPLES) as f64 / f64::from(self.output.sample_rate);
-            cmd.args(["-ss", &format!("{secs:.6}")]);
+            // 只让 ffmpeg 跳到附近的包，不让它自己精确裁剪（配合 -copyts 时它会把起点再算一遍）：
+            // 多出来的开头由下面的 aresample 按 first_pts 裁掉
+            cmd.args(["-seek_timestamp", "1", "-noaccurate_seek", "-ss", &format!("{secs:.6}")]);
         }
         cmd.arg("-i").arg(&self.source);
         cmd.args(["-map", &format!("0:a:{}", self.audio_index), "-vn", "-sn", "-dn"]);
-        // 补齐音轨开头的空白和中间的缺口，输出的第一个采样正好在起点上，后面不漂移
-        cmd.args(["-af", "aresample=async=1:first_pts=0"]);
+        // 补齐或裁掉开头、补齐中间的缺口，输出的第一个采样正好落在格子的起点上，后面不漂移
+        cmd.args(["-af", &format!("aresample=async=1:first_pts={}", start * FRAME_SAMPLES)]);
         cmd.args(["-ac", &self.output.channels.to_string(), "-ar", &self.output.sample_rate.to_string()]);
         cmd.args(["-c:a", "aac", "-b:a", self.output.bitrate(), "-f", "adts", "pipe:1"]);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -277,10 +295,14 @@ impl Transcoder {
         std::thread::Builder::new()
             .name("audio-transcode".into())
             .spawn(move || {
-                if let Err(e) = collect(stdout, &sink, ahead, IDLE) {
-                    tracing::warn!(error = %e, "读取 ffmpeg 输出失败");
-                }
-                sink.state.lock().unwrap_or_else(|e| e.into_inner()).done = true;
+                let failed = collect(stdout, &sink, ahead, IDLE)
+                    .inspect_err(|e| tracing::warn!(error = %e, "读取 ffmpeg 输出失败"))
+                    .is_err();
+                let mut st = sink.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.done = true;
+                // 出错时已有的帧还能用，但后面不是音轨的结尾：之后的请求从那里重新转
+                st.stopped |= failed;
+                drop(st);
                 sink.ready.notify_all();
             })
             .map_err(|e| Error::Failed(format!("无法启动转码线程：{e}")))?;

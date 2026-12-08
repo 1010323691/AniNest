@@ -31,6 +31,8 @@ pub enum Error {
     /// 编码或文件结构不支持转封装，原因用于日志
     Unsupported(String),
     NotFound,
+    /// 暂时给不出（音频转码正被别的请求改到别处），客户端稍后重试
+    Retry,
     Io(std::io::Error),
 }
 
@@ -201,7 +203,11 @@ fn build_plan(path: &Path, target: Target) -> Result<Plan> {
     if points.is_empty() {
         return Err(unsupported("没有 Cues 索引（可能还没下载完）"));
     }
-    let mut segments = vec![Boundary { time_ns: 0, cluster: first }];
+    // 第一片从第一个关键帧的时间算起：文件不从 0 开始时（如从 TS 剪出来的），0 到它之间没有视频，不能单独成片
+    let mut segments = vec![Boundary {
+        time_ns: points[0].0.max(0),
+        cluster: first,
+    }];
     for (t, cluster) in points {
         let last = segments.last().map_or(0, |b| b.time_ns);
         // 离片尾太近的不再分界，免得最后一片只有零点几秒
@@ -789,8 +795,7 @@ pub fn segment(path: &Path, n: usize, target: Target) -> Result<Vec<u8>> {
         let first = frame_at(p.segments[n].time_ns);
         let end = p.segments.get(n + 1).map(|b| frame_at(b.time_ns));
         let frames = t.frames(first, end).map_err(|e| match e {
-            // 用户又拖动了，这个分片的请求已经没人要
-            audio_transcode::Error::Superseded => Error::NotFound,
+            audio_transcode::Error::Retry => Error::Retry,
             audio_transcode::Error::Failed(msg) => Error::Io(std::io::Error::other(msg)),
         })?;
         if !frames.is_empty() {

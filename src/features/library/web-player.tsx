@@ -674,6 +674,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
             onEnded={ended}
             onError={(e) => {
               // 3：解码失败，4：编码或封装不支持（如没装 HEVC 扩展的 Windows、转封装不支持的 MKV）
+              // hls.js 播放时解码错误由它自己恢复，恢复不了会退回读原文件（见 useHlsJs）
+              if (playback.hlsJs) return;
               const code = e.currentTarget.error?.code;
               if (isDesktopLocal() && (code === 3 || code === 4)) void fallbackToMpv();
               else setFailed(true);

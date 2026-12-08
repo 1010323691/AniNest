@@ -114,6 +114,13 @@ async fn hls_part(State(host): State<Host>, Path((id, name)): Path<(i64, String)
             Ok((axum::http::StatusCode::UNSUPPORTED_MEDIA_TYPE, reason).into_response())
         }
         Err(hls::Error::NotFound) => Err(AppError::NotFound),
+        // hls.js 与 Safari 对 5xx 会重试，对 4xx 直接判为失败
+        Err(hls::Error::Retry) => Ok((
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "1")],
+            "转码正在切换位置，请重试",
+        )
+            .into_response()),
         Err(hls::Error::Io(e)) => Err(e.into()),
     }
 }
@@ -165,10 +172,16 @@ pub struct AudioInfo {
 pub async fn audio_info(host: &Host, id: i64) -> AppResult<AudioInfo> {
     let video = media_path(host, id).await?;
     let path = crate::library::fsutil::long_path(&video);
-    let codec = tokio::task::spawn_blocking(move || hls::main_audio_codec(&path))
-        .await
-        .map_err(|e| AppError::Platform(format!("读取音轨信息异常：{e}")))?
-        .unwrap_or(None);
+    // 网络盘卡住时不让播放页一直等：读不出来就当作不知道，播放页照旧读原文件
+    let codec = match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::task::spawn_blocking(move || hls::main_audio_codec(&path)),
+    )
+    .await
+    {
+        Ok(Ok(Ok(codec))) => codec,
+        _ => None,
+    };
     Ok(AudioInfo {
         codec,
         can_transcode: crate::audio_transcode::ffmpeg().is_some(),

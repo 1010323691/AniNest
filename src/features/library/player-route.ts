@@ -23,15 +23,11 @@ export const remuxMkv = (() => {
   return v.canPlayType("video/x-matroska") === "" && v.canPlayType("application/vnd.apple.mpegurl") !== "";
 })();
 
-/** Chromium 直接读 MKV 时能出声的音轨（Matroska CodecID） */
+/**
+ * Chromium 直接读 MKV 时能出声的音轨（Matroska CodecID）。杜比的两种不算：Edge 的 canPlayType 说能解 MP4 里的，
+ * 不代表直读 MKV 时也能解，拿不准就转码
+ */
 const CHROMIUM_AUDIO = /^A_(AAC|FLAC|OPUS|VORBIS|MPEG\/L3|PCM\/)/;
-
-/** 浏览器直接读原文件时，这种音轨有没有声音。杜比的两种看浏览器自己怎么说（Windows 上的 Edge 能解） */
-function directAudioPlays(codec: string): boolean {
-  if (CHROMIUM_AUDIO.test(codec)) return true;
-  const mime = codec === "A_AC3" ? 'audio/mp4; codecs="ac-3"' : codec === "A_EAC3" ? 'audio/mp4; codecs="ec-3"' : null;
-  return mime !== null && document.createElement("video").canPlayType(mime) !== "";
-}
 
 /** Chromium 上要不要先问服务器主音轨是什么：读原文件的 MKV，且浏览器支持 MSE（hls.js 要用）。桌面本地版播不了时转 mpv，不走这条路 */
 const probeAudio = (file: MediaFile) => !remuxMkv && MKV.test(file.path) && !isDesktopLocal() && typeof MediaSource !== "undefined";
@@ -67,7 +63,7 @@ export function usePlayback(file: MediaFile | null): Playback {
   // 问不到（旧版服务器没有这个接口）就照旧读原文件
   if (probe && audio.isPending) return none;
   const codec = audio.data?.codec;
-  if (probe && codec && audio.data?.canTranscode && !directAudioPlays(codec) && failedId !== file.id) {
+  if (probe && codec && audio.data?.canTranscode && !CHROMIUM_AUDIO.test(codec) && failedId !== file.id) {
     return { src: undefined, hlsJs: mediaHref(`/api/media/${file.id}/hls-aac/index.m3u8`), hlsFailed: () => setFailedId(file.id) };
   }
   return { ...none, src: mediaUrl(file.id) };
@@ -95,7 +91,10 @@ export function useHlsJs(video: RefObject<HTMLVideoElement | null>, url: string 
             hls.recoverMediaError();
             return;
           }
+          // 退回读原文件后从现在的位置接着播，不跳回打开时的进度
+          const at = el.currentTime;
           hls.destroy();
+          if (at > 0) el.addEventListener("loadedmetadata", () => (el.currentTime = at), { once: true });
           onFailed();
         });
         hls.loadSource(url);
