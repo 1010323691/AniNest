@@ -1497,8 +1497,13 @@ impl SubscriptionService<'_> {
             tracing::warn!(id = sub.anime_id, error = %e, "解析番剧所属系列失败，暂按独立番剧整理");
         }
         // 媒体库里已有系列目录时写上信息文件（系列第一季的信息），媒体服务器按 ID 刮削
+        // 续作（系列第二季以后，不含剧场版等衍生作品）所属系列第一季的番名，按系列名搜索时用
+        let mut root_series = None;
         if let Some(folder) = crate::library::series::folder(self.db, sub.anime_id).await? {
             let root = crate::library::series::root(self.db, sub.anime_id).await?;
+            if !folder.is_specials() {
+                root_series = root.as_ref().filter(|r| r.id != sub.anime_id).map(|r| r.series_name());
+            }
             let show = folder.show_dir(&settings.storage.library_dir);
             let root_extra = match &root {
                 Some(r) if r.id != sub.anime_id => bangumi.data.entry(r.id, r.air_date.as_deref(), Utc::now().timestamp()),
@@ -1517,10 +1522,7 @@ impl SubscriptionService<'_> {
             }
         }
         let mut hints = Hints::new(extra.as_ref());
-        hints.root_series = crate::library::series::root(self.db, sub.anime_id)
-            .await?
-            .filter(|r| r.id != sub.anime_id)
-            .map(|r| r.series_name());
+        hints.root_series = root_series;
         let selected = settings.subscription.selected_sites();
         let (batches, failed) = if let Some(url) = &sub.custom_feed_url {
             let batch = Batch {
