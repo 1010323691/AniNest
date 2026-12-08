@@ -1,6 +1,6 @@
 //! 追番：订阅的增删改查、资源刷新与自动选集。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
@@ -448,6 +448,46 @@ pub struct RefreshOutcome {
 }
 
 /// 资源记录 → 选择规则的候选
+/// 自动选集视同已有的集：已选的版本、媒体库里已有的集（`have`）、用户不追的集
+fn chosen_ranges(sub: &Subscription, rows: &[ReleaseView], have: &[(i64,)]) -> Vec<Chosen> {
+    let ep = |e: Option<i64>| e.and_then(|e| u32::try_from(e).ok());
+    let mut chosen: Vec<Chosen> = rows
+        .iter()
+        .filter(|r| r.status == "selected")
+        .filter_map(|r| {
+            let from = ep(r.episode)?;
+            Some(Chosen {
+                from,
+                to: ep(r.ep_to).unwrap_or(from).max(from),
+                group: r.group_name.clone(),
+                locked: r.locked,
+            })
+        })
+        .collect();
+    // 媒体库里已有的集（导入、扫描或旧任务留下的文件）视同已选：不再单独下载，也不洗版。
+    // 不锁定：已完结的番仍可用合集补缺集，合集里已有的集整理时保留原文件
+    for e in have.iter().filter_map(|(e,)| ep(Some(*e))) {
+        chosen.push(Chosen {
+            from: e,
+            to: e,
+            group: None,
+            locked: false,
+        });
+    }
+    // 用户不追的集（起始集之前、跳过的）视同已锁定：不单独下载，也不选包含它们的合集
+    for (from, to) in sub.skipped_ranges() {
+        if let (Some(from), Some(to)) = (ep(Some(from)), ep(Some(to))) {
+            chosen.push(Chosen {
+                from,
+                to,
+                group: None,
+                locked: true,
+            });
+        }
+    }
+    chosen
+}
+
 fn candidate(r: &ReleaseView) -> Candidate {
     let ep = |e: Option<i64>| e.and_then(|e| u32::try_from(e).ok());
     Candidate {
@@ -1986,45 +2026,11 @@ impl SubscriptionService<'_> {
         .bind(sub.id)
         .fetch_all(&mut *tx)
         .await?;
-        let ep = |e: Option<i64>| e.and_then(|e| u32::try_from(e).ok());
-        let mut chosen: Vec<Chosen> = rows
-            .iter()
-            .filter(|r| r.status == "selected")
-            .filter_map(|r| {
-                let from = ep(r.episode)?;
-                Some(Chosen {
-                    from,
-                    to: ep(r.ep_to).unwrap_or(from).max(from),
-                    group: r.group_name.clone(),
-                    locked: r.locked,
-                })
-            })
-            .collect();
-        // 媒体库里已有的集（导入、扫描或旧任务留下的文件）视同已选：不再单独下载，也不洗版。
-        // 不锁定：已完结的番仍可用合集补缺集，合集里已有的集整理时保留原文件
         let have: Vec<(i64,)> = sqlx::query_as("SELECT DISTINCT episode FROM media_file WHERE anime_id = ? AND missing = 0 AND episode IS NOT NULL")
             .bind(sub.anime_id)
             .fetch_all(&mut *tx)
             .await?;
-        for e in have.into_iter().filter_map(|(e,)| ep(Some(e))) {
-            chosen.push(Chosen {
-                from: e,
-                to: e,
-                group: None,
-                locked: false,
-            });
-        }
-        // 用户不追的集（起始集之前、跳过的）视同已锁定：不单独下载，也不选包含它们的合集
-        for (from, to) in sub.skipped_ranges() {
-            if let (Some(from), Some(to)) = (ep(Some(from)), ep(Some(to))) {
-                chosen.push(Chosen {
-                    from,
-                    to,
-                    group: None,
-                    locked: true,
-                });
-            }
-        }
+        let chosen = chosen_ranges(sub, &rows, &have);
         let candidates: Vec<Candidate> = rows.iter().filter(|r| r.status == "available" && r.trusted).map(candidate).collect();
         let picks = rules::select(&prefs, &candidates, &chosen, Utc::now());
         for pick in &picks {
@@ -2038,36 +2044,48 @@ impl SubscriptionService<'_> {
         Ok(picks.len())
     }
 
-    /// 追番后首次搜索完：`needed` 里（已播出、要追、还没有版本的集）按当前要求找不到可选版本的集中，
-    /// 有哪些接受降级后能补上，以及需要接受哪些降级档位。每集取需要档位最少的版本（字幕降级优先于清晰度降级），
-    /// 合并成一组档位后再核对一遍能补上的集。没有能补上的集，或指定了版本、清晰度、字幕时为 None。
+    /// 追番后首次搜索完：`needed` 里（已播出、要追、还没有版本的集）按当前要求自动选集选不上的集中，
+    /// 有哪些接受降级后能选上，以及需要接受哪些降级档位。是否选得上直接用 [`rules::select`] 判断（不计等待窗口），
+    /// 与实际自动选集同口径。没有能补上的集，或指定了版本、清晰度、字幕时为 None。
     pub async fn downgrade_offer(&self, sub: &Subscription, settings: &Settings, needed: &[i64]) -> AppResult<Option<DowngradeOffer>> {
         // 指定了版本，或单独指定了清晰度、字幕：用户明确只要这一种，不劝降级
         if sub.pinned_version.is_some() || sub.resolution.is_some() || sub.subtitle.is_some() || needed.is_empty() {
             return Ok(None);
         }
-        let prefs = self.prefs(sub, settings).await?;
+        let prefs = Prefs {
+            wait: Duration::zero(),
+            ..self.prefs(sub, settings).await?
+        };
         let rows: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? AND episode_pending = 0 AND status = 'available' AND trusted = 1"
+            "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id = ? AND episode_pending = 0 AND status IN ('available', 'selected')"
         )))
         .bind(sub.id)
         .fetch_all(self.db)
         .await?;
-        let candidates: Vec<Candidate> = rows.iter().map(candidate).collect();
-        // 降级只补单集：自动选集不会选降级档位的合集
-        let singles = |e: i64| candidates.iter().filter(move |c| !c.is_batch && c.episode.is_some_and(|x| i64::from(x) == e));
-        // 与自动选集同口径：已完结时只有覆盖全部缺集的首选档位合集才会被选中，选中后就不缺集了；只覆盖部分集的合集不算
-        let covers_all = |c: &Candidate| match (c.episode, c.ep_to) {
-            (Some(a), Some(b)) => needed.iter().all(|e| (i64::from(a)..=i64::from(b)).contains(e)),
-            _ => false,
+        let have: Vec<(i64,)> = sqlx::query_as("SELECT DISTINCT episode FROM media_file WHERE anime_id = ? AND missing = 0 AND episode IS NOT NULL")
+            .bind(sub.anime_id)
+            .fetch_all(self.db)
+            .await?;
+        let chosen = chosen_ranges(sub, &rows, &have);
+        let candidates: Vec<Candidate> = rows.iter().filter(|r| r.status == "available" && r.trusted).map(candidate).collect();
+        // 与自动选集同一套规则（不计等待窗口）：按某组要求会选上哪些集
+        let picked = |p: &Prefs| -> BTreeSet<i64> {
+            let ids: HashSet<i64> = rules::select(p, &candidates, &chosen, Utc::now()).into_iter().map(|s| s.id).collect();
+            candidates
+                .iter()
+                .filter(|c| ids.contains(&c.id))
+                .filter_map(|c| Some((i64::from(c.episode?), i64::from(c.ep_to.or(c.episode)?))))
+                .flat_map(|(a, b)| a..=b)
+                .collect()
         };
-        if prefs.completed && candidates.iter().any(|c| c.is_batch && covers_all(c) && rules::acceptable(&prefs, c) && !rules::degraded(&prefs, c)) {
-            return Ok(None);
-        }
-        let missing: Vec<i64> = needed.iter().copied().filter(|e| !singles(*e).any(|c| rules::acceptable(&prefs, c))).collect();
+        let strict = picked(&prefs);
+        let missing: Vec<i64> = needed.iter().copied().filter(|e| !strict.contains(e)).collect();
+        // 每集取需要档位最少的单集版本（字幕降级优先于清晰度降级），合并成一组档位
         let mut tiers: Vec<&'static str> = Vec::new();
         for &e in &missing {
-            let best = singles(e)
+            let best = candidates
+                .iter()
+                .filter(|c| !c.is_batch && c.episode.is_some_and(|x| i64::from(x) == e))
                 .filter_map(|c| rules::missing_tiers(&prefs, c))
                 .min_by_key(|need| (need.len(), need.iter().any(|t| t.ends_with('p')), need.contains(&"unknown")));
             for tier in best.into_iter().flatten() {
@@ -2079,8 +2097,8 @@ impl SubscriptionService<'_> {
         if tiers.is_empty() {
             return Ok(None);
         }
-        let relaxed = prefs.clone().with_downgrade(&tiers);
-        let fillable: Vec<i64> = missing.iter().copied().filter(|e| singles(*e).any(|c| rules::acceptable(&relaxed, c))).collect();
+        let relaxed = picked(&prefs.clone().with_downgrade(&tiers));
+        let fillable: Vec<i64> = missing.iter().copied().filter(|e| relaxed.contains(e)).collect();
         if fillable.is_empty() {
             return Ok(None);
         }
@@ -3377,7 +3395,11 @@ mod tests {
         assert_eq!(offer.missing, vec![8, 9, 10], "第 7 集按要求有版本，第 10 集没有任何版本");
         assert_eq!(offer.fillable, vec![8, 9]);
         assert_eq!(offer.tiers, vec!["unknown".to_owned(), "zh-Hant".to_owned()]);
-        assert_eq!(svc.downgrade_offer(&sub, &settings, &[7, 10]).await.expect("offer"), None, "降级也补不上时不提示");
+        assert_eq!(
+            svc.downgrade_offer(&sub, &settings, &[7, 10]).await.expect("offer"),
+            None,
+            "降级也补不上时不提示"
+        );
 
         svc.accept_downgrade(id, &offer.tiers).await.expect("accept");
         let sub = svc.get(id).await.expect("get");
@@ -3421,11 +3443,32 @@ mod tests {
         let settings = quick_settings();
         let sub = svc.get(id).await.expect("get");
         let needed: Vec<i64> = (1..=12).collect();
-        let offer = svc.downgrade_offer(&sub, &settings, &needed).await.expect("offer").expect("部分合集不会被选，第 3 集要降级");
+        let offer = svc
+            .downgrade_offer(&sub, &settings, &needed)
+            .await
+            .expect("offer")
+            .expect("部分合集不会被选，第 3 集要降级");
         assert_eq!(offer.fillable, vec![3]);
         assert_eq!(offer.tiers, vec!["zh-Hant".to_owned()]);
         insert(&db, id, "all", "[LoliHouse] 学生会也有洞 [01-12][1080p][简繁]", "2025-04-02T00:00:00+00:00").await;
-        assert_eq!(svc.downgrade_offer(&sub, &settings, &needed).await.expect("offer"), None, "覆盖全部缺集的合集会被选中");
+        assert_eq!(
+            svc.downgrade_offer(&sub, &settings, &needed).await.expect("offer"),
+            None,
+            "覆盖全部缺集的合集会被选中"
+        );
+
+        // 从第 3 集开始追：合集含不追的集，自动选集不会选它，第 5 集只有繁体单集，仍要提示
+        insert(&db, id, "t5", "【喵萌奶茶屋】[学生会也有洞][05][1080p][繁日双语]", "2025-04-01T00:00:00+00:00").await;
+        sqlx::query("UPDATE subscription SET start_episode = 3 WHERE id = ?")
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("start");
+        let sub = svc.get(id).await.expect("get");
+        let needed: Vec<i64> = (3..=12).collect();
+        let offer = svc.downgrade_offer(&sub, &settings, &needed).await.expect("offer").expect("合集含不追的集");
+        assert_eq!(offer.fillable, vec![3, 5]);
+        assert_eq!(svc.auto_select(&sub, &settings).await.expect("select"), 0, "与自动选集一致：按原要求选不上");
     }
 
     #[tokio::test]

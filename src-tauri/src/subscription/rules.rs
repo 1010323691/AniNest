@@ -219,7 +219,11 @@ impl Prefs {
     /// 在降级顺序末尾追加额外接受的档位（已有的不重复）
     pub fn with_downgrade(mut self, tiers: &[&'static str]) -> Self {
         for &tier in tiers {
-            let list = if tier.ends_with('p') { &mut self.resolution_fallback } else { &mut self.subtitle_fallback };
+            let list = if tier.ends_with('p') {
+                &mut self.resolution_fallback
+            } else {
+                &mut self.subtitle_fallback
+            };
             if !list.contains(&tier) {
                 list.push(tier);
             }
