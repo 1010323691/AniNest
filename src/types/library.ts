@@ -127,6 +127,14 @@ export interface SubtitleTrack {
   default: boolean;
 }
 
+/** 播放页决定怎么取流要用的音轨信息 */
+export interface MediaAudio {
+  /** 主音轨的 Matroska CodecID（如 `A_EAC3`）；不是 MKV 或没有音轨时为空 */
+  codec: string | null;
+  /** 服务器能不能把音轨转成 AAC */
+  canTranscode: boolean;
+}
+
 export interface SubtitleFonts {
   /** 服务器上的中文后备字体 */
   fallback: { name: string; url: string } | null;

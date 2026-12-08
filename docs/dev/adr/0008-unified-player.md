@@ -1,6 +1,6 @@
 # ADR 0008：三端统一用播放页，桌面版按条件改用 mpv
 
-- 状态：已接受（2026-12-06），部分取代 [ADR 0004](0004-player.md)；2026-12-07 修订：内封字幕改为程序自己解析 MKV，不再使用 ffmpeg；macOS 的 MKV 改为转封装成 HLS 在播放页播（见文末两节「修订」）
+- 状态：已接受（2026-12-06），部分取代 [ADR 0004](0004-player.md)；2026-12-07 修订：内封字幕改为程序自己解析 MKV，不再使用 ffmpeg；macOS 的 MKV 改为转封装成 HLS 在播放页播；2026-12-09 修订：AC-3 / E-AC-3 音轨也转封装，DTS / TrueHD / MP3 等音轨用 ffmpeg 转成 AAC，Chromium 上解不了的音轨改用 hls.js 播转码后的 HLS（见文末各节「修订」）
 
 ## 背景
 
@@ -58,10 +58,43 @@ ADR 0004 里关于 mpv 会话的部分（JSON IPC、独立配置目录、进度�
 - 只搬运帧、不解码，CPU 占用可以忽略。Jellyfin 对 Safari 也是这么做的（容器不兼容时只转封装成 HLS），区别是它用 ffmpeg，这里沿用 `mkv.rs` 自己解析。
 - 分片按 Cues 里的视频关键帧切（目标 4 秒起，到下一个关键帧为止）。第 n 片就是文件里第 n 个分界关键帧的数据块到下一个分界关键帧之间的所有数据块，每一帧恰好落在一片里；拖动时只生成要看的那片，不用先扫整个文件。分界块的精确位置在用到时扫一遍所在的簇头找出来（不依赖 CueRelativePosition，簇不从关键帧开始也行）。
 - MKV 只存显示时间。解码时间取本片显示时间排序后的序列，显示时间偏移可为负（trun 版本 1，CMAF 的做法），不必知道编码器的帧重排深度。音频每帧时长按编码算（AAC 1024、FLAC 读帧头、Opus 读 TOC），拆开 Xiph / EBML / 固定大小三种 lacing。
-- 支持：视频 H.264（avc1）、HEVC（hvc1，参数集要在 CodecPrivate 里；`hev1` WebKit 不认）、AV1；音频 AAC、FLAC、Opus。用默认音轨；它转不了时只换同语言的音轨，不会换成评论音轨或其他语言的配音；主音轨没标语言时也不换（这些情况交给 mpv）。其他（DTS、TrueHD、AC-3 / E-AC-3、MP3、VP9，没有 Cues 的下载中文件）接口回 415，播放页报错误码 4，桌面版照旧自动转到 mpv。
+- 支持：视频 H.264（avc1）、HEVC（hvc1，参数集要在 CodecPrivate 里；`hev1` WebKit 不认）、AV1；音频 AAC、FLAC、Opus、AC-3、E-AC-3（后两种见下一节修订）。用默认音轨；它转不了时只换同语言的音轨，不会换成评论音轨或其他语言的配音；主音轨没标语言时也不换（这些情况交给 mpv）。其他（DTS、TrueHD、MP3、VP9，没有 Cues 的下载中文件）接口回 415，播放页报错误码 4，桌面版照旧自动转到 mpv。
 - 判断用不用 HLS 在前端（`player-route.ts` 的 `remuxMkv`）：浏览器原生支持 HLS、不认 MKV，且不是 Chromium。所以网页版在 Safari / iPhone 上也走这条路；Windows（WebView2）与 Chrome 仍直接读原文件。
 - 验证：ffmpeg 生成的 H.264 / Hi10P / HEVC 10bit × AAC / FLAC / Opus 样片，转出的流逐帧解码哈希与原文件一致，包数一致；在 WKWebView 里跨分片连续播放无丢帧，拖动后的画面与原片同一时刻一致；簇不从关键帧开始的文件每片都以关键帧开头。
 
 已知限制：多音轨时只能用选中的那一条（播放页还没有切音轨）；没有 Cues 的文件（下载中、少数封装器）不能转。
+
+## 修订（2026-12-09）：AC-3 / E-AC-3 音轨也转封装
+
+iPad 上个别片子报“浏览器无法播放”，服务端日志是 `音频编码 A_EAC3 不支持`（国漫 WEB-DL 常见：E-AC-3 主音轨，另带没标语言的 AAC 音轨，所以也没换轨）。
+
+- WebKit 自带杜比解码，AC-3 / E-AC-3 原样放进 fMP4 就能播，不用转码。Jellyfin 对 Safari 也是直接复制这两种音轨（jellyfin-web 的 `browserDeviceProfile` 探测后把 `ac3`、`eac3` 列进 fMP4 HLS 可直通的编码），只有 Chromium、Firefox 才转成 AAC。
+- MKV 里这两种编码没有 CodecPrivate：建计划时读音轨的第一帧（`mkv::first_frame`，只找开头两个簇），从帧头生成 `dac3` / `dec3`（ETSI TS 102 366 附录 F，取法与 FFmpeg 的 movenc 一致）。每帧时长：AC-3 固定 1536 个采样，E-AC-3 按帧头里的块数算。减半采样率（fscod 3）不支持。
+- 验证：ffmpeg 编的 AC-3 / E-AC-3 × 2.0 / 5.1 样片，转出的音频包与原文件逐字节一致，`dac3` / `dec3` 与 ffmpeg 封装 MP4 写出的相同；出问题的真实文件（HEVC 10bit + E-AC-3 2.0）转出后用 AVFoundation（与 WKWebView、Safari 同一套解码）试播和拖动正常。
+
+## 修订（2026-12-09）：DTS、TrueHD、MP3 等音轨用 ffmpeg 转成 AAC
+
+WebKit 解不了 DTS 和 TrueHD；MP3 它能解，但放在 fMP4 分片的 HLS 里不出声（Jellyfin 的结论相同：jellyfin-web #5419 之后 MP3 不再放进 fMP4，一律转码）。这三种只能转码，做法与 Jellyfin 一致：视频照搬，只把音频转成 AAC。
+
+- 解码器没有可用的纯 Rust 实现（symphonia 不支持 DTS、TrueHD），用 ffmpeg 外部程序（`src-tauri/src/audio_transcode.rs`）。Docker 镜像里带一个精简构建：只有 MKV 解封装、音频解码和 AAC 编码，没有任何视频编解码，几 MB，LGPL；2026-12-07 去掉的是 apt 装的完整 ffmpeg（一百多 MB），不是一回事。桌面版不带：找不到 ffmpeg（`ANINEST_FFMPEG` 或 PATH）时照旧报 415、转到 mpv，mpv 播的是原始音轨，比转码好。
+- 只有“没有能原样搬运的音轨”时才转码，转的是主音轨。除了这三种，Vorbis、PCM、ALAC 以及原样搬运时头信息不对的音轨也走这条路。
+- 分片是按需生成的，而 AAC 编码器有状态，不能每片各转各的（片与片之间会有缝）。做法：转码输出落在固定的格子上，第 j 帧对应源音轨第 `j × 1024` 个采样起的一帧，分片要哪几帧只由它的时间范围决定。一个 ffmpeg 进程从头转到尾，输出（ADTS）拆成帧存进临时文件；请求的位置在已转出的范围之后 30 秒以内就等它转到，否则（拖动）杀掉进程，从那一帧用 `-ss` 重新起一个。Jellyfin 拖动时同样是重启 ffmpeg。
+- ffmpeg 的 AAC 编码器有 1024 个采样的起始延迟，每个进程的第 0 个包丢掉后正好对上格子。`aresample=async=1:first_pts=0` 补齐音轨开头的空白与中间的缺口，保证不漂移。
+- 输出：采样率 48 kHz（44.1 kHz 一族保持 44.1），声道最多 5.1，码率 96k / 192k / 384k（单声道 / 立体声 / 5.1）。
+- 验证：ffmpeg 编的 DTS（2.0、5.1）、TrueHD、MP3 样片，顺序生成时解码结果与源逐采样对齐（偏移 0）；倒序生成（每片都重启转码）时偏差 16–24 个采样（不到 0.5 毫秒，来自 MKV 毫秒精度的时间戳）；AVFoundation 试播与拖动正常。本机（Apple 芯片）转码速度在 100 倍速以上。
+
+- 节流：转码比播放快得多，不让它一口气转完。转出的部分超出播放页请求过的位置 3 分钟就停下不读管道，ffmpeg 写不进去自然停住、不占 CPU，请求跟上来再继续；停着超过 10 分钟没有请求（播放页关了或暂停很久）就结束进程，之后再来请求时从那一帧重新起。
+
+已知限制：多音轨时只转主音轨。
+
+## 修订（2026-12-09）：Chromium 上音轨解不了时，改用 hls.js 播转码后的 HLS
+
+Chrome / Edge 直接读 MKV 原文件，主音轨是 DTS、TrueHD、AC-3、E-AC-3 时有画面没声音，而且不报错，播放页无从察觉。
+
+- 播放页打开 MKV 前先问服务器主音轨是什么（`media_audio` 命令：Matroska CodecID，加上服务器有没有 ffmpeg）。浏览器直接读能出声的（AAC、FLAC、Opus、Vorbis、MP3、PCM；杜比的两种按 `canPlayType` 的回答，Windows 上的 Edge 能解）照旧读原文件。
+- 解不了、服务器又能转码时，走 `/api/media/{id}/hls-aac/…`：和给 WebKit 的 HLS 是同一套转封装，只是杜比音轨不再原样搬运，也转成 AAC（`hls::Target::Mse`）。Chromium 没有原生 HLS，用 hls.js（MSE）播；用的是精简构建，按需加载，用不到时不下载。Jellyfin 的网页端同样是 hls.js 加“视频照搬、音频转 AAC”。
+- hls.js 播不了（如文件没有 Cues 转不了）时退回读原文件：有画面、没声音，与改动前一样。问不到音轨信息（桌面远程模式连着旧版服务器）也照旧读原文件。
+- 桌面本地版不走这条路：播不了时转到 mpv，mpv 播的是原始音轨。桌面远程模式（WebView2 连 Docker 服务端）走这条路，本机媒体代理加了对应的转发。
+- 验证：本机起服务端，在 Chromium 里实测 DTS 5.1、TrueHD、AC-3 5.1 三种样片都经 hls.js 播放，音频有解码输出，拖动后继续播放；MP3 的样片照旧直接读原文件。
 
 已知限制（不再优化）：iPhone Safari 上长按 2× 倍速，切换瞬间画面会停 250–470ms。这是 WebKit 的平台问题（[Bug 163433](https://bugs.webkit.org/show_bug.cgi?id=163433)，2016 年至今未修），只要视频带声音在播，改 `playbackRate` 就会让音频重新对齐、画面跟着停。2026-12 真机实测：原生 HLS、MP4 直连、hls.js（ManagedMediaSource）都一样；切换时临时静音、关保音调也没用；只有从开播起就静音才不卡。西瓜播放器、ArtPlayer 的长按倍速同样只是改 `playbackRate`。唯一可能绕开的「视频静音 + 独立音频元素」要下两份流并自己维持音画同步，代价过高，决定不做。

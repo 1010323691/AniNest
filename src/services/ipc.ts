@@ -19,7 +19,7 @@ import type {
   UpdateInfo,
 } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
-import type { DirListing, DownloadOverview, LibraryEntry, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
+import type { DirListing, DownloadOverview, LibraryEntry, MediaAudio, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
@@ -235,6 +235,8 @@ export const ipc = {
   getMediaBase: () => call<string | null>("get_media_base"),
   /** 播放页：一个文件可用的字幕（外挂 + 内封文字字幕） */
   listSubtitles: (id: number) => call<SubtitleTrack[]>("list_subtitles", { id }),
+  /** 播放页：主音轨的编码，以及服务器能否把它转成 AAC */
+  mediaAudio: (id: number) => call<MediaAudio>("media_audio", { id }),
   /** 播放页：ASS 字幕要用的字体（MKV 附带字体与系统里的中文后备字体） */
   subtitleFonts: (id: number) => call<SubtitleFonts>("subtitle_fonts", { id }),
   /** 桌面版：macOS 找不到 mpv 时打开 mpv 官网安装页 */

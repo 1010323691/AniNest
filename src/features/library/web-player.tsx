@@ -16,7 +16,7 @@ import { SUB_OFF, rememberSubtitle, subtitleUrl, useAssRenderer, useSubtitleTrac
 import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
 import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
-import { needsMpv, videoSrc } from "./player-route";
+import { needsMpv, useHlsJs, usePlayback } from "./player-route";
 import { GestureLayer, MobilePlayerInfo, TouchControls, useBrightness, useTouchControls, type TouchPanel } from "./web-player-touch";
 import { useSetWatched } from "./episodes";
 import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
@@ -140,6 +140,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const subs = useSubtitleTracks(file, settings?.subscription.subtitleLanguage ?? "zh-Hans");
   const subTrack = subs.tracks.find((t) => t.id === subs.selected) ?? null;
   const assState = useAssRenderer(video, file, subTrack);
+  const playback = usePlayback(file);
+  useHlsJs(video, playback.hlsJs, playback.hlsFailed);
   // 外部播放器用带签名、有时效的链接，不需要输入密码；打开时先取好，复制时不用再等网络（剪贴板要求在点击时同步写入）
   const remoteBackend = isRemoteBackend();
   const link = useQuery({ queryKey: ["media-link", file?.id], queryFn: () => ipc.mediaLink(file?.id ?? 0), enabled: !!file && remoteBackend, staleTime: 60 * 60 * 1000 }).data;
@@ -627,7 +629,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           <video
             ref={video}
             key={file.id}
-            src={videoSrc(file)}
+            src={playback.src}
             autoPlay
             playsInline
             className="size-full"

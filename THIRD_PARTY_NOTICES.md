@@ -11,6 +11,7 @@
 | Boost 1.89（仅头文件） | libtorrent 依赖 | BSL-1.0 | https://www.boost.org/ | 已接入 |
 | mpv | 播放器 | GPL-2.0+ 或 LGPL-2.1+（取决于构建选项） | https://github.com/mpv-player/mpv | Windows 构建时由 scripts/fetch-mpv.ps1 下载固定版本并校验 SHA-256，同时放入 mpv 与 libass 的许可证全文（`mpv/licenses/`）；macOS（Apple 芯片）由 scripts/fetch-mpv-macos.sh 下载 mpv 0.42.0 官方构建（mpv.app，要求 macOS 15+）并校验 SHA-256，许可证全文在 `mpv/licenses/`；开启插帧时改用插帧组件里的同一官方构建（见下文插帧组件） |
 | FFmpeg | mpv 解码 | LGPL-2.1+ / GPL（取决于构建选项） | https://github.com/FFmpeg/FFmpeg | 随 mpv 构建 |
+| FFmpeg 8.1.4（精简构建） | Docker 镜像：Safari 解不了的音轨（DTS、TrueHD、MP3 等）转成 AAC | LGPL-2.1+ | https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz | 由 Dockerfile 从官方源码包（校验 SHA-256）构建，只含 MKV 解封装、音频解码和 AAC 编码；作为独立程序调用，许可证全文在镜像的 `/usr/share/doc/aninest/` |
 | libass | ASS 字幕渲染 | ISC | https://github.com/libass/libass | 随 mpv 构建 |
 | Vulkan 加载器（vulkan-1.dll） | mpv 的 Windows 构建硬依赖；没有显卡 Vulkan 驱动的电脑上也能让 mpv 启动 | Apache-2.0 / MIT | https://github.com/KhronosGroup/Vulkan-Loader | Windows 构建时由 scripts/fetch-mpv.ps1 从 LunarG 运行时组件包取固定版本并校验 SHA-256，许可证全文在 `mpv/licenses/vulkan-runtime-LICENSE.txt` |
 | AMD FSR 1 着色器（AMD_FSR_rgb_RT.glsl） | 设置里的「超分」：画面需要放大时用 FSR 放大并锐化 | MIT | 取自 https://github.com/Kristijan1001/MPVonCrack（HyperMPV）提交 c6d17bee 的 `portable_config/shaders/`，是 AMD FidelityFX FSR 1 的 mpv 改版 | 编进桌面版程序（`src-tauri/src/player/shaders/`），版权声明保留在文件头 |
@@ -19,7 +20,7 @@
 
 ## 主要开发依赖
 
-fast2s（MIT，繁体转简体）、Tauri（MIT/Apache-2.0）、React（MIT）、Vite（MIT）、axum（MIT）、SQLite（公有领域）、Tailwind CSS（MIT）、Radix UI（MIT）、Lucide（ISC）、TanStack Query（MIT）、Zustand（MIT）、i18next（MIT）、SQLx（MIT/Apache-2.0）、cxx（MIT/Apache-2.0）、Tokio（MIT）、Reqwest（MIT/Apache-2.0）、quick-xml（MIT）、Tracing（MIT）、keyring（MIT/Apache-2.0）。
+fast2s（MIT，繁体转简体）、hls.js（Apache-2.0，Chromium 上播放转码后的 HLS）、Tauri（MIT/Apache-2.0）、React（MIT）、Vite（MIT）、axum（MIT）、SQLite（公有领域）、Tailwind CSS（MIT）、Radix UI（MIT）、Lucide（ISC）、TanStack Query（MIT）、Zustand（MIT）、i18next（MIT）、SQLx（MIT/Apache-2.0）、cxx（MIT/Apache-2.0）、Tokio（MIT）、Reqwest（MIT/Apache-2.0）、quick-xml（MIT）、Tracing（MIT）、keyring（MIT/Apache-2.0）。
 
 ## 外部服务
 

@@ -103,6 +103,15 @@ const MPV_NOTICE = `mpv（含 FFmpeg、libass 等）
   如需获取与所分发版本完全对应的源码，请在本项目仓库提交 issue，我们会在三年内提供。
   macOS 与 Docker 版不附带 mpv。`;
 
+// 版本与构建选项以 Dockerfile 的 ffmpeg 阶段为准
+const FFMPEG_NOTICE = `FFmpeg 8.1.4
+  仅 Docker 镜像附带（/usr/local/bin/ffmpeg），作为独立程序由 AniNest 启动：播放页在 Safari 上遇到解不了的音轨
+  （DTS、TrueHD、MP3 等）时，用它把音频转成 AAC。未修改、未链接其代码。
+  由本项目的 Dockerfile 从官方源码包（https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz，校验 SHA-256）构建，
+  只启用 MKV 解封装、音频解码和 AAC 编码，未启用 --enable-gpl / --enable-nonfree，按 LGPL-2.1-or-later 分发。
+  许可证全文见镜像内 /usr/share/doc/aninest/FFMPEG_COPYING.LGPLv2.1；完整的构建选项见本项目仓库的 Dockerfile。
+  桌面版安装包不附带这个程序。`;
+
 // 超分着色器编进桌面版程序；插帧组件不进安装包，用户开启插帧时下载，许可证全文在组件的 licenses 文件夹里
 const fsrShader = readFileSync(join(root, "src-tauri/src/player/shaders/AMD_FSR_rgb_RT.glsl"), "utf8").replace(/\r\n/g, "\n");
 const FSR_LICENSE = fsrShader.slice(0, fsrShader.indexOf("// Mod of")).replace(/^\/\/ ?/gm, "").trim();
@@ -150,6 +159,7 @@ const npmList = npmPackages();
 const body = [
   section("原生组件", nativeComponents()),
   `${RULE}\n随 Windows 安装包分发的播放器\n${RULE}\n\n${MPV_NOTICE}\n`,
+  `${RULE}\n随 Docker 镜像分发的音频转码程序\n${RULE}\n\n${FFMPEG_NOTICE}\n`,
   `${RULE}\n画质增强（超分与插帧）\n${RULE}\n\n${ENHANCE_NOTICE}\n`,
   section("Rust 依赖（桌面版与服务端版）", rustList),
   section("网页界面依赖（npm）", npmList),

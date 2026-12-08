@@ -1,5 +1,7 @@
 //! AniNest：桌面版（Windows / macOS）与服务端版（NAS / Docker 网页访问）共用的应用核心。
 
+#[cfg(feature = "media")]
+mod audio_transcode;
 mod commands;
 mod config;
 mod core;

@@ -37,7 +37,7 @@ pub enum SampleEntry {
         height: u16,
         config: Vec<u8>,
     },
-    /// 音频：`mp4a`（esds）、`fLaC`（dfLa）、`Opus`（dOps）
+    /// 音频：`mp4a`（esds）、`fLaC`（dfLa）、`Opus`（dOps）、`ac-3`（dac3）、`ec-3`（dec3）
     Audio {
         fourcc: [u8; 4],
         channels: u16,

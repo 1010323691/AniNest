@@ -1056,7 +1056,19 @@ fn find_block_reader<R: Read + Seek>(r: &mut Reader<R>, info: &Info, cluster: u6
 pub fn read_frames(path: &Path, info: &Info, cluster: u64, from: u64, to: Option<u64>, tracks: &[&MediaTrack]) -> io::Result<Vec<Frame>> {
     let file = File::open(path)?;
     let mut r = Reader::new(file)?;
-    read_frames_reader(&mut r, info, cluster, from, to, tracks)
+    read_frames_reader(&mut r, info, cluster, from, to, tracks, false)
+}
+
+/// 一条轨在文件里的第一帧（AC-3 这类没有 CodecPrivate 的编码，参数要从帧头读）。
+/// 只在开头的两个簇里找：没有数据的轨不必扫完整个文件
+pub fn first_frame(path: &Path, info: &Info, track: &MediaTrack) -> io::Result<Option<Vec<u8>>> {
+    let Some(cluster) = info.first_cluster else {
+        return Ok(None);
+    };
+    let file = File::open(path)?;
+    let mut r = Reader::new(file)?;
+    let frames = read_frames_reader(&mut r, info, cluster, cluster, None, &[track], true)?;
+    Ok(frames.into_iter().next().map(|f| f.data))
 }
 
 /// 一次读出的帧数据总量上限
@@ -1069,12 +1081,16 @@ fn read_frames_reader<R: Read + Seek>(
     from: u64,
     to: Option<u64>,
     tracks: &[&MediaTrack],
+    first_only: bool,
 ) -> io::Result<Vec<Frame>> {
     let mut out = Vec::new();
     let mut total = 0usize;
     let res = walk_blocks(r, info, cluster, to, |r, b| {
         if b.element < from {
             return Ok(Walk::Next);
+        }
+        if first_only && b.clusters_seen > 2 {
+            return Ok(Walk::Stop);
         }
         let start = r.pos;
         let (track, rel) = block_head(r)?;
@@ -1111,7 +1127,7 @@ fn read_frames_reader<R: Read + Seek>(
                 data,
             });
         }
-        Ok(Walk::Next)
+        Ok(if first_only { Walk::Stop } else { Walk::Next })
     });
     match res {
         Ok(()) => Ok(out),
@@ -1807,7 +1823,7 @@ pub(crate) mod tests {
         let found = find_block_reader(&mut r, &info, cues[1].cluster, 1, 2_000_000_000).expect("find");
         assert_eq!(found, Some(key_at), "找到簇中间的关键帧");
 
-        let all = read_frames_reader(&mut r, &info, cues[0].cluster, cues[0].cluster, None, &[video, audio]).expect("frames");
+        let all = read_frames_reader(&mut r, &info, cues[0].cluster, cues[0].cluster, None, &[video, audio], false).expect("frames");
         let got: Vec<(u64, i64, u16, bool, Vec<u8>)> = all
             .iter()
             .map(|f| (f.track, f.block_ns / 1_000_000, f.lace, f.keyframe, f.data.clone()))
@@ -1826,12 +1842,12 @@ pub(crate) mod tests {
             ]
         );
         // 按字节范围切：到关键帧之前、从关键帧开始
-        let head = read_frames_reader(&mut r, &info, cues[0].cluster, cues[0].cluster, Some(key_at), &[video]).expect("head");
+        let head = read_frames_reader(&mut r, &info, cues[0].cluster, cues[0].cluster, Some(key_at), &[video], false).expect("head");
         assert_eq!(
             head.iter().map(|f| f.data.clone()).collect::<Vec<_>>(),
             vec![b"I0".to_vec(), b"P1".to_vec(), b"P2".to_vec()]
         );
-        let tail = read_frames_reader(&mut r, &info, cues[1].cluster, key_at, None, &[video]).expect("tail");
+        let tail = read_frames_reader(&mut r, &info, cues[1].cluster, key_at, None, &[video], false).expect("tail");
         assert_eq!(tail.iter().map(|f| f.data.clone()).collect::<Vec<_>>(), vec![b"I3".to_vec()]);
     }
 
@@ -1863,11 +1879,11 @@ pub(crate) mod tests {
                 if let Ok(cues) = read_cues_reader(&mut r, &info) {
                     for c in cues {
                         let _ = find_block_reader(&mut r, &info, c.cluster, c.track, c.time_ns);
-                        let _ = read_frames_reader(&mut r, &info, c.cluster, c.cluster, None, &tracks);
+                        let _ = read_frames_reader(&mut r, &info, c.cluster, c.cluster, None, &tracks, false);
                     }
                 }
                 if let Some(first) = info.first_cluster {
-                    let _ = read_frames_reader(&mut r, &info, first, first, None, &tracks);
+                    let _ = read_frames_reader(&mut r, &info, first, first, None, &tracks, false);
                 }
             }
         }
