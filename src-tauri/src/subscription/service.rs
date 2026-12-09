@@ -913,12 +913,14 @@ impl SubscriptionService<'_> {
             Some(r) => r.to_fields()?,
             None => (None, String::new()),
         };
-        sqlx::query("UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP, start_episode = ?, skipped_episodes = ? WHERE anime_id = ? AND draft = 1")
-            .bind(start)
-            .bind(&skipped)
-            .bind(anime_id)
-            .execute(self.db)
-            .await?;
+        sqlx::query(
+            "UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP, start_episode = ?, skipped_episodes = ? WHERE anime_id = ? AND draft = 1",
+        )
+        .bind(start)
+        .bind(&skipped)
+        .bind(anime_id)
+        .execute(self.db)
+        .await?;
         if let Some(existing) = self.find_by_anime(anime_id).await? {
             return Ok(existing);
         }

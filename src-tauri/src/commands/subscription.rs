@@ -7,8 +7,8 @@ use crate::scheduler::{self, EVENT_SUBSCRIPTIONS_CHANGED};
 use crate::subscription::groups::GroupSummary;
 use crate::subscription::rules::VersionPin;
 use crate::subscription::service::{
-    EpisodeRange,
-    DowngradeOffer, MISSING_GRACE, RefreshOutcome, ReleaseView, SubscriptionPatch, SubscriptionService, SubscriptionView, aired_count, missing_episodes,
+    DowngradeOffer, EpisodeRange, MISSING_GRACE, RefreshOutcome, ReleaseView, SubscriptionPatch, SubscriptionService, SubscriptionView, aired_count,
+    missing_episodes,
 };
 use std::collections::BTreeSet;
 
@@ -113,7 +113,13 @@ fn parse_version(group: &Option<String>, version: Option<String>) -> AppResult<O
 }
 
 /// 确认追番：草稿转正，按选定的字幕组与版本（都为空则按自动选种）选源并开始下载
-pub async fn confirm_subscribe(state: &Host, draft_id: i64, group: Option<String>, version: Option<String>, range: Option<EpisodeRange>) -> AppResult<SubscriptionView> {
+pub async fn confirm_subscribe(
+    state: &Host,
+    draft_id: i64,
+    group: Option<String>,
+    version: Option<String>,
+    range: Option<EpisodeRange>,
+) -> AppResult<SubscriptionView> {
     let version = parse_version(&group, version)?;
     if let Some(range) = range {
         range.validate()?;
