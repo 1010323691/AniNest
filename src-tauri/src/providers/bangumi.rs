@@ -1427,7 +1427,7 @@ impl Bangumi {
             });
         }
         // 没有正篇：沿前传、续集连成一串的剧场版（GODZILLA 三部曲）共用一个剧名（各部番名的共同开头「哥斯拉」）；
-        // 单独一部的剧场版用自己的番名。单集 OVA 放进自己的 Specials，不当作只有一集的 Season 01
+        // 单独一部的剧场版用自己的番名。其他没有正篇的作品（单集 OVA 等）照旧放自己的 Season 01
         // 只对剧场版连串：动态漫画、网络短剧等不是剧场版的衍生作品照旧单独成目录
         let chain = if film.is_some() { self.film_chain(&me).await? } else { Vec::new() };
         let without = |n: &str| {
@@ -1447,7 +1447,7 @@ impl Bangumi {
                 ..plain(first.summary(), derivative, false)
             });
         }
-        let single = eps == Some(1) || film.is_some();
+        let season = if film.is_some() { 0 } else { 1 };
         let folder = film.as_ref().map(|_| {
             let cn = without(display(&me)).unwrap_or_else(|| display(&me).to_owned());
             (without(&me.name).unwrap_or_else(|| cn.clone()), cn)
@@ -1455,14 +1455,7 @@ impl Bangumi {
         Ok(SeriesRoot {
             film,
             folder,
-            ..plain(
-                me.summary(),
-                SeriesPlace {
-                    season: if single { 0 } else { 1 },
-                    offset: 0,
-                },
-                false,
-            )
+            ..plain(me.summary(), SeriesPlace { season, offset: 0 }, false)
         })
     }
 

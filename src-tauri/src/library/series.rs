@@ -626,7 +626,7 @@ mod tests {
             ]),
         )
         .await;
-        for id in [1, 2, 3] {
+        for id in [1, 2, 3, 7] {
             cache(&db, &format!("/v0/subjects/{id}/subjects"), rel(&[("番外篇", 899)])).await;
         }
         for id in [1, 3, 7] {

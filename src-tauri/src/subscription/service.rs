@@ -757,6 +757,14 @@ fn release_title_match(title: &str, names: &[&str]) -> TitleMatch {
     title_matches(&release_name(title), names)
 }
 
+/// 剧场版订阅：只凭去掉「剧场版」字样的别名（常就是同名 TV 的番名）对上的资源可能是 TV 整季包，入库但不自动下载
+fn only_by_stripped_alias(m: TitleMatch, title: &str, strict: &[&str], has_stripped: bool) -> TitleMatch {
+    match m {
+        TitleMatch::Exact if has_stripped && release_title_match(title, strict) != TitleMatch::Exact => TitleMatch::Likely,
+        m => m,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SeasonFit {
     This,
@@ -1703,7 +1711,11 @@ impl SubscriptionService<'_> {
         } else {
             Vec::new()
         };
-        names.extend(movie_aliases.iter().map(String::as_str));
+        // 「剧场版 X」去掉字样后的 X 常就是同名 TV 的番名：只凭它对上的资源（TV 整季包）入库但不自动下载
+        let (stripped, added): (Vec<&String>, Vec<&String>) = movie_aliases.iter().partition(|a| !a.starts_with("剧场版 "));
+        names.extend(added.iter().map(|s| s.as_str()));
+        let strict = names.clone();
+        names.extend(stripped.iter().map(|s| s.as_str()));
 
         let span = SeasonSpan {
             offset,
@@ -1735,6 +1747,8 @@ impl SubscriptionService<'_> {
                     Some(_) if !b.verified => keyword_match(i, &names, &span),
                     _ => release_title_match(&i.title, &names),
                 })
+                .zip(&b.items)
+                .map(|(m, i)| only_by_stripped_alias(m, &i.title, &strict, !stripped.is_empty()))
                 .collect();
             // 自定义 RSS 里同时有本番和其他番剧时只信任番名一致的条目；全都对不上则视为本番专用 feed（命名方式不同）
             let custom_mixed = b.site.is_none() && matches.contains(&TitleMatch::Exact) && matches.iter().any(|m| *m != TitleMatch::Exact);
@@ -3897,6 +3911,24 @@ mod tests {
         assert_eq!(svc.raise_eps(anime_id, Some(0), 52).await.expect("unknown"), Some(52));
         assert_eq!(stored().await, Some(52));
         assert_eq!(svc.raise_eps(anime_id, None, 0).await.expect("empty"), None);
+    }
+
+    #[test]
+    fn film_releases_matched_only_by_the_tv_name_are_not_auto_downloaded() {
+        // 剧场版「剧场版 白箱」：去掉字样的别名「白箱」就是 TV 的番名
+        let strict = ["剧场版 白箱", "劇場版 SHIROBAKO"];
+        let names = ["剧场版 白箱", "劇場版 SHIROBAKO", "白箱", "SHIROBAKO"];
+        let check = |title: &str| only_by_stripped_alias(release_title_match(title, &names), title, &strict, true);
+        assert_eq!(check("[VCB-Studio] 白箱 / SHIROBAKO [Ma10p_1080p]"), TitleMatch::Likely, "TV 整季包");
+        assert_eq!(check("[G] 剧场版 白箱 [1080p][简体]"), TitleMatch::Exact);
+        assert_eq!(check("[G] 劇場版 SHIROBAKO [1080p]"), TitleMatch::Exact);
+        // 番名本身不带「剧场版」（柯南、哥斯拉）：没有去字样的别名，不降级
+        let names = ["哥斯拉 怪兽行星", "剧场版 哥斯拉 怪兽行星"];
+        let title = "[EX8][哥斯拉：怪兽行星][2017][1080p][WEB][简体][x264]";
+        assert_eq!(
+            only_by_stripped_alias(release_title_match(title, &names), title, &names, false),
+            TitleMatch::Exact
+        );
     }
 
     #[tokio::test]
