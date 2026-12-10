@@ -64,6 +64,24 @@ pub fn episode_path(library: &Path, anime_title: &str, year: Option<i32>, season
         .join(format!("{} - S{season:02}E{episode:02}.{ext}", sanitize_component(anime_title)))
 }
 
+/// 剧场版：`<库>/<番剧名 (年份)>/Specials/<番剧名> - M01 - <副标题>.mkv`，编号是在系列里的上映顺序
+/// `show` 是番剧目录，`name` 是文件名开头的系列名
+pub fn film_path(_library: &Path, show: &Path, name: &str, number: u32, subtitle: Option<&str>, ext: &str) -> PathBuf {
+    let file = match subtitle.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sub) => format!("{} - M{number:02} - {sub}.{ext}", name.trim()),
+        None => format!("{} - M{number:02}.{ext}", name.trim()),
+    };
+    show.join("Specials").join(sanitize_component(&file))
+}
+
+/// 剧场版文件名里的编号：`名侦探柯南 - M01 - 计时引爆摩天楼` → 1
+pub fn film_number(stem: &str) -> Option<u32> {
+    stem.split(" - ").skip(1).find_map(|part| {
+        let digits = part.strip_prefix('M')?;
+        (!digits.is_empty() && digits.len() <= 3 && digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse().ok())?
+    })
+}
+
 /// 特别篇（剧场版、OVA、SP 等无集数的视频）：`<库>/<番剧名 (年份)>/Specials/<番剧名> - S00E01.mkv`。
 /// 已有与 `src` 内容相同的文件时复用其位置（重复整理不会产生新编号），否则取下一个空闲编号。
 pub fn special_path(library: &Path, anime_title: &str, year: Option<i32>, ext: &str, src: &Path) -> PathBuf {

@@ -65,6 +65,10 @@ pub struct DownloadTask {
     #[serde(skip)]
     pub folder_offset: i64,
     #[serde(skip)]
+    pub folder_film_no: Option<i64>,
+    #[serde(skip)]
+    pub folder_film_title: Option<String>,
+    #[serde(skip)]
     pub tag: String,
     #[serde(skip)]
     pub info_hash: Option<String>,
@@ -189,7 +193,8 @@ const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state,
       AND n.racing = 0 AND n.superseded = 0 AND n.completed_at IS NULL ORDER BY n.id LIMIT 1) END AS race_with,
     t.engine_queued AS queued, t.parked, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover,
     COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name) AS folder_title,
-    substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, COALESCE(sr.episode_offset, 0) AS folder_offset, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
+    substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, COALESCE(sr.episode_offset, 0) AS folder_offset,
+    sr.film_no AS folder_film_no, sr.film_title AS folder_film_title, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
     a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress,
     (t.subscription_id IS NOT NULL AND COALESCE(r.is_batch, 0) = 0 AND COALESCE(r.episode, t.episode) IS NOT NULL
@@ -595,12 +600,14 @@ impl Downloads<'_> {
         let ext = ext_of(&src).unwrap_or_else(|| "mkv".into());
         // 续作放进第一季的系列目录（`Season NN`）；没有番剧信息时沿用原做法，以任务标题为目录名、第 1 季
         let folder = match &t.folder_title {
-            Some(folder_title) => Folder::from_row(folder_title.clone(), t.folder_year.as_deref(), t.folder_season, t.folder_offset),
+            Some(folder_title) => Folder::from_row(folder_title.clone(), t.folder_year.as_deref(), t.folder_season, t.folder_offset)
+                .with_film(t.folder_film_no, t.folder_film_title.clone()),
             None => Folder {
                 title: title.to_owned(),
                 year: None,
                 season: 1,
                 offset: 0,
+                film: None,
             },
         };
         // 衍生作品的这一集已在系列 Specials 里（换了版本）：沿用原编号替换，不另占新编号
@@ -612,9 +619,12 @@ impl Downloads<'_> {
             (true, Some(anime_id), None) if single_video => self.unnumbered_special_of(anime_id, &specials).await?,
             _ => None,
         };
-        let dst = match &previous {
-            Some(old) => old.with_extension(&ext),
-            None => {
+        // 剧场版正片按编号与副标题命名（`M01 - 副标题`）；此前按旧规则放进 Specials 的同一部（`S00Exx`）换掉
+        let film_dst = folder.film_path(library_dir, &ext).filter(|_| episode == Some(1));
+        let dst = match (&film_dst, &previous) {
+            (Some(film), _) => film.clone(),
+            (None, Some(old)) => old.with_extension(&ext),
+            (None, None) => {
                 let (lib, folder, ext, src) = (library_dir.clone(), folder.clone(), ext.clone(), src.clone());
                 tokio::task::spawn_blocking(move || folder.video_path(&lib, episode, &ext, &src))
                     .await
@@ -622,7 +632,23 @@ impl Downloads<'_> {
             }
         };
         // 换版本时旧版本可能是另一种封装（mp4 → mkv）或带着旧字幕：先移入回收站
-        let stale = if (episode.is_some() && !folder.is_specials()) || previous.is_some() {
+        let stale = if film_dst.is_some() {
+            let (d, old) = (dst.clone(), previous.clone());
+            tokio::task::spawn_blocking(move || {
+                let mut stale = stale_siblings(&d);
+                // 旧规则命名的那一份连同它的字幕（`stale_siblings` 不含它自己）
+                if let Some(o) = old.filter(|o| *o != d) {
+                    for extra in stale_siblings(&o).into_iter().chain(std::iter::once(o.clone())) {
+                        if extra != d && !stale.contains(&extra) && std::fs::symlink_metadata(&extra).is_ok() {
+                            stale.push(extra);
+                        }
+                    }
+                }
+                stale
+            })
+            .await
+            .unwrap_or_default()
+        } else if (episode.is_some() && !folder.is_specials()) || previous.is_some() {
             let d = dst.clone();
             tokio::task::spawn_blocking(move || stale_siblings(&d)).await.unwrap_or_default()
         } else {

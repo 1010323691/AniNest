@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
-use super::fsutil::{discard, inside_library, is_subtitle, is_video, long_path, sanitize_component, special_path, subtitle_lang, subtitle_path};
+use super::fsutil::{discard, film_number, inside_library, is_subtitle, is_video, long_path, sanitize_component, special_path, subtitle_lang, subtitle_path};
 use super::series::Folder;
 use crate::core::{AppError, AppResult};
 use crate::providers::release_parser::parse_title;
@@ -81,7 +81,20 @@ const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path,
     h.position, h.duration, h.finished, h.updated_at AS played_at FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id";
 
 /// (媒体文件 ID, 来源, 路径, 集数, 目录名, 年份, 季数, 系列第一季 ID, 位置已由系列整理确认)
-type MigrateRow = (i64, String, String, Option<i64>, String, Option<String>, Option<i64>, i64, Option<i64>, bool);
+type MigrateRow = (
+    i64,
+    String,
+    String,
+    Option<i64>,
+    String,
+    Option<String>,
+    Option<i64>,
+    i64,
+    Option<i64>,
+    Option<String>,
+    Option<i64>,
+    bool,
+);
 
 pub struct Library<'a> {
     pub db: &'a SqlitePool,
@@ -377,7 +390,22 @@ impl Library<'_> {
             let mut anime_id = names.get(&normalize(&title)).copied();
             // 系列目录 `番剧 (2013)/Season 02/…`：番名对应第一季，按季数（一季分几部分时再按集号）找到那一部，集号换回本部的编号
             let season = season_of(&path);
-            if let (Some(root), true) = (anime_id, season > 1 || is_standard_layout(&path)) {
+            let film = path
+                .file_stem()
+                .and_then(|s| film_number(&s.to_string_lossy()))
+                .filter(|_| is_standard_layout(&path));
+            if let (Some(root), Some(number)) = (anime_id, film) {
+                // 剧场版 `Specials/<系列> - M03 - 副标题`：按编号找到那一部
+                let hit: Option<(i64,)> = sqlx::query_as("SELECT anime_id FROM anime_series WHERE root_id = ? AND season = 0 AND film_no = ? LIMIT 1")
+                    .bind(root)
+                    .bind(i64::from(number))
+                    .fetch_optional(self.db)
+                    .await?;
+                if let Some((id,)) = hit {
+                    anime_id = Some(id);
+                    episode = Some(1);
+                }
+            } else if let (Some(root), true) = (anime_id, season > 1 || is_standard_layout(&path)) {
                 if let Some((id, ep)) = super::series::season_of_series(self.db, root, i64::from(season), episode).await? {
                     anime_id = Some(id);
                     episode = ep;
@@ -524,7 +552,7 @@ impl Library<'_> {
             let dir = Folder::from_row(title, year.as_deref(), None, 0).show_dir(library_dir);
             own_dirs.entry(root).or_default().push(dir);
         }
-        for (id, source, path, episode, title, year, season, offset, root_id, managed) in rows {
+        for (id, source, path, episode, title, year, season, offset, film_no, film_title, root_id, managed) in rows {
             let old = PathBuf::from(&path);
             if !old.starts_with(library_dir) || title.trim().is_empty() {
                 continue;
@@ -535,7 +563,7 @@ impl Library<'_> {
             }
             let lib = library_dir.to_path_buf();
             let marked = crate::subscription::matching::season_number(&title);
-            let mut folder = Folder::from_row(title, year.as_deref(), season, offset);
+            let mut folder = Folder::from_row(title, year.as_deref(), season, offset).with_film(film_no, film_title);
             if season.is_none() && marked.is_none() {
                 folder.season = season_of(&old);
             }
@@ -721,7 +749,15 @@ impl Library<'_> {
     }
 
     async fn anime_names(&self) -> AppResult<HashMap<String, i64>> {
-        let rows: Vec<(i64, String, String)> = sqlx::query_as("SELECT id, name, name_cn FROM anime").fetch_all(self.db).await?;
+        let mut rows: Vec<(i64, String, String)> = sqlx::query_as("SELECT id, name, name_cn FROM anime").fetch_all(self.db).await?;
+        // 系列目录另起的名字（没有正篇的剧场版系列「哥斯拉 剧场版」）：指向系列的第一部
+        rows.extend(
+            sqlx::query_as::<_, (i64, String, String)>(
+                "SELECT DISTINCT root_id, COALESCE(root_name, ''), COALESCE(root_name_cn, '') FROM anime_series WHERE root_name IS NOT NULL AND root_id = anime_id",
+            )
+            .fetch_all(self.db)
+            .await?,
+        );
         let mut map = HashMap::new();
         for (id, name, cn) in rows {
             for n in [name, cn] {
@@ -749,7 +785,9 @@ fn normalize(s: &str) -> String {
 fn plan_moves(library: &Path, old: &Path, folder: &Folder, episode: Option<i64>) -> Option<Vec<(PathBuf, PathBuf)>> {
     let ext = super::fsutil::ext_of(old)?;
     std::fs::metadata(long_path(old)).ok()?;
+    let film = folder.film_path(library, &ext).filter(|_| episode == Some(1));
     let new = match episode.and_then(|e| u32::try_from(e).ok()).filter(|_| !folder.is_specials()) {
+        _ if film.is_some() => film.expect("film"),
         Some(ep) => folder.episode(library, ep, &ext),
         None => {
             // 已经在本番 Specials 目录里的标准名不再改号（衍生作品与无集号的视频）
@@ -798,6 +836,9 @@ fn is_standard_layout(path: &Path) -> bool {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    if film_number(&stem).is_some() {
+        return dir == "Specials";
+    }
     match standard_episode(&stem) {
         Some((0, _)) => dir == "Specials",
         Some(_) => dir.strip_prefix("Season ").is_some_and(|s| s.trim().parse::<u32>().is_ok()),
@@ -1467,6 +1508,55 @@ mod tests {
         // 还没解析系列的续作：目录名同样不带季数，季数取番名
         assert!(lib.join("其他番 (2022)/Season 02/其他番 - S02E01.mkv").exists());
         assert_eq!(l.migrate_layout(&lib).await.expect("again"), 0, "可重复执行");
+    }
+
+    #[tokio::test]
+    async fn films_are_renamed_by_number_and_found_again_by_scan() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        let lib = tmp.path().join("lib");
+        // 柯南：剧场版按上映顺序编号；纯剧场版系列「哥斯拉 剧场版」
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, name_cn, air_date) VALUES (899, 'コナン', '名侦探柯南', '1996-01-08'),
+                (2968, 'M1', '名侦探柯南 计时引爆摩天楼', '1997-04-19'), (2969, 'M2', '名侦探柯南 第14号目标', '1998-04-18'),
+                (1, 'G1', '哥斯拉 怪兽行星', '2017-11-17'), (2, 'G2', '哥斯拉 决战之都', '2018-05-18');
+             INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season, film_no, film_title) VALUES
+                (2968, 899, 'コナン', '名侦探柯南', '1996-01-08', 0, 1, '计时引爆摩天楼'),
+                (2969, 899, 'コナン', '名侦探柯南', '1996-01-08', 0, 2, '第14号目标'),
+                (1, 1, 'GODZILLA 劇場版', '哥斯拉 剧场版', '2017-11-17', 0, 1, '怪兽行星'),
+                (2, 1, 'GODZILLA 劇場版', '哥斯拉 剧场版', '2017-11-17', 0, 2, '决战之都');",
+        )
+        .execute(&db)
+        .await
+        .expect("seed");
+        let specials = lib.join("名侦探柯南 (1996)/Specials");
+        std::fs::create_dir_all(&specials).expect("mkdir");
+        // 旧规则按入库先后编的号：第 1 部是 S00E21，第 2 部是 S00E16
+        let (m1, m2) = (specials.join("名侦探柯南 - S00E21.mp4"), specials.join("名侦探柯南 - S00E16.mkv"));
+        std::fs::write(&m1, b"m1").expect("w");
+        std::fs::write(&m2, b"m2").expect("w");
+        std::fs::write(specials.join("名侦探柯南 - S00E21.zh-Hans.ass"), b"s").expect("w");
+        let l = Library { db: &db };
+        l.register(Some(2968), "名侦探柯南", Some(1), &m1, 2, "scan", None).await.expect("reg");
+        l.register(Some(2969), "名侦探柯南", Some(1), &m2, 2, "scan", None).await.expect("reg");
+        assert_eq!(l.migrate_layout(&lib).await.expect("migrate"), 2);
+        assert!(specials.join("名侦探柯南 - M01 - 计时引爆摩天楼.mp4").exists());
+        assert!(specials.join("名侦探柯南 - M01 - 计时引爆摩天楼.zh-Hans.ass").exists());
+        assert!(specials.join("名侦探柯南 - M02 - 第14号目标.mkv").exists());
+        assert_eq!(l.migrate_layout(&lib).await.expect("again"), 0, "可重复执行");
+
+        // 重新扫描（登记丢失后）：按目录名与 M 编号认回各自那一部
+        sqlx::query("DELETE FROM media_file").execute(&db).await.expect("clear");
+        let godzilla = lib.join("哥斯拉 剧场版 (2017)/Specials/哥斯拉 - M02 - 决战之都.mkv");
+        std::fs::create_dir_all(godzilla.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&godzilla, b"g2").expect("w");
+        l.scan(&lib, "scan").await.expect("scan");
+        let rows: Vec<(Option<i64>, Option<i64>, String)> = sqlx::query_as("SELECT anime_id, episode, path FROM media_file ORDER BY anime_id")
+            .fetch_all(&db)
+            .await
+            .expect("rows");
+        let ids: Vec<(Option<i64>, Option<i64>)> = rows.iter().map(|(a, e, _)| (*a, *e)).collect();
+        assert_eq!(ids, [(Some(2), Some(1)), (Some(2968), Some(1)), (Some(2969), Some(1))], "{rows:?}");
     }
 
     #[tokio::test]
