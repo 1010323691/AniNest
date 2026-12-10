@@ -65,9 +65,7 @@ pub struct DownloadTask {
     #[serde(skip)]
     pub folder_offset: i64,
     #[serde(skip)]
-    pub folder_film_no: Option<i64>,
-    #[serde(skip)]
-    pub folder_film_title: Option<String>,
+    pub folder_film: Option<String>,
     #[serde(skip)]
     pub tag: String,
     #[serde(skip)]
@@ -194,7 +192,7 @@ const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state,
     t.engine_queued AS queued, t.parked, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover,
     COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name) AS folder_title,
     substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, COALESCE(sr.episode_offset, 0) AS folder_offset,
-    sr.film_no AS folder_film_no, sr.film_title AS folder_film_title, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
+    sr.film_title AS folder_film, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
     a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress,
     (t.subscription_id IS NOT NULL AND COALESCE(r.is_batch, 0) = 0 AND COALESCE(r.episode, t.episode) IS NOT NULL
@@ -600,8 +598,9 @@ impl Downloads<'_> {
         let ext = ext_of(&src).unwrap_or_else(|| "mkv".into());
         // 续作放进第一季的系列目录（`Season NN`）；没有番剧信息时沿用原做法，以任务标题为目录名、第 1 季
         let folder = match &t.folder_title {
-            Some(folder_title) => Folder::from_row(folder_title.clone(), t.folder_year.as_deref(), t.folder_season, t.folder_offset)
-                .with_film(t.folder_film_no, t.folder_film_title.clone()),
+            Some(folder_title) => {
+                Folder::from_row(folder_title.clone(), t.folder_year.as_deref(), t.folder_season, t.folder_offset).with_film(t.folder_film.clone())
+            }
             None => Folder {
                 title: title.to_owned(),
                 year: None,
@@ -619,7 +618,7 @@ impl Downloads<'_> {
             (true, Some(anime_id), None) if single_video => self.unnumbered_special_of(anime_id, &specials).await?,
             _ => None,
         };
-        // 剧场版正片按编号与副标题命名（`M01 - 副标题`）；此前按旧规则放进 Specials 的同一部（`S00Exx`）换掉
+        // 剧场版正片放进与 TV 同级的「<剧名> 剧场版/<片名> (<年份>)/」；此前按旧规则放进 Specials 的同一部换掉
         let film_dst = folder.film_path(library_dir, &ext).filter(|_| episode == Some(1));
         let dst = match (&film_dst, &previous) {
             (Some(film), _) => film.clone(),

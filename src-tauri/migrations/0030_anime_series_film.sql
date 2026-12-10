@@ -1,3 +1,2 @@
--- 剧场版在系列中的编号（按上映顺序，文件名写作 M01）与副标题
-ALTER TABLE anime_series ADD COLUMN film_no INTEGER;
+-- 剧场版正片自己的目录名「<片名> (<年份>)」：放在与 TV 同级的「<剧名> 剧场版」目录下
 ALTER TABLE anime_series ADD COLUMN film_title TEXT;

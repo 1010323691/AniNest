@@ -581,22 +581,10 @@ pub struct SeriesRoot {
     pub place: SeriesPlace,
     /// 本身是一季正篇
     pub regular: bool,
-    /// 本身是剧场版：系列里的全部剧场版（排上映顺序）与本部的副标题
-    pub film: Option<FilmInfo>,
-    /// 没有正篇的剧场版系列另起的目录名（原名，中文名），如「哥斯拉 剧场版」
+    /// 本身是剧场版正片：它自己的目录名「<片名> (<年份>)」
+    pub film: Option<String>,
+    /// 没有正篇的剧场版另起的剧名（原名，中文名），如「哥斯拉」；剧场版目录是「<剧名> 剧场版」
     pub folder: Option<(String, String)>,
-}
-
-#[derive(Debug, Clone)]
-pub struct FilmInfo {
-    pub films: Vec<FilmEntry>,
-    pub subtitle: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FilmEntry {
-    pub id: i64,
-    pub date: Option<NaiveDate>,
 }
 
 /// 按播出顺序排好的各季正篇（第一项是系列第一季）各自的位置。后一部与前一部同季的情况：
@@ -1413,8 +1401,6 @@ impl Bangumi {
     ///   优先关联层级最近的正篇，同一层有多个系列时取开播最早的；找不到时单独成目录（第 1 季）。
     pub async fn series_root(&self, id: i64) -> AppResult<SeriesRoot> {
         let me = self.subject(id).await?;
-        let begin = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
-        let entry = |s: &RawSubject| FilmEntry { id: s.id, date: begin(s) };
         let plain = |root: AnimeSummary, place: SeriesPlace, regular: bool| SeriesRoot {
             root,
             place,
@@ -1426,49 +1412,44 @@ impl Bangumi {
             let (root, place) = self.season_chain(me).await?;
             return Ok(plain(root.summary(), place, true));
         }
+        // 剧场版正片单独放在与 TV 同级的「<剧名> 剧场版/<片名> (<年份>)/」，媒体服务器按电影刮削
+        let film = is_film(&me).then(|| crate::library::series::film_name(display(&me), me.date.as_deref().or(me.air_date.as_deref())));
         let derivative = SeriesPlace { season: 0, offset: 0 };
         if let Some(root) = self.derivative_root(&me).await? {
-            if !is_film(&me) {
-                return Ok(plain(root.summary(), derivative, false));
-            }
-            // 有正篇的系列：剧场版按正篇关联的全部剧场版排上映顺序（柯南 M01–M28）
-            let mut films = self.films_of(&root).await?;
-            if !films.iter().any(|f| f.id == me.id) {
-                films.push(entry(&me));
-            }
-            let series = crate::library::series::series_title(if root.name_cn.trim().is_empty() { &root.name } else { &root.name_cn });
-            let subtitle = crate::library::series::film_subtitle(display(&me), &series);
             return Ok(SeriesRoot {
-                film: Some(FilmInfo { films, subtitle }),
+                film,
                 ..plain(root.summary(), derivative, false)
             });
         }
-        // 没有正篇：沿前传、续集连成一串的剧场版（GODZILLA 三部曲）放进同一个「<系列名> 剧场版」目录的 Specials；
-        // 单独一部的剧场版、单集 OVA 放进自己的 Specials，不当作只有一集的 Season 01
+        // 没有正篇：沿前传、续集连成一串的剧场版（GODZILLA 三部曲）共用一个剧名（各部番名的共同开头「哥斯拉」）；
+        // 单独一部的剧场版用自己的番名。单集 OVA 放进自己的 Specials，不当作只有一集的 Season 01
         let chain = self.film_chain(&me).await?;
         let first = chain.first().expect("chain");
+        let without = |n: &str| {
+            let n = crate::library::series::without_film_word(n);
+            if n.is_empty() { None } else { Some(n) }
+        };
         if chain.len() > 1 {
             let cn: Vec<&str> = chain.iter().map(display).collect();
             let original: Vec<&str> = chain.iter().map(|s| s.name.as_str()).filter(|n| !n.trim().is_empty()).collect();
             let base = crate::library::series::film_series_base(&cn)
-                .unwrap_or_else(|| crate::library::series::film_subtitle(cn[0], "").unwrap_or_else(|| cn[0].to_owned()));
+                .or_else(|| without(cn[0]))
+                .unwrap_or_else(|| cn[0].to_owned());
             let original_base = crate::library::series::film_series_base(&original).unwrap_or_else(|| base.clone());
-            let subtitle = crate::library::series::film_subtitle(display(&me), &base);
             return Ok(SeriesRoot {
-                film: is_film(&me).then(|| FilmInfo {
-                    films: chain.iter().filter(|s| is_film(s)).map(entry).collect(),
-                    subtitle,
-                }),
-                folder: Some((format!("{original_base} 劇場版"), format!("{base} 剧场版"))),
+                film,
+                folder: Some((original_base, base)),
                 ..plain(first.summary(), derivative, false)
             });
         }
         let single = me.eps == Some(1);
+        let folder = film.as_ref().map(|_| {
+            let cn = without(display(&me)).unwrap_or_else(|| display(&me).to_owned());
+            (without(&me.name).unwrap_or_else(|| cn.clone()), cn)
+        });
         Ok(SeriesRoot {
-            film: (single && is_film(&me)).then(|| FilmInfo {
-                films: vec![entry(&me)],
-                subtitle: None,
-            }),
+            film,
+            folder,
             ..plain(
                 me.summary(),
                 SeriesPlace {
@@ -1478,26 +1459,6 @@ impl Bangumi {
                 false,
             )
         })
-    }
-
-    /// 正篇直接关联的剧场版（番外篇、衍生、前传、续集等，番名同系列；角色出演、总集篇不算）
-    async fn films_of(&self, root: &RawSubject) -> AppResult<Vec<FilmEntry>> {
-        const LINKS: &[&str] = &["番外篇", "衍生", "前传", "续集", "主线故事"];
-        let names = [root.name.as_str(), root.name_cn.as_str()];
-        let mut out = Vec::new();
-        for r in self.relations(root.id).await? {
-            if r.kind != SUBJECT_TYPE_ANIME || !LINKS.contains(&r.relation.as_str()) {
-                continue;
-            }
-            let subject = self.subject(r.id).await?;
-            if is_film(&subject) && crate::subscription::matching::same_franchise(&[subject.name.as_str(), subject.name_cn.as_str()], &names) {
-                out.push(FilmEntry {
-                    id: subject.id,
-                    date: date(subject.date.as_deref().or(subject.air_date.as_deref())),
-                });
-            }
-        }
-        Ok(out)
     }
 
     /// 没有正篇的衍生作品沿「前传」追到第一部、再沿「续集」往后，连成按上映顺序的一串（前传、续集唯一，开播先后一致，番名同系列）。
