@@ -22,6 +22,8 @@ pub(crate) mod notify;
 mod platform;
 mod player;
 mod providers;
+#[cfg(test)]
+mod rehearsal;
 mod scheduler;
 #[cfg(feature = "server")]
 pub mod server;

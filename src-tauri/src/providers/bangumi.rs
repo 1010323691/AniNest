@@ -432,6 +432,21 @@ struct RawInfo {
 const MAX_ALIASES: usize = 12;
 
 impl RawSubject {
+    /// 信息框「片长」（「95分钟」「1小时52分」「15分」）换算成分钟；没写或认不出时为 None
+    fn runtime_minutes(&self) -> Option<u32> {
+        let info = self.infobox.iter().find(|i| i.key.trim() == "片长")?;
+        let text = info.value.as_str()?;
+        let numbers: Vec<u32> = text.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+        // 「1小时52分」「1h52m」「1:52:00」都是先小时后分钟
+        let hours = ["小时", "小時", "時間", "h", "H", ":"].iter().any(|w| text.contains(w));
+        match (hours, numbers.as_slice()) {
+            (true, [h, m, ..]) => Some(h * 60 + m),
+            (true, [h]) => Some(h * 60),
+            (false, [m, ..]) => Some(*m),
+            _ => None,
+        }
+    }
+
     /// 信息框里的别名：用来确认按关键字搜到的资源是不是这部番（简繁异写、罗马音等）
     fn aliases(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -560,6 +575,20 @@ pub struct SeriesPlace {
     pub offset: u32,
 }
 
+/// [`Bangumi::series_root`] 的结果
+#[derive(Debug, Clone)]
+pub struct SeriesRoot {
+    /// 系列第一季（衍生作品所属系列的第一季；没有正篇的剧场版系列为第一部）
+    pub root: AnimeSummary,
+    pub place: SeriesPlace,
+    /// 本身是一季正篇
+    pub regular: bool,
+    /// 本身是剧场版正片：它自己的目录名「<片名> (<年份>)」
+    pub film: Option<String>,
+    /// 没有正篇的剧场版另起的剧名（原名，中文名），如「哥斯拉」；剧场版目录是「<剧名> 剧场版」
+    pub folder: Option<(String, String)>,
+}
+
 /// 按播出顺序排好的各季正篇（第一项是系列第一季）各自的位置。后一部与前一部同季的情况：
 /// - 后一部写着分段（「第2部分」「第2クール」「Part 2」「後半」「後編」），以分段为准；
 /// - 两部写着同一个季数（「第三季 袭击篇」与「第三季 反击篇」）；
@@ -636,6 +665,17 @@ fn is_regular_tv(subject: &RawSubject) -> bool {
 }
 
 /// 能算作系列中一季的条目：TV 或 WEB 正篇。只有 1 集的（TV 特别篇，如「Extra Edition」）算衍生作品
+/// 剧场版正片：Bangumi 放送类型为剧场版，且不是片长不足 40 分钟的短片（柯南的天文馆短片、「柯南vs基德」等也标着剧场版）。
+/// 剧场版总集篇、联动作品由调用方按关联类型排除
+fn is_film(subject: &RawSubject) -> bool {
+    matches!(subject.platform.as_deref(), Some("剧场版" | "劇場版")) && subject.runtime_minutes().is_none_or(|m| m >= 40)
+}
+
+/// 显示用番名：中文名，没有时原名
+fn display(subject: &RawSubject) -> &str {
+    if subject.name_cn.trim().is_empty() { &subject.name } else { &subject.name_cn }
+}
+
 fn is_series_season(subject: &RawSubject) -> bool {
     let eps = subject.eps.filter(|e| *e > 0).or(subject.total_episodes.filter(|e| *e > 0));
     matches!(subject.platform.as_deref(), Some("TV" | "WEB")) && !is_special(subject) && eps != Some(1)
@@ -1361,16 +1401,94 @@ impl Bangumi {
     ///   分割放送的后半段（「第2部分」、同写「第三季」的另一篇、「千年血战篇-诀别谭-」之于「千年血战篇」）与前一部同季，集号顺延，见 [`season_places`]。
     /// - 剧场版、OVA、OAD、SP、总集篇等：沿关联条目（前传、续集、番外篇等）找同系列的正篇，归入其系列；
     ///   优先关联层级最近的正篇，同一层有多个系列时取开播最早的；找不到时单独成目录（第 1 季）。
-    pub async fn series_root(&self, id: i64) -> AppResult<(AnimeSummary, SeriesPlace, bool)> {
+    pub async fn series_root(&self, id: i64) -> AppResult<SeriesRoot> {
         let me = self.subject(id).await?;
+        let plain = |root: AnimeSummary, place: SeriesPlace, regular: bool| SeriesRoot {
+            root,
+            place,
+            regular,
+            film: None,
+            folder: None,
+        };
         if is_series_season(&me) {
             let (root, place) = self.season_chain(me).await?;
-            return Ok((root.summary(), place, true));
+            return Ok(plain(root.summary(), place, true));
         }
-        match self.derivative_root(&me).await? {
-            Some(root) => Ok((root.summary(), SeriesPlace { season: 0, offset: 0 }, false)),
-            None => Ok((me.summary(), SeriesPlace { season: 1, offset: 0 }, false)),
+        // 剧场版正片单独放在与 TV 同级的「<剧名> 剧场版/<片名> (<年份>)/」，媒体服务器按电影刮削
+        // 多集的剧场版条目（几部合成一个条目）照旧按集放进 Specials，免得第 1 集与其余各集分在两处
+        let eps = me.eps.filter(|e| *e > 0).or(me.total_episodes.filter(|e| *e > 0));
+        let film = (is_film(&me) && eps.is_none_or(|e| e <= 1))
+            .then(|| crate::library::series::film_name(display(&me), me.date.as_deref().or(me.air_date.as_deref())));
+        let derivative = SeriesPlace { season: 0, offset: 0 };
+        if let Some(root) = self.derivative_root(&me).await? {
+            return Ok(SeriesRoot {
+                film,
+                ..plain(root.summary(), derivative, false)
+            });
         }
+        // 没有正篇：沿前传、续集连成一串的剧场版（GODZILLA 三部曲）共用一个剧名（各部番名的共同开头「哥斯拉」）；
+        // 单独一部的剧场版用自己的番名。其他没有正篇的作品（单集 OVA 等）照旧放自己的 Season 01
+        // 只对剧场版连串：动态漫画、网络短剧等不是剧场版的衍生作品照旧单独成目录
+        let chain = if film.is_some() { self.film_chain(&me).await? } else { Vec::new() };
+        let without = |n: &str| {
+            let n = crate::library::series::without_film_word(n);
+            if n.is_empty() { None } else { Some(n) }
+        };
+        if let (Some(first), true) = (chain.first(), chain.len() > 1) {
+            let cn: Vec<&str> = chain.iter().map(display).collect();
+            let original: Vec<&str> = chain.iter().map(|s| s.name.as_str()).filter(|n| !n.trim().is_empty()).collect();
+            let base = crate::library::series::film_series_base(&cn)
+                .or_else(|| without(cn[0]))
+                .unwrap_or_else(|| cn[0].to_owned());
+            let original_base = crate::library::series::film_series_base(&original).unwrap_or_else(|| base.clone());
+            return Ok(SeriesRoot {
+                film,
+                folder: Some((original_base, base)),
+                ..plain(first.summary(), derivative, false)
+            });
+        }
+        let season = if film.is_some() { 0 } else { 1 };
+        let folder = film.as_ref().map(|_| {
+            let cn = without(display(&me)).unwrap_or_else(|| display(&me).to_owned());
+            (without(&me.name).unwrap_or_else(|| cn.clone()), cn)
+        });
+        Ok(SeriesRoot {
+            film,
+            folder,
+            ..plain(me.summary(), SeriesPlace { season, offset: 0 }, false)
+        })
+    }
+
+    /// 没有正篇的衍生作品沿「前传」追到第一部、再沿「续集」往后，连成按上映顺序的一串（前传、续集唯一，开播先后一致，番名同系列）。
+    /// 只有自己时是单独一部
+    async fn film_chain(&self, me: &RawSubject) -> AppResult<Vec<RawSubject>> {
+        const MAX_HOPS: usize = 10;
+        let begin = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
+        let names = [me.name.clone(), me.name_cn.clone()];
+        let mut visited = HashSet::from([me.id]);
+        // 已读过（有缓存）：再取一份放进结果
+        let mut chain = std::collections::VecDeque::from([self.subject(me.id).await?]);
+        for (label, back) in [("前传", true), ("续集", false)] {
+            for _ in 0..MAX_HOPS {
+                let cursor = if back { chain.front() } else { chain.back() }.expect("chain");
+                let [next] = neighbors(&self.relations(cursor.id).await?, label)[..] else {
+                    break;
+                };
+                let subject = self.subject(next).await?;
+                let ordered = begin(&subject).zip(begin(cursor)).is_some_and(|(a, b)| if back { a < b } else { a > b });
+                let related =
+                    crate::subscription::matching::same_franchise(&[subject.name.as_str(), subject.name_cn.as_str()], &[names[0].as_str(), names[1].as_str()]);
+                if is_series_season(&subject) || !ordered || !related || !visited.insert(subject.id) {
+                    break;
+                }
+                if back {
+                    chain.push_front(subject);
+                } else {
+                    chain.push_back(subject);
+                }
+            }
+        }
+        Ok(chain.into())
     }
 
     /// 从一季正篇沿「前传」追溯到第一季，返回第一季条目与起点在系列中的位置
@@ -1445,6 +1563,15 @@ impl Bangumi {
                     continue;
                 }
                 let subject = self.subject(r.id).await?;
+                // 「不同演绎」只认直接指向的正篇（「魔法少女奈叶 The MOVIE 1st」之于 TV 版），不经它绕到别的衍生作品再往外找：
+                // 「GODZILLA 怪獣惑星」→ 哥斯拉新作动画企划 → 1978 年的 TV 版不是同一个系列
+                if r.relation == "不同演绎" && !is_series_season(&subject) {
+                    continue;
+                }
+                // 关联类型说对方是本作的总集篇（「罗小黑战记 我选择的未来」之于 2019 年的剧场版）：总集篇不是正篇
+                if r.relation == "总集篇" && is_series_season(&subject) {
+                    continue;
+                }
                 // 只要求最终找到的正篇与本作番名同系列；途经的衍生作品（如前一部剧场版）副标题各不相同，不比番名
                 if is_series_season(&subject) {
                     if crate::subscription::matching::same_franchise(&[subject.name.as_str(), subject.name_cn.as_str()], &names) {
@@ -2465,5 +2592,23 @@ pub(crate) mod tests {
                 "{preset:?}"
             );
         }
+    }
+
+    #[test]
+    fn film_runtime_formats() {
+        let subject = |runtime: &str| {
+            serde_json::from_value::<RawSubject>(json!({"id": 1, "platform": "剧场版", "infobox": [{"key": "片长", "value": runtime}]})).unwrap()
+        };
+        for (text, minutes) in [
+            ("112分钟", 112),
+            ("1小时52分", 112),
+            ("1h52m", 112),
+            ("1:52:00", 112),
+            ("2時間", 120),
+            ("25分", 25),
+        ] {
+            assert_eq!(subject(text).runtime_minutes(), Some(minutes), "{text}");
+        }
+        assert!(is_film(&subject("1h52m")) && !is_film(&subject("25分")));
     }
 }

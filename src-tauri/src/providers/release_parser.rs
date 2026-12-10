@@ -97,7 +97,7 @@ pub struct ParsedRelease {
 }
 
 /// 解析规则版本：规则变化后递增，已入库的资源会按新规则重新解析
-pub const PARSER_VERSION: i64 = 8;
+pub const PARSER_VERSION: i64 = 9;
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("regex")
@@ -306,10 +306,28 @@ fn title_end(c: &Captures) -> usize {
 /// 紧跟在 Season、Part、Vol、Movie、Disc 之后的数字是季数、卷数，不是集号
 /// （`Season 3 [BDRip]`、`Vol 4 (BDRip)`、`[Part 1-2]`、`MOVIE 1-3`）。`number` 是这段数字在 `body` 里的位置
 fn follows_counter(body: &str, number: usize) -> bool {
-    let before = body[..number].trim_end().trim_end_matches('.').as_bytes();
+    let text = body[..number].trim_end().trim_end_matches('.');
+    let before = text.as_bytes();
     ["season", "seasons", "part", "vol", "movie", "disc"]
         .iter()
         .any(|w| before.len() >= w.len() && before[before.len() - w.len()..].eq_ignore_ascii_case(w.as_bytes()))
+        || movie_ordinal(&body[..number])
+}
+
+/// 剧场版的部数不是集号：`[剧场版][24]`、`剧场版第21部`、`剧场版12`、`[M25]`。`before` 是数字前面的文字
+fn movie_ordinal(before: &str) -> bool {
+    let trimmed = before.trim_end_matches(|c: char| c.is_whitespace() || "[]【】()（）_-第".contains(c));
+    if trimmed.ends_with("剧场版") || trimmed.ends_with("劇場版") {
+        return true;
+    }
+    // 紧贴数字的单独一个 M（前面不是字母或数字）
+    let mut rev = before.chars().rev();
+    matches!(rev.next(), Some('M' | 'm')) && rev.next().is_none_or(|c| !c.is_alphanumeric())
+}
+
+/// 标题明确写了是合集：有集数范围，或「合集」「全集」「BD-BOX」等字样（只有 `[Fin]` 这类整季标记的不算）
+pub fn pack_marked(title: &str) -> bool {
+    BATCH_RANGE.is_match(title) || has_batch_word(title)
 }
 
 /// 合集范围（含两端）：先看 `01-12` 这类写法（`range` 是它在标题里的匹配），没有再看「全24集」
@@ -1192,5 +1210,41 @@ mod tests {
         assert_eq!(p("[Group] 某番 EP05 [1080p]").episode, Some(5));
         assert!(!p("[Group] 某番EP01-12 [1080p]").is_batch);
         assert_eq!(p("[Group] 某番 EP01-12 [1080p]").batch_range, Some((1, 12)));
+    }
+
+    #[test]
+    fn movie_ordinal_is_not_episode() {
+        for t in [
+            "[DBD-Raws][名侦探柯南/Detective Conan/名探侦コナン][剧场版][24][绯色的子弹/绯色の弾丸][1080P][BDRip][HEVC-10bit][FLAC][MKV]",
+            "[名侦探柯南剧场版][M25][万圣节的新娘][BDRip][无字幕][1080P][MP4]",
+            "[雪飘工作室][名侦探柯南][剧场版12][战栗的乐谱][1080P]",
+            "[Group] 名侦探柯南 剧场版第26部 黑铁的鱼影 [1080P]",
+        ] {
+            assert_eq!(p(t).episode, None, "{t}");
+        }
+        // 明确写了「集」的仍是集号；B-Global 剧场版的「- 01」照常
+        assert_eq!(
+            p("[风车字幕组][名侦探柯南][剧场版第21部殷红的恋歌联动&特典][855集][消失的黑带之谜][简体][MP4][1080P]").episode,
+            Some(855)
+        );
+        assert_eq!(
+            p("[NC-Raws] 名侦探柯南 万圣节的新娘 / Detective Conan Movie 25: Halloween no Hanayome - 01 (B-Global 3840x2160 HEVC AAC MKV)").episode,
+            Some(1)
+        );
+        assert_eq!(p("[Group] Show M 03 [1080p]").episode, Some(3));
+    }
+
+    #[test]
+    fn pack_marked_needs_range_or_word() {
+        assert!(pack_marked(
+            "【幻樱字幕组】【剧场版】【七人魔法使 悠久图书馆和炼金术少女+天空图书馆和真红的魔王】【BDrip】【1080P】【合集】"
+        ));
+        assert!(pack_marked("[KMTeams] 罗小黑战记 Legend of LuoXiaohei 1-28+3sp (Bilibili 1280x1024 x264 AAC)"));
+        assert!(!pack_marked(
+            "【喵萌奶茶屋】★剧场版★[青春猪头/笨蛋少年不会梦到怀梦美少女][1080p][简繁日外挂][Fin]"
+        ));
+        assert!(!pack_marked(
+            "[千夏&喵萌奶茶屋&VCB-Studio] Mahou Shoujo Lyrical Nanoha Reflection / 魔法少女奈叶 Reflection 10-bit 1080p HEVC BDRip [Fin]"
+        ));
     }
 }

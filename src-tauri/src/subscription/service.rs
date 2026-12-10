@@ -8,7 +8,7 @@ use sqlx::{FromRow, SqlitePool};
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 
 use super::groups::{self, GroupSummary};
-use super::matching::{TitleMatch, has_season_marker, same_series, strip_season, title_matches};
+use super::matching::{TitleMatch, has_season_marker, movie_alias, normalize, same_series, strip_season, title_matches};
 use super::numbering::Numbering;
 use super::rules::{self, Candidate, Chosen, Prefs};
 use crate::config::{Resolution, Settings, SubtitleLanguage};
@@ -16,7 +16,7 @@ use crate::core::{AppError, AppResult};
 use crate::models::anime::{AnimeSummary, Episode};
 use crate::providers::bangumi::{Bangumi, direct_offset};
 use crate::providers::page_site::PageSite;
-use crate::providers::release_parser::{PARSER_VERSION, parse_title};
+use crate::providers::release_parser::{PARSER_VERSION, pack_marked, parse_title};
 use crate::providers::rss::FeedItem;
 use crate::providers::sites::{Site, SiteKind, SiteSearch};
 use crate::providers::source::{CustomRss, FeedLocator, SourceProvider, validate_feed_url};
@@ -687,8 +687,22 @@ fn earlier_season_of_series_group(title: &str, numbering: Numbering, groups: &Ha
 }
 
 fn release_fields(title: &str, numbering: Numbering, sequel: bool, airing: Option<(&[Episode], chrono::DateTime<Utc>)>) -> ReleaseFields {
-    let p = parse_title(title);
-    let [relative, absolute] = numbering.interpretations(&p);
+    let mut p = parse_title(title);
+    // 只有一集的番（剧场版、单集 OVA）：资源通常不写集号，没有明确写成合集的就是第 1 集。
+    // `[Fin]` `BDRip` 这类整季标记对剧场版没有意义；`[265]` 是编码（H.265）不是集号
+    let single = numbering.total == Some(1);
+    if single && p.batch_range.is_none() && p.episode.is_some_and(|e| e == 264 || e == 265) {
+        p.episode = None;
+    }
+    let whole_film = single && p.numbered_range().is_none() && !(p.is_batch && pack_marked(title));
+    if whole_film {
+        p.is_batch = false;
+    }
+    let [relative, absolute] = if whole_film {
+        [Some(super::numbering::EpisodeRange { first: 1, last: 1 }), None]
+    } else {
+        numbering.interpretations(&p)
+    };
     let proven_absolute = relative.zip(absolute).zip(airing).is_some_and(|((r, a), (episodes, published))| {
         !p.is_batch && p.version == 1 && p.source != Some("bdrip") && absolute_by_airdate(episodes, r.first, a.first, published)
     });
@@ -741,6 +755,14 @@ fn release_name(title: &str) -> String {
 
 fn release_title_match(title: &str, names: &[&str]) -> TitleMatch {
     title_matches(&release_name(title), names)
+}
+
+/// 剧场版订阅：只凭去掉「剧场版」字样的别名（常就是同名 TV 的番名）对上的资源可能是 TV 整季包，入库但不自动下载
+fn only_by_stripped_alias(m: TitleMatch, title: &str, strict: &[&str], has_stripped: bool) -> TitleMatch {
+    match m {
+        TitleMatch::Exact if has_stripped && release_title_match(title, strict) != TitleMatch::Exact => TitleMatch::Likely,
+        m => m,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1553,8 +1575,18 @@ impl SubscriptionService<'_> {
         // 媒体库里已有系列目录时写上信息文件（系列第一季的信息），媒体服务器按 ID 刮削
         // 续作（系列第二季以后，不含剧场版等衍生作品）所属系列第一季的番名，按系列名搜索时用
         let mut root_series = None;
+        // 剧场版所属 TV 系列的番名；还没解析出是剧场版时为 None
+        let mut film_series: Option<Vec<String>> = None;
         if let Some(folder) = crate::library::series::folder(self.db, sub.anime_id).await? {
             let root = crate::library::series::root(self.db, sub.anime_id).await?;
+            if folder.film.is_some() {
+                film_series = Some(
+                    root.iter()
+                        .filter(|r| r.id != sub.anime_id)
+                        .flat_map(|r| [r.name.clone(), r.name_cn.clone()])
+                        .collect(),
+                );
+            }
             if !folder.is_specials() {
                 root_series = root.as_ref().filter(|r| r.id != sub.anime_id).map(|r| r.series_name());
             }
@@ -1676,6 +1708,31 @@ impl SubscriptionService<'_> {
             alias_offset,
             &own_names,
         ));
+        // 剧场版：番名写不写「剧场版」都算同一部（单集 OVA 不加，免得选上同名剧场版）
+        let film = eps == Some(1)
+            && sqlx::query_scalar::<_, Option<String>>("SELECT platform FROM anime WHERE id = ?")
+                .bind(sub.anime_id)
+                .fetch_optional(self.db)
+                .await?
+                .flatten()
+                .is_some_and(|p| matches!(p.as_str(), "剧场版" | "劇場版"));
+        let movie_aliases: Vec<String> = if film {
+            names.iter().filter_map(|n| movie_alias(n)).collect()
+        } else {
+            Vec::new()
+        };
+        // 「剧场版 X」去掉字样后的 X 是所属 TV 的番名时（或还没解析出系列，无从判断）：只凭它对上的资源可能是 TV 整季包，
+        // 入库但不自动下载。X 是剧场版自己的片名（「刀剑神域 进击篇 …」）时照常
+        let (stripped, added): (Vec<&String>, Vec<&String>) = movie_aliases.iter().partition(|a| {
+            a.starts_with("剧场版 ")
+                || film_series
+                    .as_ref()
+                    .is_some_and(|tv| !tv.iter().any(|n| !n.trim().is_empty() && normalize(n) == normalize(a)))
+        });
+        let (added, stripped) = (stripped, added);
+        names.extend(added.iter().map(|s| s.as_str()));
+        let strict = names.clone();
+        names.extend(stripped.iter().map(|s| s.as_str()));
 
         let span = SeasonSpan {
             offset,
@@ -1707,6 +1764,8 @@ impl SubscriptionService<'_> {
                     Some(_) if !b.verified => keyword_match(i, &names, &span),
                     _ => release_title_match(&i.title, &names),
                 })
+                .zip(&b.items)
+                .map(|(m, i)| only_by_stripped_alias(m, &i.title, &strict, !stripped.is_empty()))
                 .collect();
             // 自定义 RSS 里同时有本番和其他番剧时只信任番名一致的条目；全都对不上则视为本番专用 feed（命名方式不同）
             let custom_mixed = b.site.is_none() && matches.contains(&TitleMatch::Exact) && matches.iter().any(|m| *m != TitleMatch::Exact);
@@ -2705,6 +2764,37 @@ mod tests {
         assert_eq!((f.alternate_episode, f.alternate_ep_to), (Some(23), Some(24)));
         let f = release_fields(&items[2].title, numbering, true, None);
         assert_eq!(f.alternate_episode, Some(14));
+    }
+
+    #[test]
+    fn single_episode_subject_takes_unnumbered_releases_as_episode_one() {
+        let movie = Numbering {
+            total: Some(1),
+            ..Numbering::default()
+        };
+        for t in [
+            "[EX8][哥斯拉：怪兽行星][2017][1080p][WEB][简体][x264]",
+            "【喵萌奶茶屋】★剧场版★[青春猪头/笨蛋少年不会梦到怀梦美少女][1080p][简繁日外挂][Fin]",
+            "[DBD-Raws][名侦探柯南/Detective Conan][剧场版][24][绯色的子弹][1080P][BDRip][HEVC-10bit][FLAC][MKV]",
+            "[名侦探柯南剧场版][M25][万圣节的新娘][BDRip][无字幕][1080P][265][MP4]",
+        ] {
+            let f = release_fields(t, movie, false, None);
+            assert_eq!((f.episode, f.ep_to, f.is_batch, f.episode_pending), (Some(1), None, false, false), "{t}");
+        }
+        // 明确写成合集的（两部剧场版合在一起）仍是合集；不止一集的番不猜
+        let pack = release_fields(
+            "【幻樱字幕组】【剧场版】【七人魔法使 悠久图书馆和炼金术少女+天空图书馆和真红的魔王】【1080P】【合集】",
+            movie,
+            false,
+            None,
+        );
+        assert!(pack.is_batch && pack.episode.is_none());
+        let tv = release_fields("[EX8][某番][1080p][简体]", Numbering { total: Some(12), ..movie }, false, None);
+        assert_eq!(tv.episode, None);
+        assert_eq!(
+            release_fields("[G] 某番 [265][1080p]", Numbering { total: Some(500), ..movie }, false, None).episode,
+            Some(265)
+        );
     }
 
     #[test]
@@ -3838,6 +3928,31 @@ mod tests {
         assert_eq!(svc.raise_eps(anime_id, Some(0), 52).await.expect("unknown"), Some(52));
         assert_eq!(stored().await, Some(52));
         assert_eq!(svc.raise_eps(anime_id, None, 0).await.expect("empty"), None);
+    }
+
+    #[test]
+    fn film_releases_matched_only_by_the_tv_name_are_not_auto_downloaded() {
+        // 剧场版「剧场版 白箱」：去掉字样的别名「白箱」就是 TV 的番名
+        let strict = ["剧场版 白箱", "劇場版 SHIROBAKO"];
+        let names = ["剧场版 白箱", "劇場版 SHIROBAKO", "白箱", "SHIROBAKO"];
+        let check = |title: &str| only_by_stripped_alias(release_title_match(title, &names), title, &strict, true);
+        assert_eq!(check("[VCB-Studio] 白箱 / SHIROBAKO [Ma10p_1080p]"), TitleMatch::Likely, "TV 整季包");
+        assert_eq!(check("[G] 剧场版 白箱 [1080p][简体]"), TitleMatch::Exact);
+        assert_eq!(check("[G] 劇場版 SHIROBAKO [1080p]"), TitleMatch::Exact);
+        // 去掉字样后是剧场版自己的片名（不等于 TV 番名）：归入严格名单，不带字样的资源照常自动下载
+        let strict = ["剧场版 刀剑神域 进击篇", "刀剑神域 进击篇"];
+        let title = "[G] 刀剑神域 进击篇 [1080p][简体]";
+        assert_eq!(
+            only_by_stripped_alias(release_title_match(title, &strict), title, &strict, false),
+            TitleMatch::Exact
+        );
+        // 番名本身不带「剧场版」（柯南、哥斯拉）：没有去字样的别名，不降级
+        let names = ["哥斯拉 怪兽行星", "剧场版 哥斯拉 怪兽行星"];
+        let title = "[EX8][哥斯拉：怪兽行星][2017][1080p][WEB][简体][x264]";
+        assert_eq!(
+            only_by_stripped_alias(release_title_match(title, &names), title, &names, false),
+            TitleMatch::Exact
+        );
     }
 
     #[tokio::test]

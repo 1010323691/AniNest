@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use sqlx::SqlitePool;
 
-use super::fsutil::{episode_path, show_dir, special_path};
+use super::fsutil::{episode_path, sanitize_component, show_dir, special_path};
 use crate::core::AppResult;
 use crate::providers::bangumi::Bangumi;
 use crate::subscription::matching::{normalize, season_number, strip_season};
@@ -28,7 +28,10 @@ pub fn series_title(title: &str) -> String {
 /// 根是自己或尚未解析时用本番的名称与年份；季数未解析时为空（由调用方决定默认值），集号偏移未解析时为 0。
 pub const FOLDER_COLUMNS: &str = "COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name) AS folder_title,
     substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season,
-    COALESCE(sr.episode_offset, 0) AS folder_offset";
+    COALESCE(sr.episode_offset, 0) AS folder_offset, sr.film_title AS folder_film";
+
+/// [`FOLDER_COLUMNS`] 查出的一行：目录名、年份、季数、集号偏移、剧场版目录名
+type FolderRow = (String, Option<String>, Option<i64>, i64, Option<String>);
 
 /// 一部番在媒体库中的位置
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +42,8 @@ pub struct Folder {
     pub season: u32,
     /// 在这一季里的集号偏移：分割放送的后半段接着前半段编号（本部第 1 集是这一季的第 offset + 1 集）
     pub offset: u32,
+    /// 剧场版正片自己的目录名「<片名> (<年份>)」：放在与 TV 同级的「<剧名> 剧场版」下
+    pub film: Option<String>,
 }
 
 impl Folder {
@@ -51,7 +56,21 @@ impl Folder {
             year: year.and_then(|y| y.parse().ok()),
             season: season.and_then(|s| u32::try_from(s).ok()).or(marked).unwrap_or(1),
             offset: u32::try_from(offset).unwrap_or(0),
+            film: None,
         }
+    }
+
+    /// 带上剧场版目录名（只对衍生作品有效）
+    pub fn with_film(mut self, film: Option<String>) -> Self {
+        self.film = film.filter(|f| !f.trim().is_empty() && self.is_specials());
+        self
+    }
+
+    /// 剧场版正片的位置：`<库>/<剧名> 剧场版/<片名> (<年份>)/<片名> (<年份>).mkv`。
+    /// 与 TV 目录同级、每部一个目录，Jellyfin 等媒体服务器（混合内容库或电影库）按电影刮削。不是剧场版时为 None
+    pub fn film_path(&self, library: &Path, ext: &str) -> Option<PathBuf> {
+        let film = sanitize_component(self.film.as_deref()?);
+        Some(film_dir(library, &self.title).join(&film).join(format!("{film}.{ext}")))
     }
 
     /// 衍生作品（剧场版、OVA 等）：整部放进系列的 `Specials`
@@ -62,6 +81,11 @@ impl Folder {
     /// 视频的位置：正片按集号放进 `Season NN`；衍生作品和没有集号的视频放进 `Specials`，
     /// 按 [`special_path`] 取编号（会读目录，在阻塞线程里调用）
     pub fn video_path(&self, library: &Path, episode: Option<u32>, ext: &str, src: &Path) -> PathBuf {
+        if episode == Some(1)
+            && let Some(path) = self.film_path(library, ext)
+        {
+            return path;
+        }
         match episode.filter(|_| !self.is_specials()) {
             Some(ep) => self.episode(library, ep, ext),
             None => special_path(library, &self.title, self.year, ext, src),
@@ -100,13 +124,13 @@ impl Root {
 
 /// 已解析的目录；番剧不在 `anime` 表时为空
 pub async fn folder(db: &SqlitePool, anime_id: i64) -> AppResult<Option<Folder>> {
-    let row: Option<(String, Option<String>, Option<i64>, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+    let row: Option<FolderRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {FOLDER_COLUMNS} FROM anime a LEFT JOIN anime_series sr ON sr.anime_id = a.id WHERE a.id = ?"
     )))
     .bind(anime_id)
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|(title, year, season, offset)| Folder::from_row(title, year.as_deref(), season, offset)))
+    Ok(row.map(|(title, year, season, offset, film)| Folder::from_row(title, year.as_deref(), season, offset).with_film(film)))
 }
 
 /// 系列第一季；尚未解析时为本番自己
@@ -124,7 +148,7 @@ pub async fn root(db: &SqlitePool, anime_id: i64) -> AppResult<Option<Root>> {
 }
 
 /// 当前的解析规则版本：规则变化时加一，旧记录在后台重新解析（解析前沿用旧记录，目录不变）
-pub const RESOLVER_VERSION: i64 = 6;
+pub const RESOLVER_VERSION: i64 = 7;
 
 /// 解析并记下番剧所属系列（已按当前规则解析过的不再请求）。返回是否新记下或更新。
 pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppResult<bool> {
@@ -137,7 +161,8 @@ pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppRe
     if known.is_some() || exists.is_none() {
         return Ok(false);
     }
-    let (mut root, place, regular) = bangumi.series_root(anime_id).await?;
+    let found = bangumi.series_root(anime_id).await?;
+    let (mut root, place, regular) = (found.root, found.place, found.regular);
     let (mut season, mut offset) = (place.season, place.offset);
     // 追溯停在了标着季数的一季（Bangumi 关系缺失）：季数已按番名算，并入已有的同名系列目录
     let marked = [root.name_cn.as_str(), root.name.as_str()]
@@ -168,28 +193,90 @@ pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppRe
         offset = 0;
     }
     let own = root.id == anime_id;
+    // 没有正篇的剧场版另起剧名（「哥斯拉」），第一部自己也用这个名字
+    let (root_name, root_name_cn, root_air_date) = match (&found.folder, own) {
+        (Some((name, name_cn)), _) => (Some(name.as_str()), Some(name_cn.as_str()), root.air_date.as_deref()),
+        (None, true) => (None, None, None),
+        (None, false) => (Some(root.name.as_str()), Some(root.name_cn.as_str()), root.air_date.as_deref()),
+    };
+    let film = found.film.filter(|_| season == 0);
+    let mut tx = db.begin().await?;
     sqlx::query(
-        "INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season, episode_offset, version) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        "INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season, episode_offset, version, film_title)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(anime_id) DO UPDATE SET root_id = excluded.root_id, root_name = excluded.root_name, root_name_cn = excluded.root_name_cn,
              root_air_date = excluded.root_air_date, season = excluded.season, episode_offset = excluded.episode_offset,
-             version = excluded.version, resolved_at = CURRENT_TIMESTAMP",
+             version = excluded.version, film_title = excluded.film_title, resolved_at = CURRENT_TIMESTAMP",
     )
     .bind(anime_id)
     .bind(root.id)
-    .bind((!own).then_some(root.name.as_str()))
-    .bind((!own).then_some(root.name_cn.as_str()))
-    .bind(if own { None } else { root.air_date.as_deref() })
+    .bind(root_name)
+    .bind(root_name_cn)
+    .bind(root_air_date)
     .bind(i64::from(season))
     .bind(i64::from(offset))
     .bind(RESOLVER_VERSION)
-    .execute(db)
+    .bind(film.as_deref())
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     match (own, season) {
         (true, _) => {}
         (false, 0) => tracing::info!(anime_id, root = root.id, "衍生作品归入系列 Specials"),
         (false, _) => tracing::info!(anime_id, root = root.id, season, offset, "续作归入系列目录"),
     }
     Ok(true)
+}
+
+/// 番名里的分隔符与括号
+fn is_separator(c: char) -> bool {
+    c.is_whitespace() || "：:-－—·・~～!！?？,，、/／|｜「」『』()（）[]【】.。".contains(c)
+}
+
+/// 剧场版目录：与 TV 目录同级的「<剧名> 剧场版」
+pub fn film_dir(library: &Path, series: &str) -> PathBuf {
+    library.join(sanitize_component(&format!("{} 剧场版", series.trim())))
+}
+
+/// 剧场版自己的目录名与文件名：「<片名> (<年份>)」，片名去掉「剧场版」字样（媒体服务器按片名与年份搜索电影）
+pub fn film_name(name: &str, date: Option<&str>) -> String {
+    let title = without_film_word(name);
+    let title = if title.is_empty() { name.trim() } else { title.as_str() };
+    match date.and_then(|d| d.get(..4)).filter(|y| y.bytes().all(|b| b.is_ascii_digit())) {
+        Some(year) => format!("{title} ({year})"),
+        None => title.to_owned(),
+    }
+}
+
+/// 去掉「剧场版」「劇場版」字样与多余空白
+pub fn without_film_word(s: &str) -> String {
+    let s = s.replace("剧场版", " ").replace("劇場版", " ");
+    s.split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(is_separator).to_owned()
+}
+
+/// 没有正篇的剧场版系列的系列名：各部番名的共同开头（「哥斯拉 怪兽行星」「哥斯拉 决战之都」→「哥斯拉」），
+/// 不截断英文单词，去掉「剧场版」字样；不足两个字时为 None
+pub fn film_series_base(names: &[&str]) -> Option<String> {
+    let names: Vec<Vec<char>> = names
+        .iter()
+        .map(|n| without_film_word(n).chars().collect())
+        .filter(|n: &Vec<char>| !n.is_empty())
+        .collect();
+    let (first, rest) = names.split_first()?;
+    if rest.is_empty() {
+        return None;
+    }
+    let len = rest.iter().map(|n| first.iter().zip(n).take_while(|(a, b)| a == b).count()).min().unwrap_or(0);
+    let mut prefix = first[..len].to_vec();
+    let continues = |n: &Vec<char>| n.get(len).is_some_and(char::is_ascii_alphanumeric);
+    if prefix.last().is_some_and(char::is_ascii_alphanumeric) && names.iter().any(continues) {
+        while prefix.last().is_some_and(char::is_ascii_alphanumeric) {
+            prefix.pop();
+        }
+    }
+    let base: String = prefix.into_iter().collect();
+    let base = base.trim_matches(is_separator).trim().to_owned();
+    (normalize(&base).chars().count() >= 2).then_some(base)
 }
 
 /// 已解析为系列第一季、去掉季数后番名相同的番剧
@@ -381,6 +468,7 @@ mod tests {
                 year: Some(2022),
                 season: 2,
                 offset: 0,
+                film: None,
             }
         );
 
@@ -395,6 +483,7 @@ mod tests {
                 year: Some(2017),
                 season: 1,
                 offset: 0,
+                film: None,
             }
         );
 
@@ -419,6 +508,7 @@ mod tests {
                 year: None,
                 season: 1,
                 offset: 0,
+                film: None,
             }
         );
 
@@ -440,6 +530,7 @@ mod tests {
                 year: Some(2020),
                 season: 1,
                 offset: 0,
+                film: None,
             }
         );
     }
@@ -459,6 +550,177 @@ mod tests {
             .execute(db)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn film_names() {
+        assert_eq!(
+            film_series_base(&["哥斯拉 怪兽行星", "哥斯拉 决战之都", "哥斯拉：噬星者"]).as_deref(),
+            Some("哥斯拉")
+        );
+        assert_eq!(
+            film_series_base(&["GODZILLA 怪獣惑星", "GODZILLA 決戦機動増殖都市"]).as_deref(),
+            Some("GODZILLA")
+        );
+        assert_eq!(film_series_base(&["Godzilla Planet", "Godzillas"]), None, "不截断英文单词");
+        assert_eq!(film_series_base(&["剧场版 某某 前篇", "剧场版 某某 后篇"]).as_deref(), Some("某某"));
+        assert_eq!(film_series_base(&["只有一部"]), None);
+        assert_eq!(film_name("名侦探柯南 计时引爆摩天楼", Some("1997-04-19")), "名侦探柯南 计时引爆摩天楼 (1997)");
+        assert_eq!(
+            film_name("剧场版 刀剑神域 进击篇 无星之夜的咏叹调", Some("2021-10-30")),
+            "刀剑神域 进击篇 无星之夜的咏叹调 (2021)"
+        );
+        assert_eq!(film_name("剧场版", None), "剧场版");
+        let lib = Path::new("/lib");
+        let f = Folder::from_row("名侦探柯南".into(), Some("1996"), Some(0), 0).with_film(Some("名侦探柯南 计时引爆摩天楼 (1997)".into()));
+        assert_eq!(
+            f.film_path(lib, "mkv").unwrap(),
+            lib.join("名侦探柯南 剧场版/名侦探柯南 计时引爆摩天楼 (1997)/名侦探柯南 计时引爆摩天楼 (1997).mkv")
+        );
+        assert!(
+            Folder::from_row("名侦探柯南".into(), None, Some(1), 0)
+                .with_film(Some("x".into()))
+                .film
+                .is_none(),
+            "正篇不是剧场版"
+        );
+    }
+
+    #[tokio::test]
+    async fn films_of_a_tv_series_go_beside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        named(&db, 899, "名探偵コナン", "名侦探柯南", "1996-01-08").await;
+        movie(&db, 1, "名侦探柯南 计时引爆摩天楼", "1997-04-19", "剧场版").await;
+        movie(&db, 2, "名侦探柯南 第14号目标", "1998-04-18", "剧场版").await;
+        movie(&db, 3, "名侦探柯南 世纪末的魔术师", "1999-04-17", "剧场版").await;
+        // 总集篇、角色出演（联动）的剧场版不占编号；OVA 不是剧场版
+        movie(&db, 4, "名侦探柯南 绯色的不在场证明", "1998-01-01", "剧场版").await;
+        movie(&db, 5, "鲁邦三世VS名侦探柯南 剧场版", "1998-02-01", "剧场版").await;
+        movie(&db, 6, "名侦探柯南 16名嫌疑犯", "1998-03-01", "OVA").await;
+        // 片长不足 40 分钟的短片（天文馆影片）也标着剧场版，不占编号
+        cache(
+            &db,
+            "/v0/subjects/7",
+            json!({"id": 7, "name": "星影", "name_cn": "名侦探柯南 星影的魔术师", "date": "1998-09-16", "platform": "剧场版", "eps": 1,
+                   "infobox": [{"key": "片长", "value": "25分钟"}]}),
+        )
+        .await;
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (7, '星影', '名侦探柯南 星影的魔术师')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let rel = |pairs: &[(&str, i64)]| json!(pairs.iter().map(|(r, id)| json!({"id": id, "type": 2, "relation": r})).collect::<Vec<_>>());
+        cache(
+            &db,
+            "/v0/subjects/899/subjects",
+            rel(&[
+                ("番外篇", 3),
+                ("总集篇", 4),
+                ("角色出演", 5),
+                ("番外篇", 6),
+                ("番外篇", 7),
+                ("番外篇", 1),
+                ("番外篇", 2),
+            ]),
+        )
+        .await;
+        for id in [1, 2, 3, 7] {
+            cache(&db, &format!("/v0/subjects/{id}/subjects"), rel(&[("番外篇", 899)])).await;
+        }
+        for id in [1, 3, 7] {
+            resolve(&db, &bangumi, id).await.unwrap();
+        }
+        let f = folder(&db, 3).await.unwrap().unwrap();
+        assert_eq!((f.title.as_str(), f.film.as_deref()), ("名侦探柯南", Some("名侦探柯南 世纪末的魔术师 (1999)")));
+        // 短片不按电影放：仍是系列 Specials 里的特别篇
+        let short = folder(&db, 7).await.unwrap().unwrap();
+        assert!(short.is_specials() && short.film.is_none(), "{short:?}");
+    }
+
+    #[tokio::test]
+    async fn film_series_without_tv_share_the_first_film_specials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        let film = |id: i64, name: &'static str, name_cn: &'static str, date: &'static str| {
+            let db = db.clone();
+            async move {
+                cache(
+                    &db,
+                    &format!("/v0/subjects/{id}"),
+                    json!({"id": id, "name": name, "name_cn": name_cn, "date": date, "eps": 1, "platform": "剧场版"}),
+                )
+                .await;
+                sqlx::query("INSERT OR IGNORE INTO anime (id, name, name_cn, air_date) VALUES (?, ?, ?, ?)")
+                    .bind(id)
+                    .bind(name)
+                    .bind(name_cn)
+                    .bind(date)
+                    .execute(&db)
+                    .await
+                    .unwrap();
+            }
+        };
+        // GODZILLA 三部曲：经「不同演绎」连到 1978 年的 TV 版，英文名开头相同，但不是同一个系列
+        film(1, "GODZILLA 怪獣惑星", "哥斯拉 怪兽行星", "2017-11-17").await;
+        film(2, "GODZILLA 決戦機動増殖都市", "哥斯拉 决战之都", "2018-05-18").await;
+        film(3, "GODZILLA 星を喰う者", "哥斯拉 噬星者", "2018-11-09").await;
+        film(5, "ゴジラ単発", "单独一部", "2020-01-01").await;
+        named(&db, 9, "Godzilla (1978 TV series)", "哥斯拉（1978版动画）", "1978-09-09").await;
+        cache(
+            &db,
+            "/v0/subjects/4",
+            json!({"id": 4, "name": "ゴジラ新作アニメシリーズ", "name_cn": "哥斯拉 新作动画系列", "date": "2027-01-01", "platform": "其他"}),
+        )
+        .await;
+        let rel = |pairs: &[(&str, i64)]| json!(pairs.iter().map(|(r, id)| json!({"id": id, "type": 2, "relation": r})).collect::<Vec<_>>());
+        cache(&db, "/v0/subjects/1/subjects", rel(&[("不同演绎", 4), ("续集", 2)])).await;
+        cache(&db, "/v0/subjects/2/subjects", rel(&[("前传", 1), ("续集", 3)])).await;
+        cache(&db, "/v0/subjects/3/subjects", rel(&[("前传", 2)])).await;
+        cache(&db, "/v0/subjects/4/subjects", rel(&[("不同演绎", 1), ("不同演绎", 9)])).await;
+        cache(&db, "/v0/subjects/5/subjects", json!([])).await;
+        cache(&db, "/v0/subjects/9/subjects", rel(&[("不同演绎", 4)])).await;
+        for id in [1, 2, 3, 5] {
+            resolve(&db, &bangumi, id).await.unwrap();
+        }
+        let lib = tmp.path().join("lib");
+        let src = tmp.path().join("movie.mkv");
+        for id in [1, 2, 3] {
+            let f = folder(&db, id).await.unwrap().unwrap();
+            assert!(f.is_specials() && f.title == "哥斯拉", "{id}: {f:?}");
+        }
+        let path = |id| {
+            let (db, lib, src) = (db.clone(), lib.clone(), src.clone());
+            async move { folder(&db, id).await.unwrap().unwrap().video_path(&lib, Some(1), "mkv", &src) }
+        };
+        assert_eq!(path(1).await, lib.join("哥斯拉 剧场版/哥斯拉 怪兽行星 (2017)/哥斯拉 怪兽行星 (2017).mkv"));
+        assert_eq!(path(3).await, lib.join("哥斯拉 剧场版/哥斯拉 噬星者 (2018)/哥斯拉 噬星者 (2018).mkv"));
+        // 不是剧场版的衍生作品（动态漫画）即使有续集也不连串，照旧单独成目录、按季整理
+        cache(
+            &db,
+            "/v0/subjects/6",
+            json!({"id": 6, "name": "Motion", "name_cn": "某动态漫画", "date": "2025-07-09", "eps": 12, "platform": "动态漫画"}),
+        )
+        .await;
+        cache(
+            &db,
+            "/v0/subjects/7",
+            json!({"id": 7, "name": "Motion 2", "name_cn": "某动态漫画 第二季", "date": "2026-01-09", "eps": 12, "platform": "动态漫画"}),
+        )
+        .await;
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (6, 'Motion', '某动态漫画')")
+            .execute(&db)
+            .await
+            .unwrap();
+        cache(&db, "/v0/subjects/6/subjects", rel(&[("续集", 7)])).await;
+        cache(&db, "/v0/subjects/7/subjects", rel(&[("前传", 6)])).await;
+        resolve(&db, &bangumi, 6).await.unwrap();
+        let motion = folder(&db, 6).await.unwrap().unwrap();
+        assert!(motion.season == 1 && motion.film.is_none() && motion.title == "某动态漫画", "{motion:?}");
+        // 单独一部：剧名就是它自己（去掉「剧场版」字样）
+        assert_eq!(path(5).await, lib.join("单独一部 剧场版/单独一部 (2020)/单独一部 (2020).mkv"));
     }
 
     #[tokio::test]
@@ -485,6 +747,7 @@ mod tests {
             year: Some(year),
             season,
             offset: 0,
+            film: None,
         };
         assert_eq!(folder(&db, 2).await.unwrap().unwrap(), f("龙珠Z", 1989, 1));
         assert_eq!(folder(&db, 3).await.unwrap().unwrap(), f("龙珠超", 2015, 1));
@@ -585,6 +848,7 @@ mod tests {
                 year: Some(2008),
                 season: 1,
                 offset: 0,
+                film: None,
             }
         );
 
@@ -602,6 +866,7 @@ mod tests {
                 year: Some(2012),
                 season: 3,
                 offset: 12,
+                film: None,
             }
         );
 
@@ -620,14 +885,18 @@ mod tests {
         resolve(&db, &bangumi, 10).await.unwrap();
         assert!(folder(&db, 10).await.unwrap().unwrap().is_specials());
 
-        // 衍生作品的视频按空号放进 Specials，不占正篇集号
+        // 剧场版放进与 TV 同级的「刀剑神域 剧场版/<片名> (<年份>)/」，不占正篇集号
         let tmp_lib = tmp.path().join("lib");
         let src = tmp.path().join("movie.mkv");
         std::fs::write(&src, b"m").unwrap();
         let f = folder(&db, 6).await.unwrap().unwrap();
         assert_eq!(
             f.video_path(&tmp_lib, Some(1), "mkv", &src),
-            tmp_lib.join("刀剑神域 (2012)/Specials/刀剑神域 - S00E01.mkv")
+            tmp_lib.join("刀剑神域 剧场版/刀剑神域 进击篇 无星之夜的咏叹调 (2021)/刀剑神域 进击篇 无星之夜的咏叹调 (2021).mkv")
+        );
+        assert_eq!(
+            folder(&db, 3).await.unwrap().unwrap().video_path(&tmp_lib, Some(1), "mkv", &src),
+            tmp_lib.join("刀剑神域 剧场版/刀剑神域 序列之争 (2017)/刀剑神域 序列之争 (2017).mkv")
         );
     }
 }

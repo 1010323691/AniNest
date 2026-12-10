@@ -149,6 +149,18 @@ pub fn strip_season(title: &str) -> String {
     t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// 剧场版番名的另一种写法：Bangumi 番名常不写「剧场版」而资源写（「剧场版 名侦探柯南 黑铁的鱼影」），也有反过来的。
+/// 写了「剧场版」「Movie」的给出去掉后的番名，没写的给出加上「剧场版」的番名；去掉后不足两个字的不给
+pub fn movie_alias(name: &str) -> Option<String> {
+    let movie = &MARKERS.iter().find(|(_, kind)| *kind == "movie").expect("movie marker").0;
+    if movie.is_match(name) {
+        let stripped = movie.replace_all(name, " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        (normalize(&stripped).chars().count() >= 2).then_some(stripped)
+    } else {
+        (normalize(name).chars().count() >= 2).then(|| format!("剧场版 {}", name.trim()))
+    }
+}
+
 /// 标题里是否写了季数（「第二季」「Season 2」「S2」等，第一季不算）
 pub fn season_number(title: &str) -> Option<u32> {
     let title = without_parts(title);
@@ -279,6 +291,25 @@ mod tests {
         assert_eq!(title_matches("间谍过家家", NAMES), TitleMatch::Exact);
         assert_eq!(title_matches("间谍过家家 / SPY×FAMILY", NAMES), TitleMatch::Exact);
         assert_eq!(title_matches("SPY x FAMILY", &["SPY×FAMILY", "SPY x FAMILY"]), TitleMatch::Exact);
+    }
+
+    #[test]
+    fn movie_alias_matches_either_spelling() {
+        let names = |n: &str| vec![n.to_owned(), movie_alias(n).unwrap()];
+        let check = |release: &str, name: &str| {
+            let list = names(name);
+            title_matches(release, &list.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        assert_eq!(check("剧场版 名侦探柯南 黑铁的鱼影", "名侦探柯南 黑铁的鱼影"), TitleMatch::Exact);
+        assert_eq!(check("名侦探柯南 剧场版 黑铁的鱼影", "名侦探柯南 黑铁的鱼影"), TitleMatch::Exact);
+        assert_eq!(
+            check("刀剑神域 进击篇 无星之夜的咏叹调", "剧场版 刀剑神域 进击篇 无星之夜的咏叹调"),
+            TitleMatch::Exact
+        );
+        assert_eq!(check("名侦探柯南 黑铁的鱼影", "名侦探柯南 黑铁的鱼影"), TitleMatch::Exact);
+        // 季数等其他标记仍要一致
+        assert_eq!(check("剧场版 名侦探柯南 黑铁的鱼影 第二季", "名侦探柯南 黑铁的鱼影"), TitleMatch::No);
+        assert_eq!(movie_alias("剧场版"), None);
     }
 
     #[test]

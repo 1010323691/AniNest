@@ -65,6 +65,8 @@ pub struct DownloadTask {
     #[serde(skip)]
     pub folder_offset: i64,
     #[serde(skip)]
+    pub folder_film: Option<String>,
+    #[serde(skip)]
     pub tag: String,
     #[serde(skip)]
     pub info_hash: Option<String>,
@@ -189,7 +191,8 @@ const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state,
       AND n.racing = 0 AND n.superseded = 0 AND n.completed_at IS NULL ORDER BY n.id LIMIT 1) END AS race_with,
     t.engine_queued AS queued, t.parked, t.created_at, t.completed_at, COALESCE(NULLIF(a.name_cn, ''), a.name) AS anime_title, a.cover,
     COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name) AS folder_title,
-    substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, COALESCE(sr.episode_offset, 0) AS folder_offset, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
+    substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, COALESCE(sr.episode_offset, 0) AS folder_offset,
+    sr.film_title AS folder_film, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
     a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress,
     (t.subscription_id IS NOT NULL AND COALESCE(r.is_batch, 0) = 0 AND COALESCE(r.episode, t.episode) IS NOT NULL
@@ -595,12 +598,15 @@ impl Downloads<'_> {
         let ext = ext_of(&src).unwrap_or_else(|| "mkv".into());
         // 续作放进第一季的系列目录（`Season NN`）；没有番剧信息时沿用原做法，以任务标题为目录名、第 1 季
         let folder = match &t.folder_title {
-            Some(folder_title) => Folder::from_row(folder_title.clone(), t.folder_year.as_deref(), t.folder_season, t.folder_offset),
+            Some(folder_title) => {
+                Folder::from_row(folder_title.clone(), t.folder_year.as_deref(), t.folder_season, t.folder_offset).with_film(t.folder_film.clone())
+            }
             None => Folder {
                 title: title.to_owned(),
                 year: None,
                 season: 1,
                 offset: 0,
+                film: None,
             },
         };
         // 衍生作品的这一集已在系列 Specials 里（换了版本）：沿用原编号替换，不另占新编号
@@ -612,9 +618,12 @@ impl Downloads<'_> {
             (true, Some(anime_id), None) if single_video => self.unnumbered_special_of(anime_id, &specials).await?,
             _ => None,
         };
-        let dst = match &previous {
-            Some(old) => old.with_extension(&ext),
-            None => {
+        // 剧场版正片放进与 TV 同级的「<剧名> 剧场版/<片名> (<年份>)/」；此前按旧规则放进 Specials 的同一部换掉
+        let film_dst = folder.film_path(library_dir, &ext).filter(|_| episode == Some(1));
+        let dst = match (&film_dst, &previous) {
+            (Some(film), _) => film.clone(),
+            (None, Some(old)) => old.with_extension(&ext),
+            (None, None) => {
                 let (lib, folder, ext, src) = (library_dir.clone(), folder.clone(), ext.clone(), src.clone());
                 tokio::task::spawn_blocking(move || folder.video_path(&lib, episode, &ext, &src))
                     .await
@@ -622,7 +631,23 @@ impl Downloads<'_> {
             }
         };
         // 换版本时旧版本可能是另一种封装（mp4 → mkv）或带着旧字幕：先移入回收站
-        let stale = if (episode.is_some() && !folder.is_specials()) || previous.is_some() {
+        let stale = if film_dst.is_some() {
+            let (d, old) = (dst.clone(), previous.clone());
+            tokio::task::spawn_blocking(move || {
+                let mut stale = stale_siblings(&d);
+                // 旧规则命名的那一份连同它的字幕（`stale_siblings` 不含它自己）
+                if let Some(o) = old.filter(|o| *o != d) {
+                    for extra in stale_siblings(&o).into_iter().chain(std::iter::once(o.clone())) {
+                        if extra != d && !stale.contains(&extra) && std::fs::symlink_metadata(&extra).is_ok() {
+                            stale.push(extra);
+                        }
+                    }
+                }
+                stale
+            })
+            .await
+            .unwrap_or_default()
+        } else if (episode.is_some() && !folder.is_specials()) || previous.is_some() {
             let d = dst.clone();
             tokio::task::spawn_blocking(move || stale_siblings(&d)).await.unwrap_or_default()
         } else {
@@ -1429,6 +1454,24 @@ fn map_episodes(
             }
         })
         .collect();
+    // 只有一集的番（剧场版）的整部资源里带着花絮、映像特典：最大的那个正片视频（没有编号或编号为 1）是第 1 集，其余进 Specials。
+    // 带编号的特典（「映像特典 01」）不抢第 1 集
+    let mut mapped = mapped;
+    if !single && t.season_total == Some(1) && selected == Some(1) && t.release_end.is_none() {
+        let film = videos
+            .iter()
+            .zip(&parsed)
+            .enumerate()
+            .filter(|(_, (f, p))| p.numbered_range().is_none_or(|r| r.first == 1 && r.last == 1) && !is_extra_video(&f.path))
+            .max_by_key(|(_, (f, _))| f.size)
+            .map(|(i, _)| i);
+        if let Some(i) = film {
+            for m in mapped.iter_mut().filter(|m| **m == Some(1)) {
+                *m = None;
+            }
+            mapped[i] = Some(1);
+        }
+    }
     (parsed, mapped)
 }
 
@@ -2219,6 +2262,46 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(episodes, [1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn film_with_extras_maps_largest_video_to_episode_one() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let downloads = Downloads { db: &db };
+        let download_dir = tmp.path().join("downloads");
+        let save = download_dir.join("aninest-1");
+        downloads.enqueue_selected(&download_dir).await.unwrap();
+        sqlx::raw_sql(
+            "UPDATE anime SET eps=1 WHERE id=1;
+            UPDATE release SET episode=1, ep_to=NULL, is_batch=0, title='[G] 某剧场版 [BDRip][Fin]' WHERE id=1;
+            UPDATE download_task SET title='[G] 某剧场版 [BDRip][Fin]', episode=1 WHERE id=1;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let files = [
+            ("某剧场版/[G] 某剧场版 [1080p].mkv", 900),
+            ("某剧场版/SPs/[G] 某剧场版 映像特典 [1080p].mkv", 100),
+            ("某剧场版/CDs/[G] 某剧场版 [NCED].mkv", 50),
+            // 带编号、没被认作特典的小文件：不抢第 1 集
+            ("某剧场版/[G] 某剧场版 - 01 [480p].mkv", 200),
+        ];
+        for (name, _) in files {
+            std::fs::create_dir_all(save.join(name).parent().unwrap()).unwrap();
+            std::fs::write(save.join(name), name).unwrap();
+        }
+        let engine = FilesEngine(files.iter().map(|(n, size)| TorrentFile::new(n.to_string(), *size, 1.0)).collect());
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("library");
+        downloads.organize(&engine, &settings, 1).await.unwrap();
+        let rows: Vec<(Option<i64>, String)> = sqlx::query_as("SELECT episode, path FROM media_file ORDER BY episode IS NULL, path")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows.iter().filter(|(e, _)| *e == Some(1)).count(), 1, "{rows:?}");
+        assert!(rows[0].1.contains("E01"), "{rows:?}");
+        assert_eq!(std::fs::read_to_string(&rows[0].1).unwrap(), files[0].0, "最大的正片是第 1 集");
     }
 
     #[test]
