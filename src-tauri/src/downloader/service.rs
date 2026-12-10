@@ -1454,17 +1454,21 @@ fn map_episodes(
             }
         })
         .collect();
-    // 只有一集的番（剧场版）的整部资源里带着花絮、映像特典：最大的那个没有编号的正片视频是第 1 集，其余进 Specials
+    // 只有一集的番（剧场版）的整部资源里带着花絮、映像特典：最大的那个正片视频（没有编号或编号为 1）是第 1 集，其余进 Specials。
+    // 带编号的特典（「映像特典 01」）不抢第 1 集
     let mut mapped = mapped;
-    if !single && t.season_total == Some(1) && selected == Some(1) && t.release_end.is_none() && !mapped.contains(&Some(1)) {
+    if !single && t.season_total == Some(1) && selected == Some(1) && t.release_end.is_none() {
         let film = videos
             .iter()
             .zip(&parsed)
             .enumerate()
-            .filter(|(_, (f, p))| p.numbered_range().is_none() && !is_extra_video(&f.path))
+            .filter(|(_, (f, p))| p.numbered_range().is_none_or(|r| r.first == 1 && r.last == 1) && !is_extra_video(&f.path))
             .max_by_key(|(_, (f, _))| f.size)
             .map(|(i, _)| i);
         if let Some(i) = film {
+            for m in mapped.iter_mut().filter(|m| **m == Some(1)) {
+                *m = None;
+            }
             mapped[i] = Some(1);
         }
     }
@@ -2280,10 +2284,12 @@ mod tests {
             ("某剧场版/[G] 某剧场版 [1080p].mkv", 900),
             ("某剧场版/SPs/[G] 某剧场版 映像特典 [1080p].mkv", 100),
             ("某剧场版/CDs/[G] 某剧场版 [NCED].mkv", 50),
+            // 带编号、没被认作特典的小文件：不抢第 1 集
+            ("某剧场版/[G] 某剧场版 - 01 [480p].mkv", 200),
         ];
         for (name, _) in files {
             std::fs::create_dir_all(save.join(name).parent().unwrap()).unwrap();
-            std::fs::write(save.join(name), b"video").unwrap();
+            std::fs::write(save.join(name), name).unwrap();
         }
         let engine = FilesEngine(files.iter().map(|(n, size)| TorrentFile::new(n.to_string(), *size, 1.0)).collect());
         let mut settings = Settings::default();
@@ -2295,6 +2301,7 @@ mod tests {
             .unwrap();
         assert_eq!(rows.iter().filter(|(e, _)| *e == Some(1)).count(), 1, "{rows:?}");
         assert!(rows[0].1.contains("E01"), "{rows:?}");
+        assert_eq!(std::fs::read_to_string(&rows[0].1).unwrap(), files[0].0, "最大的正片是第 1 集");
     }
 
     #[test]

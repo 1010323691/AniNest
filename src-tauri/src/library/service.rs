@@ -573,6 +573,13 @@ impl Library<'_> {
             // 还没由系列整理确认过位置时，原季号（非 0、1）与目标季号不同的只有在本系列某部番自己的目录里
             // （旧规则整理的位置，如「刀剑神域 爱丽丝篇 (2018)/Season 02」）才挪；系列目录本身或用户自建的目录里的不动，免得改错季号。
             // 程序挪过或已在正确位置的文件（`series_managed`）归属已确认，规则变化时照常挪
+            // 用户自己按剧场版结构摆的文件：目录名就是记下的那一部才算标准位置，否则不动
+            if source != "download" && !managed && is_film_layout(&old) {
+                let dir = old.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+                if folder.film.as_deref().map(sanitize_component) != dir {
+                    continue;
+                }
+            }
             if source != "download" && !managed {
                 let stem = old.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let old_season = standard_episode(&stem).map_or(-1, |(s, _)| s);
@@ -1554,6 +1561,18 @@ mod tests {
         assert!(!specials.exists(), "空的 Specials 清理掉");
         assert_eq!(l.migrate_layout(&lib).await.expect("again"), 0, "可重复执行");
 
+        // 用户自己按剧场版结构摆的、不是记下的那一部：不动
+        sqlx::raw_sql("INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season) VALUES (899, 899, 'コナン', '名侦探柯南', '1996-01-08', 1)")
+            .execute(&db)
+            .await
+            .expect("seed tv");
+        let own = films.join("绀青之拳 (2019)/绀青之拳 (2019).mkv");
+        std::fs::create_dir_all(own.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&own, b"own").expect("w");
+        l.register(Some(899), "名侦探柯南", Some(1), &own, 3, "scan", None).await.expect("reg");
+        assert_eq!(l.migrate_layout(&lib).await.expect("own"), 0);
+        assert!(own.exists());
+
         // 重新扫描（登记丢失后）：按剧场版目录名认回各自那一部
         sqlx::query("DELETE FROM media_file").execute(&db).await.expect("clear");
         let godzilla = lib.join("哥斯拉 剧场版/哥斯拉 决战之都 (2018)/哥斯拉 决战之都 (2018).mkv");
@@ -1565,6 +1584,7 @@ mod tests {
             .await
             .expect("rows");
         let ids: Vec<(Option<i64>, Option<i64>)> = rows.iter().map(|(a, e, _)| (*a, *e)).collect();
+        let ids: Vec<_> = ids.into_iter().filter(|(a, _)| a.is_some_and(|a| a != 899)).collect();
         assert_eq!(ids, [(Some(2), Some(1)), (Some(2968), Some(1)), (Some(2969), Some(1))], "{rows:?}");
     }
 

@@ -1690,8 +1690,15 @@ impl SubscriptionService<'_> {
             alias_offset,
             &own_names,
         ));
-        // 只有一集的番（剧场版、单集 OVA）：番名写不写「剧场版」都算同一部
-        let movie_aliases: Vec<String> = if eps == Some(1) {
+        // 剧场版：番名写不写「剧场版」都算同一部（单集 OVA 不加，免得选上同名剧场版）
+        let film = eps == Some(1)
+            && sqlx::query_scalar::<_, Option<String>>("SELECT platform FROM anime WHERE id = ?")
+                .bind(sub.anime_id)
+                .fetch_optional(self.db)
+                .await?
+                .flatten()
+                .is_some_and(|p| matches!(p.as_str(), "剧场版" | "劇場版"));
+        let movie_aliases: Vec<String> = if film {
             names.iter().filter_map(|n| movie_alias(n)).collect()
         } else {
             Vec::new()

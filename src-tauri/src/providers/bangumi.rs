@@ -437,7 +437,9 @@ impl RawSubject {
         let info = self.infobox.iter().find(|i| i.key.trim() == "片长")?;
         let text = info.value.as_str()?;
         let numbers: Vec<u32> = text.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
-        match (text.contains("小时") || text.contains("時間"), numbers.as_slice()) {
+        // 「1小时52分」「1h52m」「1:52:00」都是先小时后分钟
+        let hours = ["小时", "小時", "時間", "h", "H", ":"].iter().any(|w| text.contains(w));
+        match (hours, numbers.as_slice()) {
             (true, [h, m, ..]) => Some(h * 60 + m),
             (true, [h]) => Some(h * 60),
             (false, [m, ..]) => Some(*m),
@@ -1413,7 +1415,10 @@ impl Bangumi {
             return Ok(plain(root.summary(), place, true));
         }
         // 剧场版正片单独放在与 TV 同级的「<剧名> 剧场版/<片名> (<年份>)/」，媒体服务器按电影刮削
-        let film = is_film(&me).then(|| crate::library::series::film_name(display(&me), me.date.as_deref().or(me.air_date.as_deref())));
+        // 多集的剧场版条目（几部合成一个条目）照旧按集放进 Specials，免得第 1 集与其余各集分在两处
+        let eps = me.eps.filter(|e| *e > 0).or(me.total_episodes.filter(|e| *e > 0));
+        let film = (is_film(&me) && eps.is_none_or(|e| e <= 1))
+            .then(|| crate::library::series::film_name(display(&me), me.date.as_deref().or(me.air_date.as_deref())));
         let derivative = SeriesPlace { season: 0, offset: 0 };
         if let Some(root) = self.derivative_root(&me).await? {
             return Ok(SeriesRoot {
@@ -1442,7 +1447,7 @@ impl Bangumi {
                 ..plain(first.summary(), derivative, false)
             });
         }
-        let single = me.eps == Some(1);
+        let single = eps == Some(1) || film.is_some();
         let folder = film.as_ref().map(|_| {
             let cn = without(display(&me)).unwrap_or_else(|| display(&me).to_owned());
             (without(&me.name).unwrap_or_else(|| cn.clone()), cn)
@@ -2594,5 +2599,23 @@ pub(crate) mod tests {
                 "{preset:?}"
             );
         }
+    }
+
+    #[test]
+    fn film_runtime_formats() {
+        let subject = |runtime: &str| {
+            serde_json::from_value::<RawSubject>(json!({"id": 1, "platform": "剧场版", "infobox": [{"key": "片长", "value": runtime}]})).unwrap()
+        };
+        for (text, minutes) in [
+            ("112分钟", 112),
+            ("1小时52分", 112),
+            ("1h52m", 112),
+            ("1:52:00", 112),
+            ("2時間", 120),
+            ("25分", 25),
+        ] {
+            assert_eq!(subject(text).runtime_minutes(), Some(minutes), "{text}");
+        }
+        assert!(is_film(&subject("1h52m")) && !is_film(&subject("25分")));
     }
 }
