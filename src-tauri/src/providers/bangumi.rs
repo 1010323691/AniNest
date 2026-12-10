@@ -1423,13 +1423,13 @@ impl Bangumi {
         }
         // 没有正篇：沿前传、续集连成一串的剧场版（GODZILLA 三部曲）共用一个剧名（各部番名的共同开头「哥斯拉」）；
         // 单独一部的剧场版用自己的番名。单集 OVA 放进自己的 Specials，不当作只有一集的 Season 01
-        let chain = self.film_chain(&me).await?;
-        let first = chain.first().expect("chain");
+        // 只对剧场版连串：动态漫画、网络短剧等不是剧场版的衍生作品照旧单独成目录
+        let chain = if film.is_some() { self.film_chain(&me).await? } else { Vec::new() };
         let without = |n: &str| {
             let n = crate::library::series::without_film_word(n);
             if n.is_empty() { None } else { Some(n) }
         };
-        if chain.len() > 1 {
+        if let (Some(first), true) = (chain.first(), chain.len() > 1) {
             let cn: Vec<&str> = chain.iter().map(display).collect();
             let original: Vec<&str> = chain.iter().map(|s| s.name.as_str()).filter(|n| !n.trim().is_empty()).collect();
             let base = crate::library::series::film_series_base(&cn)

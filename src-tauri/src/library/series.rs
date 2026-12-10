@@ -697,6 +697,28 @@ mod tests {
         };
         assert_eq!(path(1).await, lib.join("哥斯拉 剧场版/哥斯拉 怪兽行星 (2017)/哥斯拉 怪兽行星 (2017).mkv"));
         assert_eq!(path(3).await, lib.join("哥斯拉 剧场版/哥斯拉 噬星者 (2018)/哥斯拉 噬星者 (2018).mkv"));
+        // 不是剧场版的衍生作品（动态漫画）即使有续集也不连串，照旧单独成目录、按季整理
+        cache(
+            &db,
+            "/v0/subjects/6",
+            json!({"id": 6, "name": "Motion", "name_cn": "某动态漫画", "date": "2025-07-09", "eps": 12, "platform": "动态漫画"}),
+        )
+        .await;
+        cache(
+            &db,
+            "/v0/subjects/7",
+            json!({"id": 7, "name": "Motion 2", "name_cn": "某动态漫画 第二季", "date": "2026-01-09", "eps": 12, "platform": "动态漫画"}),
+        )
+        .await;
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (6, 'Motion', '某动态漫画')")
+            .execute(&db)
+            .await
+            .unwrap();
+        cache(&db, "/v0/subjects/6/subjects", rel(&[("续集", 7)])).await;
+        cache(&db, "/v0/subjects/7/subjects", rel(&[("前传", 6)])).await;
+        resolve(&db, &bangumi, 6).await.unwrap();
+        let motion = folder(&db, 6).await.unwrap().unwrap();
+        assert!(motion.season == 1 && motion.film.is_none() && motion.title == "某动态漫画", "{motion:?}");
         // 单独一部：剧名就是它自己（去掉「剧场版」字样）
         assert_eq!(path(5).await, lib.join("单独一部 剧场版/单独一部 (2020)/单独一部 (2020).mkv"));
     }
