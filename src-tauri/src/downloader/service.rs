@@ -1429,6 +1429,20 @@ fn map_episodes(
             }
         })
         .collect();
+    // 只有一集的番（剧场版）的整部资源里带着花絮、映像特典：最大的那个没有编号的正片视频是第 1 集，其余进 Specials
+    let mut mapped = mapped;
+    if !single && t.season_total == Some(1) && selected == Some(1) && t.release_end.is_none() && !mapped.contains(&Some(1)) {
+        let film = videos
+            .iter()
+            .zip(&parsed)
+            .enumerate()
+            .filter(|(_, (f, p))| p.numbered_range().is_none() && !is_extra_video(&f.path))
+            .max_by_key(|(_, (f, _))| f.size)
+            .map(|(i, _)| i);
+        if let Some(i) = film {
+            mapped[i] = Some(1);
+        }
+    }
     (parsed, mapped)
 }
 
@@ -2219,6 +2233,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(episodes, [1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn film_with_extras_maps_largest_video_to_episode_one() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let downloads = Downloads { db: &db };
+        let download_dir = tmp.path().join("downloads");
+        let save = download_dir.join("aninest-1");
+        downloads.enqueue_selected(&download_dir).await.unwrap();
+        sqlx::raw_sql(
+            "UPDATE anime SET eps=1 WHERE id=1;
+            UPDATE release SET episode=1, ep_to=NULL, is_batch=0, title='[G] 某剧场版 [BDRip][Fin]' WHERE id=1;
+            UPDATE download_task SET title='[G] 某剧场版 [BDRip][Fin]', episode=1 WHERE id=1;",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let files = [
+            ("某剧场版/[G] 某剧场版 [1080p].mkv", 900),
+            ("某剧场版/SPs/[G] 某剧场版 映像特典 [1080p].mkv", 100),
+            ("某剧场版/CDs/[G] 某剧场版 [NCED].mkv", 50),
+        ];
+        for (name, _) in files {
+            std::fs::create_dir_all(save.join(name).parent().unwrap()).unwrap();
+            std::fs::write(save.join(name), b"video").unwrap();
+        }
+        let engine = FilesEngine(files.iter().map(|(n, size)| TorrentFile::new(n.to_string(), *size, 1.0)).collect());
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("library");
+        downloads.organize(&engine, &settings, 1).await.unwrap();
+        let rows: Vec<(Option<i64>, String)> = sqlx::query_as("SELECT episode, path FROM media_file ORDER BY episode IS NULL, path")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows.iter().filter(|(e, _)| *e == Some(1)).count(), 1, "{rows:?}");
+        assert!(rows[0].1.contains("E01"), "{rows:?}");
     }
 
     #[test]

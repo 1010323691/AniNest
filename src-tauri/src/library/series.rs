@@ -124,7 +124,7 @@ pub async fn root(db: &SqlitePool, anime_id: i64) -> AppResult<Option<Root>> {
 }
 
 /// 当前的解析规则版本：规则变化时加一，旧记录在后台重新解析（解析前沿用旧记录，目录不变）
-pub const RESOLVER_VERSION: i64 = 6;
+pub const RESOLVER_VERSION: i64 = 7;
 
 /// 解析并记下番剧所属系列（已按当前规则解析过的不再请求）。返回是否新记下或更新。
 pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppResult<bool> {
@@ -459,6 +459,60 @@ mod tests {
             .execute(db)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn film_series_without_tv_share_the_first_film_specials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        let film = |id: i64, name: &'static str, name_cn: &'static str, date: &'static str| {
+            let db = db.clone();
+            async move {
+                cache(
+                    &db,
+                    &format!("/v0/subjects/{id}"),
+                    json!({"id": id, "name": name, "name_cn": name_cn, "date": date, "eps": 1, "platform": "剧场版"}),
+                )
+                .await;
+                sqlx::query("INSERT OR IGNORE INTO anime (id, name, name_cn, air_date) VALUES (?, ?, ?, ?)")
+                    .bind(id)
+                    .bind(name)
+                    .bind(name_cn)
+                    .bind(date)
+                    .execute(&db)
+                    .await
+                    .unwrap();
+            }
+        };
+        // GODZILLA 三部曲：经「不同演绎」连到 1978 年的 TV 版，英文名开头相同，但不是同一个系列
+        film(1, "GODZILLA 怪獣惑星", "哥斯拉 怪兽行星", "2017-11-17").await;
+        film(2, "GODZILLA 決戦機動増殖都市", "哥斯拉 决战之都", "2018-05-18").await;
+        film(3, "GODZILLA 星を喰う者", "哥斯拉 噬星者", "2018-11-09").await;
+        film(5, "ゴジラ単発", "单独的剧场版", "2020-01-01").await;
+        named(&db, 9, "Godzilla (1978 TV series)", "哥斯拉（1978版动画）", "1978-09-09").await;
+        cache(
+            &db,
+            "/v0/subjects/4",
+            json!({"id": 4, "name": "ゴジラ新作アニメシリーズ", "name_cn": "哥斯拉 新作动画系列", "date": "2027-01-01", "platform": "其他"}),
+        )
+        .await;
+        let rel = |pairs: &[(&str, i64)]| json!(pairs.iter().map(|(r, id)| json!({"id": id, "type": 2, "relation": r})).collect::<Vec<_>>());
+        cache(&db, "/v0/subjects/1/subjects", rel(&[("不同演绎", 4), ("续集", 2)])).await;
+        cache(&db, "/v0/subjects/2/subjects", rel(&[("前传", 1), ("续集", 3)])).await;
+        cache(&db, "/v0/subjects/3/subjects", rel(&[("前传", 2)])).await;
+        cache(&db, "/v0/subjects/4/subjects", rel(&[("不同演绎", 1), ("不同演绎", 9)])).await;
+        cache(&db, "/v0/subjects/5/subjects", json!([])).await;
+        cache(&db, "/v0/subjects/9/subjects", rel(&[("不同演绎", 4)])).await;
+        for id in [1, 2, 3, 5] {
+            resolve(&db, &bangumi, id).await.unwrap();
+        }
+        for id in [1, 2, 3] {
+            let f = folder(&db, id).await.unwrap().unwrap();
+            assert!(f.is_specials() && f.title == "哥斯拉 怪兽行星", "{id}: {f:?}");
+        }
+        let alone = folder(&db, 5).await.unwrap().unwrap();
+        assert!(alone.is_specials() && alone.title == "单独的剧场版", "{alone:?}");
     }
 
     #[tokio::test]

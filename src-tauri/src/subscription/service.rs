@@ -8,7 +8,7 @@ use sqlx::{FromRow, SqlitePool};
 use chrono::{Datelike, Duration, NaiveDate, Utc};
 
 use super::groups::{self, GroupSummary};
-use super::matching::{TitleMatch, has_season_marker, same_series, strip_season, title_matches};
+use super::matching::{TitleMatch, has_season_marker, movie_alias, same_series, strip_season, title_matches};
 use super::numbering::Numbering;
 use super::rules::{self, Candidate, Chosen, Prefs};
 use crate::config::{Resolution, Settings, SubtitleLanguage};
@@ -16,7 +16,7 @@ use crate::core::{AppError, AppResult};
 use crate::models::anime::{AnimeSummary, Episode};
 use crate::providers::bangumi::{Bangumi, direct_offset};
 use crate::providers::page_site::PageSite;
-use crate::providers::release_parser::{PARSER_VERSION, parse_title};
+use crate::providers::release_parser::{PARSER_VERSION, pack_marked, parse_title};
 use crate::providers::rss::FeedItem;
 use crate::providers::sites::{Site, SiteKind, SiteSearch};
 use crate::providers::source::{CustomRss, FeedLocator, SourceProvider, validate_feed_url};
@@ -687,8 +687,22 @@ fn earlier_season_of_series_group(title: &str, numbering: Numbering, groups: &Ha
 }
 
 fn release_fields(title: &str, numbering: Numbering, sequel: bool, airing: Option<(&[Episode], chrono::DateTime<Utc>)>) -> ReleaseFields {
-    let p = parse_title(title);
-    let [relative, absolute] = numbering.interpretations(&p);
+    let mut p = parse_title(title);
+    // 只有一集的番（剧场版、单集 OVA）：资源通常不写集号，没有明确写成合集的就是第 1 集。
+    // `[Fin]` `BDRip` 这类整季标记对剧场版没有意义；`[265]` 是编码（H.265）不是集号
+    let single = numbering.total == Some(1);
+    if single && p.batch_range.is_none() && p.episode.is_some_and(|e| e == 264 || e == 265) {
+        p.episode = None;
+    }
+    let whole_film = single && p.numbered_range().is_none() && !(p.is_batch && pack_marked(title));
+    if whole_film {
+        p.is_batch = false;
+    }
+    let [relative, absolute] = if whole_film {
+        [Some(super::numbering::EpisodeRange { first: 1, last: 1 }), None]
+    } else {
+        numbering.interpretations(&p)
+    };
     let proven_absolute = relative.zip(absolute).zip(airing).is_some_and(|((r, a), (episodes, published))| {
         !p.is_batch && p.version == 1 && p.source != Some("bdrip") && absolute_by_airdate(episodes, r.first, a.first, published)
     });
@@ -1676,6 +1690,13 @@ impl SubscriptionService<'_> {
             alias_offset,
             &own_names,
         ));
+        // 只有一集的番（剧场版、单集 OVA）：番名写不写「剧场版」都算同一部
+        let movie_aliases: Vec<String> = if eps == Some(1) {
+            names.iter().filter_map(|n| movie_alias(n)).collect()
+        } else {
+            Vec::new()
+        };
+        names.extend(movie_aliases.iter().map(String::as_str));
 
         let span = SeasonSpan {
             offset,
@@ -2705,6 +2726,37 @@ mod tests {
         assert_eq!((f.alternate_episode, f.alternate_ep_to), (Some(23), Some(24)));
         let f = release_fields(&items[2].title, numbering, true, None);
         assert_eq!(f.alternate_episode, Some(14));
+    }
+
+    #[test]
+    fn single_episode_subject_takes_unnumbered_releases_as_episode_one() {
+        let movie = Numbering {
+            total: Some(1),
+            ..Numbering::default()
+        };
+        for t in [
+            "[EX8][哥斯拉：怪兽行星][2017][1080p][WEB][简体][x264]",
+            "【喵萌奶茶屋】★剧场版★[青春猪头/笨蛋少年不会梦到怀梦美少女][1080p][简繁日外挂][Fin]",
+            "[DBD-Raws][名侦探柯南/Detective Conan][剧场版][24][绯色的子弹][1080P][BDRip][HEVC-10bit][FLAC][MKV]",
+            "[名侦探柯南剧场版][M25][万圣节的新娘][BDRip][无字幕][1080P][265][MP4]",
+        ] {
+            let f = release_fields(t, movie, false, None);
+            assert_eq!((f.episode, f.ep_to, f.is_batch, f.episode_pending), (Some(1), None, false, false), "{t}");
+        }
+        // 明确写成合集的（两部剧场版合在一起）仍是合集；不止一集的番不猜
+        let pack = release_fields(
+            "【幻樱字幕组】【剧场版】【七人魔法使 悠久图书馆和炼金术少女+天空图书馆和真红的魔王】【1080P】【合集】",
+            movie,
+            false,
+            None,
+        );
+        assert!(pack.is_batch && pack.episode.is_none());
+        let tv = release_fields("[EX8][某番][1080p][简体]", Numbering { total: Some(12), ..movie }, false, None);
+        assert_eq!(tv.episode, None);
+        assert_eq!(
+            release_fields("[G] 某番 [265][1080p]", Numbering { total: Some(500), ..movie }, false, None).episode,
+            Some(265)
+        );
     }
 
     #[test]

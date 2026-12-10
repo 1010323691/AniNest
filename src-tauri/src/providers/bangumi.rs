@@ -1367,10 +1367,40 @@ impl Bangumi {
             let (root, place) = self.season_chain(me).await?;
             return Ok((root.summary(), place, true));
         }
-        match self.derivative_root(&me).await? {
-            Some(root) => Ok((root.summary(), SeriesPlace { season: 0, offset: 0 }, false)),
-            None => Ok((me.summary(), SeriesPlace { season: 1, offset: 0 }, false)),
+        if let Some(root) = self.derivative_root(&me).await? {
+            return Ok((root.summary(), SeriesPlace { season: 0, offset: 0 }, false));
         }
+        // 没有正篇的剧场版系列（GODZILLA 三部曲）：都放进第一部的 Specials
+        if let Some(first) = self.first_film(&me).await? {
+            return Ok((first.summary(), SeriesPlace { season: 0, offset: 0 }, false));
+        }
+        // 单独一部的剧场版、单集 OVA 也放进自己的 Specials，不当作只有一集的 Season 01
+        let season = if me.eps == Some(1) { 0 } else { 1 };
+        Ok((me.summary(), SeriesPlace { season, offset: 0 }, false))
+    }
+
+    /// 没有正篇的衍生作品沿「前传」追到同系列的第一部（前传唯一、更早开播、番名同系列）；本身就是第一部时为 None
+    async fn first_film(&self, me: &RawSubject) -> AppResult<Option<RawSubject>> {
+        const MAX_HOPS: usize = 10;
+        let begin = |s: &RawSubject| date(s.date.as_deref().or(s.air_date.as_deref()));
+        let names = [me.name.as_str(), me.name_cn.as_str()];
+        let mut visited = HashSet::from([me.id]);
+        let (mut cursor, mut cursor_date) = (me.id, begin(me));
+        let mut first = None;
+        for _ in 0..MAX_HOPS {
+            let [previous] = neighbors(&self.relations(cursor).await?, "前传")[..] else {
+                break;
+            };
+            let subject = self.subject(previous).await?;
+            let earlier = begin(&subject).zip(cursor_date).is_some_and(|(a, b)| a < b);
+            let related = crate::subscription::matching::same_franchise(&[subject.name.as_str(), subject.name_cn.as_str()], &names);
+            if is_series_season(&subject) || !earlier || !related || !visited.insert(subject.id) {
+                break;
+            }
+            (cursor, cursor_date) = (subject.id, begin(&subject));
+            first = Some(subject);
+        }
+        Ok(first)
     }
 
     /// 从一季正篇沿「前传」追溯到第一季，返回第一季条目与起点在系列中的位置
@@ -1422,18 +1452,8 @@ impl Bangumi {
 
     /// 衍生作品所属系列的第一季：沿关联条目（最多穿过两层衍生作品）找与本作番名同系列的正篇，再追溯到第一季
     async fn derivative_root(&self, me: &RawSubject) -> AppResult<Option<RawSubject>> {
-        const LINKS: &[&str] = &[
-            "前传",
-            "续集",
-            "主线故事",
-            "番外篇",
-            "总集篇",
-            "全集",
-            "衍生",
-            "不同演绎",
-            "相同世界观",
-            "角色出演",
-        ];
+        // 不含「不同演绎」：另一种演绎（重制、真人版、别家改编）不是同一个系列
+        const LINKS: &[&str] = &["前传", "续集", "主线故事", "番外篇", "总集篇", "全集", "衍生", "相同世界观", "角色出演"];
         const MAX_SUBJECTS: usize = 16;
         let names = [me.name.as_str(), me.name_cn.as_str()];
         let mut visited = HashSet::from([me.id]);
