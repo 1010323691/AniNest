@@ -23,7 +23,7 @@ pub async fn list_subscriptions(state: &Host) -> AppResult<Vec<SubscriptionView>
     Ok(list)
 }
 
-/// 补上放送信息（卡片的已播集数与「已完结」筛选按精确时刻判断）、已播集数与缺集
+/// 补上放送信息、推算的已播集数和缺集；有精确放送时刻时优先使用
 pub fn annotate(state: &Host, view: &mut SubscriptionView, now: chrono::DateTime<chrono::Utc>) {
     state.bangumi.data.annotate(std::slice::from_mut(&mut view.anime));
     view.aired_episodes = aired_count(&view.anime, now);

@@ -93,7 +93,7 @@ export function sortShelf(list: ShelfItem[], sort: ShelfSort): ShelfItem[] {
   return [...list].sort(cmp[sort]);
 }
 
-/** 追番卡片的副标题：状态优先（归档、暂停、出错、缺集），否则「已下 / 已播 / 共」与未看集数 */
+/** 追番卡片的副标题：状态优先（归档、暂停、出错、缺集），否则显示下载进度与未看集数 */
 export function subscriptionMeta(s: Subscription, t: TFunction): string {
   if (s.archivedAt) return t("follow.archived");
   if (s.status === "paused") return t("follow.paused");
@@ -101,9 +101,10 @@ export function subscriptionMeta(s: Subscription, t: TFunction): string {
   if (s.missingEpisodes.length) return t("subscription.missingCount", { count: s.missingEpisodes.length });
   const have = s.downloadedEpisodes.length;
   if (have === 0 && s.selectedEpisodes.length === 0) return isCompleted(s.anime) ? t("subscription.finished") : t("subscription.searching");
-  const progress = [String(have), s.airedEpisodes != null && s.airedEpisodes !== s.anime.eps ? String(s.airedEpisodes) : null, s.anime.eps ? String(s.anime.eps) : null]
-    .filter(Boolean)
-    .join(" / ");
+  const total = s.anime.eps;
+  const progress = total != null && total > 0
+    ? t("subscription.downloadProgress", { downloaded: have, total })
+    : t("subscription.downloadedCount", { count: have });
   const unwatched = Math.max(have - s.watchedCount, 0);
-  return [t("subscription.progress", { progress }), unwatched > 0 ? t("subscription.unwatched", { count: unwatched }) : null].filter(Boolean).join(" · ");
+  return unwatched > 0 ? `${progress} · ${t("subscription.unwatched", { count: unwatched })}` : progress;
 }

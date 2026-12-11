@@ -500,7 +500,7 @@ function ShelfCard({ item }: { item: ShelfItem }) {
   const progress = local && local.episodes > 0 ? Math.min(1, local.watched / local.episodes) : 0;
 
   if (mobile) {
-    // 手机：3:4 封面；左上「N 集新」，右上状态徽标；封面底部渐变压「看到 N / 共 N 集」与细进度；下方标题两行 + 状态一行
+    // 手机：3:4 封面；左上「N 集新」，右上状态徽标；封面底部渐变压「看到 N / 共 N 集」与细进度
     const watchShort = done ? t("library.allWatched") : local?.lastEpisode != null ? t("library.watchedShort", { n: local.lastEpisode }) : local ? t("library.notWatched") : null;
     return (
       <div className={cn("relative min-w-0", sub?.status === "paused" && "opacity-60")}>
@@ -525,9 +525,9 @@ function ShelfCard({ item }: { item: ShelfItem }) {
           <h3 className="line-clamp-2 min-h-[2.7em] text-[13.5px] leading-[1.35]" title={item.title}>
             {item.title}
           </h3>
-          <p className={cn("flex min-w-0 items-center gap-1 truncate text-[11.5px]", done ? "font-medium text-success" : "text-fg-subtle")}>
+          <p className={cn("flex min-w-0 items-center gap-1 text-[11.5px]", done ? "font-medium text-success" : "text-fg-subtle")}>
             {done && <Check className="size-3 shrink-0" strokeWidth={3} />}
-            <span className="truncate">{status}</span>
+            <span className="line-clamp-2 min-w-0">{status}</span>
           </p>
         </Link>
         <StatusBadge item={item} tappable />
