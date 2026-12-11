@@ -88,10 +88,11 @@ const mockGroups: GroupSummary[] = [
   { name: "LoliHouse", tier: "a", latestEpisode: 8, lastPublishedAt: "2026-11-30T16:00:00Z", resolutions: ["1080p"], subtitles: ["zh-Hans+Hant"], releaseCount: 9, versions: [v("1080p|zh-Hans+Hant|internal", range(1, 8), true)] },
 ];
 let nextSubId = 1;
+const onlineProgress = new Map<string, { position: number; duration: number | null; finished: boolean; updatedAt: string }>();
 
 const defaults: Settings = {
-  general: { language: "zh-CN", theme: "system", launchAtLogin: false, minimizeToTray: true },
-  storage: { downloadDir: "C:\\Users\\Demo\\Videos\\AniNest\\Downloads", libraryDir: "C:\\Users\\Demo\\Videos\\AniNest\\Anime", organizeMode: "hardlinkFirst" },
+  general: { language: "zh-CN", theme: "system", launchAtLogin: false, minimizeToTray: true, watchMode: "library" },
+  storage: { downloadDir: "C:\\Users\\Demo\\Videos\\AniNest\\Downloads", libraryDir: "C:\\Users\\Demo\\Videos\\AniNest\\Anime", organizeMode: "hardlinkFirst", dirsConfirmed: true },
   download: { maxDownloadKib: 0, maxUploadKib: 0, maxActiveDownloads: 3, seedAfterComplete: true, seedRatioLimit: 0, seedTimeLimitMinutes: 0, deleteAfterSeeding: false, listenPort: 6881, skipUnneededFiles: true },
   subscription: { preferredResolution: "1080p", subtitleLanguage: "zh-Hans", refreshIntervalMinutes: 30, source: "all", sites: [
     { id: "page.example.invalid", name: "示例番剧页站", kind: "bangumiPage", url: "https://page.example.invalid", originalName: false, enabled: true },
@@ -130,6 +131,10 @@ export function installMockIpc() {
           return sub;
         });
     switch (cmd) {
+      case "get_watch_status": {
+        const mode = settings.general.watchMode ?? "library";
+        return { watchMode: mode, gate: mode === "online" ? "online" : "open", autoDownload: mode === "library", storage: { ready: true, issues: [] }, onlineSupported: true, sites: settings.subscription.sites.length, enabledSites: settings.subscription.sites.filter((x) => x.enabled).length };
+      }
       case "get_settings":
         return settings;
       case "update_settings": {
@@ -195,7 +200,7 @@ export function installMockIpc() {
         return [...subs.values()];
       case "subscribe": {
         const { animeId, range } = args as { animeId: number; range?: { start: number; end: number | null } | null };
-        return createSub(animeId, mockRange(range));
+        return createSub(animeId, { ...mockRange(range), rangeConfirmed: settings.general.watchMode !== "online" || !!range });
       }
       case "unsubscribe":
         subs.delete((args as { id: number }).id);
@@ -205,9 +210,10 @@ export function installMockIpc() {
       case "import_subscriptions":
         return { added: 0, skipped: (args as { data: { subscriptions?: unknown[] } }).data.subscriptions?.length ?? 0, failed: [] };
       case "update_subscription": {
-        const { id, patch } = args as { id: number; patch: Partial<Subscription> & { archived?: boolean } };
-        const { archived, ...rest } = patch;
+        const { id, patch } = args as { id: number; patch: Partial<Subscription> & { archived?: boolean; confirmRange?: boolean } };
+        const { archived, confirmRange, ...rest } = patch;
         const next = { ...subs.get(id)!, ...rest };
+        if (confirmRange !== undefined || rest.startEpisode !== undefined || rest.skippedEpisodes !== undefined) next.rangeConfirmed = confirmRange ?? true;
         if (archived !== undefined) Object.assign(next, { archivedAt: archived ? new Date().toISOString() : null, status: archived ? "paused" : "active" });
         subs.set(id, next);
         return next;
@@ -312,6 +318,51 @@ export function installMockIpc() {
         return null;
       case "list_dirs":
         return { path: "/data", parent: "/", dirs: ["Anime", "Downloads"] };
+      // 在线追番：播放目录取 Bangumi 剧集，候选资源给两条示例；在线会话停在取元数据阶段
+      case "get_play_catalog": {
+        const { animeId } = args as { animeId: number };
+        const today = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+        return bgm(`/v0/episodes?subject_id=${animeId}&type=0&limit=200`).then((e) => {
+          const episodes = ((e.data ?? []) as Raw[]).map((x) => {
+            const n = Number(x.ep ?? x.sort);
+            const p = onlineProgress.get(`${animeId}/ep:${n}`) ?? null;
+            return { key: `ep:${n}`, kind: "ep", number: n, bgmEpisodeId: x.id, title: x.name_cn || x.name || "", airdate: x.airdate || null, aired: !x.airdate || x.airdate <= today, localMediaId: null, localVersions: 0, progress: p };
+          });
+          const resume = episodes.find((x) => x.progress && !x.progress.finished) ?? episodes.find((x) => x.aired && !x.progress?.finished);
+          return { animeId, episodes, chaptersOk: true, needsLookup: false, resumeKey: resume?.key ?? null, subscribed: [...subs.values()].some((x) => x.animeId === animeId) };
+        });
+      }
+      case "get_episode_target": {
+        if ((settings.general.watchMode ?? "library") !== "online") return { kind: "libraryOnly" };
+        const { episodeKey } = args as { episodeKey: string };
+        const n = Number(episodeKey.split(":")[1]);
+        const base = { title: "", group: null, episode: n, epTo: null, isBatch: false, resolution: "1080p", subtitle: "简日双语", subFormat: "内嵌", codec: "HEVC", source: "WebRip", version: 1, publishedAt: new Date().toISOString(), size: 600 << 20, site: "mikan", alsoOn: [], trusted: true, matchState: "single", recommended: false, hasHash: true };
+        return {
+          kind: "candidates",
+          status: "partial",
+          fetchedAt: Math.floor(Date.now() / 1000),
+          sources: [{ site: "mikan", name: "蜜柑计划", ok: true, items: 40 }, { site: "dmhy", name: "动漫花园", ok: false, items: 0 }],
+          candidates: [
+            { ...base, id: `c${n}a`, title: `[示例字幕组] 示例番剧 - ${String(n).padStart(2, "0")} [1080p][简日双语].mp4`, group: "示例字幕组", recommended: true, codec: "AVC" },
+            { ...base, id: `c${n}b`, title: `[另一字幕组] 示例番剧 [01-12 合集][1080p]`, group: "另一字幕组", isBatch: true, episode: 1, epTo: 12, matchState: "batch", size: 7 << 30, site: "dmhy", alsoOn: ["mikan"] },
+          ],
+        };
+      }
+      case "create_stream": {
+        const { animeId, episodeKey } = args as { animeId: number; episodeKey: string };
+        return { kind: "stream", lease: { hostTimeUs: Date.now() * 1000, playbackId: "0123456789abcdef01234567", token: "00", phase: "metadata", reason: null, message: null, animeId, episodeKey, title: "示例资源", file: null, options: [], bufferedAhead: 0, verifiedBytes: 0, downloadRate: 0, peers: 0, seeds: 0, subtitles: [] } };
+      }
+      case "stream_heartbeat":
+        throw { code: "conflict", key: "streamExpired", message: "浏览器预览不能在线播放", field: null };
+      case "save_episode_progress": {
+        const a = args as { animeId: number; episodeKey: string; position: number; duration: number | null; finished: boolean };
+        onlineProgress.set(`${a.animeId}/${a.episodeKey}`, { position: a.position, duration: a.duration, finished: a.finished, updatedAt: new Date().toISOString() });
+        return true;
+      }
+      case "set_episode_watched":
+      case "release_stream":
+      case "confirm_stream_file":
+        return null;
       case "play_media":
         throw { code: "platform", message: "浏览器预览不能播放", field: null };
       default:

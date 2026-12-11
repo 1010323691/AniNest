@@ -44,6 +44,8 @@ export interface DetectedSite {
   keyword: string;
 }
 export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
+/** 宿主的业务模式：资源库模式按订阅自动下载入库；在线追番模式只在播放时临时下载当前集 */
+export type WatchMode = "library" | "online";
 
 export interface Settings {
   general: {
@@ -51,11 +53,15 @@ export interface Settings {
     theme: Theme;
     launchAtLogin: boolean;
     minimizeToTray: boolean;
+    /** 旧版服务端没有这个字段（视为资源库模式） */
+    watchMode?: WatchMode;
   };
   storage: {
     downloadDir: string;
     libraryDir: string;
     organizeMode: OrganizeMode;
+    /** 目录已保存或确认；新安装的默认值只是建议路径。旧版服务端没有这个字段 */
+    dirsConfirmed?: boolean;
   };
   download: {
     maxDownloadKib: number;

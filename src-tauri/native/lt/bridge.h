@@ -18,11 +18,14 @@ struct torrent_handle;
 
 namespace aninest_lt {
 
+rust::String source_hash(rust::Slice<const std::uint8_t> data, rust::Str magnet);
+
 struct LtSettings;
 struct LtTorrent;
 struct LtFile;
 struct LtEvent;
 struct LtNetStatus;
+struct LtStreamInfo;
 
 class Session {
 public:
@@ -32,7 +35,7 @@ public:
   void apply_settings(LtSettings const& settings) const;
   rust::String add_torrent_file(rust::Slice<const std::uint8_t> data, rust::Str save_path) const;
   rust::String add_magnet(rust::Str uri, rust::Str save_path) const;
-  rust::String add_resume_data(rust::Slice<const std::uint8_t> data) const;
+  rust::String add_resume_data(rust::Slice<const std::uint8_t> data, bool paused) const;
   rust::Vec<LtTorrent> torrents() const;
   rust::Vec<LtFile> files(rust::Str hash) const;
   void set_file_priorities(rust::Str hash, rust::Slice<const std::int32_t> indices, rust::Slice<const std::uint8_t> priorities) const;
@@ -48,6 +51,13 @@ public:
   void post_stats() const;
   LtNetStatus net_status() const;
   void connect_peer(rust::Str hash, rust::Str ip, std::uint16_t port) const;
+
+  // 在线播放（独立会话）：加入后只取元数据，文件默认不下载，由应用层按租约选择文件与分片
+  rust::String stream_add(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str save_path) const;
+  LtStreamInfo stream_info(rust::Str hash) const;
+  rust::Vec<std::uint8_t> stream_have(rust::Str hash, std::int32_t first, std::int32_t last) const;
+  void stream_files(rust::Str hash, rust::Slice<const std::int32_t> wanted) const;
+  void stream_deadlines(rust::Str hash, rust::Slice<const std::int32_t> pieces, rust::Slice<const std::int32_t> deadlines) const;
 
 private:
   libtorrent::torrent_handle find(rust::Str hash) const;

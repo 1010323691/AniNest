@@ -18,6 +18,7 @@ mod media_http;
 mod mkv;
 mod models;
 pub(crate) mod notify;
+mod online;
 #[cfg(feature = "desktop")]
 mod platform;
 mod player;
@@ -55,15 +56,23 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), data_dir = %paths.root.display(), "AniNest 启动");
     let db = database::connect_with_backup(&paths.database_file(), &paths.backups).await?;
     let subscriptions = subscription::service::SubscriptionService { db: &db };
-    for (id,) in sqlx::query_as::<_, (i64,)>("SELECT DISTINCT subscription_id FROM release WHERE parser_version < ?")
-        .bind(providers::release_parser::PARSER_VERSION)
-        .fetch_all(&db)
-        .await?
-    {
-        subscriptions.reparse(&subscriptions.get(id).await?).await?;
-    }
     let first_run = commands::data::detect_first_run(&db).await?;
     let mut settings = config::load_settings(&db).await?;
+    if !settings.storage.dirs_confirmed && !first_run && legacy_default_dirs(&db).await? {
+        // 旧版本从没保存过设置、一直用默认目录的安装：默认目录就是实际在用的目录
+        settings.storage.dirs_confirmed = true;
+        config::save_settings(&db, &settings).await?;
+    }
+    let gate = {
+        let s = settings.clone();
+        tokio::task::spawn_blocking(move || core::policy::Gate::new(&s))
+            .await
+            .map_err(|e| core::AppError::Platform(format!("检查保存位置失败：{e}")))?
+    };
+    // 解析器升级后重新解析旧资源：会撤回集号变化的已选资源，在线模式或目录未就绪时推迟到切回资源库模式再做
+    if gate.open() {
+        reparse_outdated(&db).await?;
+    }
     // 旧版本开的详细日志没有记录开始时间：从本次启动算起；已超过 24 小时的直接回到 info
     let now = core::maintenance::now_secs();
     let mut verbose = settings.clone();
@@ -78,10 +87,11 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
     log.set_level(settings.diagnostics.log_level)?;
     let http = Arc::new(providers::http::Http::new(&settings.network, db.clone())?);
     http.prune_cache().await;
-    let engine = downloader::create_engine(&paths, &settings);
+    let engine = downloader::create_engine(&paths, &settings, gate.open());
     let bangumi = providers::bangumi::Bangumi::new(http.clone());
     // 补充数据先从缓存载入，联网更新交给后台预加载
     bangumi.data.load_cached(&subscriptions.air_months().await?).await;
+    let online_cache = paths.cache.join("online-stream");
     Ok(AppState {
         paths,
         bangumi,
@@ -99,7 +109,33 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
         engine,
         download_notify: Notify::new(),
         player: player::session::Player::default(),
+        online: Arc::new(online::stream::Manager::new(online_cache)),
+        gate,
     })
+}
+
+/// 用旧解析器入库的资源按当前解析器重新解析
+pub(crate) async fn reparse_outdated(db: &sqlx::SqlitePool) -> AppResult<()> {
+    let subscriptions = subscription::service::SubscriptionService { db };
+    for (id,) in sqlx::query_as::<_, (i64,)>("SELECT DISTINCT subscription_id FROM release WHERE parser_version < ?")
+        .bind(providers::release_parser::PARSER_VERSION)
+        .fetch_all(db)
+        .await?
+    {
+        subscriptions.reparse(&subscriptions.get(id).await?).await?;
+    }
+    Ok(())
+}
+
+/// 没有保存过设置，但已有下载任务或媒体库记录：说明在用默认目录
+async fn legacy_default_dirs(db: &sqlx::SqlitePool) -> AppResult<bool> {
+    let (saved, used): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM app_settings WHERE key = 'settings'),
+                (SELECT COUNT(*) FROM download_task) + (SELECT COUNT(*) FROM media_file)",
+    )
+    .fetch_one(db)
+    .await?;
+    Ok(saved == 0 && used > 0)
 }
 
 /// 启动订阅调度与下载循环（应用退出时由 [`Host::shutdown`] 取消）

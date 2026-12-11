@@ -1,3 +1,4 @@
+import { useSettingsEvents } from "@/hooks/useWatchMode";
 import { useSyncExternalStore } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "react-router";
@@ -6,6 +7,8 @@ import { Toaster } from "@/components/feedback/toaster";
 import { DirectoryPickerHost } from "@/components/directory-picker";
 import { FollowDowngradePrompts } from "@/components/anime/downgrade-dialog";
 import { WebPlayer } from "@/features/library/web-player";
+import { OnlinePlayer } from "@/features/online/online-player";
+import { SourcePicker } from "@/features/online/source-picker";
 import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
 import { UpdateDialog } from "@/features/updater/update-dialog";
 import { AuthGate } from "@/features/auth/auth-gate";
@@ -35,6 +38,7 @@ function Preferences() {
   const effectiveLang = isDesktopRemote() ? ctx.prefs?.language : data?.general.language;
   useApplyPreferences(effectiveTheme, effectiveLang);
   useSubscriptionEvents();
+  useSettingsEvents();
   useServerUpgradeReload();
   useSourceWatcher();
   return null;
@@ -56,6 +60,8 @@ function Main() {
       <FollowDowngradePrompts pathname={pathname} />
       {isRemoteBackend() && <DirectoryPickerHost />}
       <WebPlayer onNavigate={(to) => void router.navigate(to)} />
+      <OnlinePlayer />
+      <SourcePicker />
     </>
   );
 }

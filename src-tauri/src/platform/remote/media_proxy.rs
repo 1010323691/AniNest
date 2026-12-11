@@ -24,13 +24,19 @@ const FORWARD_RES_HEADERS: &[header::HeaderName] = &[
     header::CACHE_CONTROL,
     header::ETAG,
     header::LAST_MODIFIED,
+    header::RETRY_AFTER,
 ];
 
 async fn proxy_get(client: &RemoteClient, remote_path: &str, req: Request) -> Response {
     let Ok((base, session)) = client.base_and_cookie().await else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    let mut out = client.stream_http().get(format!("{base}{remote_path}"));
+    let method = if req.method() == axum::http::Method::HEAD {
+        reqwest::Method::HEAD
+    } else {
+        reqwest::Method::GET
+    };
+    let mut out = client.stream_http().request(method, format!("{base}{remote_path}"));
     if let Some(tok) = session {
         out = out.header(reqwest::header::COOKIE, format!("{COOKIE_NAME}={tok}"));
     }
@@ -44,7 +50,8 @@ async fn proxy_get(client: &RemoteClient, remote_path: &str, req: Request) -> Re
     let res = match out.send().await {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!(path = remote_path, error = %e, "远程媒体代理请求失败");
+            // 在线播放路径含读取凭据，错误及 URL 均不能原样写入日志。
+            tracing::warn!(connect = e.is_connect(), timeout = e.is_timeout(), "远程媒体代理请求失败");
             return StatusCode::BAD_GATEWAY.into_response();
         }
     };
@@ -100,6 +107,26 @@ async fn attachment_font(State(client): State<Arc<RemoteClient>>, Path((id, name
     proxy_get(&client, &format!("/api/media/{id}/fonts/{encoded}"), req).await
 }
 
+/// 在线播放租约：ID 与凭据只含十六进制字符，原样转发（含 HEAD、Range 与 503 的 Retry-After）
+async fn stream_media(State(client): State<Arc<RemoteClient>>, Path((id, token)): Path<(String, String)>, req: Request) -> Response {
+    if !is_hex(&id) || !is_hex(&token) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    proxy_get(&client, &format!("/api/stream/{id}/{token}/media"), req).await
+}
+
+async fn stream_subtitle(State(client): State<Arc<RemoteClient>>, Path((id, token, track)): Path<(String, String, String)>, req: Request) -> Response {
+    if !is_hex(&id) || !is_hex(&token) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let encoded = percent_encoding::utf8_percent_encode(&track, PATH_SEGMENT);
+    proxy_get(&client, &format!("/api/stream/{id}/{token}/subtitles/{encoded}"), req).await
+}
+
+fn is_hex(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 async fn fallback_font(State(client): State<Arc<RemoteClient>>, req: Request) -> Response {
     proxy_get(&client, "/api/fonts/fallback", req).await
 }
@@ -120,6 +147,8 @@ pub fn spawn_media_proxy(client: Arc<RemoteClient>, cancel: CancellationToken) -
         .route("/api/media/{id}/subtitles/{track}", get(subtitle))
         .route("/api/media/{id}/fonts/{name}", get(attachment_font))
         .route("/api/fonts/fallback", get(fallback_font))
+        .route("/api/stream/{id}/{token}/media", get(stream_media).head(stream_media))
+        .route("/api/stream/{id}/{token}/subtitles/{track}", get(stream_subtitle))
         .with_state(client);
 
     let app = Router::new().nest(&format!("/{token}"), routes);

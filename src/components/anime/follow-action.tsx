@@ -22,14 +22,19 @@ export function useFollowAction(anime: AnimeSummary) {
   const settings = useSettings();
   const [ranging, setRanging] = useState(false);
   const [picking, setPicking] = useState<{ range: EpisodeRange | null } | null>(null);
+  const online = settings.data?.general.watchMode === "online";
   const pinned = settings.data?.subscription.selectionMode === "pinnedGroup";
   const follow = (range: EpisodeRange | null) => (pinned ? setPicking({ range }) : subscribe.mutate({ anime, range }));
   return {
     pending: subscribe.isPending,
-    run: () => ((anime.eps ?? 0) > RANGE_REQUIRED_OVER ? setRanging(true) : follow(null)),
+    run: () => {
+      if (online) return subscribe.mutate({ anime, range: null });
+      if ((anime.eps ?? 0) > RANGE_REQUIRED_OVER) return setRanging(true);
+      follow(null);
+    },
     dialog: (
       <>
-        {ranging && (
+        {!online && ranging && (
           <RangeDialog
             anime={anime}
             onCancel={() => setRanging(false)}
@@ -39,7 +44,7 @@ export function useFollowAction(anime: AnimeSummary) {
             }}
           />
         )}
-        {picking && <PickGroupDialog anime={anime} range={picking.range} open onOpenChange={(v) => !v && setPicking(null)} />}
+        {!online && picking && <PickGroupDialog anime={anime} range={picking.range} open onOpenChange={(v) => !v && setPicking(null)} />}
       </>
     ),
   };

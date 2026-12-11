@@ -38,6 +38,15 @@ pub enum Theme {
     System,
 }
 
+/// 宿主的业务模式：资源库模式按订阅自动下载入库；在线追番模式只在播放时临时下载当前集，不新建资源库下载
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WatchMode {
+    #[default]
+    Library,
+    Online,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GeneralSettings {
@@ -46,6 +55,8 @@ pub struct GeneralSettings {
     pub launch_at_login: bool,
     /// 关闭窗口时最小化到托盘，继续在后台追番。
     pub minimize_to_tray: bool,
+    /// 业务模式（与桌面版的本地一体 / 远程客户端无关，随宿主保存）
+    pub watch_mode: WatchMode,
 }
 
 impl Default for GeneralSettings {
@@ -55,6 +66,7 @@ impl Default for GeneralSettings {
             theme: Theme::System,
             launch_at_login: false,
             minimize_to_tray: true,
+            watch_mode: WatchMode::Library,
         }
     }
 }
@@ -75,6 +87,9 @@ pub struct StorageSettings {
     pub download_dir: PathBuf,
     pub library_dir: PathBuf,
     pub organize_mode: OrganizeMode,
+    /// 目录已由用户保存或确认（或从旧版本继承）。新安装的默认值只是建议路径，确认前不自动下载。
+    /// 旧版本保存的设置没有这个字段，读取时视为已确认（见 `config::store::load_settings`）
+    pub dirs_confirmed: bool,
 }
 
 impl Default for StorageSettings {
@@ -88,6 +103,7 @@ impl Default for StorageSettings {
             download_dir: base.join("Downloads"),
             library_dir: base.join("Anime"),
             organize_mode: OrganizeMode::default(),
+            dirs_confirmed: false,
         }
     }
 }

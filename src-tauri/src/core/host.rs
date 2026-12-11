@@ -93,6 +93,8 @@ impl Host {
     /// 退出前：停止后台循环、关闭播放器与下载内核、关闭数据库
     pub async fn shutdown(&self) {
         self.0.cancel.cancel();
+        // 先关闭在线准入、撤销租约并唤醒等待中的读取，再停播放器与内核
+        self.online.shutdown().await;
         self.player.stop().await;
         self.engine.shutdown().await;
         self.db.close().await;

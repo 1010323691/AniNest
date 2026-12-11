@@ -25,6 +25,7 @@ import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/useMedia";
 import { FileList, ManageToggle, OtherFiles, PlayButton, PlayerNotice, useLibraryPlayback, useManaging } from "@/features/library/episodes";
 import { EpisodeGrid } from "./episode-grid";
+import { OnlineResumeButton, useOnlineEpisodes } from "@/features/online/online-entry";
 import { SubscriptionPanel } from "./subscription-panel";
 import { Summary } from "./summary";
 import { MobileDetail } from "./mobile-detail";
@@ -158,6 +159,8 @@ function Detail({ anime }: { anime: AnimeDetail }) {
   const next = nextEpisode(anime);
   // 媒体库里已有的集：剧集格子可直接点击播放
   const pb = useLibraryPlayback(anime.id, title);
+  // 在线追番模式：未下载的已播集在线选源播放，主按钮按共享进度继续
+  const online = useOnlineEpisodes(anime.id, title);
   const [managing, toggleManaging] = useManaging(pb);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const mobile = useIsMobile();
@@ -192,7 +195,7 @@ function Detail({ anime }: { anime: AnimeDetail }) {
       {/* 手机上这一行移到底部固定栏，Bangumi 链接收进顶栏「···」 */}
       {!mobile && (
         <div className="mt-0.5 flex flex-wrap items-center gap-2">
-          <PlayButton pb={pb} />
+          {online ? <OnlineResumeButton online={online} /> : <PlayButton pb={pb} />}
           {sub ? <SubscriptionMenu anime={anime} /> : <FollowButton anime={anime} followed={false} size="lg" variant={pb.list.length ? "outline" : "primary"} className={pb.list.length ? "bg-surface/70 backdrop-blur-sm" : undefined} />}
           <Button size="lg" variant="outline" className="bg-surface/70 backdrop-blur-sm" onClick={() => void ipc.openBangumi(anime.id)}>
             {t("player.openBangumi")}
@@ -253,7 +256,7 @@ function Detail({ anime }: { anime: AnimeDetail }) {
             {managing ? (
               <FileList files={pb.list} action={toggle} />
             ) : (
-              <EpisodeGrid episodes={anime.episodes} found={sub?.selectedEpisodes ?? []} next={next?.n} pb={pb} action={toggle} stats={stats} />
+              <EpisodeGrid episodes={anime.episodes} found={sub?.selectedEpisodes ?? []} next={next?.n} pb={pb} action={toggle} stats={stats} online={online} />
             )}
           </section>
           {sub && <SubscriptionPanel subscription={sub} settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen} />}
@@ -297,10 +300,16 @@ function Detail({ anime }: { anime: AnimeDetail }) {
       {/* 手机：底部固定主操作栏（播放 / 继续第 N 集 + 追番或追番状态），拇指可达，让出底部安全区 */}
       {mobile && (
         <div className="fixed inset-x-0 bottom-0 z-30 flex gap-2.5 border-t border-border bg-surface/95 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-xl [&_button]:h-12 [&_button]:text-base">
-          {pb.list.length > 0 && (
+          {online ? (
             <div className="min-w-0 flex-[1.4] [&>button]:w-full">
-              <PlayButton pb={pb} />
+              <OnlineResumeButton online={online} />
             </div>
+          ) : (
+            pb.list.length > 0 && (
+              <div className="min-w-0 flex-[1.4] [&>button]:w-full">
+                <PlayButton pb={pb} />
+              </div>
+            )
           )}
           {sub ? (
             <SubscriptionMenu anime={anime} className="min-w-0 flex-1" />

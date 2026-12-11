@@ -376,6 +376,8 @@
     "refreshedNew": "Found {{count}} new episodes",
     "refreshedNone": "No new episodes",
     "refreshFailed": "Check failed",
+    "unfollowOnlineDesc": "Stops following and keeps your library files, watch history and current stream. Queued downloads are canceled and unfinished downloads are paused.",
+    "followedOnlineDesc": "Choose a source for each episode. Downloads will not start automatically.",
     "unfollowDeleteDesc": "Stops following and deletes its download tasks, downloaded files, and its registered library videos and subtitles. This cannot be undone.",
     "archive": "Archive",
     "unarchive": "Unarchive",
@@ -517,6 +519,10 @@
     "includeAny": "Match any include word",
     "includeAnyHint": "When off, all words are required",
     "startEpisode": "Start from episode",
+    "rangePending": "Download range pending",
+    "rangeConfirmHint": "Automatic downloads in Library mode start after confirmation. You can also set a starting episode or skip episodes below.",
+    "rangeConfirm": "Confirm range",
+    "rangeAll": "Confirm all episodes",
     "startEpisodeHint": "Earlier episodes are not downloaded; leave empty to start from 1",
     "startInvalid": "Enter a whole number from 1 to 3000, or leave empty",
     "skipped": "Skipped episodes",
@@ -611,7 +617,8 @@
       "superseded": "Replaced",
       "racing": "Racing",
       "parallel": "Parallel",
-      "parked": "Waiting for peers"
+      "parked": "Waiting for peers",
+      "policyPaused": "On hold"
     },
     "organizeFailed": "Not added to library: {{reason}}",
     "resumeSeeding": "Resume seeding",
@@ -663,7 +670,11 @@
       "dhtOnly": "DHT only"
     },
     "viewAnime": "View anime",
-    "viewReason": "Details"
+    "viewReason": "Details",
+    "policyPausedHint": "Paused while automatic downloads are off; resumes when Library mode and storage are available",
+    "detachedHint": "Unfollowed: kept but no longer downloaded automatically",
+    "onlineModeBanner": "Online mode: no new library downloads; unfinished tasks are paused and kept",
+    "storageBanner": "Storage isn't set up or is unavailable: automatic downloads are paused"
   },
   "library": {
     "continueWatching": "Continue watching",
@@ -859,7 +870,7 @@
     "ok": "OK"
   },
   "mode": {
-    "sectionTitle": "Run Mode & Remote Server",
+    "sectionTitle": "Connection (local / remote server)",
     "setupTitle": "Choose Run Mode",
     "setupDesc": "AniNest can run standalone on this device or act as a lightweight client connected to your NAS / Docker server. Configuration, databases, and storage are strictly isolated between modes.",
     "localTitle": "Local Standalone Mode",
@@ -990,7 +1001,9 @@
     "authRequired": "Please sign in",
     "importInvalid": "This isn't an AniNest export file",
     "importTooNew": "This export comes from a newer version. Please update AniNest first",
-    "authNotSet": "No access password has been set"
+    "authNotSet": "No access password has been set",
+    "onlineModeDownload": "Online mode doesn't create library downloads. Switch back to Library mode in Settings to download.",
+    "savePathUnavailable": "The save location is unavailable. Check the disk or mount and try again."
   },
   "auth": {
     "loadFailed": "Can't reach the AniNest server. Please try again later.",
@@ -1032,6 +1045,12 @@
       "allFailed": "Nothing is reachable. Check your network, or set a proxy in Settings › Advanced › Network and retry.",
       "useMirror": "Use \"{{name}}\"",
       "retest": "Check again"
+    },
+    "mode": {
+      "title": "How do you want to watch?",
+      "desc": "You can switch any time in Settings; follows and progress are shared",
+      "libraryDesc": "New episodes download and get organized into your library automatically. Needs download and library folders.",
+      "onlineDesc": "No library: pick any aired episode and a source, and it plays while downloading. No library folders needed."
     }
   },
   "pickGroup": {
@@ -1112,5 +1131,78 @@
     "pending": "; unaired ones download once they air",
     "cancel": "Don't follow",
     "confirm": "Follow"
+  },
+  "watchMode": {
+    "title": "Watch mode",
+    "mode": "Mode",
+    "library": "Library",
+    "online": "Online",
+    "libraryHint": "Followed shows are downloaded and organized automatically",
+    "onlineHint": "No library downloads: the current episode streams while it downloads",
+    "checking": "Checking…",
+    "statusFailed": "Couldn't read status: {{message}}",
+    "unsupported": "This server is too old for online mode. Library features still work; update the server to switch.",
+    "onlineActive": "Following only updates subscriptions; no new library downloads. Files, follows and progress are kept.",
+    "engineMissing": "Online mode needs the download engine, which isn't available on this host",
+    "autoDownloadOn": "Automatic downloads are on",
+    "storageNotReady": "Set up storage to start automatic downloads",
+    "issueUnconfirmed": "Download and library folders haven't been confirmed",
+    "issueNotMounted": "Media folder {{path}} isn't mounted; check the Docker volume mapping",
+    "issueUnavailable": "{{path}} is unavailable: {{detail}}",
+    "confirmDirs": "Use these folders",
+    "openStorage": "Storage settings"
+  },
+  "online": {
+    "spN": "SP{{n}}",
+    "libraryOnly": "In library mode, episodes without local files are downloaded according to your follow settings. Switch to online mode to stream them directly.",
+    "targetFailed": "Couldn't open this episode",
+    "startFailed": "Couldn't start streaming",
+    "nowLocal": "This episode is now in your library; playing the local file instead",
+    "pickTitle": "Choose an online source",
+    "pickHint": "Nothing is downloaded until you choose a source",
+    "refresh": "Search again",
+    "fetchedAt": "Searched {{when}}",
+    "sourcesOk": "{{ok}}/{{total}} sources available",
+    "noSources": "No sites are enabled. Add or enable a site in Settings → Sites, or set a custom RSS feed for this anime.",
+    "allFailed": "All sites failed to respond. Check your network or proxy settings and try again.",
+    "empty": "No releases matching this episode were found yet.",
+    "partial": "Some sources failed ({{names}}); results may be incomplete",
+    "customFeed": "Custom RSS",
+    "recommended": "Recommended",
+    "batch": "Batch {{from}}–{{to}}",
+    "needsReview": "Check episode number",
+    "untrusted": "Title unconfirmed",
+    "peers": "{{peers}} peers · {{speed}}",
+    "changeSource": "Change source",
+    "pickAgain": "Choose again",
+    "expired": "The streaming session has ended (mode changed, signed out, or idle too long).",
+    "unsupported": "This browser can't play this release's format. Try an MP4 release.",
+    "unsupportedDesktop": "The player page can't play this format and mpv wasn't found. Install mpv or try an MP4 release.",
+    "installMpv": "Install mpv",
+    "stalled": "No data received for a while. Retry or choose another source.",
+    "rebuffering": "Buffering…",
+    "bufferInfo": "{{ahead}} buffered · {{speed}} · {{peers}} peers",
+    "selectFile": "This batch contains several videos. Choose the episode to play:",
+    "phase": {
+      "metadata": "Fetching torrent info…",
+      "buffering": "Buffering the beginning and index…",
+      "preparing": "Preparing…"
+    },
+    "reason": {
+      "metadataNoPeers": "No peers found, so torrent info couldn't be fetched. Retry later or choose another source.",
+      "metadataTimeout": "Timed out fetching torrent info. Retry later or choose another source.",
+      "badTorrent": "The torrent is invalid or corrupted. Choose another source.",
+      "cacheFull": "Insufficient streaming cache space. Free up disk space or close other streams and retry.",
+      "noVideo": "This release has no playable video. Choose another source.",
+      "noPeers": "No peers available yet, waiting…",
+      "stalled": "Download speed is zero, waiting for peers…",
+      "other": "Streaming failed. Choose another source."
+    },
+    "playOnline": "Stream",
+    "continueOnline": "Continue {{label}}",
+    "watchedOnline": "Watched",
+    "onlineHint": "Click an aired episode that isn't downloaded to choose a source and stream it",
+    "following": "Following online",
+    "unknownGroup": "Unknown group"
   }
 }

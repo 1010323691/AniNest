@@ -117,6 +117,25 @@ fn external_track(n: usize, video: &Path, sub: &Path) -> Track {
     }
 }
 
+/// 在线播放：种子里与视频同名的文字字幕，`id` 由调用方给定；不是文字字幕时为空
+pub fn sibling_track(id: String, video: &Path, sub: &Path) -> Option<Track> {
+    ext_of(sub).filter(|e| TEXT_SUBTITLE_EXTS.contains(&e.as_str()))?;
+    Some(Track {
+        id,
+        ..external_track(0, video, sub)
+    })
+}
+
+/// 外挂字幕文件内容转成 UTF-8 的 ASS 或 WebVTT
+pub fn convert_external(sub: &Path, raw: &[u8]) -> (String, Format) {
+    let text = decode_text(raw);
+    match ext_of(sub).as_deref() {
+        Some("ass" | "ssa") => (text, Format::Ass),
+        Some("srt") => (srt_to_vtt(&text), Format::Vtt),
+        _ => (text, Format::Vtt),
+    }
+}
+
 /// 解析 MKV 要读文件：放到阻塞线程池
 async fn blocking<T, F>(f: F) -> AppResult<T>
 where
@@ -211,12 +230,7 @@ pub async fn load(cache: &Path, media_id: i64, video: &Path, id: &str) -> AppRes
             .map_err(|e| AppError::Platform(e.to_string()))?
             .ok_or(AppError::NotFound)?;
         let raw = tokio::fs::read(long_path(&sub)).await?;
-        let text = decode_text(&raw);
-        return Ok(match ext_of(&sub).as_deref() {
-            Some("ass" | "ssa") => (text, Format::Ass),
-            Some("srt") => (srt_to_vtt(&text), Format::Vtt),
-            _ => (text, Format::Vtt),
-        });
+        return Ok(convert_external(&sub, &raw));
     }
     let number: u64 = id.strip_prefix('e').and_then(|n| n.parse().ok()).ok_or(AppError::NotFound)?;
     let dir = cache_dir(cache, media_id, video);

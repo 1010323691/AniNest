@@ -100,6 +100,7 @@ pub async fn save_playback(state: &Host, id: i64, position: f64, duration: Optio
 /// 追番等于有文件：删掉这部番的最后一个文件、且没有还在下载的集时一并取消追番。
 /// 只有主动删除才这样做；暂时找不到的文件（比如网络盘没挂上）仍算有文件
 pub async fn delete_media_file(state: &Host, id: i64, resume_only: Option<bool>) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
     let library_dir = state.settings.read().await.storage.library_dir.clone();
     let library = Library { db: &state.db };
     let anime_id = library.file(id).await?.anime_id;
@@ -109,7 +110,9 @@ pub async fn delete_media_file(state: &Host, id: i64, resume_only: Option<bool>)
     };
     state.emit(EVENT_LIBRARY_CHANGED);
     result?;
-    if let Some(anime_id) = anime_id {
+    // 在线追番模式：删除最后一集只更新本地可用性，订阅保留
+    let online = state.settings.read().await.general.watch_mode == crate::config::WatchMode::Online;
+    if let Some(anime_id) = anime_id.filter(|_| !online) {
         // 文件已经删掉了：取消追番失败（例如下载内核没在运行）只记日志，不把删除报成失败
         if let Err(e) = unfollow_if_empty(state, anime_id).await {
             tracing::warn!(anime_id, error = %e, "文件已删光，但取消追番失败");

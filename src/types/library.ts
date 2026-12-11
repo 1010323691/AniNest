@@ -33,6 +33,10 @@ export interface DownloadTask {
   queued: boolean;
   /** 等待资源：长时间几乎没有进度，已让出同时下载名额，后台继续找资源，有速度后自动回到队列 */
   parked: boolean;
+  /** 自动下载关闭（在线追番模式、保存位置不可用）时被暂停，恢复后自动继续；旧版服务端没有 */
+  policyPaused?: boolean;
+  /** 在线模式下取消追番后保留的任务：不再自动调度 */
+  detached?: boolean;
   createdAt: string;
   completedAt: string | null;
   animeTitle: string | null;

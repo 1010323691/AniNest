@@ -30,7 +30,8 @@ pub fn annotate(state: &Host, view: &mut SubscriptionView, now: chrono::DateTime
     // 缺集：播出已超过宽限期仍没选到版本的集，只看追番中、总集数已知的订阅
     // （长寿番不知道总集数时按开播日推算的集数偏差大，全部列为缺集只会是噪音）；
     // 刚追、还没检查过资源的番不算缺集：首次查找要几秒到几十秒，不能先报「没有符合要求的版本」
-    let checked = view.subscription.last_checked_at.is_some();
+    // 在线追番模式不提示下载缺集（缺集靠点播时查询资源）
+    let checked = view.subscription.last_checked_at.is_some() && state.gate.state() != crate::core::policy::GateState::Online;
     view.missing_episodes = match aired_count(&view.anime, now - MISSING_GRACE) {
         Some(aired) if checked && view.subscription.status == "active" && view.anime.eps.is_some_and(|e| e > 0) => {
             let have: BTreeSet<i64> = view.selected_episodes.iter().chain(&view.downloaded_episodes).copied().collect();
@@ -43,9 +44,13 @@ pub fn annotate(state: &Host, view: &mut SubscriptionView, now: chrono::DateTime
 /// 一键追番：建立订阅后在后台立即刷新一次资源。
 /// `range` 是追番弹窗里选的下载范围（长番必选），在首次刷新之前写入；已追番时忽略
 pub async fn subscribe(state: &Host, anime_id: i64, range: Option<EpisodeRange>) -> AppResult<SubscriptionView> {
+    // 资源库模式沿用原语义（界面已对长番要求选范围）；在线模式一键追番，不选范围的记为待确认
+    let library = state.settings.read().await.general.watch_mode == crate::config::WatchMode::Library;
     let view = {
         let _guard = state.refresh_lock.lock().await;
-        SubscriptionService { db: &state.db }.subscribe(&state.bangumi, anime_id, range).await?
+        SubscriptionService { db: &state.db }
+            .subscribe_with(&state.bangumi, anime_id, range, library)
+            .await?
     };
     let id = view.subscription.id;
     let host = state.clone();
@@ -123,11 +128,13 @@ pub async fn confirm_subscribe(
     version: Option<String>,
     range: Option<EpisodeRange>,
 ) -> AppResult<SubscriptionView> {
+    let _effects = state.gate.effects.read().await;
     let version = parse_version(&group, version)?;
     let svc = SubscriptionService { db: &state.db };
-    let _guard = state.refresh_lock.lock().await;
-    svc.confirm_draft(draft_id, group.as_deref(), version.as_ref(), range).await?;
     let settings = state.settings.read().await.clone();
+    let library = settings.general.watch_mode == crate::config::WatchMode::Library;
+    let _guard = state.refresh_lock.lock().await;
+    svc.confirm_draft(draft_id, group.as_deref(), version.as_ref(), range, library).await?;
     if svc.reevaluate(draft_id, &settings).await? > 0 {
         state.download_notify.notify_one();
     }
@@ -145,7 +152,11 @@ pub async fn confirm_subscribe(
 pub async fn downgrade_offer(state: &Host, id: i64) -> AppResult<Option<DowngradeOffer>> {
     let svc = SubscriptionService { db: &state.db };
     let sub = svc.get(id).await?;
-    if sub.draft || sub.status != "active" || sub.last_checked_at.is_none() {
+    if sub.draft
+        || sub.status != "active"
+        || sub.last_checked_at.is_none()
+        || state.settings.read().await.general.watch_mode == crate::config::WatchMode::Online
+    {
         return Ok(None);
     }
     let Some(mut view) = svc.find_by_anime(sub.anime_id).await? else {
@@ -167,6 +178,8 @@ pub async fn downgrade_offer(state: &Host, id: i64) -> AppResult<Option<Downgrad
 
 /// 接受降级：记入订阅后按新要求重新选集
 pub async fn accept_downgrade(state: &Host, id: i64, tiers: Vec<String>) -> AppResult<SubscriptionView> {
+    let _effects = state.gate.effects.read().await;
+    crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     let svc = SubscriptionService { db: &state.db };
     let _guard = state.refresh_lock.lock().await;
     svc.accept_downgrade(id, &tiers).await?;
@@ -192,6 +205,8 @@ pub async fn cancel_subscribe(state: &Host, draft_id: i64) -> AppResult<()> {
 /// 中途更换字幕组：已下载完成的集保留，未完成的集（排队、下载中、等待资源）移除后按新字幕组重新选。
 /// 有任务在下载内核里而内核没运行时整体不动，稍后重试。
 pub async fn switch_group(state: &Host, id: i64, group: Option<String>, version: Option<String>) -> AppResult<SubscriptionView> {
+    let _effects = state.gate.effects.read().await;
+    crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     let version = parse_version(&group, version)?;
     let _downloads_guard = state.download_cleanup_lock.lock().await;
     let _guard = state.refresh_lock.lock().await;
@@ -219,17 +234,26 @@ pub async fn switch_group(state: &Host, id: i64, group: Option<String>, version:
 
 /// 取消追番：移除这部番的下载任务并删除已下载的文件，清理媒体库已登记的该番视频及外挂字幕，最后删除订阅。
 /// 任一下载任务删不掉（例如下载内核未运行）时整体中止，订阅保留，可以稍后重试。
-pub async fn unsubscribe(state: &Host, id: i64) -> AppResult<()> {
+pub async fn unsubscribe(state: &Host, id: i64, expected_mode: Option<crate::config::WatchMode>) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
     // 先等正在进行的入库结束，避免等大文件复制时占用刷新锁
     let _downloads_guard = state.download_cleanup_lock.lock().await;
     // 持刷新锁：清理期间不会有刷新为这部番再选出新资源
     let _guard = state.refresh_lock.lock().await;
+    if let Some(expected) = expected_mode
+        && expected != state.settings.read().await.general.watch_mode
+    {
+        return Err(crate::core::AppError::conflict_t("watchModeChanged", "追番模式已切换，请重新确认取消追番"));
+    }
     unsubscribe_locked(state, id).await
 }
 
 pub(super) async fn unsubscribe_locked(state: &Host, id: i64) -> AppResult<()> {
     let svc = SubscriptionService { db: &state.db };
     let anime_id = svc.get(id).await?.anime_id;
+    if state.settings.read().await.general.watch_mode == crate::config::WatchMode::Online {
+        return unsubscribe_only(state, &svc, id).await;
+    }
     let tasks: Vec<(i64, bool)> =
         sqlx::query_as("SELECT id, attempts > 0 AND info_hash IS NOT NULL FROM download_task WHERE subscription_id = ? OR anime_id = ?")
             .bind(id)
@@ -256,7 +280,45 @@ pub(super) async fn unsubscribe_locked(state: &Host, id: i64) -> AppResult<()> {
 }
 
 /// 修改订阅设置；改了选源偏好时，尚未开始下载的集按新偏好重新选择。
+/// 在线追番模式的取消追番：只解除订阅。正式库文件、观看记录与正在进行的在线播放保留；
+/// 未派发的自动任务撤销，已派发未完成的任务停止传输并解除自动调度归属（下载页仍可手动管理），切回资源库模式也不会补下
+async fn unsubscribe_only(state: &Host, svc: &SubscriptionService<'_>, id: i64) -> AppResult<()> {
+    let tasks: Vec<(i64, Option<String>, bool, bool)> =
+        sqlx::query_as("SELECT id, info_hash, attempts > 0 AND (state <> 'queued' OR dispatched_at IS NOT NULL), completed_at IS NOT NULL FROM download_task WHERE subscription_id = ?")
+            .bind(id)
+            .fetch_all(&state.db)
+            .await?;
+    for (task, hash, dispatched, completed) in tasks {
+        if completed {
+            continue;
+        }
+        if !dispatched {
+            sqlx::query("DELETE FROM download_task WHERE id = ? AND (attempts = 0 OR (state='queued' AND dispatched_at IS NULL))")
+                .bind(task)
+                .execute(&state.db)
+                .await?;
+            continue;
+        }
+        if let Some(hash) = hash
+            && let Err(e) = state.engine.pause(&hash).await
+        {
+            tracing::debug!(task, error = %e, "停止已解除归属任务的传输失败");
+        }
+        sqlx::query("UPDATE download_task SET detached = 1, policy_paused = 0 WHERE id = ?")
+            .bind(task)
+            .execute(&state.db)
+            .await?;
+    }
+    // 任务的订阅与资源引用随订阅删除置空（外键 ON DELETE SET NULL），detached 防止按番剧回退查询时再被调度
+    svc.unsubscribe(id).await?;
+    tracing::info!(id, "在线追番模式：已取消追番，保留文件与观看记录");
+    state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
+    state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(())
+}
+
 pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch) -> AppResult<SubscriptionView> {
+    let _effects = state.gate.effects.read().await;
     let reselect = patch.affects_selection();
     let svc = SubscriptionService { db: &state.db };
     // 改集数偏移会在媒体库里挪文件：与下载整理、取消追番互斥。加锁顺序与取消追番一致（先清理锁再刷新锁）
@@ -272,7 +334,7 @@ pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch
             state.emit(EVENT_LIBRARY_CHANGED);
         }
     }
-    if reselect {
+    if reselect && state.gate.open() {
         let settings = state.settings.read().await.clone();
         if svc.reevaluate(id, &settings).await? > 0 {
             state.download_notify.notify_one();
@@ -285,6 +347,8 @@ pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch
 
 /// 手动「改用此版本」：同集其他版本未完成的下载会被移除；已完成的文件在新版本整理时替换（旧文件进回收站）。
 pub async fn choose_release(state: &Host, release_id: i64, episode: Option<i64>) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
+    crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     let tasks = SubscriptionService { db: &state.db }.choose_release(release_id, episode).await?;
     // 选源已生效；旧任务移除失败（如内核暂不可用）由下载循环持续重试，不把整个操作报成失败
     let _downloads_guard = state.download_cleanup_lock.lock().await;
@@ -361,6 +425,9 @@ pub struct ExportedSubscription {
     /// 接受的降级档位（逗号分隔）
     #[serde(default)]
     pub accepted_downgrade: String,
+    /// 下载范围是否已确认；旧备份没有这个字段（视为已确认）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_confirmed: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -408,6 +475,7 @@ pub async fn export_subscriptions(state: &Host) -> AppResult<SubscriptionExport>
                 skipped_episodes: s.skipped_episodes,
                 pinned_version: s.pinned_version,
                 accepted_downgrade: s.accepted_downgrade,
+                range_confirmed: Some(s.range_confirmed),
             }
         })
         .collect();
@@ -467,6 +535,8 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
             include_any: Some(item.include_any),
             archived: Some(item.archived),
             accepted_downgrade: Some(item.accepted_downgrade),
+            // 旧备份没有这个字段：沿用原范围语义，视为已确认
+            confirm_range: Some(item.range_confirmed.unwrap_or(true)),
         };
         let pin = item.pinned_version.as_deref().and_then(VersionPin::parse);
         let group = item.group_name.clone();
@@ -519,6 +589,10 @@ pub(crate) mod tests {
         let mut settings = crate::config::Settings::default();
         settings.storage.library_dir = dir.join("lib");
         settings.storage.download_dir = dir.join("dl");
+        settings.storage.dirs_confirmed = true;
+        std::fs::create_dir_all(&settings.storage.library_dir).expect("lib");
+        std::fs::create_dir_all(&settings.storage.download_dir).expect("dl");
+        let gate = crate::core::policy::Gate::new(&settings);
         let http = Arc::new(crate::providers::http::Http::new(&settings.network, db.clone()).expect("http"));
         let state = AppState {
             paths,
@@ -540,6 +614,8 @@ pub(crate) mod tests {
             }),
             download_notify: Notify::new(),
             player: Default::default(),
+            online: Arc::new(crate::online::stream::Manager::new(dir.join("online-stream"))),
+            gate,
         };
         Host::new(state, Box::new(Silent), None)
     }
@@ -578,7 +654,7 @@ pub(crate) mod tests {
         let cleanup = host.download_cleanup_lock.lock().await;
         let task = tokio::spawn({
             let host = host.clone();
-            async move { unsubscribe(&host, 1).await }
+            async move { unsubscribe(&host, 1, None).await }
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!task.is_finished(), "整理未结束时取消追番不应完成");
@@ -616,7 +692,7 @@ pub(crate) mod tests {
             .expect("media");
 
         host.settings.write().await.storage.library_dir = tmp.path().join("lib");
-        unsubscribe(&host, 1).await.expect("unsubscribe");
+        unsubscribe(&host, 1, None).await.expect("unsubscribe");
         let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription")
             .fetch_one(&host.db)
             .await

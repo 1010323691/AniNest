@@ -44,7 +44,7 @@ export function DataSection({ children }: { children?: ReactNode }) {
   const imported = (r: ImportReport | null) => {
     if (!r) return;
     void qc.invalidateQueries();
-    toast.success(t("settings.data.imported"), t("settings.data.importReport", { added: r.subscriptionsAdded, skipped: r.subscriptionsSkipped, playback: r.playbackRestored }));
+    toast.success(t("settings.data.imported"), t("settings.data.importReport", { added: r.subscriptionsAdded, skipped: r.subscriptionsSkipped, playback: r.playbackRestored + (r.episodesRestored ?? 0) }));
   };
 
   const exportData = () =>

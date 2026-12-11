@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertDialog, Collapsible } from "radix-ui";
 import { AlertCircle, ChevronDown, Info, PackageSearch, SearchX } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { RANGE_REQUIRED_OVER } from "@/components/anime/follow-action";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Segmented } from "@/components/ui/segmented";
@@ -319,6 +320,11 @@ function EpisodeConfirmation({ release, pending, onChoose }: { release: Release;
   );
 }
 
+export function needsDownloadRange(sub: Subscription) {
+  const total = sub.anime.eps ?? 0;
+  return sub.rangeConfirmed === false && (total <= 0 || total > RANGE_REQUIRED_OVER);
+}
+
 /** 单部番剧的订阅细节，属于非必要配置，默认折叠。 */
 function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const { t } = useTranslation();
@@ -327,7 +333,7 @@ function SubscriptionSettings({ sub, open, onOpenChange }: { sub: Subscription; 
       <Collapsible.Trigger className="group flex w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-5 py-4 text-left shadow-card transition-colors hover:bg-surface-3 data-[state=open]:rounded-b-none mobile:px-4 mobile:active:bg-surface-3">
         <div>
           <div className="text-[14px] font-medium">{t("subscription.settings")}</div>
-          <div className="mt-0.5 text-xs text-fg-subtle mobile:text-fg-muted">{t("subscription.settingsHint")}</div>
+          <div className="mt-0.5 text-xs text-fg-subtle mobile:text-fg-muted">{t(needsDownloadRange(sub) ? "subscription.rangePending" : "subscription.settingsHint")}</div>
         </div>
         <ChevronDown className="size-4 text-fg-subtle transition-transform duration-200 group-data-[state=open]:rotate-180" />
       </Collapsible.Trigger>
@@ -454,6 +460,13 @@ export function SubscriptionSettingsFields({ sub }: { sub: Subscription }) {
               onCommit={commitOffset}
             />
           </SettingRow>
+          {needsDownloadRange(sub) && (
+            <SettingRow stacked={mobile} label={t("subscription.rangePending")} hint={t("subscription.rangeConfirmHint")}>
+              <Button size="sm" variant="secondary" disabled={update.isPending} onClick={() => save({ confirmRange: true })}>
+                {t(sub.startEpisode || sub.skippedEpisodes ? "subscription.rangeConfirm" : "subscription.rangeAll")}
+              </Button>
+            </SettingRow>
+          )}
           <SettingRow label={t("subscription.startEpisode")} hint={t("subscription.startEpisodeHint")} error={startError ?? err("startEpisode")} htmlFor="sub-start">
             <CommitInput
               id="sub-start"

@@ -376,6 +376,8 @@
     "refreshedNew": "找到 {{count}} 集新资源",
     "refreshedNone": "暂无新剧集",
     "refreshFailed": "检查失败",
+    "unfollowOnlineDesc": "仅取消追番，保留媒体库文件、观看记录和当前在线播放。未开始的下载将取消，未完成的下载将暂停。",
+    "followedOnlineDesc": "可逐集选源播放，不会自动下载。",
     "unfollowDeleteDesc": "将停止追番，并删除这部番的下载任务、已下载的文件及媒体库内归属这部番的视频和字幕。删除后无法恢复。",
     "archive": "归档",
     "unarchive": "取消归档",
@@ -517,6 +519,10 @@
     "includeAny": "包含词满足任一即可",
     "includeAnyHint": "关闭时需包含全部词",
     "startEpisode": "从第几集开始追",
+    "rangePending": "待确认下载范围",
+    "rangeConfirmHint": "资源库模式下，确认范围后才会自动下载。也可以在下方设置起始集或跳过的集。",
+    "rangeConfirm": "确认当前范围",
+    "rangeAll": "确认下载全部",
     "startEpisodeHint": "之前的集不自动下载，留空为从第 1 集开始",
     "startInvalid": "请输入 1 到 3000 之间的整数，留空为从头追",
     "skipped": "跳过的集",
@@ -611,7 +617,8 @@
       "superseded": "已换源",
       "racing": "换源中",
       "parallel": "并行下载中",
-      "parked": "等待资源"
+      "parked": "等待资源",
+      "policyPaused": "自动下载已暂停"
     },
     "organizeFailed": "未整理到媒体库：{{reason}}",
     "resumeSeeding": "继续做种",
@@ -663,7 +670,11 @@
       "dhtOnly": "仅 DHT"
     },
     "viewAnime": "查看番剧详情",
-    "viewReason": "查看原因"
+    "viewReason": "查看原因",
+    "policyPausedHint": "自动下载关闭时暂停，断点保留；切回资源库模式且保存位置可用后自动继续",
+    "detachedHint": "已取消追番，任务保留但不再自动下载，可手动删除",
+    "onlineModeBanner": "在线追番模式：不新建资源库下载，未完成的任务已暂停并保留断点",
+    "storageBanner": "保存位置待配置或不可用：自动下载已暂停"
   },
   "library": {
     "continueWatching": "继续观看",
@@ -859,7 +870,7 @@
     "ok": "确定"
   },
   "mode": {
-    "sectionTitle": "运行模式与远程连接",
+    "sectionTitle": "连接方式（本地一体 / 远程服务端）",
     "setupTitle": "选择运行模式",
     "setupDesc": "AniNest 支持在本机独立运行，或作为轻量客户端连接家里 NAS / Docker 上的服务端。两种模式的配置、数据与存储严格隔离。",
     "localTitle": "本地一体模式",
@@ -990,7 +1001,9 @@
     "authRequired": "请先登录",
     "importInvalid": "不是 AniNest 导出的文件",
     "importTooNew": "导出文件来自更新的版本，请先升级 AniNest",
-    "authNotSet": "尚未设置访问密码"
+    "authNotSet": "尚未设置访问密码",
+    "onlineModeDownload": "在线追番模式下不新建资源库下载：如需下载入库，请到设置切回资源库模式",
+    "savePathUnavailable": "保存位置暂时不可用：请检查磁盘或挂载后再继续"
   },
   "auth": {
     "loadFailed": "连不上 AniNest 服务，请稍后重试。",
@@ -1032,6 +1045,12 @@
       "allFailed": "全部无法连接：请检查网络，或在设置 › 高级 › 网络里填写代理后重试。",
       "useMirror": "使用「{{name}}」",
       "retest": "重新检测"
+    },
+    "mode": {
+      "title": "选择使用方式",
+      "desc": "之后可以随时在「设置 → 当前运行模式」切换，追番与观看进度两种模式共用",
+      "libraryDesc": "追番后自动下载新集、整理进媒体库，适合常开的电脑或 NAS。需要选择下载与媒体库目录",
+      "onlineDesc": "不建媒体库：点开任意已播集，选一个资源边下边播。无需选择媒体库目录"
     }
   },
   "pickGroup": {
@@ -1111,5 +1130,78 @@
     "pending": "，未播出的集播出后自动下载",
     "cancel": "不追了",
     "confirm": "追番"
+  },
+  "watchMode": {
+    "title": "当前运行模式",
+    "mode": "业务模式",
+    "library": "资源库模式",
+    "online": "在线追番模式",
+    "libraryHint": "追番后自动下载、整理入库，在本地播放",
+    "onlineHint": "不建资源库下载：播放时临时下载当前集，边下边播",
+    "checking": "正在检查…",
+    "statusFailed": "无法读取运行状态：{{message}}",
+    "unsupported": "连接的服务端版本较旧，不支持在线追番；资源库功能照常可用，升级服务端后可切换",
+    "onlineActive": "在线追番中：追番只更新订阅，不新建资源库下载；已有的正式文件、追番与观看进度都保留",
+    "engineMissing": "在线追番需要下载内核，当前宿主的下载内核不可用",
+    "autoDownloadOn": "自动下载已开启",
+    "storageNotReady": "配置保存位置后开始自动下载",
+    "issueUnconfirmed": "还没有确认下载与媒体库目录",
+    "issueNotMounted": "媒体目录 {{path}} 没有挂载（写入的只会是容器里的占位目录），请检查 Docker 的卷映射",
+    "issueUnavailable": "{{path}} 不可用：{{detail}}",
+    "confirmDirs": "使用当前目录",
+    "openStorage": "保存位置设置"
+  },
+  "online": {
+    "spN": "SP{{n}}",
+    "libraryOnly": "资源库模式下没有本地文件的剧集会按追番设置自动下载，切换到在线追番模式可以直接边下边播。",
+    "targetFailed": "无法打开这一集",
+    "startFailed": "无法开始在线播放",
+    "nowLocal": "这一集已经入库，改用本地文件播放",
+    "pickTitle": "选择在线资源",
+    "pickHint": "选择后才会开始获取，未选择的资源不会下载",
+    "refresh": "重新查询",
+    "fetchedAt": "{{when}}查询",
+    "sourcesOk": "{{ok}}/{{total}} 个来源可用",
+    "noSources": "还没有启用的资源站。请在设置 → 资源站里添加或启用站点，或为这部番设置自定义 RSS。",
+    "allFailed": "所有资源站都查询失败，请检查网络或代理设置后重试。",
+    "empty": "暂时没有找到能对应这一集的资源。",
+    "partial": "部分来源查询失败（{{names}}），结果可能不全",
+    "customFeed": "自定义 RSS",
+    "recommended": "推荐",
+    "batch": "合集 {{from}}–{{to}}",
+    "needsReview": "集号待核对",
+    "untrusted": "番名未确认",
+    "peers": "{{peers}} 个节点 · {{speed}}",
+    "changeSource": "换源",
+    "pickAgain": "重新选择资源",
+    "expired": "在线播放会话已结束（可能已切换模式、登出或长时间未操作）。",
+    "unsupported": "这个资源的格式当前浏览器无法播放，可以换一个 MP4 版本。",
+    "unsupportedDesktop": "这个资源的格式播放页无法播放，且没有找到 mpv 播放器。可以安装 mpv 或换一个 MP4 版本。",
+    "installMpv": "安装 mpv",
+    "stalled": "长时间没有收到数据，可以重试或换一个资源。",
+    "rebuffering": "正在缓冲…",
+    "bufferInfo": "已缓冲 {{ahead}} · {{speed}} · {{peers}} 个节点",
+    "selectFile": "这个合集里有多个视频文件，请选择要播放的一集：",
+    "phase": {
+      "metadata": "正在获取种子信息…",
+      "buffering": "正在缓冲开头和索引…",
+      "preparing": "正在准备…"
+    },
+    "reason": {
+      "metadataNoPeers": "没有找到可连接的节点，无法获取种子信息。可以稍后重试或换一个资源。",
+      "metadataTimeout": "获取种子信息超时。可以稍后重试或换一个资源。",
+      "badTorrent": "种子无效或已损坏，请换一个资源。",
+      "cacheFull": "在线播放缓存空间不足，请释放磁盘空间或关闭其他播放后重试。",
+      "noVideo": "这个资源里没有可播放的视频文件，请换一个资源。",
+      "noPeers": "暂时没有可连接的节点，正在等待…",
+      "stalled": "下载速度为零，正在等待节点…",
+      "other": "在线播放失败，请换一个资源。"
+    },
+    "playOnline": "在线播放",
+    "continueOnline": "继续 {{label}}",
+    "watchedOnline": "已看",
+    "onlineHint": "点击未下载的已播剧集可在线选源播放",
+    "following": "在线追番",
+    "unknownGroup": "未知字幕组"
   }
 }

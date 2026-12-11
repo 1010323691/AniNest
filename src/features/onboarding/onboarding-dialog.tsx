@@ -15,9 +15,12 @@ import { cn } from "@/lib/utils";
 import type { AppError, NetworkProbe } from "@/types/app";
 import type { Settings } from "@/types/settings";
 
-const STEPS = ["dirs", "sites", "network"] as const;
+type Step = "mode" | "dirs" | "sites" | "network";
 
-/** 首次启动引导：目录 → 资源站 → 网络检测（bgm.tv 连不上时推荐备用源） */
+/**
+ * 首次启动引导：运行模式 → 目录 → 资源站 → 网络检测（bgm.tv 连不上时推荐备用源）。
+ * 选在线追番模式时跳过媒体库目录；资源站可以跳过，之后点播时再提示添加
+ */
 export function OnboardingDialog() {
   const qc = useQueryClient();
   const info = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity }).data;
@@ -38,8 +41,20 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
   const { t } = useTranslation();
   const { patch } = useUpdateSettings();
   const [step, setStep] = useState(0);
-  const current = STEPS[step] ?? "dirs";
-  const last = step === STEPS.length - 1;
+  // 旧版服务端没有业务模式：不显示模式这一步
+  const hasMode = s.general.watchMode !== undefined;
+  const online = s.general.watchMode === "online";
+  const steps: Step[] = [...(hasMode ? (["mode"] as const) : []), ...(online ? [] : (["dirs"] as const)), "sites", "network"];
+  const current = steps[Math.min(step, steps.length - 1)] ?? "sites";
+  const last = step >= steps.length - 1;
+  const next = async () => {
+    // 资源库模式：过了目录这一步即确认目录（建议路径也要能写入，失败时留在这一步）
+    if (current === "dirs" && !s.storage.dirsConfirmed && s.storage.dirsConfirmed !== undefined) {
+      if (!(await patch("storage", { dirsConfirmed: true }))) return;
+    }
+    if (last) onFinish();
+    else setStep(step + 1);
+  };
 
   const pickDir = async (key: "downloadDir" | "libraryDir", title: string) => {
     try {
@@ -62,7 +77,7 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
         >
           <div className="shrink-0 px-6 pt-5 pb-3 mobile:px-4">
             <ol className="mb-3 flex gap-2" aria-label={t("onboarding.progress")}>
-              {STEPS.map((k, i) => (
+              {steps.map((k, i) => (
                 <li key={k} className={cn("h-1 flex-1 rounded-full", i <= step ? "bg-accent" : "bg-surface-3")} />
               ))}
             </ol>
@@ -72,6 +87,7 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
 
           <NestedSections.Provider value={true}>
           <div className="min-h-0 flex-1 overflow-y-auto px-6 py-2 mobile:px-3">
+            {current === "mode" && <ModeStep settings={s} patch={patch} />}
             {current === "dirs" && (
               <SettingsSection title={t("settings.sections.storage")}>
                 <SettingRow stacked label={t("settings.storage.libraryDir")} hint={t("settings.storage.libraryDirHint")} htmlFor="ob-library">
@@ -96,7 +112,7 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
                 {t("common.back")}
               </Button>
             )}
-            <Button variant="primary" onClick={() => (last ? onFinish() : setStep(step + 1))}>
+            <Button variant="primary" onClick={() => void next()}>
               {last ? t("onboarding.finish") : t("onboarding.next")}
             </Button>
           </div>
@@ -159,6 +175,32 @@ function NetworkStep({ settings: s, patch }: { settings: Settings; patch: Return
           {t("onboarding.network.retest")}
         </Button>
       </div>
+    </div>
+  );
+}
+
+function ModeStep({ settings: s, patch }: { settings: Settings; patch: ReturnType<typeof useUpdateSettings>["patch"] }) {
+  const { t } = useTranslation();
+  const mode = s.general.watchMode ?? "library";
+  const option = (value: "library" | "online") => (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={mode === value}
+      onClick={() => void patch("general", { watchMode: value })}
+      className={cn(
+        "flex flex-col gap-1 rounded-xl border px-4 py-3 text-left transition-colors",
+        mode === value ? "border-accent bg-accent-soft" : "border-border bg-surface-2 hover:bg-surface-3",
+      )}
+    >
+      <span className="text-[15px] font-medium">{t(`watchMode.${value}`)}</span>
+      <span className="text-[13px] leading-relaxed text-fg-muted">{t(value === "online" ? "onboarding.mode.onlineDesc" : "onboarding.mode.libraryDesc")}</span>
+    </button>
+  );
+  return (
+    <div role="radiogroup" aria-label={t("watchMode.mode")} className="flex flex-col gap-3 py-2">
+      {option("library")}
+      {option("online")}
     </div>
   );
 }

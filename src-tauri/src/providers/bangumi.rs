@@ -1300,15 +1300,20 @@ impl Bangumi {
     }
 
     pub async fn episodes(&self, id: i64) -> AppResult<Vec<Episode>> {
-        self.episode_pages(id, 10).await
+        self.episode_pages(id, 10, 0).await
     }
 
-    async fn episode_pages(&self, id: i64, max_pages: usize) -> AppResult<Vec<Episode>> {
+    /// 特别篇章节（Bangumi 章节类型 1：SP、OVA 等），播放目录单独补查；不计入订阅与放送统计
+    pub async fn special_episodes(&self, id: i64) -> AppResult<Vec<Episode>> {
+        self.episode_pages(id, 2, 1).await
+    }
+
+    async fn episode_pages(&self, id: i64, max_pages: usize, kind: u8) -> AppResult<Vec<Episode>> {
         let (mut episodes, mut ids, mut total) = (Vec::new(), HashSet::new(), None);
         for _ in 0..max_pages {
             let body = self
                 .get(
-                    &format!("/v0/episodes?subject_id={id}&type=0&limit=200&offset={}", episodes.len()),
+                    &format!("/v0/episodes?subject_id={id}&type={kind}&limit=200&offset={}", episodes.len()),
                     Duration::from_secs(6 * 3600),
                 )
                 .await?;
@@ -1375,7 +1380,7 @@ impl Bangumi {
             match seasons.as_slice() {
                 [] => return Ok(Some(offset)),
                 [(previous, subject)] if depth < MAX_HOPS && visited.insert(*previous) => {
-                    let episodes = self.episode_pages(*previous, 1).await?;
+                    let episodes = self.episode_pages(*previous, 1, 0).await?;
                     let Some((eps, start, end)) = full_tv(subject, &episodes) else {
                         return Ok(None);
                     };

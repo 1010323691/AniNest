@@ -5,6 +5,7 @@ pub mod data;
 pub mod discovery;
 pub mod downloads;
 pub mod library;
+pub mod online;
 pub mod player;
 pub mod settings;
 pub mod subscription;
@@ -43,6 +44,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_release_notes" => app::get_release_notes, since: Option<String>;
         "list_dirs" => app::list_dirs, path: Option<std::path::PathBuf>;
         "get_settings" => settings::get_settings;
+        "get_watch_status" => settings::get_watch_status;
         "export_data" => data::export_data;
         "import_data" => data::import_data, data: Value;
         "get_diagnostics" => data::get_diagnostics;
@@ -61,7 +63,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_anime" => discovery::get_anime, id: i64;
         "list_subscriptions" => subscription::list_subscriptions;
         "subscribe" => subscription::subscribe, anime_id: i64, range: Option<crate::subscription::service::EpisodeRange>;
-        "unsubscribe" => subscription::unsubscribe, id: i64;
+        "unsubscribe" => subscription::unsubscribe, id: i64, expected_mode: Option<crate::config::WatchMode>;
         "prepare_subscribe" => subscription::prepare_subscribe, anime_id: i64;
         "draft_status" => subscription::draft_status, draft_id: i64;
         "confirm_subscribe" => subscription::confirm_subscribe, draft_id: i64, group: Option<String>, version: Option<String>, range: Option<crate::subscription::service::EpisodeRange>;
@@ -93,6 +95,15 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "set_watched" => library::set_watched, ids: Vec<i64>, watched: bool, all_versions: Option<bool>;
         "adjacent_media" => library::adjacent_media, id: i64, forward: bool;
         "match_library_title" => library::match_library_title, title: String, anime_id: i64;
+        "get_play_catalog" => online::get_play_catalog, anime_id: i64;
+        "get_episode_target" => online::get_episode_target, anime_id: i64, episode_key: String, refresh: Option<bool>, fallback: Option<online::Fallback>;
+        "save_episode_progress" => online::save_episode_progress, anime_id: i64, episode_key: String, position: f64, duration: Option<f64>, finished: bool, seq: i64;
+        "set_episode_watched" => online::set_episode_watched, anime_id: i64, episode_keys: Vec<String>, watched: bool;
+        "create_stream" => online::create_stream, anime_id: i64, episode_key: String, candidate_id: String, client_id: String, idem_key: String, fallback: Option<online::Fallback>;
+        "stream_heartbeat" => online::stream_heartbeat, playback_id: String, client_id: String;
+        "confirm_stream_file" => online::confirm_stream_file, playback_id: String, client_id: String, file_index: i32;
+        "release_stream" => online::release_stream, playback_id: String, client_id: String;
+        "play_stream_external" => online::play_stream_external, playback_id: String, client_id: String;
         "play_media" => player::play_media, id: i64;
         "stop_player" => player::stop_player;
         "get_player_state" => player::get_player_state;
@@ -116,5 +127,171 @@ mod tests {
         assert!(crate::scheduler::ui_idle(&host), "从没有界面调用过：视为没人在用");
         super::dispatch(&host, "get_source_status", serde_json::Value::Null).await.expect("dispatch");
         assert!(!crate::scheduler::ui_idle(&host), "界面调用过命令后恢复预加载");
+    }
+}
+
+#[cfg(test)]
+mod online_regression {
+    use super::*;
+    use serde_json::json;
+    #[tokio::test]
+    async fn local_ipc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = subscription::tests::host(tmp.path()).await;
+        let f = tmp.path().join("a.mp4");
+        std::fs::write(&f, b"x").unwrap();
+        sqlx::raw_sql("INSERT INTO anime(id,name,name_cn) VALUES (1,'A','A')")
+            .execute(&h.db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO media_file (id,anime_id,title,episode,path,size,source) VALUES(77,1,'A',1,?,1,'import')")
+            .bind(f.to_str())
+            .execute(&h.db)
+            .await
+            .unwrap();
+        let args = json!({"animeId":1,"episodeKey":"ep:1","candidateId":"a","clientId":"c","idemKey":"b"});
+        let target = dispatch(&h, "get_episode_target", args.clone()).await.unwrap();
+        let stream = dispatch(&h, "create_stream", args).await.unwrap();
+        assert_eq!(stream["mediaId"], 77);
+        assert_eq!(target["mediaId"], 77);
+        std::fs::write(&f, b"").unwrap();
+        let key = EpisodeKey::main(1);
+        let target = || crate::online::catalog::local_media(&h, 1, &key);
+        assert_eq!(target().await.unwrap(), None);
+        std::fs::write(&f, b"x").unwrap();
+        assert_eq!(target().await.unwrap(), Some(77));
+    }
+    #[tokio::test]
+    async fn backup_unfollowed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = subscription::tests::host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime(id,name,name_cn) VALUES (1,'A','A');INSERT INTO episode_progress(anime_id,episode_key,position) VALUES (1,'ep:1',164);",
+        )
+        .execute(&h.db)
+        .await
+        .unwrap();
+        let backup = data::export_data(&h).await.unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let other = subscription::tests::host(t.path()).await;
+        let report = data::import_data(&other, serde_json::to_value(backup).unwrap()).await.unwrap();
+        assert_eq!(report.episodes_restored, 1);
+    }
+    #[tokio::test]
+    async fn range_confirmation_and_unfollow_check_host_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = subscription::tests::host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime(id,name,name_cn,eps) VALUES(1,'A','A',100);
+                       INSERT INTO subscription(id,anime_id,keyword,range_confirmed) VALUES(1,1,'A',0);",
+        )
+        .execute(&h.db)
+        .await
+        .unwrap();
+        let sub = dispatch(&h, "update_subscription", json!({"id":1,"patch":{"confirmRange":true}}))
+            .await
+            .unwrap();
+        assert_eq!(sub["rangeConfirmed"], true);
+        assert!(dispatch(&h, "unsubscribe", json!({"id":1,"expectedMode":"online"})).await.is_err());
+        assert_eq!(dispatch(&h, "list_subscriptions", json!({})).await.unwrap()[0]["rangeConfirmed"], true);
+        settings::update_settings(&h, json!({"general":{"watchMode":"online"}})).await.unwrap();
+        dispatch(&h, "unsubscribe", json!({"id":1,"expectedMode":"online"})).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = subscription::tests::host(tmp.path()).await;
+        let s = h.settings.read().await.clone();
+        assert!(h.gate.open());
+        settings::update_settings(&h, json!({"general":{"watchMode":"online"}})).await.unwrap();
+        assert!(!h.gate.open());
+        crate::downloader::runner::refresh_gate(&h, &s).await;
+
+        assert!(!h.gate.open());
+    }
+    use crate::library::{
+        progress::{self, EpisodeKey},
+        service::Library,
+    };
+    #[tokio::test]
+    async fn existing_media_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = subscription::tests::host(tmp.path()).await;
+        let t = tempfile::tempdir().unwrap();
+        let other = subscription::tests::host(t.path()).await;
+        sqlx::raw_sql("INSERT INTO anime(id,name,name_cn) VALUES (1,'A','A');INSERT INTO subscription(anime_id,keyword) VALUES(1,'A');INSERT INTO episode_progress(anime_id,episode_key,position) VALUES (1,'ep:1',164);").execute(&h.db).await.unwrap();
+        let backup = data::export_data(&h).await.unwrap();
+        sqlx::raw_sql("INSERT INTO anime(id,name,name_cn) VALUES (1,'A','A');INSERT INTO media_file (id,anime_id,title,episode,path,size,source) VALUES(77,1,'A',1,'local.mp4',1,'import')").execute(&other.db).await.unwrap();
+        let report = data::import_data(&other, serde_json::to_value(backup).unwrap()).await.unwrap();
+        let file = Library { db: &other.db }.file(77).await.unwrap();
+        assert_eq!(report.episodes_restored, 1);
+        assert_eq!(file.position, Some(164.0));
+    }
+    #[tokio::test]
+    async fn host_clock_orders_web_and_local_progress() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = subscription::tests::host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime(id,name,name_cn) VALUES (1,'A','A');
+            INSERT INTO media_file (id,anime_id,title,episode,path,size,source) VALUES(77,1,'A',1,'local.mp4',1,'import')",
+        )
+        .execute(&h.db)
+        .await
+        .unwrap();
+        let k = EpisodeKey::main(1);
+        let old_phone = chrono::Utc::now().timestamp_millis() + 60_000;
+        progress::save(&h.db, 1, &k, 30., Some(100.), false, old_phone).await.unwrap();
+        let stale = progress::host_seq();
+        library::set_watched(&h, vec![77], false, Some(true)).await.unwrap();
+        let save = |seq, position| {
+            dispatch(
+                &h,
+                "save_episode_progress",
+                json!({
+                    "animeId":1, "episodeKey":"ep:1", "position":position, "duration":100, "finished":false, "seq":seq
+                }),
+            )
+        };
+        assert_eq!(save(stale, 70).await.unwrap(), false);
+        assert_eq!(save(progress::host_seq(), 42).await.unwrap(), true);
+        assert_eq!(save(stale, 80).await.unwrap(), false);
+        dispatch(
+            &h,
+            "set_episode_watched",
+            json!({"animeId":1, "episodeKeys":["ep:1"], "watched":false, "seq":i64::MAX}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(save(progress::host_seq(), 16).await.unwrap(), true);
+        assert_eq!(progress::of_anime(&h.db, 1).await.unwrap()["ep:1"].position, 16.);
+    }
+
+    #[tokio::test]
+    async fn local_reset() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = subscription::tests::host(tmp.path()).await;
+        sqlx::raw_sql("INSERT INTO anime(id,name,name_cn) VALUES (1,'A','A');INSERT INTO media_file (id,anime_id,title,episode,path,size,source) VALUES(77,1,'A',1,'local.mp4',1,'import')").execute(&h.db).await.unwrap();
+        let k = EpisodeKey::main(1);
+        progress::save(&h.db, 1, &k, 30., Some(100.), false, 100).await.unwrap();
+        library::set_watched(&h, vec![77], false, Some(true)).await.unwrap();
+        let saved = progress::save(&h.db, 1, &k, 100., Some(100.), true, 101).await.unwrap();
+
+        assert!(!saved);
+        sqlx::query("INSERT INTO subscription(anime_id,keyword) VALUES(1,'A')")
+            .execute(&h.db)
+            .await
+            .unwrap();
+        let subs = dispatch(&h, "list_subscriptions", json!({})).await.unwrap();
+        assert!(subs[0]["lastWatchedAt"].is_null());
+        let lib = Library { db: &h.db };
+        lib.register(Some(1), "A", Some(1), &tmp.path().join("another.mp4"), 1, "scan", None)
+            .await
+            .unwrap();
+        let resets: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM playback_history WHERE reset=1")
+            .fetch_one(&h.db)
+            .await
+            .unwrap();
+        assert_eq!(resets, 2);
     }
 }

@@ -12,9 +12,12 @@ use crate::core::{AppError, AppResult};
 use crate::scheduler::EVENT_SUBSCRIPTIONS_CHANGED;
 
 pub const EXPORT_FORMAT: &str = "aninest-export";
-pub const EXPORT_VERSION: u32 = 1;
+/// 2：增加剧集级观看进度（`episodes`，在线与本地播放共用）；读取 1 版时该项为空
+pub const EXPORT_VERSION: u32 = 2;
 /// 导入时从导出文件里取用的设置分区；存储目录随机器而定、代理含密码，都保留本机的
 const IMPORT_SECTIONS: [&str; 5] = ["general", "download", "subscription", "player", "network"];
+/// 分区里随宿主而定、不随备份迁移的字段：业务模式由目标宿主自己决定
+const LOCAL_ONLY: [(&str, &str); 2] = [("network", "proxyUrl"), ("general", "watchMode")];
 const ONBOARDING_KEY: &str = "onboarding.done";
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
@@ -61,6 +64,10 @@ pub struct SubscriptionRow {
     /// 接受的降级档位（逗号分隔）
     #[serde(default)]
     pub accepted_downgrade: String,
+    /// 下载范围是否已确认（在线模式新增的长番可能待确认）；旧备份没有这个字段，视为已确认
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(default)]
+    pub range_confirmed: Option<bool>,
 }
 
 /// 观看进度按（番剧，集数）记录：两台机器上的文件路径不同
@@ -79,6 +86,20 @@ pub struct PlaybackRow {
     pub reset: bool,
 }
 
+/// 剧集级观看进度：按（番剧，规范剧集键）记录，在线播放的进度也在这里
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct EpisodeProgressRow {
+    pub anime_id: i64,
+    pub episode_key: String,
+    pub bgm_episode_id: Option<i64>,
+    pub position: f64,
+    pub duration: Option<f64>,
+    pub finished: bool,
+    pub seq: i64,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesRow {
@@ -95,7 +116,8 @@ pub struct SeriesRow {
 
 const BACKED_UP_ANIME: &str = "SELECT anime_id FROM subscription WHERE draft = 0
     UNION SELECT anime_id FROM media_file WHERE anime_id IS NOT NULL
-    UNION SELECT anime_id FROM pending_playback";
+    UNION SELECT anime_id FROM pending_playback
+    UNION SELECT anime_id FROM episode_progress";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +132,8 @@ pub struct ExportData {
     pub series: Vec<SeriesRow>,
     pub subscriptions: Vec<SubscriptionRow>,
     pub playback: Vec<PlaybackRow>,
+    #[serde(default)]
+    pub episodes: Vec<EpisodeProgressRow>,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -119,14 +143,17 @@ pub struct ImportReport {
     pub subscriptions_added: u64,
     pub subscriptions_skipped: u64,
     pub playback_restored: u64,
+    pub episodes_restored: u64,
 }
 
 fn export_settings(s: &Settings) -> Value {
     let mut v = serde_json::to_value(secret::redacted(s)).unwrap_or(Value::Null);
     if let Some(obj) = v.as_object_mut() {
         obj.retain(|k, _| IMPORT_SECTIONS.contains(&k.as_str()));
-        if let Some(net) = obj.get_mut("network").and_then(Value::as_object_mut) {
-            net.remove("proxyUrl");
+        for (section, key) in LOCAL_ONLY {
+            if let Some(sec) = obj.get_mut(section).and_then(Value::as_object_mut) {
+                sec.remove(key);
+            }
         }
     }
     v
@@ -151,12 +178,17 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
     .fetch_all(&state.db)
     .await?;
     let subscriptions = sqlx::query_as::<_, SubscriptionRow>(
-        "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade
+        "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade, range_confirmed
          FROM subscription WHERE draft = 0 ORDER BY id",
     )
     .fetch_all(&state.db)
     .await?;
     let playback = export_playback(&state.db).await?;
+    let episodes = sqlx::query_as::<_, EpisodeProgressRow>(
+        "SELECT anime_id, episode_key, bgm_episode_id, position, duration, finished, seq, updated_at FROM episode_progress ORDER BY anime_id, episode_key",
+    )
+    .fetch_all(&state.db)
+    .await?;
     Ok(ExportData {
         format: EXPORT_FORMAT.into(),
         version: EXPORT_VERSION,
@@ -167,6 +199,7 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
         series,
         subscriptions,
         playback,
+        episodes,
     })
 }
 
@@ -200,6 +233,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
     }
     let mut report = ImportReport::default();
 
+    let _effects = state.gate.begin_change().await;
     let mut guard = state.settings.write().await;
     let prepared_settings = if let Some(incoming) = data.settings.as_object().filter(|o| !o.is_empty()) {
         let mut merged = serde_json::to_value(&*guard)?;
@@ -211,7 +245,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
                 continue;
             };
             for (k, v) in src {
-                if section == "network" && k == "proxyUrl" {
+                if LOCAL_ONLY.contains(&(section, k.as_str())) {
                     continue;
                 }
                 if dst.contains_key(k) {
@@ -280,8 +314,8 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
             "active"
         };
         let added = sqlx::query(
-            "INSERT INTO subscription (anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING",
+            "INSERT INTO subscription (anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade, range_confirmed)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING",
         )
         .bind(s.anime_id)
         .bind(status)
@@ -299,6 +333,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         .bind(&s.archived_at)
         .bind(s.group_name.as_ref().and(s.pinned_version.as_ref()))
         .bind(&s.accepted_downgrade)
+        .bind(s.range_confirmed.unwrap_or(true))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -327,6 +362,52 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         .execute(&mut *tx)
         .await?;
     }
+    for e in &data.episodes {
+        // 剧集键不合法的跳过；只恢复本机已有条目的番剧，取较新的一方
+        if crate::library::progress::EpisodeKey::parse(&e.episode_key).is_err() {
+            continue;
+        }
+        let restored = sqlx::query(
+            "INSERT INTO episode_progress (anime_id, episode_key, bgm_episode_id, position, duration, finished, seq, updated_at)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM anime WHERE id = ?)
+             ON CONFLICT(anime_id, episode_key) DO UPDATE SET bgm_episode_id = COALESCE(excluded.bgm_episode_id, episode_progress.bgm_episode_id),
+                position = excluded.position, duration = excluded.duration, finished = excluded.finished,
+                seq = MAX(excluded.seq, episode_progress.seq), updated_at = excluded.updated_at
+             WHERE episode_progress.updated_at < excluded.updated_at",
+        )
+        .bind(e.anime_id)
+        .bind(&e.episode_key)
+        .bind(e.bgm_episode_id)
+        .bind(e.position)
+        .bind(e.duration)
+        .bind(e.finished)
+        .bind(e.seq)
+        .bind(&e.updated_at)
+        .bind(e.anime_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        report.episodes_restored += restored;
+    }
+    // v1 只有按文件导出的进度。消费待恢复记录前，同步比剧集和本机各版本都新的记录。
+    // 手动标记按 marked_at 比较，写入序号使用本机时间，拒绝导入前在途的播放回调。
+    report.episodes_restored += sqlx::query(
+        "INSERT INTO episode_progress (anime_id, episode_key, position, duration, finished, seq, updated_at)
+         SELECT p.anime_id, 'ep:' || p.episode, p.position, p.duration, p.finished, ?, COALESCE(p.marked_at, p.updated_at)
+         FROM pending_playback p JOIN anime a ON a.id = p.anime_id
+         WHERE NOT EXISTS (
+             SELECT 1 FROM media_file m JOIN playback_history h ON h.media_file_id = m.id
+             WHERE m.anime_id = p.anime_id AND m.episode = p.episode
+               AND COALESCE(h.marked_at, h.updated_at) >= COALESCE(p.marked_at, p.updated_at)
+         )
+         ON CONFLICT(anime_id, episode_key) DO UPDATE SET position = excluded.position, duration = excluded.duration,
+             finished = excluded.finished, seq = MAX(episode_progress.seq + 1, excluded.seq), updated_at = excluded.updated_at
+         WHERE episode_progress.updated_at < excluded.updated_at",
+    )
+    .bind(crate::library::progress::host_seq())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     report.playback_restored = crate::library::service::Library::restore_pending(&mut tx, None).await?;
     let launch_changed = if let Some((next, _)) = &prepared_settings {
         crate::config::save_imported_settings(&mut tx, next).await?;
@@ -354,7 +435,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
         state.trigger_refresh();
     }
-    if report.playback_restored > 0 {
+    if report.playback_restored > 0 || report.episodes_restored > 0 {
         state.emit(crate::downloader::runner::EVENT_LIBRARY_CHANGED);
     }
     Ok(report)
@@ -539,7 +620,9 @@ mod tests {
     fn export_settings_skips_local_sections() {
         let mut s = Settings::default();
         s.network.proxy_url = "http://u:p@127.0.0.1:1".into();
+        s.general.watch_mode = crate::config::WatchMode::Online;
         let v = export_settings(&s);
+        assert!(v["general"].get("watchMode").is_none(), "业务模式由目标宿主决定");
         assert!(v.get("storage").is_none());
         assert!(v.get("diagnostics").is_none());
         assert!(v["network"].get("proxyUrl").is_none());
@@ -563,7 +646,7 @@ mod tests {
         assert!(detect_first_run(&db).await.unwrap());
         sqlx::raw_sql(
             "INSERT INTO anime (id, name, name_cn) VALUES (1, 'A', '甲');
-             INSERT INTO subscription (anime_id, keyword, status) VALUES (1, '甲', 'paused');
+             INSERT INTO subscription (anime_id, keyword, status, range_confirmed) VALUES (1, '甲', 'paused', 0);
              INSERT INTO media_file (id, anime_id, title, episode, path, size, source) VALUES
                 (10, 1, '甲', 3, '/x/甲 03.mkv', 1, 'download'), (11, 1, '甲', 3, '/x/甲 03.mp4', 1, 'import');
              INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at) VALUES
@@ -574,13 +657,14 @@ mod tests {
         .unwrap();
         assert!(!detect_first_run(&db).await.unwrap());
         let subs = sqlx::query_as::<_, SubscriptionRow>(
-            "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade FROM subscription",
+            "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade, range_confirmed FROM subscription",
         )
         .fetch_all(&db)
         .await
         .unwrap();
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].status, "paused");
+        assert_eq!(subs[0].range_confirmed, Some(false), "范围待确认随备份导出");
         let playback = export_playback(&db).await.unwrap();
         assert_eq!(playback.len(), 1);
         assert_eq!(playback[0].episode, 3);
@@ -599,5 +683,60 @@ mod tests {
         let cleared = export_playback(&db).await.unwrap();
         assert!(cleared[0].reset && !cleared[0].finished);
         assert_eq!(library.file(11).await.unwrap().position, None);
+    }
+
+    #[tokio::test]
+    async fn newer_v1_reset_restores_shared_progress() {
+        use crate::library::progress::{self, EpisodeKey};
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime(id,name) VALUES(1,'A');
+             INSERT INTO subscription(anime_id) VALUES(1);
+             INSERT INTO media_file(id,anime_id,title,episode,path,size,source) VALUES(1,1,'A',1,'test.mp4',1,'import');
+             INSERT INTO episode_progress(anime_id,episode_key,finished,updated_at) VALUES(1,'ep:1',1,'2026-01-02 00:00:00');",
+        )
+        .execute(&host.db)
+        .await
+        .unwrap();
+        let backup = |marked| {
+            json!({
+                "format": EXPORT_FORMAT, "version": 1, "appVersion": "0.6.3", "exportedAt": "2026-01-03T00:00:00Z",
+                "settings": {}, "anime": [], "subscriptions": [], "playback": [{
+                    "animeId":1, "episode":1, "position":0, "finished":false, "updatedAt":"2025-01-01 00:00:00",
+                    "markedAt":marked, "reset":true
+                }]
+            })
+        };
+        import_data(&host, backup("2026-01-01 00:00:00")).await.unwrap();
+        assert!(progress::of_anime(&host.db, 1).await.unwrap()["ep:1"].finished);
+        let stale = progress::host_seq();
+        import_data(&host, backup("2026-01-03 00:00:00")).await.unwrap();
+        assert!(!progress::save(&host.db, 1, &EpisodeKey::main(1), 0., None, true, stale).await.unwrap());
+        assert!(!progress::of_anime(&host.db, 1).await.unwrap()["ep:1"].finished);
+        let reset: bool = sqlx::query_scalar("SELECT reset FROM playback_history WHERE media_file_id = 1")
+            .fetch_one(&host.db)
+            .await
+            .unwrap();
+        assert!(reset);
+        let subs = super::super::dispatch(&host, "list_subscriptions", json!({})).await.unwrap();
+        assert_eq!(subs[0]["watchedCount"], 0);
+    }
+
+    #[test]
+    fn reads_v1_export_without_episode_progress() {
+        let v1 = json!({
+            "format": EXPORT_FORMAT, "version": 1, "appVersion": "0.6.3", "exportedAt": "2026-01-01T00:00:00Z",
+            "settings": {}, "anime": [], "subscriptions": [], "playback": []
+        });
+        let data: ExportData = serde_json::from_value(v1).unwrap();
+        assert!(data.episodes.is_empty());
+        let row = json!({
+            "format": EXPORT_FORMAT, "version": 2, "appVersion": "0.7.0", "exportedAt": "2026-01-01T00:00:00Z",
+            "settings": {}, "anime": [], "subscriptions": [], "playback": [],
+            "episodes": [{ "animeId": 1, "episodeKey": "ep:2", "bgmEpisodeId": null, "position": 12.0, "duration": 1400.0, "finished": false, "seq": 5, "updatedAt": "2026-01-01 00:00:00" }]
+        });
+        let data: ExportData = serde_json::from_value(row).unwrap();
+        assert_eq!(data.episodes[0].episode_key, "ep:2");
     }
 }

@@ -93,6 +93,7 @@ export interface Subscription {
   offsetSource: "direct" | "chain" | null;
   /** 从第几集开始追；null 为全部 */
   startEpisode: number | null;
+  rangeConfirmed?: boolean;
   /** 跳过的集，如「3,7-9」 */
   skippedEpisodes: string;
   /** 包含词满足任一即可 */
@@ -110,6 +111,8 @@ export interface Subscription {
   downloadedEpisodes: number[];
   /** 已看完的集数 */
   watchedCount: number;
+  /** 最近一次保存剧集进度的时间（本地与在线合并）；旧版服务端没有 */
+  lastWatchedAt?: string | null;
   /** 已播出的集数（推算） */
   airedEpisodes: number | null;
   /** 播出两天以上仍没有找到符合要求版本的集 */
@@ -208,6 +211,7 @@ export interface SubscriptionPatch {
   episodeOffset?: number;
   /** 0 表示全部 */
   startEpisode?: number;
+  confirmRange?: boolean;
   skippedEpisodes?: string;
   includeAny?: boolean;
   archived?: boolean;

@@ -4,6 +4,9 @@ import { AlertCircle, Archive, ArrowDownWideNarrow, Check, Compass, Ellipsis, Fo
 import { Link } from "react-router";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
+import { useIsOnlineMode } from "@/hooks/useWatchMode";
+import { useOnlineEpisodes } from "@/features/online/online-entry";
+import { episodeLabel } from "@/features/online/online-store";
 import { Page } from "@/components/page";
 import { AnimeGrid, AnimeGridSkeleton } from "@/components/anime/anime-card";
 import { Cover } from "@/components/anime/cover";
@@ -116,10 +119,14 @@ export function LibraryPage() {
   // 筛选项：固定的四个，加上数量大于 0 的（或当前选中的），免得一排空筛选
   const visibleFilters = FILTERS.filter((f) => ALWAYS_SHOWN.includes(f) || counts[f] > 0 || f === filter);
   // 继续观看：看过、还有没看完的集，最近播放的在前
-  const resumable = useMemo(
-    () => items.filter((i) => i.local?.lastPlayed && i.local.unwatched > 0).sort((a, b) => timeOf(b.local?.lastPlayed) - timeOf(a.local?.lastPlayed)),
-    [items],
-  );
+  // 在线追番模式：只有在线进度的追番也算（按剧集级共享进度），卡片走统一播放入口
+  const online = useIsOnlineMode();
+  const resumable = useMemo(() => {
+    const at = (i: ShelfItem) => Math.max(timeOf(i.local?.lastPlayed), timeOf(i.sub?.lastWatchedAt));
+    return items
+      .filter((i) => (i.local?.lastPlayed && i.local.unwatched > 0) || (online && i.sub?.lastWatchedAt && i.sub.archivedAt == null))
+      .sort((a, b) => at(b) - at(a));
+  }, [items, online]);
   const following = (subs.data ?? []).filter((s) => s.archivedAt == null).length;
   const used = (library.data ?? []).reduce((n, e) => n + e.totalSize, 0);
   const subtitle = items.length
@@ -357,6 +364,7 @@ const CONTINUE_GAP = 16;
 
 function ContinueRow({ items }: { items: ShelfItem[] }) {
   const { t } = useTranslation();
+  const online = useIsOnlineMode();
   const mobile = useIsMobile();
   const row = useRef<HTMLDivElement>(null);
   const [cols, setCols] = useState(3);
@@ -379,9 +387,7 @@ function ContinueRow({ items }: { items: ShelfItem[] }) {
           <h2 className="text-base font-bold">{t("library.continueWatching")}</h2>
         </div>
         <div className="no-scrollbar -mx-3 flex snap-x scroll-px-3 gap-2 overflow-x-auto px-3">
-          {items.slice(0, 12).map((i) => (
-            <ContinueChip key={i.key} item={i} />
-          ))}
+          {items.slice(0, 12).map((i) => (online && i.animeId != null ? <OnlineContinueChip key={i.key} item={i} animeId={i.animeId} /> : <ContinueChip key={i.key} item={i} />))}
         </div>
       </section>
     );
@@ -391,9 +397,7 @@ function ContinueRow({ items }: { items: ShelfItem[] }) {
       <h2 className="mb-3 text-base font-semibold">{t("library.continueWatching")}</h2>
       {/* 列数固定为放得下的张数：只有一两部时卡片保持原宽，不会被拉满 */}
       <div ref={row} className="grid gap-4" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
-        {items.slice(0, cols).map((i) => (
-          <ContinueCard key={i.key} item={i} />
-        ))}
+        {items.slice(0, cols).map((i) => (online && i.animeId != null ? <OnlineContinueCard key={i.key} item={i} animeId={i.animeId} /> : <ContinueCard key={i.key} item={i} />))}
       </div>
     </section>
   );
@@ -486,6 +490,7 @@ function ContinueCard({ item }: { item: ShelfItem }) {
  */
 function ShelfCard({ item }: { item: ShelfItem }) {
   const { t } = useTranslation();
+  const online = useIsOnlineMode();
   const touch = useIsTouch();
   const mobile = useIsMobile();
   const { sub, local } = item;
@@ -498,7 +503,7 @@ function ShelfCard({ item }: { item: ShelfItem }) {
   // 状态行：看过的写看到哪一集，没看过的写追番状态，都没有写「未开始」
   const status = local?.trashPending
     ? t("library.trashPending")
-    : played && local ? watchLabel(local, t) : sub && !(idle && local) ? subscriptionMeta(sub, t) : local ? t("library.notStarted") : "";
+    : played && local ? watchLabel(local, t) : sub && !(idle && local) ? subscriptionMeta(sub, t, online) : local ? t("library.notStarted") : "";
   const progress = local && local.episodes > 0 ? Math.min(1, local.watched / local.episodes) : 0;
 
   if (mobile) {
@@ -660,4 +665,82 @@ function watchLabel(entry: LibraryEntry, t: TFunction): string {
   if (entry.unwatched === 0 && entry.watched > 0) return t("library.allWatched");
   if (entry.lastEpisode != null) return t(entry.lastFinished ? "library.finishedEp" : "library.watchingEp", { n: entry.lastEpisode });
   return t("library.inProgress");
+}
+
+/** 在线追番模式的继续观看：按共享剧集进度找下一集，点了走统一入口（本地优先，没有时选源） */
+function useOnlineContinue(animeId: number, title: string) {
+  const { t } = useTranslation();
+  const online = useOnlineEpisodes(animeId, title);
+  const target = online?.resume ?? null;
+  const pos = target?.progress && !target.progress.finished ? target.progress.position : 0;
+  const dur = target?.progress?.duration ?? 0;
+  const started = pos > 5;
+  const ep = target ? episodeLabel(target.key, t) : "";
+  return {
+    target,
+    started,
+    ratio: started && dur > 0 ? Math.min(1, pos / dur) : 0,
+    left: started && dur > pos ? Math.max(1, Math.round((dur - pos) / 60)) : null,
+    label: !target ? "" : started ? `${ep} · ${formatDuration(pos)}` : ep,
+    play: () => target && online?.playKey(target.key, target.title),
+    pending: !!online?.pending,
+  };
+}
+
+function OnlineContinueChip({ item, animeId }: { item: ShelfItem; animeId: number }) {
+  const { t } = useTranslation();
+  const c = useOnlineContinue(animeId, item.title);
+  return (
+    <button
+      type="button"
+      disabled={!c.target || c.pending}
+      onClick={c.play}
+      className="flex w-[250px] shrink-0 snap-start gap-2.5 rounded-lg bg-surface-3/70 p-2 text-left active:bg-surface-3 disabled:opacity-60"
+    >
+      <span className="relative h-16 w-12 shrink-0 overflow-hidden rounded-md">
+        <Cover src={item.cover} alt="" className="size-full" />
+        {c.ratio > 0 && (
+          <span aria-hidden className="absolute inset-x-0 bottom-0 h-0.5 bg-black/25">
+            <span className="block h-full bg-accent" style={{ width: `${c.ratio * 100}%` }} />
+          </span>
+        )}
+      </span>
+      <span className="flex min-w-0 flex-col justify-center gap-0.5">
+        <b className="truncate text-sm font-semibold">{item.title}</b>
+        <span className="truncate text-xs text-fg-muted tabular-nums">{c.label}</span>
+        <span className="flex items-center gap-1 text-xs font-medium text-accent">
+          <Play className="size-3 fill-current" />
+          {t("library.resume")}
+        </span>
+      </span>
+    </button>
+  );
+}
+
+function OnlineContinueCard({ item, animeId }: { item: ShelfItem; animeId: number }) {
+  const { t } = useTranslation();
+  const c = useOnlineContinue(animeId, item.title);
+  return (
+    <div className="group flex min-w-0 gap-3.5 rounded-xl bg-surface-2 p-3 shadow-card transition-[transform,box-shadow] duration-200 ease-out hover:-translate-y-0.5 hover:shadow-pop">
+      <Link to={libraryLink(item)} tabIndex={-1} aria-hidden className="shrink-0">
+        <Cover src={item.cover} alt="" className="h-[104px] w-[72px] rounded-lg" />
+      </Link>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Link to={libraryLink(item)} className="truncate text-[15px] leading-snug font-semibold transition-colors hover:text-accent" title={item.title}>
+          {item.title}
+        </Link>
+        <p className="mt-1 truncate text-[13px] text-fg-muted tabular-nums">{c.label}</p>
+        <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-surface-3">
+          <div className="h-full rounded-full bg-accent" style={{ width: `${c.ratio * 100}%` }} />
+        </div>
+        <div className="mt-auto flex items-center gap-2 pt-2">
+          <span className="min-w-0 flex-1 truncate text-xs text-fg-subtle tabular-nums">{c.left != null ? t("library.minutesLeft", { count: c.left }) : ""}</span>
+          <Button size="sm" variant="secondary" className="group-hover:bg-accent group-hover:text-accent-fg" disabled={!c.target || c.pending} onClick={c.play}>
+            <Play className="fill-current" />
+            {t("library.continue")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
 }

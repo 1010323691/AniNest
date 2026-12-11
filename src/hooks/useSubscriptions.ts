@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useIsOnlineMode } from "@/hooks/useWatchMode";
 import { type QueryClient, type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ipc } from "@/services/ipc";
@@ -68,6 +69,7 @@ export function useSubscriptionEvents() {
     refetchFresh(qc, ["library-files"]);
     // 追番卡片上的「已下 N / 未看 N」也随之变化
     refetchFresh(qc, queryKeys.subscriptions);
+    refetchFresh(qc, ["play-catalog"]);
   });
   // 播放器事件在根部处理：离开剧集页时关闭播放器，回来也不会显示过时的「正在播放」
   // 播放进度变化影响媒体库排序（最近播放的在前）与详情页「继续」的集数
@@ -76,6 +78,7 @@ export function useSubscriptionEvents() {
     refetchFresh(qc, queryKeys.library);
     refetchFresh(qc, ["library-files"]);
     refetchFresh(qc, queryKeys.subscriptions);
+    refetchFresh(qc, ["play-catalog"]);
   });
 }
 
@@ -98,14 +101,15 @@ function useInvalidateSubscriptionData() {
 }
 
 export function useSubscribe() {
+  const online = useIsOnlineMode();
   const { t } = useTranslation();
   const invalidate = useInvalidateSubscriptionData();
   return useMutation<Subscription, AppError, { anime: AnimeSummary; range: EpisodeRange | null }>({
     mutationFn: ({ anime, range }) => ipc.subscribe(anime.id, range),
     onSuccess: (sub, { anime }) => {
       invalidate(anime.id, sub);
-      useFollowWatch.getState().add(sub.id);
-      toast.success(t("follow.followed", { name: displayName(sub.anime) }), t("follow.followedDesc"));
+      if (!online) useFollowWatch.getState().add(sub.id);
+      toast.success(t("follow.followed", { name: displayName(sub.anime) }), t(online ? "follow.followedOnlineDesc" : "follow.followedDesc"));
     },
     onError: (e) => toast.error(t("follow.failed"), e.message),
   });
@@ -145,12 +149,15 @@ export function useSwitchGroup() {
  * 接受降级或取消追番后自然不再出现
  */
 export function useDowngradeOffer(sub: Subscription | null | undefined) {
-  const ready = !!sub && sub.status === "active" && sub.lastCheckedAt != null;
+  // 下载降级只在资源库模式下有意义：在线追番模式不查询，切入在线后晚到的结果也不展示
+  const online = useIsOnlineMode();
+  const ready = !!sub && sub.status === "active" && sub.lastCheckedAt != null && !online;
   return useQuery<DowngradeOffer | null, AppError>({
     queryKey: ["downgrade-offer", sub?.id, sub?.lastCheckedAt, sub?.releaseCount, sub?.selectedEpisodes.length, sub?.downloadedEpisodes.length, sub?.acceptedDowngrade],
     queryFn: () => ipc.downgradeOffer(sub!.id),
     enabled: ready,
     staleTime: Infinity,
+    select: (offer) => (online ? null : offer),
   });
 }
 
@@ -168,10 +175,11 @@ export function useAcceptDowngrade() {
 }
 
 export function useUnsubscribe() {
+  const online = useIsOnlineMode();
   const { t } = useTranslation();
   const invalidate = useInvalidateSubscriptionData();
   return useMutation<void, AppError, Subscription>({
-    mutationFn: (sub) => ipc.unsubscribe(sub.id),
+    mutationFn: (sub) => ipc.unsubscribe(sub.id, online ? "online" : "library"),
     onSuccess: (_, sub) => {
       invalidate(sub.animeId, null);
       toast.info(t("follow.unfollowed", { name: displayName(sub.anime) }));

@@ -17,9 +17,11 @@ import type {
   RunMode,
   RuntimeContext,
   UpdateInfo,
+  WatchStatus,
 } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaAudio, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
+import type { LeaseView, PlayCatalog, PlayTarget, StreamStart } from "@/types/online";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
@@ -147,6 +149,7 @@ export const ipc = {
   pickDirectory: (title: string, initial?: string) =>
     call<string | null>("pick_directory", { title, initial: initial ?? null }),
   getSettings: () => call<Settings>("get_settings"),
+  getWatchStatus: () => call<WatchStatus>("get_watch_status"),
   /** 只提交改动的字段，后端合并，避免并发保存互相覆盖 */
   updateSettings: (patch: SettingsPatch) => call<Settings>("update_settings", { patch }),
   resetSettings: () => call<Settings>("reset_settings"),
@@ -191,7 +194,7 @@ export const ipc = {
   /** 中途换字幕组：已下载完成的集保留，其余集按新字幕组重新选；group 为 null 回到自动选种 */
   switchGroup: (id: number, group: string | null, version: string | null) => call<Subscription>("switch_group", { id, group, version }),
   /** 同时删除已下载的文件与媒体库里的番剧目录 */
-  unsubscribe: (id: number) => call<void>("unsubscribe", { id }),
+  unsubscribe: (id: number, expectedMode: "online" | "library") => call<void>("unsubscribe", { id, expectedMode }),
   exportSubscriptions: () => call<unknown>("export_subscriptions"),
   /** 保存文本文件：桌面版弹出「另存为」（取消时返回 false），网页版交给浏览器下载 */
   saveTextFile: async (title: string, fileName: string, contents: string): Promise<boolean> => {
@@ -246,6 +249,23 @@ export const ipc = {
     if (isTauri) return call<void>("open_bangumi", { id });
     window.open(`https://bgm.tv/subject/${id}`, "_blank", "noopener,noreferrer");
   },
+
+  /** 在线追番：番剧播放目录（剧集、正式文件、共享进度、继续观看） */
+  getPlayCatalog: (animeId: number) => call<PlayCatalog>("get_play_catalog", { animeId }),
+  /** 一集的播放目标：宿主先查正式文件，没有时（在线模式）返回候选资源；fallback 是终态不兼容后的显式回退 */
+  getEpisodeTarget: (animeId: number, episodeKey: string, refresh = false, fallbackMediaId?: number) =>
+    call<PlayTarget>("get_episode_target", { animeId, episodeKey, refresh, fallback: fallbackMediaId == null ? null : { mediaId: fallbackMediaId } }),
+  saveEpisodeProgress: (animeId: number, episodeKey: string, position: number, duration: number | null, finished: boolean, seq: number) =>
+    call<boolean>("save_episode_progress", { animeId, episodeKey, position, duration, finished, seq }),
+  setEpisodeWatched: (animeId: number, episodeKeys: string[], watched: boolean) =>
+    call<void>("set_episode_watched", { animeId, episodeKeys, watched }),
+  createStream: (animeId: number, episodeKey: string, candidateId: string, clientId: string, idemKey: string, fallbackMediaId?: number) =>
+    call<StreamStart>("create_stream", { animeId, episodeKey, candidateId, clientId, idemKey, fallback: fallbackMediaId == null ? null : { mediaId: fallbackMediaId } }),
+  streamHeartbeat: (playbackId: string, clientId: string) => call<LeaseView>("stream_heartbeat", { playbackId, clientId }),
+  confirmStreamFile: (playbackId: string, clientId: string, fileIndex: number) => call<LeaseView>("confirm_stream_file", { playbackId, clientId, fileIndex }),
+  releaseStream: (playbackId: string, clientId: string) => call<void>("release_stream", { playbackId, clientId }),
+  /** 桌面本地：在线播放交给 mpv（租约原子转交） */
+  playStreamExternal: (playbackId: string, clientId: string) => call<void>("play_stream_external", { playbackId, clientId }),
 
   playMedia: (id: number) => call<void>("play_media", { id }),
   stopPlayer: () => call<void>("stop_player"),

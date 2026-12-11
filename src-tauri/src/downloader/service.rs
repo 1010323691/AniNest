@@ -55,6 +55,12 @@ pub struct DownloadTask {
     pub cover: Option<String>,
     /// 订阅下载的单集任务：可以「重置导入」
     pub resettable: bool,
+    /// 自动下载关闭（在线追番模式、保存位置不可用）时被暂停，恢复后自动继续
+    #[sqlx(default)]
+    pub policy_paused: bool,
+    /// 在线模式下取消追番后保留的任务：不再自动调度，只能手动管理
+    #[sqlx(default)]
+    pub detached: bool,
     /// 媒体库目录：续作与第一季共用系列目录（见 [`crate::library::series`]）
     #[serde(skip)]
     pub folder_title: Option<String>,
@@ -194,7 +200,7 @@ const TASK_SELECT: &str = "SELECT t.id, t.anime_id, t.episode, t.title, t.state,
     substr(CASE WHEN sr.root_name IS NULL THEN a.air_date ELSE sr.root_air_date END, 1, 4) AS folder_year, sr.season AS folder_season, COALESCE(sr.episode_offset, 0) AS folder_offset,
     sr.film_title AS folder_film, t.tag, t.info_hash, t.torrent_url, t.save_path, t.attempts, t.subscription_id, t.release_id,
     COALESCE(s.episode_offset, s.auto_offset) AS ep_offset,
-    a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress,
+    a.eps AS season_total, COALESCE(s.auto_offset = 0, 0) AS known_first, a.name AS original_anime_title, s.keyword AS subscription_keyword, r.episode AS release_episode, r.ep_to AS release_end, r.episode_pending, r.locked AS release_locked, t.active_secs, t.watch_progress, t.policy_paused, t.detached,
     (t.subscription_id IS NOT NULL AND COALESCE(r.is_batch, 0) = 0 AND COALESCE(r.episode, t.episode) IS NOT NULL
       AND COALESCE(r.ep_to, r.episode, t.episode) = COALESCE(r.episode, t.episode)) AS resettable
     FROM download_task t LEFT JOIN anime a ON a.id = t.anime_id LEFT JOIN anime_series sr ON sr.anime_id = t.anime_id LEFT JOIN release r ON r.id = t.release_id
@@ -240,10 +246,12 @@ impl Downloads<'_> {
     pub async fn enqueue_selected(&self, download_dir: &Path) -> AppResult<usize> {
         let candidates: Vec<(i64, Option<String>)> = sqlx::query_as(
             "SELECT r.id, r.info_hash FROM release r JOIN subscription s ON s.id = r.subscription_id
-             WHERE r.status = 'selected' AND r.episode_pending = 0 AND s.status = 'active'
+             JOIN anime a ON a.id=s.anime_id
+             WHERE (s.range_confirmed=1 OR r.locked=1 OR a.eps BETWEEN 1 AND ?) AND r.status = 'selected' AND r.episode_pending = 0 AND s.status = 'active'
                AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.release_id = r.id)
              ORDER BY r.subscription_id, r.episode IS NULL, r.episode, r.id",
         )
+        .bind(crate::core::policy::RANGE_REQUIRED_OVER)
         .fetch_all(self.db)
         .await?;
         if candidates.is_empty() {
@@ -278,10 +286,41 @@ impl Downloads<'_> {
 
     /// 将排队任务提交到下载引擎；空间不足时保持排队并记录原因。
     /// `site_hosts` 是用户添加的资源站主机：来自它们或订阅自定义 RSS 所在主机的种子地址允许是局域网地址。
+    #[cfg(test)]
     pub async fn dispatch(&self, engine: &dyn DownloadEngine, http: &Http, site_hosts: &[String]) -> AppResult<usize> {
+        self.dispatch_guarded(engine, http, site_hosts, None).await
+    }
+
+    async fn has_dispatch_space(&self, t: &DownloadTask) -> AppResult<bool> {
+        let need = t.size.unwrap_or(0).max(0) as u64 + (512 << 20);
+        std::fs::create_dir_all(&t.save_path).ok();
+        if let Ok(free) = fs4::available_space(&t.save_path)
+            && free < need
+        {
+            let updated = sqlx::query("UPDATE download_task SET error = ? WHERE id = ? AND state = 'queued' AND detached = 0 AND dispatching = 0")
+                .bind(format!("磁盘空间不足（剩余 {} MB）", free >> 20))
+                .bind(t.id)
+                .execute(self.db)
+                .await?;
+            if updated.rows_affected() > 0 {
+                crate::notify::emit(crate::notify::Event::DiskLow { free_mb: free >> 20 });
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(super) async fn dispatch_guarded(
+        &self,
+        engine: &dyn DownloadEngine,
+        http: &Http,
+        site_hosts: &[String],
+        policy: Option<(&crate::core::policy::Gate, u64)>,
+    ) -> AppResult<usize> {
         // 上次因空间不足等原因留在队列里的任务排在后面，不挡住新任务
         let queued: Vec<DownloadTask> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{TASK_SELECT} WHERE t.state = 'queued' AND t.dispatching = 0 AND t.attempts < ?
+            "{TASK_SELECT} WHERE t.state = 'queued' AND t.dispatching = 0 AND t.attempts < ? AND t.detached = 0
+               AND (s.id IS NULL OR s.range_confirmed=1 OR r.locked=1 OR a.eps BETWEEN 1 AND ?)
                AND (r.id IS NULL OR (r.status <> 'ignored' AND r.episode_pending = 0))
                -- 并行下载的另一个来源已被用户暂停（整组暂停）：继续时再派发
                AND NOT EXISTS (SELECT 1 FROM download_task p WHERE p.racing = 1 AND p.replaced_by = t.release_id
@@ -289,6 +328,7 @@ impl Downloads<'_> {
              ORDER BY t.error IS NOT NULL, t.id LIMIT 20"
         )))
         .bind(MAX_ATTEMPTS)
+        .bind(crate::core::policy::RANGE_REQUIRED_OVER)
         .fetch_all(self.db)
         .await?;
         let mut sent = 0;
@@ -298,37 +338,77 @@ impl Downloads<'_> {
             if started.elapsed() > std::time::Duration::from_secs(20) {
                 break;
             }
-            let need = t.size.unwrap_or(0).max(0) as u64 + (512 << 20);
-            std::fs::create_dir_all(&t.save_path).ok();
-            if let Ok(free) = fs4::available_space(&t.save_path)
-                && free < need
-            {
-                self.set_error(t.id, "queued", &format!("磁盘空间不足（剩余 {} MB）", free >> 20)).await?;
-                crate::notify::emit(crate::notify::Event::DiskLow { free_mb: free >> 20 });
+            if t.info_hash.as_deref().is_some_and(crate::online::hash_in_use) {
                 continue;
+            }
+            let mut effects = match policy {
+                Some((gate, _)) => Some(gate.effects.read().await),
+                None => None,
+            };
+            let stale = || policy.is_some_and(|(g, e)| !g.open() || g.epoch() != e);
+            if stale() {
+                break;
+            }
+            // 空间不足时留在队列，不要每轮都向资源站请求同一个种子。
+            if !self.has_dispatch_space(&t).await? {
+                continue;
+            }
+            let bytes: AppResult<Option<Vec<u8>>> = if t.torrent_url.starts_with("magnet:") {
+                Ok(None)
+            } else {
+                // 网络期间允许切换模式，认领前复核策略与剩余空间。
+                drop(effects.take());
+                let fetched = http.get_bytes(&t.torrent_url, self.trusted_source(&t, site_hosts).await).await;
+                if let Some((gate, _)) = policy {
+                    effects = Some(gate.effects.read().await);
+                    if stale() {
+                        break;
+                    }
+                }
+                if !self.has_dispatch_space(&t).await? {
+                    continue;
+                }
+                fetched.and_then(|bytes| {
+                    validate_torrent_bytes(&bytes)?;
+                    Ok(Some(bytes))
+                })
+            };
+            let _effects = effects;
+            #[cfg(aninest_lt)]
+            if crate::online::any_in_use()
+                && let Ok(data) = &bytes
+            {
+                let hash = match data {
+                    Some(b) => super::lt::source_hash(b, ""),
+                    None => super::lt::source_hash(&[], &t.torrent_url),
+                };
+                if hash.is_ok_and(|h| crate::online::hash_in_use(&h)) {
+                    continue;
+                }
             }
             // 原子认领：期间被删除或已被别处处理的任务跳过
             let claimed = sqlx::query(
-                "UPDATE download_task SET attempts = attempts + 1, dispatching = 1 WHERE id = ? AND state = 'queued' AND dispatching = 0 AND attempts = ?",
+                "UPDATE download_task SET attempts = attempts + 1, dispatching = 1
+                 WHERE id = ? AND state = 'queued' AND detached = 0 AND dispatching = 0 AND attempts = ? AND torrent_url = ?
+                   AND NOT EXISTS (SELECT 1 FROM release r JOIN subscription s ON s.id = r.subscription_id
+                     JOIN anime a ON a.id = s.anime_id WHERE r.id = download_task.release_id
+                     AND (r.status = 'ignored' OR r.episode_pending = 1 OR
+                       (r.locked = 0 AND s.range_confirmed = 0 AND COALESCE(a.eps, 0) NOT BETWEEN 1 AND ?)))",
             )
             .bind(t.id)
             .bind(t.attempts)
+            .bind(&t.torrent_url)
+            .bind(crate::core::policy::RANGE_REQUIRED_OVER)
             .execute(self.db)
             .await?;
             if claimed.rows_affected() == 0 {
                 continue;
             }
-            let added = async {
-                if t.torrent_url.starts_with("magnet:") {
-                    engine.add(TorrentSource::Magnet(&t.torrent_url), Path::new(&t.save_path), &t.tag).await
-                } else {
-                    let allow_private = self.trusted_source(&t, site_hosts).await;
-                    let bytes = http.get_bytes(&t.torrent_url, allow_private).await?;
-                    validate_torrent_bytes(&bytes)?;
-                    engine.add(TorrentSource::File(&bytes), Path::new(&t.save_path), &t.tag).await
-                }
-            }
-            .await;
+            let added = match bytes {
+                Ok(Some(data)) => engine.add(TorrentSource::File(&data), Path::new(&t.save_path), &t.tag).await,
+                Ok(None) => engine.add(TorrentSource::Magnet(&t.torrent_url), Path::new(&t.save_path), &t.tag).await,
+                Err(e) => Err(e),
+            };
             match added {
                 Ok(hash) => {
                     let hash = hash.to_ascii_lowercase();
@@ -451,6 +531,105 @@ impl Downloads<'_> {
             .execute(self.db)
             .await?;
         Ok(())
+    }
+
+    /// 自动下载关闭：已派发且未完成的任务暂停（保留断点）并记为策略暂停，返回本次暂停的数量。
+    /// `startup` 为启动时的第一轮：断点任务以暂停状态登记，之前在做种的已完成任务照常继续做种
+    pub async fn policy_pause(&self, engine: &dyn DownloadEngine, torrents: &[TorrentInfo], startup: bool) -> AppResult<usize> {
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, info_hash FROM download_task WHERE attempts > 0 AND info_hash IS NOT NULL AND completed_at IS NULL
+               AND superseded = 0 AND policy_paused = 0 AND state = 'downloading'",
+        )
+        .fetch_all(self.db)
+        .await?;
+        let mut paused = 0;
+        for (id, hash) in rows {
+            let running = torrents
+                .iter()
+                .find(|t| t.hash.eq_ignore_ascii_case(&hash))
+                .is_some_and(|t| !matches!(t.state, TorrentState::Paused));
+            if running {
+                if let Err(e) = engine.pause(&hash).await {
+                    tracing::debug!(id, error = %e, "策略暂停任务失败，下轮重试");
+                    continue;
+                }
+                paused += 1;
+            }
+            sqlx::query("UPDATE download_task SET policy_paused = 1 WHERE id = ?")
+                .bind(id)
+                .execute(self.db)
+                .await?;
+        }
+        if startup {
+            let seeding: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT id, info_hash FROM download_task WHERE state = 'seeding' AND completed_at IS NOT NULL AND seed_stopped = 0 AND info_hash IS NOT NULL",
+            )
+            .fetch_all(self.db)
+            .await?;
+            for (id, hash) in seeding {
+                if let Err(e) = engine.resume(&hash).await {
+                    tracing::debug!(id, error = %e, "继续做种失败");
+                }
+            }
+        }
+        Ok(paused)
+    }
+
+    /// 策略暂停、等待恢复的任务：(ID, info hash, 保存目录)
+    pub async fn policy_paused(&self) -> AppResult<Vec<(i64, String, String)>> {
+        Ok(sqlx::query_as(
+            "SELECT id, info_hash, save_path FROM download_task WHERE policy_paused = 1 AND info_hash IS NOT NULL AND detached = 0
+               AND completed_at IS NULL AND superseded = 0",
+        )
+        .fetch_all(self.db)
+        .await?)
+    }
+
+    /// 不等下一次内核同步，避免紧接着的模式切换把手动暂停当成策略暂停。
+    pub async fn record_manual_pause(&self, id: i64) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET policy_paused=0, state=CASE WHEN completed_at IS NULL THEN 'paused' ELSE 'completed' END WHERE id=?")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn clear_policy_pause(&self, id: i64) -> AppResult<()> {
+        sqlx::query("UPDATE download_task SET policy_paused = 0 WHERE id = ?")
+            .bind(id)
+            .execute(self.db)
+            .await?;
+        Ok(())
+    }
+
+    /// 闸门打开时，保存目录已不可用（原磁盘掉线、挂载变成占位目录）的已派发任务暂停，等原路径恢复后再继续，
+    /// 不把断点改指新目录。返回暂停数量
+    pub async fn pause_unavailable_paths(&self, engine: &dyn DownloadEngine) -> AppResult<usize> {
+        let rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, info_hash, save_path FROM download_task WHERE attempts > 0 AND info_hash IS NOT NULL AND completed_at IS NULL
+               AND superseded = 0 AND policy_paused = 0 AND state = 'downloading'",
+        )
+        .fetch_all(self.db)
+        .await?;
+        let mut paused = 0;
+        for (id, hash, save_path) in rows {
+            let path = PathBuf::from(&save_path);
+            let ok = tokio::task::spawn_blocking(move || crate::core::policy::save_path_present(&path))
+                .await
+                .unwrap_or(false);
+            if ok {
+                continue;
+            }
+            if engine.pause(&hash).await.is_ok() {
+                sqlx::query("UPDATE download_task SET policy_paused = 1 WHERE id = ?")
+                    .bind(id)
+                    .execute(self.db)
+                    .await?;
+                tracing::warn!(id, path = %save_path, "保存位置不可用，暂停任务");
+                paused += 1;
+            }
+        }
+        Ok(paused)
     }
 
     /// 同步引擎状态，返回新完成的任务 ID。
@@ -1405,7 +1584,7 @@ impl Downloads<'_> {
 
     /// 内核中仍在的报错任务清错后继续下载（保留尝试次数与内核归属）
     pub async fn resume_errored(&self, id: i64) -> AppResult<()> {
-        sqlx::query("UPDATE download_task SET state = 'downloading', error = NULL WHERE id = ? AND state = 'error'")
+        sqlx::query("UPDATE download_task SET state = 'downloading', detached=0, policy_paused=0, error = NULL WHERE id = ? AND state = 'error'")
             .bind(id)
             .execute(self.db)
             .await?;
@@ -1418,7 +1597,7 @@ impl Downloads<'_> {
 
     /// 重试：下载失败的任务重新排队；整理失败的任务重新整理。
     pub async fn retry(&self, id: i64) -> AppResult<()> {
-        sqlx::query("UPDATE download_task SET state = 'queued', attempts = 0, error = NULL, superseded = 0, active_secs = 0, watch_progress = NULL WHERE id = ? AND state = 'error'")
+        sqlx::query("UPDATE download_task SET state = 'queued', detached=0, policy_paused=0, dispatching=0, attempts = 0, error = NULL, superseded = 0, active_secs = 0, watch_progress = NULL WHERE id = ? AND state = 'error'")
             .bind(id)
             .execute(self.db)
             .await?;
@@ -1442,7 +1621,7 @@ impl Downloads<'_> {
 }
 
 /// 无字幕片头片尾、广告、预告、菜单等附带视频（按路径里被分隔符隔开的独立标记判断）
-fn is_extra_video(path: &str) -> bool {
+pub(crate) fn is_extra_video(path: &str) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"(?i)(?:^|[\s\[\(_./\\-])(?:NC[ _.-]?(?:OP|ED)\d*[a-z]?|creditless|CM\d*|PV\d*|Menu\d*|Preview\d*|Trailer\d*|Teaser\d*|SPOT\d*|Advertisement|映像特典|特典映像|花絮)(?:$|[\s\]\)_./\\-])",
@@ -1987,6 +2166,167 @@ mod tests {
         assert_eq!(d.enqueue_selected(tmp.path()).await.expect("again"), 1, "同 hash 的另一资源可以入队");
     }
 
+    /// 记录调用的测试内核：验证闸门关闭时没有任何传输入口被打开
+    #[derive(Default)]
+    struct RecordingEngine {
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl DownloadEngine for RecordingEngine {
+        async fn status(&self) -> super::super::engine::EngineStatus {
+            super::super::engine::EngineStatus::Running { version: "test".into() }
+        }
+        async fn add(&self, _: TorrentSource<'_>, _: &Path, tag: &str) -> AppResult<String> {
+            self.calls.lock().unwrap().push(format!("add {tag}"));
+            Ok("h1".into())
+        }
+        async fn torrents(&self) -> AppResult<Vec<TorrentInfo>> {
+            Ok(Vec::new())
+        }
+        async fn files(&self, _: &str) -> AppResult<Vec<super::super::engine::TorrentFile>> {
+            Ok(Vec::new())
+        }
+        async fn pause(&self, h: &str) -> AppResult<()> {
+            self.calls.lock().unwrap().push(format!("pause {h}"));
+            Ok(())
+        }
+        async fn resume(&self, h: &str) -> AppResult<()> {
+            self.calls.lock().unwrap().push(format!("resume {h}"));
+            Ok(())
+        }
+        async fn remove(&self, h: &str, _: bool) -> AppResult<()> {
+            self.calls.lock().unwrap().push(format!("remove {h}"));
+            Ok(())
+        }
+        async fn apply_settings(&self, _: &Settings) -> AppResult<()> {
+            Ok(())
+        }
+        async fn shutdown(&self) {}
+    }
+
+    #[tokio::test]
+    async fn policy_pause_holds_unfinished_tasks_and_keeps_user_pauses_apart() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(tmp.path()).await.expect("enqueue");
+        sqlx::query("UPDATE download_task SET attempts = 1, state = 'downloading', info_hash = 'h1' WHERE id = 1")
+            .execute(&db)
+            .await
+            .expect("u");
+        let engine = RecordingEngine::default();
+        let running = TorrentInfo {
+            hash: "h1".into(),
+            ..torrent("aninest-1", TorrentState::Downloading, 0.3)
+        };
+        assert_eq!(d.policy_pause(&engine, std::slice::from_ref(&running), false).await.expect("pause"), 1);
+        assert_eq!(engine.calls.lock().unwrap().as_slice(), ["pause h1"]);
+        // 重复执行幂等：已记为策略暂停的不再处理
+        assert_eq!(d.policy_pause(&engine, &[running], false).await.expect("again"), 0);
+        let held = d.policy_paused().await.expect("held");
+        assert_eq!(held.len(), 1);
+        assert!(d.get(1).await.expect("t").policy_paused);
+        // 用户手动暂停后不再随闸门打开自动恢复
+        d.record_manual_pause(1).await.unwrap();
+        let paused = torrent("aninest-1", TorrentState::Paused, 0.3);
+        assert_eq!(d.policy_pause(&engine, &[paused], false).await.unwrap(), 0);
+        assert_eq!(d.get(1).await.unwrap().state, "paused");
+        assert!(d.policy_paused().await.expect("none").is_empty());
+        assert!(!engine.calls.lock().unwrap().iter().any(|c| c.starts_with("add") || c.starts_with("resume")));
+    }
+
+    #[tokio::test]
+    async fn detached_tasks_are_never_dispatched() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(tmp.path()).await.expect("enqueue");
+        sqlx::query("UPDATE download_task SET detached = 1").execute(&db).await.expect("u");
+        let http = Http::new(&crate::config::NetworkSettings::default(), db.clone()).expect("http");
+        let engine = RecordingEngine::default();
+        assert_eq!(d.dispatch(&engine, &http, &[]).await.expect("dispatch"), 0);
+        assert!(engine.calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn low_space_never_fetches_queued_torrents() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        assert_eq!(d.enqueue_selected(tmp.path()).await.unwrap(), 1);
+        sqlx::query("UPDATE download_task SET size=?, torrent_url='https://example.invalid/test.torrent'")
+            .bind(i64::MAX)
+            .execute(&db)
+            .await
+            .unwrap();
+        let http = Http::new(&Default::default(), db.clone()).unwrap();
+        let engine = RecordingEngine::default();
+        for _ in 0..2 {
+            assert_eq!(d.dispatch(&engine, &http, &[]).await.unwrap(), 0);
+            let task = d.get(1).await.unwrap();
+            assert_eq!(task.state, "queued");
+            assert_eq!(task.attempts, 0);
+            assert!(task.error.unwrap().contains("磁盘空间不足"));
+            assert_eq!(http.byte_requests.load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_tasks_require_confirmed_range_and_current_policy() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        sqlx::raw_sql("UPDATE subscription SET range_confirmed=0; UPDATE anime SET eps=100;")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(d.enqueue_selected(tmp.path()).await.unwrap(), 0);
+        sqlx::query("UPDATE subscription SET range_confirmed=1").execute(&db).await.unwrap();
+        assert_eq!(d.enqueue_selected(tmp.path()).await.unwrap(), 1);
+        let http = Http::new(&Default::default(), db.clone()).unwrap();
+        let engine = RecordingEngine::default();
+        let gate = crate::core::policy::Gate::default();
+        gate.update(&Settings::default(), crate::core::policy::StorageStatus { ready: true, issues: vec![] });
+        assert!(gate.open());
+        assert_eq!(d.dispatch_guarded(&engine, &http, &[], Some((&gate, 0))).await.unwrap(), 0);
+        assert_eq!(d.get(1).await.unwrap().attempts, 0);
+    }
+
+    #[cfg(aninest_lt)]
+    #[tokio::test]
+    async fn online_hash_defers_dispatch_even_without_feed_hash() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(tmp.path()).await.unwrap();
+        let hash = "ab".repeat(20);
+        sqlx::query("UPDATE download_task SET info_hash=NULL,torrent_url=?")
+            .bind(format!("magnet:?xt=urn:btih:{hash}"))
+            .execute(&db)
+            .await
+            .unwrap();
+        let http = Http::new(&Default::default(), db.clone()).unwrap();
+        let engine = RecordingEngine::default();
+        crate::online::mark_in_use(&hash, true);
+        let pending = d.dispatch(&engine, &http, &[]).await;
+        crate::online::mark_in_use(&hash, false);
+        assert_eq!(pending.unwrap(), 0);
+        assert_eq!(d.get(1).await.unwrap().attempts, 0);
+        assert_eq!(d.dispatch(&engine, &http, &[]).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn explicit_retry_reattaches_task() {
+        let (tmp, db) = setup().await;
+        let d = Downloads { db: &db };
+        d.enqueue_selected(tmp.path()).await.unwrap();
+        sqlx::query("UPDATE download_task SET detached=1,state='error',attempts=1")
+            .execute(&db)
+            .await
+            .unwrap();
+        d.retry(1).await.unwrap();
+        let http = Http::new(&crate::config::NetworkSettings::default(), db.clone()).unwrap();
+        let engine = RecordingEngine::default();
+        let n = d.dispatch(&engine, &http, &[]).await.unwrap();
+
+        assert_eq!(n, 1);
+    }
     /// 只实现 files() 的测试内核
     struct FilesEngine(Vec<super::super::engine::TorrentFile>);
 

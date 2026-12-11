@@ -3,6 +3,8 @@
 //! - `GET /api/media/{id}`：媒体库文件，支持 Range
 //! - `GET /api/media/{id}/hls/{index.m3u8 | init.mp4 | n.m4s}`：MKV 实时转封装成的 HLS（见 [`crate::hls`]），给播不了 MKV 的 WebKit 用
 //! - `GET /api/media/{id}/hls-aac/{同上}`：同样的 HLS，但杜比音轨也转成 AAC，给 Chromium 上的 hls.js 用
+//! - `GET|HEAD /api/stream/{playback}/{token}/media`：在线播放租约所选文件，只返回已校验的字节（见 [`stream_media`]）
+//! - `GET /api/stream/{playback}/{token}/subtitles/{track}`：种子里与视频同名的外挂字幕
 //! - `GET /api/media/{id}/subtitles/{track}`、`/api/media/{id}/fonts/{name}`、`/api/fonts/fallback`：字幕与字体（见 [`crate::web_subtitles`]）
 //!
 //! 桌面版的媒体服务（[`spawn_local`]）：监听 `127.0.0.1` 的随机端口，路径前缀是每次启动随机生成的令牌，
@@ -144,6 +146,169 @@ async fn fallback_font(req: Request) -> Result<Response, AppError> {
     Ok(serve_file(&path, req).await)
 }
 
+const STREAM_CHUNK: i64 = 512 << 10;
+/// 首段只等这么多字节：拿到就发响应头，其余边下边发
+const STREAM_FIRST: i64 = 256 << 10;
+
+fn stream_content_type(path: &str) -> &'static str {
+    match std::path::Path::new(path)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp4" | "m4v") => "video/mp4",
+        Some("mkv") => "video/x-matroska",
+        Some("webm") => "video/webm",
+        Some("ts" | "m2ts") => "video/mp2t",
+        Some("avi") => "video/x-msvideo",
+        _ => "application/octet-stream",
+    }
+}
+
+/// 解析单段 `Range: bytes=a-b`（含后缀形式 `bytes=-n`）。`Ok(None)` 表示整段，`Err` 表示不可满足
+fn parse_range(value: Option<&axum::http::HeaderValue>, size: i64) -> Result<Option<(i64, i64)>, ()> {
+    let Some(v) = value.and_then(|v| v.to_str().ok()) else { return Ok(None) };
+    let Some(spec) = v.trim().strip_prefix("bytes=") else { return Ok(None) };
+    // 多段请求只按第一段回应（播放器不会发多段）
+    let spec = spec.split(',').next().unwrap_or("").trim();
+    let (a, b) = spec.split_once('-').ok_or(())?;
+    let (start, end) = if a.is_empty() {
+        let n: i64 = b.parse().map_err(|_| ())?;
+        if n <= 0 {
+            return Err(());
+        }
+        ((size - n).max(0), size - 1)
+    } else {
+        let start: i64 = a.parse().map_err(|_| ())?;
+        let end = if b.is_empty() {
+            size - 1
+        } else {
+            b.parse::<i64>().map_err(|_| ())?.min(size - 1)
+        };
+        (start, end)
+    };
+    if start < 0 || start >= size || end < start {
+        return Err(());
+    }
+    Ok(Some((start, end)))
+}
+
+fn retry_later(secs: u32, reason: &'static str) -> Response {
+    (
+        axum::http::StatusCode::SERVICE_UNAVAILABLE,
+        [(header::RETRY_AFTER, secs.to_string()), (header::CACHE_CONTROL, "no-store".into())],
+        axum::Json(serde_json::json!({ "code": "conflict", "key": reason, "message": "在线资源还在缓冲，请稍候" })),
+    )
+        .into_response()
+}
+
+/// 在线播放的媒体读取：凭租约 ID 与读取凭据访问，只发已通过分片校验的字节。
+/// 发响应头之前等首段数据，等不到返回 503 + Retry-After（播放器稍后重试）；发头之后缺数据就等，
+/// 超过上限中止连接，由播放器带 Range 重连。不支持的 Range 返回 416
+async fn stream_media(State(host): State<Host>, Path((id, token)): Path<(String, String)>, req: Request) -> Response {
+    let h = match host.online.authorize(&id, &token).await {
+        Ok(h) => h,
+        Err(AppError::Localized { key: "streamNotReady", .. }) => return retry_later(2, "streamNotReady"),
+        Err(e) => return e.into_response(),
+    };
+    let size = h.file.size;
+    let range = match parse_range(req.headers().get(header::RANGE), size) {
+        Ok(r) => r,
+        Err(()) => {
+            return (
+                axum::http::StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{size}"))],
+            )
+                .into_response();
+        }
+    };
+    let (start, end) = range.unwrap_or((0, size - 1));
+    let head = req.method() == axum::http::Method::HEAD;
+    let settings = host.settings.read().await.clone();
+    if !head && size > 0 {
+        match host
+            .online
+            .wait_range(
+                &h,
+                start,
+                (start + STREAM_FIRST).min(end + 1),
+                crate::online::stream::WAIT_BEFORE_HEADERS,
+                &settings,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => return retry_later(3, "streamBuffering"),
+            Err(e) => return e.into_response(),
+        }
+    }
+    let mut res = Response::builder()
+        .header(header::CONTENT_TYPE, stream_content_type(&h.file.path))
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::CONTENT_LENGTH, (end + 1 - start).max(0).to_string());
+    if range.is_some() {
+        res = res
+            .status(axum::http::StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}"));
+    }
+    if head || size == 0 {
+        return res.body(Body::empty()).unwrap_or_else(|_| AppError::NotFound.into_response());
+    }
+    let online = host.online.clone();
+    let state = (online, h, settings, start, end + 1, None::<tokio::fs::File>);
+    let body = futures_util::stream::unfold(state, |(online, h, settings, pos, end, file)| async move {
+        if pos >= end {
+            return None;
+        }
+        let next = (pos + STREAM_CHUNK).min(end);
+        match online.wait_range(&h, pos, next, crate::online::stream::WAIT_IN_BODY, &settings).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Some((
+                    Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "在线资源长时间无数据")),
+                    (online, h, settings, end, end, None),
+                ));
+            }
+            Err(e) => return Some((Err(std::io::Error::other(e.to_string())), (online, h, settings, end, end, None))),
+        }
+        let mut f = match file {
+            Some(f) => f,
+            None => match tokio::fs::File::open(&h.path).await {
+                Ok(f) => f,
+                Err(e) => return Some((Err(e), (online, h, settings, end, end, None))),
+            },
+        };
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let mut buf = vec![0u8; (next - pos) as usize];
+        let read = async {
+            f.seek(std::io::SeekFrom::Start(pos as u64)).await?;
+            f.read_exact(&mut buf).await?;
+            Ok::<_, std::io::Error>(())
+        }
+        .await;
+        match read {
+            Ok(()) => Some((Ok(axum::body::Bytes::from(buf)), (online, h, settings, next, end, Some(f)))),
+            Err(e) => Some((Err(e), (online, h, settings, end, end, None))),
+        }
+    });
+    res.body(Body::from_stream(body)).unwrap_or_else(|_| AppError::NotFound.into_response())
+}
+
+async fn stream_subtitle(State(host): State<Host>, Path((id, token, track)): Path<(String, String, String)>) -> Response {
+    let h = match host.online.authorize(&id, &token).await {
+        Ok(h) => h,
+        Err(AppError::Localized { key: "streamNotReady", .. }) => return retry_later(2, "streamNotReady"),
+        Err(e) => return e.into_response(),
+    };
+    let settings = host.settings.read().await.clone();
+    match crate::online::stream::read_subtitle(&host.online, &h, &track, &settings).await {
+        Ok((text, format)) => ([(header::CONTENT_TYPE, format.content_type()), (header::CACHE_CONTROL, "no-cache")], text).into_response(),
+        Err(AppError::Localized { key: "streamNotReady", .. }) => retry_later(3, "streamBuffering"),
+        Err(e) => e.into_response(),
+    }
+}
+
 /// 媒体与字幕路由，状态里要能取出 [`Host`]
 pub fn routes<S>() -> Router<S>
 where
@@ -157,6 +322,8 @@ where
         .route("/api/media/{id}/subtitles/{track}", get(subtitle))
         .route("/api/media/{id}/fonts/{name}", get(attachment_font))
         .route("/api/fonts/fallback", get(fallback_font))
+        .route("/api/stream/{id}/{token}/media", get(stream_media).head(stream_media))
+        .route("/api/stream/{id}/{token}/subtitles/{track}", get(stream_subtitle))
 }
 
 /// 播放页决定怎么取流要用的信息
@@ -261,4 +428,30 @@ pub fn spawn_local(host: &Host) -> AppResult<&'static str> {
     let base = LOCAL_BASE.get_or_init(|| format!("http://127.0.0.1:{port}/{token}"));
     tracing::info!(port, "本机媒体服务已启动");
     Ok(base)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_range;
+    use axum::http::HeaderValue;
+
+    fn r(v: &str, size: i64) -> Result<Option<(i64, i64)>, ()> {
+        parse_range(Some(&HeaderValue::from_str(v).unwrap()), size)
+    }
+
+    #[test]
+    fn range_forms() {
+        assert_eq!(parse_range(None, 100), Ok(None));
+        assert_eq!(r("bytes=0-", 100), Ok(Some((0, 99))));
+        assert_eq!(r("bytes=10-19", 100), Ok(Some((10, 19))));
+        assert_eq!(r("bytes=90-500", 100), Ok(Some((90, 99))));
+        assert_eq!(r("bytes=-10", 100), Ok(Some((90, 99))));
+        assert_eq!(r("bytes=-500", 100), Ok(Some((0, 99))));
+        assert_eq!(r("bytes=0-9, 20-29", 100), Ok(Some((0, 9))));
+        // 不可满足：起点越界、反向、空后缀
+        assert_eq!(r("bytes=100-", 100), Err(()));
+        assert_eq!(r("bytes=20-10", 100), Err(()));
+        assert_eq!(r("bytes=-0", 100), Err(()));
+        assert_eq!(r("bytes=abc", 100), Err(()));
+    }
 }

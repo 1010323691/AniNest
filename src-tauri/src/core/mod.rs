@@ -7,6 +7,7 @@ pub mod mode;
 #[cfg(feature = "desktop")]
 pub mod path_guard;
 pub mod paths;
+pub mod policy;
 pub mod state;
 
 pub use error::{AppError, AppResult};
