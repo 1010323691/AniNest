@@ -89,8 +89,8 @@ lt::settings_pack base_settings(LtSettings const& s) {
   p.set_int(lt::settings_pack::stop_tracker_timeout, 3);
   p.set_bool(lt::settings_pack::enable_dht, true);
   p.set_bool(lt::settings_pack::enable_lsd, true);
-  p.set_bool(lt::settings_pack::enable_upnp, true);
-  p.set_bool(lt::settings_pack::enable_natpmp, true);
+  p.set_bool(lt::settings_pack::enable_upnp, s.port_mapping);
+  p.set_bool(lt::settings_pack::enable_natpmp, s.port_mapping);
   apply_user_settings(p, s);
   return p;
 }
@@ -393,6 +393,105 @@ LtNetStatus Session::net_status() const {
 void Session::connect_peer(rust::Str hash, rust::Str ip, std::uint16_t port) const {
   auto h = find(hash);
   h.connect_peer(lt::tcp::endpoint(lt::make_address(std::string(ip)), port));
+}
+
+rust::String Session::stream_add(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str save_path) const {
+  lt::add_torrent_params p;
+  if (data.size() > 0) {
+    lt::error_code ec;
+    auto ti = std::make_shared<lt::torrent_info>(as_span(data), ec, lt::from_span);
+    if (ec) throw std::runtime_error("种子文件无效：" + ec.message());
+    p.ti = std::move(ti);
+  } else {
+    lt::error_code ec;
+    p = lt::parse_magnet_uri(std::string(magnet), ec);
+    if (ec) throw std::runtime_error("磁力链接无效：" + ec.message());
+  }
+  std::string hash = p.ti ? hash_str(p.ti->info_hashes()) : hash_str(p.info_hashes);
+  if (exists(hash)) return lossy(hash);
+  p.save_path = std::string(save_path);
+  // 加入后只取元数据：所有文件默认不下载、不进自动队列，由应用层确认文件后再设优先级
+  p.flags |= lt::torrent_flags::default_dont_download;
+  p.flags &= ~lt::torrent_flags::auto_managed;
+  p.flags &= ~lt::torrent_flags::paused;
+  p.flags &= ~lt::torrent_flags::sequential_download;
+  ses_->add_torrent(std::move(p));
+  return lossy(hash);
+}
+
+LtStreamInfo Session::stream_info(rust::Str hash) const {
+  auto h = find(hash);
+  lt::torrent_status const st = h.status();
+  LtStreamInfo out;
+  out.has_metadata = st.has_metadata;
+  out.name = lossy(st.name);
+  out.download_rate = st.download_payload_rate;
+  out.upload_rate = st.upload_payload_rate;
+  out.num_peers = st.num_peers;
+  out.num_seeds = st.num_seeds;
+  out.error = st.errc ? lossy(st.errc.message()) : rust::String();
+  out.save_path = lossy(st.save_path);
+  out.piece_length = 0;
+  out.num_pieces = 0;
+  out.last_piece_size = 0;
+  auto ti = h.torrent_file();
+  if (!ti || !st.has_metadata) return out;
+  auto const& fs = ti->files();
+  out.piece_length = fs.piece_length();
+  out.num_pieces = fs.num_pieces();
+  out.last_piece_size = out.num_pieces > 0 ? fs.piece_size(lt::piece_index_t{out.num_pieces - 1}) : 0;
+  std::vector<lt::download_priority_t> const prio = h.get_file_priorities();
+  for (auto const i : fs.file_range()) {
+    LtStreamFile f;
+    f.index = static_cast<int>(i);
+    f.path = lossy(fs.file_path(i));
+    f.size = fs.file_size(i);
+    f.offset = fs.file_offset(i);
+    f.pad = fs.pad_file_at(i);
+    auto const idx = static_cast<std::size_t>(static_cast<int>(i));
+    f.priority = idx < prio.size() ? static_cast<std::uint8_t>(prio[idx]) : std::uint8_t{0};
+    out.files.push_back(std::move(f));
+  }
+  return out;
+}
+
+rust::Vec<std::uint8_t> Session::stream_have(rust::Str hash, std::int32_t first, std::int32_t last) const {
+  auto h = find(hash);
+  auto ti = h.torrent_file();
+  rust::Vec<std::uint8_t> out;
+  if (!ti) return out;
+  int const n = ti->num_pieces();
+  if (first < 0) first = 0;
+  if (last >= n) last = n - 1;
+  for (int i = first; i <= last; ++i) out.push_back(h.have_piece(lt::piece_index_t{i}) ? 1 : 0);
+  return out;
+}
+
+void Session::stream_files(rust::Str hash, rust::Slice<const std::int32_t> wanted) const {
+  auto h = find(hash);
+  auto ti = h.torrent_file();
+  if (!ti) throw std::runtime_error("尚未取得种子元数据");
+  std::vector<lt::download_priority_t> prio(static_cast<std::size_t>(ti->num_files()), lt::dont_download);
+  for (auto const idx : wanted) {
+    if (idx < 0 || static_cast<std::size_t>(idx) >= prio.size()) throw std::runtime_error("文件序号超出范围");
+    prio[static_cast<std::size_t>(idx)] = lt::default_priority;
+  }
+  h.prioritize_files(prio);
+}
+
+void Session::stream_deadlines(rust::Str hash, rust::Slice<const std::int32_t> pieces, rust::Slice<const std::int32_t> deadlines) const {
+  if (pieces.size() != deadlines.size()) throw std::runtime_error("分片截止时间参数不匹配");
+  auto h = find(hash);
+  auto ti = h.torrent_file();
+  if (!ti) return;
+  int const n = ti->num_pieces();
+  h.clear_piece_deadlines();
+  for (std::size_t k = 0; k < pieces.size(); ++k) {
+    if (pieces[k] < 0 || pieces[k] >= n) continue;
+    lt::piece_index_t const idx{pieces[k]};
+    if (h.have_piece(idx)) continue;
+    h.set_piece_deadline(idx, deadlines[k]);
+  }
 }
 
 rust::String lt_version() { return rust::String(LIBTORRENT_VERSION); }

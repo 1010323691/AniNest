@@ -159,6 +159,10 @@ impl Library<'_> {
             sqlx::query("DELETE FROM media_file WHERE id = ?").bind(old).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        // 先在线看过、之后才入库的集：接上剧集级进度
+        if anime_id.is_some() {
+            super::progress::attach_to_media(self.db, id).await?;
+        }
         Ok(())
     }
 

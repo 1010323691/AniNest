@@ -5,6 +5,7 @@
 //! - 断点数据与任务标签保存在 `runtime/torrents/`，启动时恢复。
 
 mod ffi;
+pub mod stream;
 
 use std::collections::HashMap;
 use std::fs;
@@ -47,7 +48,7 @@ pub struct LibtorrentEngine {
     pump_stop: Arc<AtomicBool>,
 }
 
-fn ffi_err(e: cxx::Exception) -> AppError {
+pub(super) fn ffi_err(e: cxx::Exception) -> AppError {
     AppError::Platform(e.what().to_owned())
 }
 
@@ -420,7 +421,7 @@ fn kib_to_rate(kib: u32) -> i32 {
     i32::try_from(u64::from(kib) * 1024).unwrap_or(i32::MAX)
 }
 
-fn to_lt_settings(settings: &Settings) -> lt::LtSettings {
+pub(super) fn to_lt_settings(settings: &Settings) -> lt::LtSettings {
     let d = &settings.download;
     let active_downloads = i32::try_from(d.max_active_downloads).unwrap_or(3).max(1);
     let mut s = lt::LtSettings {
@@ -436,6 +437,7 @@ fn to_lt_settings(settings: &Settings) -> lt::LtSettings {
         proxy_password: String::new(),
         proxy_peers: false,
         listen_port: d.effective_listen_port(),
+        port_mapping: true,
     };
     apply_proxy(&mut s, &settings.network.proxy_url);
     s

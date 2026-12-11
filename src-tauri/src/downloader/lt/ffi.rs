@@ -20,6 +20,8 @@ pub mod bridge {
         proxy_peers: bool,
         /// BT 监听端口（TCP 与 uTP 共用），0 表示随机
         listen_port: u16,
+        /// UPnP / NAT-PMP 端口映射（在线播放的独立会话关闭，固定端口留给资源库内核）
+        port_mapping: bool,
     }
 
     struct LtTorrent {
@@ -84,6 +86,37 @@ pub mod bridge {
         message: String,
     }
 
+    struct LtStreamFile {
+        index: i32,
+        /// 相对保存目录的路径
+        path: String,
+        size: i64,
+        /// 在整个种子数据中的偏移（含填充文件）
+        offset: i64,
+        /// 填充文件（v2 / 混合种子的对齐填充，不是实际内容）
+        pad: bool,
+        /// 当前优先级（0 不下载）
+        priority: u8,
+    }
+
+    /// 在线播放种子的元数据与运行状态
+    struct LtStreamInfo {
+        has_metadata: bool,
+        name: String,
+        piece_length: i32,
+        num_pieces: i32,
+        /// 最后一个分片的长度
+        last_piece_size: i32,
+        files: Vec<LtStreamFile>,
+        download_rate: i64,
+        upload_rate: i64,
+        num_peers: i32,
+        num_seeds: i32,
+        /// 空字符串表示无错误
+        error: String,
+        save_path: String,
+    }
+
     /// 端口与连通性
     struct LtNetStatus {
         listen_port: u16,
@@ -132,6 +165,15 @@ pub mod bridge {
         /// 请求会话统计（结果经 pump 更新端口连通状态）
         fn post_stats(self: &Session) -> Result<()>;
         fn net_status(self: &Session) -> Result<LtNetStatus>;
+        /// 在线播放：加入种子（data 非空为 .torrent 内容，否则用磁力），只取元数据、不下载任何文件
+        fn stream_add(self: &Session, data: &[u8], magnet: &str, save_path: &str) -> Result<String>;
+        fn stream_info(self: &Session, hash: &str) -> Result<LtStreamInfo>;
+        /// [first, last] 分片是否已下载并通过校验（1 是 0 否）
+        fn stream_have(self: &Session, hash: &str, first: i32, last: i32) -> Result<Vec<u8>>;
+        /// 只下载这些文件，其余文件优先级设为 0
+        fn stream_files(self: &Session, hash: &str, wanted: &[i32]) -> Result<()>;
+        /// 清除旧的紧急分片后，为这些分片设置截止时间（毫秒）
+        fn stream_deadlines(self: &Session, hash: &str, pieces: &[i32], deadlines: &[i32]) -> Result<()>;
         /// 主动连接指定 peer（测试中用于本机互连）
         #[allow(dead_code)]
         fn connect_peer(self: &Session, hash: &str, ip: &str, port: u16) -> Result<()>;

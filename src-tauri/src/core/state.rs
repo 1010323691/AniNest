@@ -38,4 +38,6 @@ pub struct AppState {
     pub player: crate::player::session::Player,
     /// 自动下载闸门（业务模式与保存位置是否就绪）
     pub gate: super::policy::Gate,
+    /// 在线播放会话（独立 BT 内核按需启动）
+    pub online: std::sync::Arc<crate::online::stream::Manager>,
 }

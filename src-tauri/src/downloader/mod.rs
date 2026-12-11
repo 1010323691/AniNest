@@ -3,6 +3,7 @@ pub mod engine;
 mod lt;
 pub mod runner;
 pub mod service;
+pub mod stream;
 
 use std::sync::Arc;
 

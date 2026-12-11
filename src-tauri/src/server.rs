@@ -64,7 +64,13 @@ impl axum::extract::FromRef<App> for Host {
 
 /// 请求体必须是 JSON（`Content-Type: application/json`）：跨站网页不经预检发不出这样的请求，
 /// 不带请求体的空 POST 也会被拒绝，免得别的网页借用户的浏览器执行无参命令（如重置设置）
-async fn invoke(State(app): State<App>, Path(cmd): Path<String>, axum::Json(args): axum::Json<Value>) -> Result<axum::Json<Value>, AppError> {
+async fn invoke(
+    State(app): State<App>,
+    Path(cmd): Path<String>,
+    headers: axum::http::HeaderMap,
+    axum::Json(args): axum::Json<Value>,
+) -> Result<axum::Json<Value>, AppError> {
+    let session_token = cookie(&headers, COOKIE).map(str::to_owned);
     match cmd.as_str() {
         "check_update" => Ok(axum::Json(serde_json::to_value(crate::server_update::check(&app.host).await?)?)),
         "install_update" => crate::server_update::install().await.map(|()| axum::Json(Value::Null)),
@@ -76,7 +82,13 @@ async fn invoke(State(app): State<App>, Path(cmd): Path<String>, axum::Json(args
             let token = app.auth.media_token(id).await;
             Ok(axum::Json(json!(format!("/api/media/{id}?token={token}"))))
         }
-        _ => crate::commands::dispatch(&app.host, &cmd, args).await.map(axum::Json),
+        _ => {
+            let scope = crate::online::scope_of_session(session_token.as_deref());
+            crate::online::OWNER_SCOPE
+                .scope(scope, crate::commands::dispatch(&app.host, &cmd, args))
+                .await
+                .map(axum::Json)
+        }
     }
 }
 
@@ -282,7 +294,10 @@ async fn auth_login(State(app): State<App>, req: Request) -> Result<Response, Ap
     Ok(with_session(&app, &headers).await)
 }
 
-async fn auth_logout(req: Request) -> Response {
+async fn auth_logout(State(app): State<App>, req: Request) -> Response {
+    // 只撤销这个登录会话的在线租约
+    let scope = crate::online::scope_of_session(cookie(req.headers(), COOKIE));
+    app.host.online.revoke(&scope).await;
     let mut res = axum::Json(json!({ "ok": true })).into_response();
     res.headers_mut().insert(header::SET_COOKIE, session_cookie(req.headers(), "", 0));
     res
@@ -296,6 +311,8 @@ async fn auth_change(State(app): State<App>, req: Request) -> Result<Response, A
     match app.auth.change(&str_field(&body, "current"), &str_field(&body, "password")).await {
         Ok(()) => {
             tracing::info!("已修改网页访问密码");
+            // 旧凭据授权的在线租约全部撤销
+            app.host.online.revoke("s").await;
             Ok(with_session(&app, &headers).await)
         }
         Err(e) => {
@@ -400,9 +417,14 @@ pub async fn run() -> AppResult<()> {
         .map_err(|e| AppError::Platform(format!("无法监听 {bind}：{e}")))?;
     tracing::info!(%bind, web_dir = %web_dir.display(), "网页服务已启动");
     axum::serve(listener, router(app, web_dir).into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async move {
-            shutdown_signal().await;
-            stop.cancel();
+        .with_graceful_shutdown({
+            let host = host.clone();
+            async move {
+                shutdown_signal().await;
+                stop.cancel();
+                // HTTP 优雅退出要等在途响应结束：先撤销在线租约，长等的 Range / HLS 请求立即结束
+                host.online.shutdown().await;
+            }
         })
         .await?;
     tracing::info!("正在退出");

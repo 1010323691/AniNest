@@ -78,6 +78,7 @@ pub async fn import_folder(state: &Host, path: std::path::PathBuf) -> AppResult<
 /// 网页版播放器回报的进度（桌面版由 mpv 回报）
 pub async fn save_playback(state: &Host, id: i64, position: f64, duration: Option<f64>, finished: bool) -> AppResult<()> {
     Library { db: &state.db }.save_progress(id, position, duration, finished).await?;
+    crate::library::progress::mirror_from_media(&state.db, id).await?;
     if finished {
         state.emit(EVENT_LIBRARY_CHANGED);
     }
@@ -128,6 +129,9 @@ async fn unfollow_if_empty(state: &Host, anime_id: i64) -> AppResult<()> {
 /// 手动标记一组文件已看 / 未看
 pub async fn set_watched(state: &Host, ids: Vec<i64>, watched: bool) -> AppResult<()> {
     Library { db: &state.db }.set_watched(&ids, watched).await?;
+    for id in &ids {
+        crate::library::progress::mirror_from_media(&state.db, *id).await?;
+    }
     state.emit(EVENT_LIBRARY_CHANGED);
     Ok(())
 }

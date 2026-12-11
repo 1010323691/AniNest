@@ -70,6 +70,40 @@ pub struct Subscription {
 }
 
 impl Subscription {
+    /// 在线点播查询用的临时订阅（不入库，id 为 0）
+    pub fn transient(anime_id: i64, keyword: &str) -> Self {
+        Self {
+            id: 0,
+            anime_id,
+            status: "active".into(),
+            feed_url: None,
+            custom_feed_url: None,
+            keyword: keyword.to_owned(),
+            group_name: None,
+            resolution: None,
+            subtitle: None,
+            include_words: String::new(),
+            exclude_words: String::new(),
+            created_at: String::new(),
+            last_checked_at: None,
+            last_error: None,
+            last_notice: None,
+            episode_offset: None,
+            auto_offset: None,
+            legacy_auto_offset: 0,
+            offset_source: None,
+            offset_unresolved: false,
+            start_episode: None,
+            skipped_episodes: String::new(),
+            include_any: false,
+            archived_at: None,
+            pinned_version: None,
+            draft: false,
+            accepted_downgrade: String::new(),
+            range_confirmed: true,
+        }
+    }
+
     /// 实际生效的集数偏移：手动值优先，否则为自动推算值
     pub fn effective_offset(&self) -> Option<i64> {
         self.episode_offset.or(self.auto_offset)
@@ -282,6 +316,16 @@ const RELEASE_COLUMNS: &str = "id, title, group_name, episode, resolution, subti
 /// 单个站点搜索的时限：全部来源时，个别站点卡住不拖累整次刷新
 const SITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// 匹配结果：(资源, 站点, 可信, 按条目精确确认)
+struct Matched<'a> {
+    accepted: Vec<(&'a FeedItem, Option<&'a str>, bool, bool)>,
+    numbering: Numbering,
+    sequel: bool,
+    series_groups: HashSet<String>,
+    exact: usize,
+    likely: usize,
+}
+
 /// 一个来源返回的资源
 struct Batch {
     /// 资源站 ID；None 表示自定义 RSS
@@ -432,6 +476,57 @@ impl Seen {
             .entry(super::matching::normalize(title))
             .or_insert_with(|| (guid.to_owned(), site.map(str::to_owned), hash.map(str::to_owned)));
     }
+}
+
+/// 在线点播查到的一条资源（未订阅也能查；不写资源表）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundRelease {
+    pub guid: String,
+    pub title: String,
+    #[serde(skip)]
+    pub torrent_url: String,
+    /// 规范化的小写十六进制 info hash（v1 40 位或 v2 64 位）；未知时为空，取得真实元数据后再归并
+    pub info_hash: Option<String>,
+    pub size: Option<i64>,
+    pub published_at: Option<String>,
+    /// 来源站点（`Site::id`），自定义 RSS 为空；同一种子在多个站点出现时合并在 `also_on`
+    pub site: Option<String>,
+    pub also_on: Vec<String>,
+    pub trusted: bool,
+    pub group: Option<String>,
+    pub episode: Option<i64>,
+    pub ep_to: Option<i64>,
+    pub resolution: Option<&'static str>,
+    pub subtitle: Option<&'static str>,
+    pub is_batch: bool,
+    pub sub_format: Option<&'static str>,
+    pub codec: Option<&'static str>,
+    pub source: Option<&'static str>,
+    pub version: i64,
+    pub alternate_episode: Option<i64>,
+    pub alternate_ep_to: Option<i64>,
+    /// 季内集号与绝对集号无法区分，需用户核对
+    pub episode_pending: bool,
+}
+
+/// 一个来源这次查询的结果
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceReport {
+    /// 站点 ID；自定义 RSS 为空
+    pub site: Option<String>,
+    pub name: String,
+    pub ok: bool,
+    /// 返回的条目数（匹配前）
+    pub items: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnlineSearch {
+    pub releases: Vec<FoundRelease>,
+    pub sources: Vec<SourceReport>,
 }
 
 /// 前端可修改的订阅字段；未提供的字段保持不变。
@@ -1378,13 +1473,10 @@ impl SubscriptionService<'_> {
                 .bind(subscription.anime_id)
                 .fetch_all(self.db)
                 .await?;
-        let (watched_count,): (i64,) = sqlx::query_as(
-            "SELECT COUNT(DISTINCT m.episode) FROM media_file m JOIN playback_history p ON p.media_file_id = m.id
-             WHERE m.anime_id = ? AND m.missing = 0 AND m.episode IS NOT NULL AND p.finished = 1",
-        )
-        .bind(subscription.anime_id)
-        .fetch_one(self.db)
-        .await?;
+        // 已看按剧集级共同状态（本地与在线播放合并）；只计正式库里有的集，「已下 - 已看」才是本地未看数，
+        // 在线已看第 2 集不会抵消正式库里未看的第 1 集
+        let watched = crate::library::progress::watched_main_episodes(self.db, subscription.anime_id).await?;
+        let watched_count = downloaded.iter().filter(|(e,)| watched.contains(e)).count() as i64;
         Ok(SubscriptionView {
             subscription,
             anime: anime.into(),
@@ -1727,108 +1819,27 @@ impl SubscriptionService<'_> {
                 }
             }
         }
-        let offset = sub.effective_offset().unwrap_or(0);
-        let anime_id = sub.anime_id;
-        let confirmed_item = |b: &Batch, i: &FeedItem| b.verified || i.bgm_id == Some(anime_id);
-        let own_names = [name_cn.as_str(), name.as_str(), sub.keyword.as_str()];
-        let numbering = sub.numbering(eps, &own_names);
-        let sequel = sub.needs_offset(&own_names);
-        // 补充数据说是第二季以后的，别名同样按续作处理
-        let alias_offset = if hints.sequel { offset.max(1) } else { offset };
-        let aliases = confirmed_aliases(&batches, anime_id, alias_offset, &own_names);
-        let mut names = own_names.to_vec();
-        names.extend(aliases.iter().map(String::as_str));
-        names.extend(subject_aliases(
-            known_aliases.lines().chain(hints.aliases.iter().map(String::as_str)),
-            alias_offset,
-            &own_names,
-        ));
-        // 剧场版：番名写不写「剧场版」都算同一部（单集 OVA 不加，免得选上同名剧场版）
-        let film = eps == Some(1)
-            && sqlx::query_scalar::<_, Option<String>>("SELECT platform FROM anime WHERE id = ?")
-                .bind(sub.anime_id)
-                .fetch_optional(self.db)
-                .await?
-                .flatten()
-                .is_some_and(|p| matches!(p.as_str(), "剧场版" | "劇場版"));
-        let movie_aliases: Vec<String> = if film {
-            names.iter().filter_map(|n| movie_alias(n)).collect()
-        } else {
-            Vec::new()
-        };
-        // 「剧场版 X」去掉字样后的 X 是所属 TV 的番名时（或还没解析出系列，无从判断）：只凭它对上的资源可能是 TV 整季包，
-        // 入库但不自动下载。X 是剧场版自己的片名（「刀剑神域 进击篇 …」）时照常
-        let (stripped, added): (Vec<&String>, Vec<&String>) = movie_aliases.iter().partition(|a| {
-            a.starts_with("剧场版 ")
-                || film_series
-                    .as_ref()
-                    .is_some_and(|tv| !tv.iter().any(|n| !n.trim().is_empty() && normalize(n) == normalize(a)))
-        });
-        let (added, stripped) = (stripped, added);
-        names.extend(added.iter().map(|s| s.as_str()));
-        let strict = names.clone();
-        names.extend(stripped.iter().map(|s| s.as_str()));
-
-        let span = SeasonSpan {
-            offset,
-            eps,
-            air_date: air_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
-        };
-        // 逐条判断是否可信：番剧页 RSS 与条目 ID 一致的直接可信；关键字搜索结果按番名与集数范围校验
-        // 同系列的资源里找按系列绝对集号发布的字幕组：它们的资源不必逐条待确认，前几季的直接排除
-        let series_groups = chapters.as_deref().map_or_else(HashSet::new, |episodes| {
-            let names = names.as_slice();
-            let related = batches.iter().flat_map(|b| {
-                b.items.iter().filter(move |i| {
-                    confirmed_item(b, i) || {
-                        let n = release_name(&i.title);
-                        same_series(&n, names) || title_matches(&n, names) != TitleMatch::No
-                    }
-                })
-            });
-            series_numbered_groups(related, numbering, episodes)
-        });
-        let mut accepted: Vec<(&FeedItem, Option<&str>, bool, bool)> = Vec::new();
-        let (mut exact, mut likely) = (0, 0);
-        for b in &batches {
-            let matches: Vec<TitleMatch> = b
-                .items
-                .iter()
-                .map(|i| match b.site {
-                    Some(_) if !b.verified && earlier_season_of_series_group(&i.title, numbering, &series_groups) => TitleMatch::No,
-                    Some(_) if !b.verified => keyword_match(i, &names, &span),
-                    _ => release_title_match(&i.title, &names),
-                })
-                .zip(&b.items)
-                .map(|(m, i)| only_by_stripped_alias(m, &i.title, &strict, !stripped.is_empty()))
-                .collect();
-            // 自定义 RSS 里同时有本番和其他番剧时只信任番名一致的条目；全都对不上则视为本番专用 feed（命名方式不同）
-            let custom_mixed = b.site.is_none() && matches.contains(&TitleMatch::Exact) && matches.iter().any(|m| *m != TitleMatch::Exact);
-            for (item, m) in b.items.iter().zip(&matches) {
-                let trusted = match (b.site.as_deref(), item.bgm_id) {
-                    (None, _) => !custom_mixed || *m == TitleMatch::Exact,
-                    _ if confirmed_item(b, item) => {
-                        exact += 1;
-                        true
-                    }
-                    // 站点明确标注为其他番剧
-                    (Some(_), Some(_)) => continue,
-                    // 关键字搜索的结果混有续作、剧场版、同名番：番名不符的丢弃，不完全一致的只入库不自动下载
-                    (Some(_), None) => match m {
-                        TitleMatch::Exact => {
-                            exact += 1;
-                            true
-                        }
-                        TitleMatch::Likely => {
-                            likely += 1;
-                            false
-                        }
-                        TitleMatch::No => continue,
-                    },
-                };
-                accepted.push((item, b.site.as_deref(), trusted, confirmed_item(b, item)));
-            }
-        }
+        let Matched {
+            accepted,
+            numbering,
+            sequel,
+            series_groups,
+            exact,
+            likely,
+        } = self
+            .match_batches(
+                sub,
+                &batches,
+                chapters.as_deref(),
+                eps,
+                &name,
+                &name_cn,
+                &known_aliases,
+                &hints,
+                film_series.as_ref(),
+                air_date.as_deref(),
+            )
+            .await?;
 
         let mut seen = Seen::default();
         let existing: Vec<(String, Option<String>, String, Option<String>)> =
@@ -1955,6 +1966,333 @@ impl SubscriptionService<'_> {
             }
         }
         Ok((outcome, notice))
+    }
+
+    /// 在线点播：查一部番的全部可用资源（所有启用的资源站，加上这部番已配置的自定义 RSS）。
+    /// 未追番也能用：用番剧信息临时构造查询上下文，不建订阅、不写资源表；匹配规则与订阅刷新共用
+    pub async fn online_search(
+        &self,
+        custom: &CustomRss,
+        sites: &SiteSearch,
+        bangumi: &Bangumi,
+        settings: &Settings,
+        anime_id: i64,
+    ) -> AppResult<OnlineSearch> {
+        let known: Option<(i64,)> = sqlx::query_as("SELECT id FROM anime WHERE id = ?")
+            .bind(anime_id)
+            .fetch_optional(self.db)
+            .await?;
+        if known.is_none() {
+            let detail = bangumi.detail(anime_id).await?;
+            self.upsert_anime(&detail.base).await?;
+            self.save_aliases(anime_id, &detail.aliases).await?;
+        }
+        let (name, name_cn, air_date, eps, known_aliases, _) = self.anime_info(anime_id).await?;
+        let existing: Option<Subscription> = sqlx::query_as("SELECT * FROM subscription WHERE anime_id = ? AND draft = 0")
+            .bind(anime_id)
+            .fetch_optional(self.db)
+            .await?;
+        let mut sub = existing.unwrap_or_else(|| Subscription::transient(anime_id, if name_cn.trim().is_empty() { &name } else { &name_cn }));
+        let extra = bangumi.data.entry(anime_id, air_date.as_deref(), Utc::now().timestamp());
+        let mut hints = Hints::new(extra.as_ref());
+        let mut film_series: Option<Vec<String>> = None;
+        if let Some(folder) = crate::library::series::folder(self.db, anime_id).await? {
+            let root = crate::library::series::root(self.db, anime_id).await?;
+            if folder.film.is_some() {
+                film_series = Some(
+                    root.iter()
+                        .filter(|r| r.id != anime_id)
+                        .flat_map(|r| [r.name.clone(), r.name_cn.clone()])
+                        .collect(),
+                );
+            }
+            if !folder.is_specials() {
+                hints.root_series = root.as_ref().filter(|r| r.id != anime_id).map(|r| r.series_name());
+            }
+        }
+
+        // 在线聚合与订阅选择分开：全部启用的资源站都查，资源库指定的站点只影响展示顺序
+        let enabled: Vec<&Site> = settings.subscription.sites.iter().filter(|s| s.enabled).collect();
+        if enabled.is_empty() && sub.custom_feed_url.is_none() {
+            return Err(AppError::validation_t(
+                "subscription.sites",
+                if settings.subscription.sites.is_empty() {
+                    "noSites"
+                } else {
+                    "noEnabledSites"
+                },
+                &[],
+                if settings.subscription.sites.is_empty() {
+                    "还没有添加资源站：请到设置里粘贴资源站链接添加"
+                } else {
+                    "资源站都已停用：请到设置里启用至少一个资源站"
+                },
+            ));
+        }
+        let mut reports = Vec::new();
+        let mut batches = Vec::new();
+        if !enabled.is_empty() {
+            let keyword = sub.keyword.clone();
+            let names = [keyword.as_str(), name_cn.as_str(), name.as_str()];
+            match self.fetch_sources(sites, &enabled, &mut sub, &name, &names, &hints).await {
+                Ok((found, failed)) => {
+                    for site in &enabled {
+                        let items = found
+                            .iter()
+                            .filter(|b| b.site.as_deref() == Some(site.id.as_str()))
+                            .map(|b| b.items.len())
+                            .sum();
+                        reports.push(SourceReport {
+                            site: Some(site.id.clone()),
+                            name: site.name.clone(),
+                            ok: !failed.contains(&site.name),
+                            items,
+                        });
+                    }
+                    batches = found;
+                }
+                Err(e) => {
+                    tracing::debug!(anime_id, error = %e, "在线查询：资源站全部失败");
+                    reports.extend(enabled.iter().map(|site| SourceReport {
+                        site: Some(site.id.clone()),
+                        name: site.name.clone(),
+                        ok: false,
+                        items: 0,
+                    }));
+                }
+            }
+        }
+        if let Some(url) = sub.custom_feed_url.clone() {
+            match tokio::time::timeout(SITE_TIMEOUT, custom.fetch(&url)).await {
+                Ok(Ok(items)) => {
+                    reports.push(SourceReport {
+                        site: None,
+                        name: "RSS".into(),
+                        ok: true,
+                        items: items.len(),
+                    });
+                    batches.push(Batch {
+                        site: None,
+                        items,
+                        verified: false,
+                    });
+                }
+                _ => reports.push(SourceReport {
+                    site: None,
+                    name: "RSS".into(),
+                    ok: false,
+                    items: 0,
+                }),
+            }
+        }
+
+        let chapters = tokio::time::timeout(std::time::Duration::from_secs(20), bangumi.episodes(anime_id))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        let eps = match chapters.as_deref().map(|c| i64::try_from(c.len()).unwrap_or(0)) {
+            Some(n) if n > eps.unwrap_or(0) => Some(n),
+            _ => eps,
+        };
+        // 未追番：只读地按章节推算偏移（不写回订阅）
+        if sub.id == 0 && sub.episode_offset.is_none() {
+            if let Some(Some(offset)) = chapters.as_deref().map(direct_offset) {
+                sub.auto_offset = Some(offset);
+            }
+        }
+        let chapters = if sub.episode_offset == Some(0) { None } else { chapters };
+        let Matched {
+            accepted, numbering, sequel, ..
+        } = self
+            .match_batches(
+                &sub,
+                &batches,
+                chapters.as_deref(),
+                eps,
+                &name,
+                &name_cn,
+                &known_aliases,
+                &hints,
+                film_series.as_ref(),
+                air_date.as_deref(),
+            )
+            .await?;
+
+        // 同一种子（哈希相同）或站点给的同一条目归并，保留来源；同名但哈希不同的分开保留
+        let mut releases: Vec<FoundRelease> = Vec::new();
+        for (item, site, trusted, verified) in accepted {
+            let airing = if verified { chapters.as_deref().zip(item.published_at) } else { None };
+            let f = release_fields(&item.title, numbering, sequel, airing);
+            if f.outside {
+                continue;
+            }
+            let hash = item.info_hash.as_deref().map(str::to_ascii_lowercase);
+            let dup = releases.iter_mut().find(|r| match (&r.info_hash, &hash) {
+                (Some(a), Some(b)) => a == b,
+                _ => r.guid == item.guid && r.site.as_deref() == site,
+            });
+            if let Some(r) = dup {
+                r.trusted |= trusted;
+                if let Some(site) = site {
+                    if r.site.as_deref() != Some(site) && !r.also_on.iter().any(|s| s == site) {
+                        r.also_on.push(site.to_owned());
+                    }
+                }
+                continue;
+            }
+            releases.push(FoundRelease {
+                guid: item.guid.clone(),
+                title: item.title.clone(),
+                torrent_url: item.torrent_url.clone(),
+                info_hash: hash,
+                size: item.size.and_then(|s| i64::try_from(s).ok()),
+                published_at: item.published_at.map(|d| d.to_rfc3339()),
+                site: site.map(str::to_owned),
+                also_on: Vec::new(),
+                trusted,
+                group: f.group,
+                episode: f.episode,
+                ep_to: f.ep_to,
+                resolution: f.resolution,
+                subtitle: f.subtitle,
+                is_batch: f.is_batch,
+                sub_format: f.sub_format,
+                codec: f.codec,
+                source: f.source,
+                version: f.version,
+                alternate_episode: f.alternate_episode,
+                alternate_ep_to: f.alternate_ep_to,
+                episode_pending: f.episode_pending,
+            });
+        }
+        Ok(OnlineSearch { releases, sources: reports })
+    }
+
+    /// 逐条判断资源是否属于这部番、是否可信（订阅刷新与在线点播共用；不写数据库）
+    #[allow(clippy::too_many_arguments)]
+    async fn match_batches<'a>(
+        &self,
+        sub: &Subscription,
+        batches: &'a [Batch],
+        chapters: Option<&[Episode]>,
+        eps: Option<i64>,
+        name: &str,
+        name_cn: &str,
+        known_aliases: &str,
+        hints: &Hints,
+        film_series: Option<&Vec<String>>,
+        air_date: Option<&str>,
+    ) -> AppResult<Matched<'a>> {
+        let offset = sub.effective_offset().unwrap_or(0);
+        let anime_id = sub.anime_id;
+        let confirmed_item = |b: &Batch, i: &FeedItem| b.verified || i.bgm_id == Some(anime_id);
+        let own_names = [name_cn, name, sub.keyword.as_str()];
+        let numbering = sub.numbering(eps, &own_names);
+        let sequel = sub.needs_offset(&own_names);
+        // 补充数据说是第二季以后的，别名同样按续作处理
+        let alias_offset = if hints.sequel { offset.max(1) } else { offset };
+        let aliases = confirmed_aliases(batches, anime_id, alias_offset, &own_names);
+        let mut names = own_names.to_vec();
+        names.extend(aliases.iter().map(String::as_str));
+        names.extend(subject_aliases(
+            known_aliases.lines().chain(hints.aliases.iter().map(String::as_str)),
+            alias_offset,
+            &own_names,
+        ));
+        // 剧场版：番名写不写「剧场版」都算同一部（单集 OVA 不加，免得选上同名剧场版）
+        let film = eps == Some(1)
+            && sqlx::query_scalar::<_, Option<String>>("SELECT platform FROM anime WHERE id = ?")
+                .bind(sub.anime_id)
+                .fetch_optional(self.db)
+                .await?
+                .flatten()
+                .is_some_and(|p| matches!(p.as_str(), "剧场版" | "劇場版"));
+        let movie_aliases: Vec<String> = if film {
+            names.iter().filter_map(|n| movie_alias(n)).collect()
+        } else {
+            Vec::new()
+        };
+        // 「剧场版 X」去掉字样后的 X 是所属 TV 的番名时（或还没解析出系列，无从判断）：只凭它对上的资源可能是 TV 整季包，
+        // 入库但不自动下载。X 是剧场版自己的片名（「刀剑神域 进击篇 …」）时照常
+        let (stripped, added): (Vec<&String>, Vec<&String>) = movie_aliases.iter().partition(|a| {
+            a.starts_with("剧场版 ")
+                || film_series
+                    .as_ref()
+                    .is_some_and(|tv| !tv.iter().any(|n| !n.trim().is_empty() && normalize(n) == normalize(a)))
+        });
+        let (added, stripped) = (stripped, added);
+        names.extend(added.iter().map(|s| s.as_str()));
+        let strict = names.clone();
+        names.extend(stripped.iter().map(|s| s.as_str()));
+
+        let span = SeasonSpan {
+            offset,
+            eps,
+            air_date: air_date.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+        };
+        // 逐条判断是否可信：番剧页 RSS 与条目 ID 一致的直接可信；关键字搜索结果按番名与集数范围校验
+        // 同系列的资源里找按系列绝对集号发布的字幕组：它们的资源不必逐条待确认，前几季的直接排除
+        let series_groups = chapters.map_or_else(HashSet::new, |episodes| {
+            let names = names.as_slice();
+            let related = batches.iter().flat_map(|b| {
+                b.items.iter().filter(move |i| {
+                    confirmed_item(b, i) || {
+                        let n = release_name(&i.title);
+                        same_series(&n, names) || title_matches(&n, names) != TitleMatch::No
+                    }
+                })
+            });
+            series_numbered_groups(related, numbering, episodes)
+        });
+        let mut accepted: Vec<(&FeedItem, Option<&str>, bool, bool)> = Vec::new();
+        let (mut exact, mut likely) = (0, 0);
+        for b in batches {
+            let matches: Vec<TitleMatch> = b
+                .items
+                .iter()
+                .map(|i| match b.site {
+                    Some(_) if !b.verified && earlier_season_of_series_group(&i.title, numbering, &series_groups) => TitleMatch::No,
+                    Some(_) if !b.verified => keyword_match(i, &names, &span),
+                    _ => release_title_match(&i.title, &names),
+                })
+                .zip(&b.items)
+                .map(|(m, i)| only_by_stripped_alias(m, &i.title, &strict, !stripped.is_empty()))
+                .collect();
+            // 自定义 RSS 里同时有本番和其他番剧时只信任番名一致的条目；全都对不上则视为本番专用 feed（命名方式不同）
+            let custom_mixed = b.site.is_none() && matches.contains(&TitleMatch::Exact) && matches.iter().any(|m| *m != TitleMatch::Exact);
+            for (item, m) in b.items.iter().zip(&matches) {
+                let trusted = match (b.site.as_deref(), item.bgm_id) {
+                    (None, _) => !custom_mixed || *m == TitleMatch::Exact,
+                    _ if confirmed_item(b, item) => {
+                        exact += 1;
+                        true
+                    }
+                    // 站点明确标注为其他番剧
+                    (Some(_), Some(_)) => continue,
+                    // 关键字搜索的结果混有续作、剧场版、同名番：番名不符的丢弃，不完全一致的只入库不自动下载
+                    (Some(_), None) => match m {
+                        TitleMatch::Exact => {
+                            exact += 1;
+                            true
+                        }
+                        TitleMatch::Likely => {
+                            likely += 1;
+                            false
+                        }
+                        TitleMatch::No => continue,
+                    },
+                };
+                accepted.push((item, b.site.as_deref(), trusted, confirmed_item(b, item)));
+            }
+        }
+        Ok(Matched {
+            accepted,
+            numbering,
+            sequel,
+            series_groups,
+            exact,
+            likely,
+        })
     }
 
     /// 按系列编号发布的字幕组：待确认的资源（单集与合集）改用系列编号换算后的集号。人工确认的不动。

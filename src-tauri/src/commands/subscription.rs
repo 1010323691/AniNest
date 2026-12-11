@@ -590,6 +590,7 @@ pub(super) mod tests {
             }),
             download_notify: Notify::new(),
             player: Default::default(),
+            online: Arc::new(crate::online::stream::Manager::new(dir.join("online-stream"))),
             gate,
         };
         Host::new(state, Box::new(Silent), None)

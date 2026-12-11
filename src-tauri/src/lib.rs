@@ -91,6 +91,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
     let bangumi = providers::bangumi::Bangumi::new(http.clone());
     // 补充数据先从缓存载入，联网更新交给后台预加载
     bangumi.data.load_cached(&subscriptions.air_months().await?).await;
+    let online_cache = paths.cache.join("online-stream");
     Ok(AppState {
         paths,
         bangumi,
@@ -108,6 +109,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
         engine,
         download_notify: Notify::new(),
         player: player::session::Player::default(),
+        online: Arc::new(online::stream::Manager::new(online_cache)),
         gate,
     })
 }

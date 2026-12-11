@@ -150,6 +150,11 @@ pub fn require_library_mode(settings: &Settings) -> crate::core::AppResult<()> {
     Ok(())
 }
 
+/// 比较凭据时不因提前返回泄露匹配长度
+pub fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
 pub fn decide(mode: WatchMode, storage_ready: bool) -> GateState {
     match (mode, storage_ready) {
         (WatchMode::Online, _) => GateState::Online,

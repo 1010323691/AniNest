@@ -4,9 +4,36 @@
 //! - [`candidates`]：未订阅也能用的逐集资源查询与归并
 //! - [`stream`]：独立 BT 内核上的在线租约、文件与分片调度、已校验区间读取
 
+pub mod candidates;
+pub mod catalog;
+pub mod stream;
+
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+tokio::task_local! {
+    /// 发起命令的登录会话（服务端版按会话 Cookie 区分）：在线租约归属于「登录会话 + 客户端实例」，
+    /// 登出只撤销该会话的租约；桌面本地版为 `local`
+    pub static OWNER_SCOPE: String;
+}
+
+pub fn owner_scope() -> String {
+    OWNER_SCOPE.try_with(Clone::clone).unwrap_or_else(|_| "local".into())
+}
+
+/// 由登录会话令牌派生的归属标识（不保存令牌本身）
+#[cfg(feature = "server")]
+pub fn scope_of_session(token: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    match token {
+        Some(t) => {
+            let d = Sha256::digest(t.as_bytes());
+            format!("s{}", d.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
+        }
+        None => "open".into(),
+    }
+}
 
 /// 新建在线会话的入口：切回资源库模式后关闭，已开始的播放保留到正常离开或租约到期
 static ADMISSION: AtomicBool = AtomicBool::new(true);
@@ -21,7 +48,6 @@ pub fn open_admission() {
     ADMISSION.store(true, Ordering::Release);
 }
 
-#[allow(dead_code)] // 在线会话（stream）接入后使用
 pub fn admission_open() -> bool {
     ADMISSION.load(Ordering::Acquire)
 }
@@ -35,7 +61,6 @@ pub fn hash_in_use(hash: &str) -> bool {
         .is_some_and(|m| m.get(&key).is_some_and(|n| *n > 0))
 }
 
-#[allow(dead_code)]
 pub(crate) fn mark_in_use(hash: &str, used: bool) {
     let key = hash.to_ascii_lowercase();
     let mut guard = IN_USE.lock().unwrap_or_else(|p| p.into_inner());
