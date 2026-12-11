@@ -1172,7 +1172,7 @@ fn split_lacing(flags: u8, raw: &[u8]) -> io::Result<Vec<&[u8]>> {
         // 固定大小：平均分
         2 => {
             let rest = raw.len() - p;
-            if rest == 0 || rest % count != 0 {
+            if rest == 0 || !rest.is_multiple_of(count) {
                 return Err(bad());
             }
             return Ok(raw[p..].chunks(rest / count).collect());

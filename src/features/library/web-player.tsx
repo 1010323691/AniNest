@@ -97,7 +97,15 @@ function useMedia(query: string): boolean {
 }
 
 /** 播放页正在播放的剧集（三端共用；桌面版要用 mpv 的文件不经过这里，见 player-route） */
-export const useWebPlayer = create<{ file: MediaFile | null }>(() => ({ file: null }));
+export const useWebPlayer = create<{
+  file: MediaFile | null;
+  generation: number;
+  setFile: (file: MediaFile | null) => void;
+}>((set) => ({
+  file: null,
+  generation: 0,
+  setFile: (file) => set((state) => ({ file, generation: state.generation + 1 })),
+}));
 
 function copyByCommand(text: string): boolean {
   const area = document.createElement("textarea");
@@ -126,6 +134,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const { t } = useTranslation();
   const qc = useQueryClient();
   const file = useWebPlayer((s) => s.file);
+  const generation = useWebPlayer((s) => s.generation);
+  const switchRequest = useRef(0);
   const video = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const lastSaved = useRef(0);
@@ -465,7 +475,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   };
   /** 桌面版：关掉播放页，用 mpv 播放 target（调用前已保存好进度）；unsupported 表示是播放页解码不了才转过去 */
   const toMpv = (target: MediaFile, unsupported: boolean) => {
-    useWebPlayer.setState({ file: null });
+    useWebPlayer.getState().setFile(null);
     ipc.playMedia(target.id).then(
       () => {
         if (unsupported) toast.info(t("player.mpvHandoff"));
@@ -478,32 +488,41 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   /** 换集：要用 mpv 的文件（如开了超分插帧、macOS 上的 AVI）直接交给 mpv，其余留在播放页 */
   const open = (target: MediaFile) => {
     if (needsMpv(target, settings?.player)) return toMpv(target, false);
-    useWebPlayer.setState({ file: target });
+    useWebPlayer.getState().setFile(target);
     void qc.invalidateQueries({ queryKey: ["library-files"] });
   };
-  /** 换到同一部番的上一集 / 下一集；没有时返回 false */
-  const go = async (forward: boolean): Promise<boolean> => {
+  const active = () => useWebPlayer.getState().generation === generation;
+  const currentSwitch = (request: number) => active() && switchRequest.current === request;
+
+  /** 换到同一部番的上一集 / 下一集；等待期间可离开播放器或发起另一次选集。 */
+  const go = async (forward: boolean, request: number): Promise<boolean> => {
+    if (!currentSwitch(request)) return false;
     const target = await ipc.adjacentMedia(file.id, forward).catch(() => null);
-    if (!target) return false;
+    if (!target || !currentSwitch(request)) return false;
     open(target);
     return true;
   };
   const switchTo = (forward: boolean) => {
+    const request = ++switchRequest.current;
     void save(false)
       .catch(() => {})
-      .then(() => go(forward));
+      .then(() => go(forward, request));
   };
   /** 从选集面板换集：先保存当前进度 */
   const playFile = (target: MediaFile) => {
+    const request = ++switchRequest.current;
     void save(false)
       .catch(() => {})
-      .then(() => open(target));
+      .then(() => {
+        if (currentSwitch(request)) open(target);
+      });
   };
   const ended = () => {
+    const request = ++switchRequest.current;
     void save(true)
       .catch(() => {})
       .then(async () => {
-        if (autoPlayNext && (await go(true))) return;
+        if (autoPlayNext && (await go(true, request))) return;
         void qc.invalidateQueries({ queryKey: ["library"] });
         void qc.invalidateQueries({ queryKey: ["library-files"] });
       });
@@ -546,7 +565,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const close = () => {
     // 等最后一次进度保存完再刷新：媒体库排序与「继续」的集数都取决于它
     const saved = save(false).catch(() => {});
-    useWebPlayer.setState({ file: null });
+    useWebPlayer.getState().setFile(null);
     void saved.then(() => {
       void qc.invalidateQueries({ queryKey: ["library"] });
       void qc.invalidateQueries({ queryKey: ["library-files"] });
@@ -556,10 +575,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   /** 桌面版：播放页解码不了时保存进度，用 mpv 从同一位置接着播；找不到 mpv 时显示失败提示 */
   const fallbackToMpv = async () => {
     const state = await qc.fetchQuery({ queryKey: ["player"], queryFn: ipc.getPlayerState, staleTime: 5_000 }).catch(() => null);
-    if (useWebPlayer.getState().file?.id !== file.id) return;
+    if (!active()) return;
     if (!state?.available) return setFailed(true);
     await save(false).catch(() => {});
-    toMpv(file, true);
+    if (active()) toMpv(file, true);
   };
   const skipTo = (kind: SkipKind) => {
     const v = video.current;
@@ -650,7 +669,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               if (Number.isFinite(duration)) {
                 ipc
                   .getSkipTimes(id, duration)
-                  .then((s) => useWebPlayer.getState().file?.id === id && setSkip(s))
+                  .then((s) => active() && setSkip(s))
                   .catch(() => {});
               }
             }}

@@ -169,10 +169,10 @@ pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppRe
         .into_iter()
         .find_map(season_number)
         .filter(|n| regular && *n > 1);
-    if marked.is_some() {
-        if let Some(first) = known_first_season(db, &root.name_cn, &root.name, anime_id).await? {
-            root = first;
-        }
+    if marked.is_some()
+        && let Some(first) = known_first_season(db, &root.name_cn, &root.name, anime_id).await?
+    {
+        root = first;
     }
     // 这一季的这一段已归给了别的番（关系或番名有歧义）：两部番同季同偏移会互相覆盖同名集，改为独立目录。
     // 只看按当前规则解析的记录：旧记录稍后也会重新解析，不能挡住新的归属

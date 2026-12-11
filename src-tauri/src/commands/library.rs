@@ -15,7 +15,10 @@ pub async fn list_library_files(state: &Host, anime_id: Option<i64>, title: Stri
 pub async fn scan_library(state: &Host) -> AppResult<ScanReport> {
     let dir = state.settings.read().await.storage.library_dir.clone();
     tokio::fs::create_dir_all(&dir).await?;
-    let mut report = Library { db: &state.db }.scan(&dir, "scan").await?;
+    let mut report = {
+        let _guard = state.download_cleanup_lock.lock().await;
+        Library { db: &state.db }.scan(&dir, "scan").await?
+    };
     report.followed = follow_matched(state, &report.anime_ids).await;
     state.emit(EVENT_LIBRARY_CHANGED);
     Ok(report)
@@ -45,6 +48,12 @@ async fn follow_matched(state: &Host, ids: &[i64]) -> usize {
                 tracing::info!(id, "有了本地文件，自动追番并补齐缺集");
                 followed += 1;
             }
+            Err(AppError::Validation {
+                key: Some("episodeRangeRequired"),
+                ..
+            }) => {
+                tracing::info!(id, "长番保留在媒体库，用户选定下载范围后再追番");
+            }
             Err(e @ AppError::Network(_)) => {
                 tracing::warn!(id, error = %e, "自动追番失败，其余的下次再试");
                 break;
@@ -63,7 +72,10 @@ pub async fn import_folder(state: &Host, path: std::path::PathBuf) -> AppResult<
     #[cfg(feature = "desktop")]
     crate::core::path_guard::validate_local_business_path("path", &path, &state.paths.root)?;
     super::app::ensure_browsable("path", &path)?;
-    let mut report = Library { db: &state.db }.scan(&path, "import").await?;
+    let mut report = {
+        let _guard = state.download_cleanup_lock.lock().await;
+        Library { db: &state.db }.scan(&path, "import").await?
+    };
     // 本地认不出的番去 Bangumi 搜索，结果明确的自动归属；拿不准的仍是「未识别」，由用户手动匹配
     let web = state.settings.read().await.network.bangumi_web;
     let (matched, unmatched, ids) = crate::library::auto_match::match_imported(&state.db, &state.bangumi, web, &path).await?;
@@ -91,7 +103,10 @@ pub async fn delete_media_file(state: &Host, id: i64) -> AppResult<()> {
     let library_dir = state.settings.read().await.storage.library_dir.clone();
     let library = Library { db: &state.db };
     let anime_id = library.file(id).await?.anime_id;
-    library.delete_file(id, &library_dir).await?;
+    {
+        let _guard = state.download_cleanup_lock.lock().await;
+        library.delete_file(id, &library_dir).await?;
+    }
     state.emit(EVENT_LIBRARY_CHANGED);
     if let Some(anime_id) = anime_id {
         // 文件已经删掉了：取消追番失败（例如下载内核没在运行）只记日志，不把删除报成失败
@@ -103,6 +118,8 @@ pub async fn delete_media_file(state: &Host, id: i64) -> AppResult<()> {
 }
 
 async fn unfollow_if_empty(state: &Host, anime_id: i64) -> AppResult<()> {
+    let _downloads_guard = state.download_cleanup_lock.lock().await;
+    let _refresh_guard = state.refresh_lock.lock().await;
     if (Library { db: &state.db }).has_files(anime_id).await? {
         return Ok(());
     }
@@ -110,17 +127,18 @@ async fn unfollow_if_empty(state: &Host, anime_id: i64) -> AppResult<()> {
         return Ok(());
     };
     // 还有没整理进媒体库的下载（下载中、排队、刚下完）：新集马上就到，不算删光
-    let pending: Option<(i64,)> =
-        sqlx::query_as("SELECT 1 FROM download_task WHERE (subscription_id = ? OR anime_id = ?) AND organized = 0 AND superseded = 0 LIMIT 1")
-            .bind(sub.subscription.id)
-            .bind(anime_id)
-            .fetch_optional(&state.db)
-            .await?;
+    let pending: Option<(i64,)> = sqlx::query_as(
+        "SELECT 1 FROM download_task WHERE (subscription_id = ? OR anime_id = ?) AND organized = 0 AND superseded = 0 AND state <> 'error' LIMIT 1",
+    )
+    .bind(sub.subscription.id)
+    .bind(anime_id)
+    .fetch_optional(&state.db)
+    .await?;
     if pending.is_some() {
         return Ok(());
     }
     tracing::info!(anime_id, "这部番的文件已删光，取消追番");
-    super::subscription::unsubscribe(state, sub.subscription.id).await
+    super::subscription::unsubscribe_locked(state, sub.subscription.id).await
 }
 
 /// 手动标记一组文件已看 / 未看

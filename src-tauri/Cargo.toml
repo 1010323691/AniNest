@@ -5,7 +5,7 @@ description = "AniNest 番栖 — 一键追番，自在观看。"
 authors = ["AniNest Contributors"]
 license = "GPL-3.0-only"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.94"
 default-run = "aninest"
 
 [lib]

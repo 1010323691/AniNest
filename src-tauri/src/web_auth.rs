@@ -3,7 +3,7 @@
 //! - 没有设置任何密码时进入「待设置」状态：除登录相关接口与健康检查外，接口都返回 401，网页引导用户先设置密码
 //! - `ANINEST_AUTH=off`：关闭访问控制（已由反向代理等负责鉴权时使用）
 //! - 旧版的 `ANINEST_PASSWORD` 已停用：还没有网页密码时启动会把它导入一次，之后忽略
-//! - 会话与媒体链接是无状态签名（HMAC-SHA256，密钥随机生成并存库），修改密码后全部失效
+//! - 会话在服务器单独存储，媒体链接使用 HMAC 签名。修改密码后两者均失效。
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -81,7 +81,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
@@ -206,25 +206,65 @@ impl Auth {
         hex(&mac.finalize().into_bytes()[..20])
     }
 
-    pub async fn verify_password(&self, password: &str) -> bool {
-        match &*self.source.read().await {
-            Source::Off => true,
-            Source::Db(Some(s)) => verify_stored(s, password),
-            Source::Db(None) => false,
+    pub async fn login(&self, password: &str) -> AppResult<Option<String>> {
+        let source = self.source.read().await;
+        match &*source {
+            Source::Db(Some(stored)) if verify_stored(stored, password) => self.store_session(stored.generation).await.map(Some),
+            _ => Ok(None),
         }
     }
 
-    /// 新会话令牌：`过期时间.签名`
-    pub async fn issue_session(&self) -> String {
-        let exp = (now_secs() + SESSION_SECS).to_string();
-        let sig = self.sign(&["session", &exp, &self.generation().await]);
-        format!("{exp}.{sig}")
+    pub async fn issue_session(&self) -> AppResult<String> {
+        let source = self.source.read().await;
+        match &*source {
+            Source::Db(Some(stored)) => self.store_session(stored.generation).await,
+            _ => Err(AppError::conflict_t("authNotSet", "尚未设置访问密码")),
+        }
+    }
+
+    async fn store_session(&self, generation: u64) -> AppResult<String> {
+        let token = hex(&random_bytes(32)?);
+        let token_hash = self.sign(&["session", &token]);
+        let now = now_secs();
+        let mut tx = self.db.begin().await?;
+        sqlx::query("DELETE FROM web_session WHERE expires_at <= ? OR generation <> ?")
+            .bind(now)
+            .bind(generation as i64)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO web_session (token_hash, expires_at, generation) VALUES (?, ?, ?)")
+            .bind(token_hash)
+            .bind(now + SESSION_SECS)
+            .bind(generation as i64)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(token)
     }
 
     pub async fn check_session(&self, token: &str) -> bool {
-        let Some((exp, sig)) = token.split_once('.') else { return false };
-        let Ok(exp_n) = exp.parse::<i64>() else { return false };
-        exp_n > now_secs() && constant_time_eq(sig.as_bytes(), self.sign(&["session", exp, &self.generation().await]).as_bytes())
+        if token.len() != 64 {
+            return false;
+        }
+        let source = self.source.read().await;
+        let Source::Db(Some(stored)) = &*source else { return false };
+        sqlx::query_scalar::<_, i64>("SELECT 1 FROM web_session WHERE token_hash = ? AND expires_at > ? AND generation = ?")
+            .bind(self.sign(&["session", token]))
+            .bind(now_secs())
+            .bind(stored.generation as i64)
+            .fetch_optional(&self.db)
+            .await
+            .is_ok_and(|row| row.is_some())
+    }
+
+    pub async fn revoke_session(&self, token: &str) -> AppResult<()> {
+        if token.len() == 64 {
+            sqlx::query("DELETE FROM web_session WHERE token_hash = ?")
+                .bind(self.sign(&["session", token]))
+                .execute(&self.db)
+                .await?;
+        }
+        Ok(())
     }
 
     /// 外部播放器用的媒体链接令牌
@@ -368,25 +408,29 @@ mod tests {
     async fn setup_login_change_and_tokens() {
         let (_tmp, auth) = auth().await;
         assert_eq!(auth.mode().await, Mode::Setup);
-        assert!(!auth.verify_password("").await);
+        assert!(auth.login("").await.unwrap().is_none());
         assert!(auth.setup("123").await.is_err());
         auth.setup("secret-1").await.unwrap();
         assert_eq!(auth.mode().await, Mode::Stored);
         assert!(auth.setup("again-1").await.is_err());
-        assert!(auth.verify_password("secret-1").await);
-        assert!(!auth.verify_password("secret-2").await);
+        assert!(auth.login("secret-1").await.unwrap().is_some());
+        assert!(auth.login("secret-2").await.unwrap().is_none());
 
-        let session = auth.issue_session().await;
+        let session = auth.issue_session().await.unwrap();
         assert!(auth.check_session(&session).await);
         assert!(!auth.check_session("1.abc").await);
-        assert!(!auth.check_session(&session.replace('.', "0.")).await);
+        let second = auth.issue_session().await.unwrap();
+        assert_ne!(session, second);
+        auth.revoke_session(&second).await.unwrap();
+        assert!(!auth.check_session(&second).await);
+        assert!(auth.check_session(&session).await);
         let media = auth.media_token(5).await;
         assert!(auth.check_media_token(5, &media).await);
         assert!(!auth.check_media_token(6, &media).await);
 
         assert!(auth.change("wrong", "secret-2").await.is_err());
         auth.change("secret-1", "secret-2").await.unwrap();
-        assert!(auth.verify_password("secret-2").await);
+        assert!(auth.login("secret-2").await.unwrap().is_some());
         // 改密码后旧会话与旧链接失效
         assert!(!auth.check_session(&session).await);
         assert!(!auth.check_media_token(5, &media).await);
@@ -395,7 +439,7 @@ mod tests {
         let reloaded = Auth::load(auth.db.clone()).await.unwrap();
         if std::env::var(AUTH_ENV).is_err() {
             assert_eq!(reloaded.mode().await, Mode::Stored);
-            assert!(reloaded.verify_password("secret-2").await);
+            assert!(reloaded.login("secret-2").await.unwrap().is_some());
         }
     }
 

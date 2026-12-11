@@ -323,11 +323,9 @@ async fn api(app: AppHandle, desktop: tauri::State<'_, DesktopState>, cmd: Strin
             if url_changed {
                 let _ = secret::store_remote_session(&profile.id, None);
             }
-            if should_reload_remote {
-                if let Some(r) = desktop.remote() {
-                    r.client.set_profile(Some(profile.clone())).await;
-                    let _ = r.client.probe_active().await;
-                }
+            if should_reload_remote && let Some(r) = desktop.remote() {
+                r.client.set_profile(Some(profile.clone())).await;
+                let _ = r.client.probe_active().await;
             }
             return Ok(serde_json::to_value(profile)?);
         }

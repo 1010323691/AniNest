@@ -69,10 +69,10 @@ pub fn spawn_sse(client: Arc<RemoteClient>, cancel: CancellationToken) {
                             let line = buf[..idx].trim_end_matches('\r').to_owned();
                             buf.drain(..=idx);
                             if line.is_empty() {
-                                if let Some(ev) = current_event.take() {
-                                    if !ev.is_empty() {
-                                        client.emit(&ev);
-                                    }
+                                if let Some(ev) = current_event.take()
+                                    && !ev.is_empty()
+                                {
+                                    client.emit(&ev);
                                 }
                             } else if let Some(ev) = line.strip_prefix("event:") {
                                 current_event = Some(ev.trim().to_owned());

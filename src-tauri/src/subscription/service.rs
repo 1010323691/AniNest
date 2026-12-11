@@ -169,6 +169,14 @@ pub struct EpisodeRange {
 }
 
 impl EpisodeRange {
+    fn for_follow(range: Option<Self>, episodes: Option<i64>) -> AppResult<(Option<i64>, String)> {
+        match range {
+            Some(range) => range.to_fields(),
+            None if episodes.is_some_and(|n| n > 25) => Err(AppError::validation_t("range", "episodeRangeRequired", &[], "请先为长番选择下载范围")),
+            None => Ok((None, String::new())),
+        }
+    }
+
     pub fn validate(self) -> AppResult<()> {
         let valid = |n: i64| (1..=MAX_EPISODE).contains(&n);
         if !valid(self.start) || self.end.is_some_and(|e| !valid(e) || e < self.start) {
@@ -365,10 +373,11 @@ impl Hints {
             (None, None) => {}
         }
         // 繁体译名与简体中文名只是字形不同时（转简体后相同）不必再搜
-        if let Some(h) = self.hant.as_deref() {
-            if super::matching::normalize(h) != super::matching::normalize(keyword) && term.is_none() {
-                list.push(h);
-            }
+        if let Some(h) = self.hant.as_deref()
+            && super::matching::normalize(h) != super::matching::normalize(keyword)
+            && term.is_none()
+        {
+            list.push(h);
         }
         let mut seen = Vec::new();
         list.retain(|k| {
@@ -931,22 +940,27 @@ impl SubscriptionService<'_> {
         if let Some(existing) = self.find_by_anime(anime_id).await? {
             return Ok(existing);
         }
-        let (start, skipped) = match range {
-            Some(r) => r.to_fields()?,
-            None => (None, String::new()),
-        };
-        sqlx::query(
-            "UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP, start_episode = ?, skipped_episodes = ? WHERE anime_id = ? AND draft = 1",
-        )
-        .bind(start)
-        .bind(&skipped)
-        .bind(anime_id)
-        .execute(self.db)
-        .await?;
-        if let Some(existing) = self.find_by_anime(anime_id).await? {
-            return Ok(existing);
+        let draft: Option<(Option<i64>,)> =
+            sqlx::query_as("SELECT a.eps FROM subscription s JOIN anime a ON a.id = s.anime_id WHERE s.anime_id = ? AND s.draft = 1")
+                .bind(anime_id)
+                .fetch_optional(self.db)
+                .await?;
+        if let Some((episodes,)) = draft {
+            let (start, skipped) = EpisodeRange::for_follow(range, episodes)?;
+            sqlx::query(
+                "UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP, start_episode = ?, skipped_episodes = ? WHERE anime_id = ? AND draft = 1",
+            )
+            .bind(start)
+            .bind(&skipped)
+            .bind(anime_id)
+            .execute(self.db)
+            .await?;
+            if let Some(existing) = self.find_by_anime(anime_id).await? {
+                return Ok(existing);
+            }
         }
         let detail = bangumi.detail(anime_id).await?;
+        let (start, skipped) = EpisodeRange::for_follow(range, detail.base.eps)?;
         self.upsert_anime(&detail.base).await?;
         self.save_aliases(anime_id, &detail.aliases).await?;
         sqlx::query("INSERT INTO subscription (anime_id, keyword, start_episode, skipped_episodes) VALUES (?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING")
@@ -988,34 +1002,30 @@ impl SubscriptionService<'_> {
     }
 
     /// 草稿转正并写入用户选定的字幕组与版本（字幕组为空表示按自动选种追番）。之后由调用方重新选种。
-    pub async fn confirm_draft(&self, id: i64, group: Option<&str>, version: Option<&rules::VersionPin>) -> AppResult<()> {
-        let draft: Option<(bool,)> = sqlx::query_as("SELECT draft FROM subscription WHERE id = ?")
+    pub async fn confirm_draft(&self, id: i64, group: Option<&str>, version: Option<&rules::VersionPin>, range: Option<EpisodeRange>) -> AppResult<()> {
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let draft: Option<(bool, Option<i64>)> = sqlx::query_as("SELECT s.draft, a.eps FROM subscription s JOIN anime a ON a.id = s.anime_id WHERE s.id = ?")
             .bind(id)
-            .fetch_optional(self.db)
+            .fetch_optional(&mut *tx)
             .await?;
-        match draft {
-            None => return Err(AppError::NotFound),
-            // 重复确认：已经转正，不再改设置
-            Some((false,)) => return Ok(()),
-            Some((true,)) => {}
-        }
-        self.set_pin(id, group, version).await?;
-        sqlx::query("UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP WHERE id = ?")
-            .bind(id)
-            .execute(self.db)
-            .await?;
-        Ok(())
-    }
-
-    /// 写入追番时选的下载范围（覆盖起始集与跳过的集）
-    pub async fn set_episode_range(&self, id: i64, range: EpisodeRange) -> AppResult<()> {
-        let (start, skipped) = range.to_fields()?;
-        sqlx::query("UPDATE subscription SET start_episode = ?, skipped_episodes = ? WHERE id = ?")
+        let Some((draft, episodes)) = draft else { return Err(AppError::NotFound) };
+        if draft {
+            let (start, skipped) = EpisodeRange::for_follow(range, episodes)?;
+            let group = group.map(str::trim).filter(|g| !g.is_empty());
+            Self::check_group(group)?;
+            sqlx::query(
+                "UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP, group_name = ?, pinned_version = ?,
+                 resolution = NULL, subtitle = NULL, start_episode = ?, skipped_episodes = ? WHERE id = ?",
+            )
+            .bind(group)
+            .bind(group.and(version).map(rules::VersionPin::key))
             .bind(start)
             .bind(skipped)
             .bind(id)
-            .execute(self.db)
+            .execute(&mut *tx)
             .await?;
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -4061,7 +4071,7 @@ mod tests {
         assert_eq!(svc.subscribe_draft(&bangumi, 1).await.unwrap(), (id, true));
         // 确认：只下选定的版本（720p），即使 1080p 是偏好
         let pin = rules::VersionPin::parse(&v720.key).expect("pin");
-        svc.confirm_draft(id, Some("云光字幕组"), Some(&pin)).await.unwrap();
+        svc.confirm_draft(id, Some("云光字幕组"), Some(&pin), None).await.unwrap();
         assert_eq!(svc.reevaluate(id, &settings).await.unwrap(), 1);
         assert_eq!(selected(&db, id).await, vec!["a2"]);
         assert!(svc.find_by_anime(1).await.unwrap().is_some());

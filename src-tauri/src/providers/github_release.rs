@@ -98,12 +98,10 @@ fn section(body: &str, titles: &[&str]) -> Vec<String> {
             inside = false;
             continue;
         }
-        if inside {
-            if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-                let item = plain(item);
-                if !item.is_empty() {
-                    out.push(item);
-                }
+        if inside && let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            let item = plain(item);
+            if !item.is_empty() {
+                out.push(item);
             }
         }
     }
@@ -136,14 +134,12 @@ fn parse(json: &str) -> AppResult<Vec<ReleaseNotes>> {
 
 /// 读 Release 列表。`fresh` 为真时联网刷新（失败回退缓存）；为假时缓存里已有 `need` 这一版就不联网。
 async fn releases(http: &Http, need: &str, fresh: bool) -> AppResult<Vec<ReleaseNotes>> {
-    if !fresh {
-        if let Some((body, _)) = http.cached_row(RELEASES_URL).await {
-            if let Ok(list) = parse(&body) {
-                if list.iter().any(|r| cmp(&r.version, need).is_eq()) {
-                    return Ok(list);
-                }
-            }
-        }
+    if !fresh
+        && let Some((body, _)) = http.cached_row(RELEASES_URL).await
+        && let Ok(list) = parse(&body)
+        && list.iter().any(|r| cmp(&r.version, need).is_eq())
+    {
+        return Ok(list);
     }
     if fresh {
         let (body, _) = http.cached_entry(RELEASES_URL, Duration::ZERO, false, || http.get_text(RELEASES_URL)).await?;

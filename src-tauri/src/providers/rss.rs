@@ -67,7 +67,7 @@ pub fn parse_feed(xml: &str) -> AppResult<Vec<FeedItem>> {
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
                 let name = local_name(e.name().as_ref());
-                if name == "item" {
+                if name == "item" && items.len() < MAX_ITEMS {
                     draft = Some(Draft::default());
                 }
                 // 有的站点写成 <enclosure ...></enclosure>，属性同样有效
@@ -103,17 +103,17 @@ pub fn parse_feed(xml: &str) -> AppResult<Vec<FeedItem>> {
             Ok(Event::End(e)) => {
                 let name = local_name(e.name().as_ref());
                 stack.pop();
-                if name == "item" {
-                    if let Some(item) = draft.take().and_then(finish) {
-                        items.push(item);
-                        if items.len() >= MAX_ITEMS {
-                            break;
-                        }
-                    }
+                if name == "item"
+                    && let Some(item) = draft.take().and_then(finish)
+                {
+                    items.push(item);
                 }
             }
             Ok(_) => {}
         }
+    }
+    if !stack.is_empty() {
+        return Err(AppError::validation("feed", "RSS 内容不完整"));
     }
     if !is_rss {
         return Err(AppError::validation("feed", "返回的内容不是 RSS（站点可能在维护或地址有误）"));
@@ -322,6 +322,12 @@ fn parse_local_date(s: &str) -> Option<DateTime<Utc>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rejects_truncation_after_a_complete_item() {
+        let partial = "<rss><channel><item><title>Episode 1</title><enclosure url=\"https://example.test/ep1.torrent\"/></item><item><title>Episode 2";
+        assert!(super::parse_feed(partial).is_err());
+    }
+
     use super::*;
 
     const PAGE_FEED: &str = r#"<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>搜索结果</title><link>http://a.example.invalid/RSS/Search</link><description>x</description>

@@ -157,10 +157,9 @@ pub fn stale_siblings(video: &Path) -> Vec<PathBuf> {
 /// [`subtitle_lang`] 可能给出的语言标签
 const SUBTITLE_TAGS: &[&str] = &["zh-Hans", "zh-Hant", "zh", "ja", "en"];
 
-/// 两个文件内容是否相同：同一个文件（硬链接）直接认定；否则大小相同且首、中、尾各 64KB 抽样一致。
-/// 只比大小会把恰好等长的修正版、不同的特别篇误当成同一个文件。
+/// 当文件大小相同、且不是同一硬链接时，逐块比较完整内容。
 pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::Read;
     let (ma, mb) = (std::fs::metadata(long_path(a))?, std::fs::metadata(long_path(b))?);
     if ma.len() != mb.len() {
         return Ok(false);
@@ -172,19 +171,18 @@ pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
             return Ok(true);
         }
     }
-    const CHUNK: u64 = 64 * 1024;
-    let len = ma.len();
+    const CHUNK: usize = 64 * 1024;
     let (mut fa, mut fb) = (std::fs::File::open(long_path(a))?, std::fs::File::open(long_path(b))?);
-    for offset in [0, (len / 2).saturating_sub(CHUNK / 2), len.saturating_sub(CHUNK)] {
-        let n = CHUNK.min(len - offset) as usize;
-        let (mut ba, mut bb) = (vec![0u8; n], vec![0u8; n]);
-        fa.seek(SeekFrom::Start(offset))?;
-        fb.seek(SeekFrom::Start(offset))?;
-        fa.read_exact(&mut ba)?;
-        fb.read_exact(&mut bb)?;
-        if ba != bb {
+    let (mut ba, mut bb) = (vec![0; CHUNK], vec![0; CHUNK]);
+    let mut remaining = ma.len();
+    while remaining > 0 {
+        let n = remaining.min(CHUNK as u64) as usize;
+        fa.read_exact(&mut ba[..n])?;
+        fb.read_exact(&mut bb[..n])?;
+        if ba[..n] != bb[..n] {
             return Ok(false);
         }
+        remaining -= n as u64;
     }
     Ok(true)
 }
@@ -363,9 +361,32 @@ pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
                 target = dir.join(format!("{n}-{name}"));
                 n += 1;
             }
-            std::fs::rename(long_path(path), long_path(&target))
+            let source = long_path(path);
+            let target = long_path(&target);
+            match std::fs::rename(&source, &target) {
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_into_trash(&source, &target),
+                result => result,
+            }
         }
     }
+}
+
+fn copy_into_trash(source: &Path, target: &Path) -> io::Result<()> {
+    let dir = target.parent().ok_or_else(|| io::Error::other("无效的回收目录"))?;
+    let mut input = std::fs::File::open(source)?;
+    let metadata = input.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::other("只能将普通文件复制到回收目录"));
+    }
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    let size = io::copy(&mut input, temporary.as_file_mut())?;
+    if size != metadata.len() || input.metadata()?.modified()? != metadata.modified()? {
+        return Err(io::Error::other("复制期间源文件已改动"));
+    }
+    temporary.as_file().sync_all()?;
+    temporary.persist_noclobber(target).map_err(|e| e.error)?;
+    drop(input);
+    std::fs::remove_file(source)
 }
 
 /// 清除回收目录里超过 `max_days` 天的批次（按目录名里的时间），返回清除的批次数
@@ -419,6 +440,36 @@ mod tests {
         assert!(!trash.join("20260101-000000").exists());
         assert!(trash.join("20261201-120000").exists());
         assert!(trash.join("not-a-stamp").exists(), "用户自己放进去的目录不动");
+    }
+
+    #[test]
+    fn equal_length_versions_are_compared_beyond_the_sampled_ranges() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("download.mkv");
+        let dst = tmp.path().join("library.mkv");
+        let original = vec![0; 1024 * 1024];
+        let mut corrected = original.clone();
+        corrected[256 * 1024] = 1;
+        std::fs::write(&src, &corrected).unwrap();
+        std::fs::write(&dst, &original).unwrap();
+        assert_eq!(place(&src, &dst, OrganizeMode::Copy, tmp.path()).unwrap(), Placed::Replaced);
+        assert_eq!(std::fs::read(dst).unwrap(), corrected);
+    }
+
+    #[test]
+    fn copied_trash_entry_commits_before_removing_original() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source.mkv");
+        let target = tmp.path().join("trash.mkv");
+        std::fs::write(&source, b"source").unwrap();
+        std::fs::write(&target, b"existing").unwrap();
+        assert!(copy_into_trash(&source, &target).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"source");
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing");
+        std::fs::remove_file(&target).unwrap();
+        copy_into_trash(&source, &target).unwrap();
+        assert!(!source.exists());
+        assert_eq!(std::fs::read(target).unwrap(), b"source");
     }
 
     #[test]

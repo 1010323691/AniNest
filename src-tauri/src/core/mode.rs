@@ -151,10 +151,10 @@ impl BootstrapConfig {
 
     /// 确保 `active_profile_id` 始终指向有效配置（若原配置被删则清空或回退到首个）
     pub fn repair_active_profile(&mut self) {
-        if let Some(id) = &self.active_profile_id {
-            if !self.profiles.iter().any(|p| &p.id == id) {
-                self.active_profile_id = self.profiles.first().map(|p| p.id.clone());
-            }
+        if let Some(id) = &self.active_profile_id
+            && !self.profiles.iter().any(|p| &p.id == id)
+        {
+            self.active_profile_id = self.profiles.first().map(|p| p.id.clone());
         }
     }
 
@@ -173,12 +173,12 @@ impl BootstrapConfig {
             return Err(AppError::validation_t("name", "remoteNameTooLong", &[], "名称不能超过 64 个字符"));
         }
         let url = normalize_server_url(&url)?;
-        if let Some(existing_id) = id.filter(|s| !s.trim().is_empty()) {
-            if let Some(existing) = self.profiles.iter_mut().find(|p| p.id == existing_id) {
-                existing.name = name;
-                existing.url = url;
-                return Ok(existing.clone());
-            }
+        if let Some(existing_id) = id.filter(|s| !s.trim().is_empty())
+            && let Some(existing) = self.profiles.iter_mut().find(|p| p.id == existing_id)
+        {
+            existing.name = name;
+            existing.url = url;
+            return Ok(existing.clone());
         }
         let profile = RemoteProfile {
             id: generate_profile_id(),

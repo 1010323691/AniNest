@@ -374,7 +374,7 @@
     "refreshedNew": "找到 {{count}} 集新资源",
     "refreshedNone": "暂无新剧集",
     "refreshFailed": "检查失败",
-    "unfollowDeleteDesc": "将停止追番，并删除这部番的下载任务、已下载的文件和媒体库里的番剧目录。删除后无法恢复。",
+    "unfollowDeleteDesc": "将停止追番，并删除这部番的下载任务、已下载的文件及媒体库内归属这部番的视频和字幕。删除后无法恢复。",
     "archive": "归档",
     "unarchive": "取消归档",
     "archived": "已归档",
@@ -915,6 +915,7 @@
     "serverUpdatingHint": "服务端正在拉取 v{{version}} 并重建容器，完成后客户端会自动重连并同步版本号。"
   },
   "errors": {
+    "episodeRangeRequired": "请先为长番选择下载范围",
     "remoteUrlInvalid": "服务端地址格式无效，请输入完整的 http:// 或 https:// 地址",
     "remoteUrlScheme": "仅支持 http:// 或 https:// 协议",
     "remoteUrlNoCredentials": "服务端地址中不能包含用户名或密码",

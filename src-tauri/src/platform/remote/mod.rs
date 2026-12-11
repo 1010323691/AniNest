@@ -271,23 +271,23 @@ impl RemoteClient {
                 error: Some("目标地址返回的健康检查格式不匹配，不是 AniNest 服务端".into()),
             };
         }
-        if let Some(v) = api_version {
-            if v > SUPPORTED_API_VERSION {
-                return ConnectionTestResult {
-                    ok: false,
-                    url,
-                    server_version,
-                    api_version: Some(v),
-                    compatible: false,
-                    auth_mode: None,
-                    authenticated: false,
-                    min_password_length: None,
-                    latency_ms: started.elapsed().as_millis() as u64,
-                    error: Some(format!(
-                        "服务端 API 版本（v{v}）高于当前客户端支持范围（v{SUPPORTED_API_VERSION}），请更新桌面客户端"
-                    )),
-                };
-            }
+        if let Some(v) = api_version
+            && v > SUPPORTED_API_VERSION
+        {
+            return ConnectionTestResult {
+                ok: false,
+                url,
+                server_version,
+                api_version: Some(v),
+                compatible: false,
+                auth_mode: None,
+                authenticated: false,
+                min_password_length: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+                error: Some(format!(
+                    "服务端 API 版本（v{v}）高于当前客户端支持范围（v{SUPPORTED_API_VERSION}），请更新桌面客户端"
+                )),
+            };
         }
 
         // 检查认证状态
@@ -433,7 +433,11 @@ impl RemoteClient {
         if let Some(tok) = session {
             req = req.header(reqwest::header::COOKIE, format!("{COOKIE_NAME}={tok}"));
         }
-        let _ = req.send().await;
+        let res = req.send().await.map_err(|e| AppError::Network(describe_reqwest_error(&e)))?;
+        let status = res.status();
+        if !status.is_success() {
+            return Err(parse_remote_error(status, res.json().await.ok()));
+        }
         self.clear_session().await;
         let ver = self.server_version().await.unwrap_or_default();
         self.set_state(ConnectionState::AuthRequired { server_version: ver }).await;
@@ -444,10 +448,8 @@ impl RemoteClient {
     async fn auth_post(&self, path: &str, body: Value, send_cookie: bool) -> AppResult<()> {
         let (base, session) = self.base_and_cookie().await?;
         let mut req = self.api_http.post(format!("{base}{path}")).json(&body);
-        if send_cookie {
-            if let Some(tok) = session {
-                req = req.header(reqwest::header::COOKIE, format!("{COOKIE_NAME}={tok}"));
-            }
+        if send_cookie && let Some(tok) = session {
+            req = req.header(reqwest::header::COOKIE, format!("{COOKIE_NAME}={tok}"));
         }
         let res = req.send().await.map_err(|e| AppError::Network(describe_reqwest_error(&e)))?;
         let status = res.status();
@@ -750,14 +752,14 @@ mod tests {
             );
         }
 
-        if let Ok(pw) = std::env::var("ANINEST_REMOTE_TEST_PASSWORD") {
-            if !pw.is_empty() {
-                client.auth_login(&pw).await.expect("登录真实 NAS 服务端失败");
-                let info = client.invoke("get_app_info", json!({})).await.expect("get_app_info");
-                let lib = client.invoke("list_library", json!({})).await.expect("list_library");
-                println!("LIVE AUTHED APP_INFO: {info}");
-                println!("LIVE LIBRARY COUNT: {}", lib.as_array().map_or(0, Vec::len));
-            }
+        if let Ok(pw) = std::env::var("ANINEST_REMOTE_TEST_PASSWORD")
+            && !pw.is_empty()
+        {
+            client.auth_login(&pw).await.expect("登录真实 NAS 服务端失败");
+            let info = client.invoke("get_app_info", json!({})).await.expect("get_app_info");
+            let lib = client.invoke("list_library", json!({})).await.expect("list_library");
+            println!("LIVE AUTHED APP_INFO: {info}");
+            println!("LIVE LIBRARY COUNT: {}", lib.as_array().map_or(0, Vec::len));
         }
     }
 }

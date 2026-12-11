@@ -10,6 +10,7 @@ import { ipc } from "@/services/ipc";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import { fileName, useSetWatched } from "./episodes";
+import { timeOf } from "./shelf";
 
 /** page：标准；theater：宽屏；immersive：网页全屏（只在本次有效，不记住） */
 export type PlayerLayout = "page" | "theater" | "immersive";
@@ -56,14 +57,14 @@ const RANGE = 50;
  */
 export function freshIds(slots: EpisodeSlot[]): Set<number> {
   const files = slots.flatMap((s) => (s.file ? [s.file] : []));
-  const added = files.map((f) => Date.parse(f.addedAt)).filter(Number.isFinite);
+  const added = files.map((f) => timeOf(f.addedAt)).filter((time) => time > 0);
   if (!added.length) return new Set();
   const first = Math.min(...added);
   const now = Date.now();
   return new Set(
     files
       .filter((f) => {
-        const at = Date.parse(f.addedAt);
+        const at = timeOf(f.addedAt);
         return !f.playedAt && now - at < NEW_WITHIN && at - first > SAME_BATCH;
       })
       .map((f) => f.id),

@@ -76,17 +76,19 @@ pub async fn pause_download(state: &Host, id: i64) -> AppResult<()> {
 
 /// 继续下载（或继续做种）；并行下载中的任务两个来源一起继续
 pub async fn resume_download(state: &Host, id: i64) -> AppResult<()> {
-    let group = Downloads { db: &state.db }.group_of(id).await?;
-    let targets: Vec<&str> = group
-        .iter()
-        .filter(|t| t.attempts > 0 && matches!(t.state.as_str(), "paused" | "completed"))
-        .filter_map(|t| t.info_hash.as_deref())
-        .collect();
-    if targets.is_empty() {
-        return Err(AppError::Platform("任务尚未开始".into()));
+    let _guard = state.download_cleanup_lock.lock().await;
+    let downloads = Downloads { db: &state.db };
+    let group = downloads.group_of(id).await?;
+    let mut resumed = false;
+    for task in group.iter().filter(|t| t.attempts > 0 && matches!(t.state.as_str(), "paused" | "completed")) {
+        if let Some(hash) = &task.info_hash {
+            state.engine.resume(hash).await?;
+            downloads.cancel_seed_cleanup(task.id).await?;
+            resumed = true;
+        }
     }
-    for hash in targets {
-        state.engine.resume(hash).await?;
+    if !resumed {
+        return Err(AppError::Platform("任务尚未开始".into()));
     }
     state.download_notify.notify_one();
     state.emit(EVENT_DOWNLOADS_CHANGED);
@@ -196,25 +198,25 @@ pub async fn remove_download(state: &Host, id: i64, delete_files: bool) -> AppRe
 pub async fn remove_task(state: &AppState, id: i64, delete_files: bool) -> AppResult<()> {
     let task = Downloads { db: &state.db }.get(id).await?;
     // 已提交给内核的任务必须先从内核移除，否则内核恢复后会在后台继续下载
-    if task.attempts > 0 {
-        if let Some(hash) = &task.info_hash {
-            if !matches!(state.engine.status().await, EngineStatus::Running { .. }) {
-                return Err(AppError::conflict_t("engineDownRemove", "下载内核未运行，暂时无法删除该任务"));
+    if task.attempts > 0
+        && let Some(hash) = &task.info_hash
+    {
+        if !matches!(state.engine.status().await, EngineStatus::Running { .. }) {
+            return Err(AppError::conflict_t("engineDownRemove", "下载内核未运行，暂时无法删除该任务"));
+        }
+        match state.engine.remove(hash, delete_files).await {
+            Ok(()) => {}
+            // 内核中已不存在（例如之前已被移除）时继续删除记录
+            Err(e)
+                if state
+                    .engine
+                    .torrents()
+                    .await
+                    .is_ok_and(|list| !list.iter().any(|t| t.hash.eq_ignore_ascii_case(hash))) =>
+            {
+                tracing::debug!(error = %e, "内核中已无该任务");
             }
-            match state.engine.remove(hash, delete_files).await {
-                Ok(()) => {}
-                // 内核中已不存在（例如之前已被移除）时继续删除记录
-                Err(e)
-                    if state
-                        .engine
-                        .torrents()
-                        .await
-                        .is_ok_and(|list| !list.iter().any(|t| t.hash.eq_ignore_ascii_case(hash))) =>
-                {
-                    tracing::debug!(error = %e, "内核中已无该任务");
-                }
-                Err(e) => return Err(e),
-            }
+            Err(e) => return Err(e),
         }
     }
     Downloads { db: &state.db }.remove(id).await?;

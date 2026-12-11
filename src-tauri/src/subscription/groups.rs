@@ -141,10 +141,10 @@ pub fn summarize(rows: &[GroupRow]) -> Vec<GroupSummary> {
             entry.last_published_at = row.published_at.clone();
         }
         for (list, v) in [(&mut entry.resolutions, &row.resolution), (&mut entry.subtitles, &row.subtitle)] {
-            if let Some(v) = v {
-                if !list.contains(v) {
-                    list.push(v.clone());
-                }
+            if let Some(v) = v
+                && !list.contains(v)
+            {
+                list.push(v.clone());
             }
         }
         let pin = super::rules::VersionPin {

@@ -40,8 +40,8 @@ winget install --id 7zip.7zip
 | 组件 | 要求 | 用途 |
 |---|---|---|
 | VS 2022 生成工具 | 「使用 C++ 的桌面开发」工作负载（含 MSVC 与 Windows 11 SDK） | 编译 libtorrent 与 Rust 的 MSVC 链接；`dumpbin` 用于产物检查 |
-| Rust | 1.85+，默认 `stable-x86_64-pc-windows-msvc` 工具链 | 后端 |
-| Node.js | 20+（推荐 22 LTS） | 前端构建与 Tauri CLI |
+| Rust | 1.94+，默认 `stable-x86_64-pc-windows-msvc` 工具链 | 后端 |
+| Node.js | 20.19 及以上的 20.x 或 22.12+ | 前端构建与 Tauri CLI |
 | Git for Windows | 附带的 Git Bash 用来运行 `scripts/fetch-deps.sh` | 获取源码与内核依赖 |
 | 7-Zip | 附带 mpv 时需要（默认附带） | 解压 mpv；检查安装包内容 |
 

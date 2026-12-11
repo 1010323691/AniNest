@@ -374,7 +374,7 @@
     "refreshedNew": "Found {{count}} new episodes",
     "refreshedNone": "No new episodes",
     "refreshFailed": "Check failed",
-    "unfollowDeleteDesc": "Stops following and deletes its download tasks, downloaded files and its library folder. This cannot be undone.",
+    "unfollowDeleteDesc": "Stops following and deletes its download tasks, downloaded files, and its registered library videos and subtitles. This cannot be undone.",
     "archive": "Archive",
     "unarchive": "Unarchive",
     "archived": "Archived",
@@ -915,6 +915,7 @@
     "serverUpdatingHint": "The server is pulling v{{version}} and recreating the container. The client will reconnect automatically."
   },
   "errors": {
+    "episodeRangeRequired": "Choose a download range for this long series first",
     "remoteUrlInvalid": "Invalid server URL. Enter a full http:// or https:// address",
     "remoteUrlScheme": "Only http:// and https:// URLs are supported",
     "remoteUrlNoCredentials": "Server URL cannot contain embedded credentials",

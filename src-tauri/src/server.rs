@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -27,6 +27,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
+use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::core::host::{Host, Platform};
@@ -80,6 +81,10 @@ async fn invoke(State(app): State<App>, Path(cmd): Path<String>, axum::Json(args
     }
 }
 
+async fn import_backup(State(app): State<App>, axum::Json(args): axum::Json<Value>) -> Result<axum::Json<Value>, AppError> {
+    crate::commands::dispatch(&app.host, "import_data", args).await.map(axum::Json)
+}
+
 /// 拒绝来自其他网站的写请求：带 `Origin` 的请求，其主机必须与 `Host` 相同（反向代理需保留 Host）
 async fn same_origin(req: Request, next: Next) -> Response {
     if req.method() != axum::http::Method::GET && req.method() != axum::http::Method::HEAD && !origin_matches(req.headers()) {
@@ -100,13 +105,23 @@ fn origin_matches(headers: &axum::http::HeaderMap) -> bool {
         .is_some_and(|(_, authority)| authority.eq_ignore_ascii_case(host))
 }
 
-async fn events(State(app): State<App>) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+async fn events(State(app): State<App>, req: Request) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
     use futures_util::StreamExt;
     let stop = app.stop.clone();
-    let stream = futures_util::stream::unfold(app.events.subscribe(), |mut rx| async move {
+    let session = cookie(req.headers(), COOKIE).map(str::to_owned);
+    let authentication = (app.auth, session);
+    let stream = futures_util::stream::unfold((app.events.subscribe(), authentication), |(mut rx, (auth, session))| async move {
         loop {
             match rx.recv().await {
-                Ok(name) => return Some((Ok(sse_event(name)), rx)),
+                Ok(name) => {
+                    if auth.mode().await != Mode::Off {
+                        let token = session.as_deref()?;
+                        if !auth.check_session(token).await {
+                            return None;
+                        }
+                    }
+                    return Some((Ok(sse_event(name)), (rx, (auth, session))));
+                }
                 // 积压时丢掉旧事件：界面收到任一事件都会整体刷新对应数据
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return None,
@@ -179,17 +194,17 @@ async fn auth(State(app): State<App>, req: Request, next: Next) -> Response {
         Mode::Setup => return unauthorized("authSetupRequired", "请先设置访问密码"),
         Mode::Stored => {}
     }
-    if let Some(token) = cookie(req.headers(), COOKIE) {
-        if app.auth.check_session(token).await {
-            return next.run(req).await;
-        }
+    if let Some(token) = cookie(req.headers(), COOKIE)
+        && app.auth.check_session(token).await
+    {
+        return next.run(req).await;
     }
     if let Some(id) = path.strip_prefix("/api/media/").and_then(|id| id.parse::<i64>().ok()) {
         let token = req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("token=")));
-        if let Some(token) = token {
-            if app.auth.check_media_token(id, token).await {
-                return next.run(req).await;
-            }
+        if let Some(token) = token
+            && app.auth.check_media_token(id, token).await
+        {
+            return next.run(req).await;
         }
     }
     if path == APP_INFO_PATH {
@@ -241,10 +256,9 @@ fn str_field(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
-async fn with_session(app: &App, headers: &axum::http::HeaderMap) -> Response {
-    let token = app.auth.issue_session().await;
+fn with_session(headers: &axum::http::HeaderMap, token: &str) -> Response {
     let mut res = axum::Json(json!({ "ok": true })).into_response();
-    res.headers_mut().insert(header::SET_COOKIE, session_cookie(headers, &token, SESSION_SECS));
+    res.headers_mut().insert(header::SET_COOKIE, session_cookie(headers, token, SESSION_SECS));
     res
 }
 
@@ -265,7 +279,7 @@ async fn auth_setup(State(app): State<App>, req: Request) -> Result<Response, Ap
     let (headers, _, body) = read_json(req).await?;
     app.auth.setup(&str_field(&body, "password")).await?;
     tracing::info!("已设置网页访问密码");
-    Ok(with_session(&app, &headers).await)
+    Ok(with_session(&headers, &app.auth.issue_session().await?))
 }
 
 async fn auth_login(State(app): State<App>, req: Request) -> Result<Response, AppError> {
@@ -273,19 +287,22 @@ async fn auth_login(State(app): State<App>, req: Request) -> Result<Response, Ap
     if let Some(secs) = app.auth.locked(ip) {
         return Ok(too_many(secs));
     }
-    if !matches!(app.auth.mode().await, Mode::Stored) || !app.auth.verify_password(&str_field(&body, "password")).await {
+    let Some(token) = app.auth.login(&str_field(&body, "password")).await? else {
         app.auth.record_failure(ip);
         tracing::warn!(%ip, "网页登录失败");
         return Ok(unauthorized("authWrongPassword", "密码不正确"));
-    }
+    };
     app.auth.record_success(ip);
-    Ok(with_session(&app, &headers).await)
+    Ok(with_session(&headers, &token))
 }
 
-async fn auth_logout(req: Request) -> Response {
+async fn auth_logout(State(app): State<App>, req: Request) -> Result<Response, AppError> {
+    if let Some(token) = cookie(req.headers(), COOKIE) {
+        app.auth.revoke_session(token).await?;
+    }
     let mut res = axum::Json(json!({ "ok": true })).into_response();
     res.headers_mut().insert(header::SET_COOKIE, session_cookie(req.headers(), "", 0));
-    res
+    Ok(res)
 }
 
 async fn auth_change(State(app): State<App>, req: Request) -> Result<Response, AppError> {
@@ -296,7 +313,7 @@ async fn auth_change(State(app): State<App>, req: Request) -> Result<Response, A
     match app.auth.change(&str_field(&body, "current"), &str_field(&body, "password")).await {
         Ok(()) => {
             tracing::info!("已修改网页访问密码");
-            Ok(with_session(&app, &headers).await)
+            Ok(with_session(&headers, &app.auth.issue_session().await?))
         }
         Err(e) => {
             if matches!(
@@ -335,9 +352,12 @@ async fn health(State(app): State<App>) -> Response {
 }
 
 fn router(app: App, web_dir: PathBuf) -> Router {
-    let index = web_dir.join("index.html");
+    let files = ServeDir::new(&web_dir);
+    let pages = files.clone().fallback(ServeFile::new(web_dir.join("index.html")));
     Router::new()
         .route("/api/invoke/{cmd}", post(invoke))
+        // 导出文件的大小随历史记录增长。其他命令仍使用 Axum 默认的请求体限制。
+        .route("/api/invoke/import_data", post(import_backup).layer(DefaultBodyLimit::disable()))
         .route("/api/events", get(events))
         .merge(media_http::routes())
         .route("/api/health", get(health))
@@ -346,8 +366,22 @@ fn router(app: App, web_dir: PathBuf) -> Router {
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/logout", post(auth_logout))
         .route("/api/auth/password", post(auth_change))
-        // 前端路由刷新时回到 index.html
-        .fallback_service(ServeDir::new(web_dir).fallback(ServeFile::new(index)))
+        // SPA 页面走首页。未知 API 和缺失资源返回真实的 404。
+        .fallback_service(tower::service_fn(move |req: Request| {
+            let files = files.clone();
+            let pages = pages.clone();
+            async move {
+                let path = req.uri().path();
+                if path == "/api" || path.starts_with("/api/") {
+                    return Ok::<_, Infallible>(AppError::NotFound.into_response());
+                }
+                if path.starts_with("/assets/") || std::path::Path::new(path).extension().is_some() {
+                    files.oneshot(req).await.map(IntoResponse::into_response)
+                } else {
+                    pages.oneshot(req).await.map(IntoResponse::into_response)
+                }
+            }
+        }))
         .layer(middleware::from_fn(same_origin))
         .layer(middleware::from_fn_with_state(app.clone(), auth))
         .with_state(app)

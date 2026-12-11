@@ -35,10 +35,10 @@ async fn proxy_get(client: &RemoteClient, remote_path: &str, req: Request) -> Re
         out = out.header(reqwest::header::COOKIE, format!("{COOKIE_NAME}={tok}"));
     }
     for name in FORWARD_REQ_HEADERS {
-        if let Some(v) = req.headers().get(name) {
-            if let Ok(s) = v.to_str() {
-                out = out.header(name.as_str(), s);
-            }
+        if let Some(v) = req.headers().get(name)
+            && let Ok(s) = v.to_str()
+        {
+            out = out.header(name.as_str(), s);
         }
     }
     let res = match out.send().await {
@@ -51,10 +51,10 @@ async fn proxy_get(client: &RemoteClient, remote_path: &str, req: Request) -> Re
     let status = StatusCode::from_u16(res.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = Response::builder().status(status);
     for name in FORWARD_RES_HEADERS {
-        if let Some(v) = res.headers().get(name.as_str()) {
-            if let Ok(hv) = HeaderValue::from_bytes(v.as_bytes()) {
-                builder = builder.header(name, hv);
-            }
+        if let Some(v) = res.headers().get(name.as_str())
+            && let Ok(hv) = HeaderValue::from_bytes(v.as_bytes())
+        {
+            builder = builder.header(name, hv);
         }
     }
     builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
