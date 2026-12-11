@@ -494,13 +494,6 @@ impl Player {
 }
 
 #[cfg(feature = "desktop")]
-fn seq_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-#[cfg(feature = "desktop")]
 async fn run_stream_events(
     app: Host,
     conn: ipc::MpvConn,
@@ -532,7 +525,7 @@ async fn run_stream_events(
                 pos = p;
                 if last_save.elapsed() >= SAVE_EVERY {
                     last_save = Instant::now();
-                    let _ = progress::save(&app.db, anime_id, &key, pos, dur, false, seq_now()).await;
+                    let _ = progress::save(&app.db, anime_id, &key, pos, dur, false, progress::host_seq()).await;
                 }
             }
             MpvEvent::Duration(d) => dur = Some(d),
@@ -542,7 +535,7 @@ async fn run_stream_events(
             }
             MpvEvent::EndFile { eof } => {
                 if pos > 0.0 || eof {
-                    let _ = progress::save(&app.db, anime_id, &key, pos, dur, eof, seq_now()).await;
+                    let _ = progress::save(&app.db, anime_id, &key, pos, dur, eof, progress::host_seq()).await;
                 }
                 let _ = conn.command(json!(["quit"]));
                 pos = 0.0;
@@ -552,7 +545,7 @@ async fn run_stream_events(
         }
     }
     if pos > 0.0 {
-        let _ = progress::save(&app.db, anime_id, &key, pos, dur, false, seq_now()).await;
+        let _ = progress::save(&app.db, anime_id, &key, pos, dur, false, progress::host_seq()).await;
     }
     let _ = app.online.release(&playback_id, MPV_STREAM_OWNER).await;
     app.emit(EVENT_PLAYER_CHANGED);

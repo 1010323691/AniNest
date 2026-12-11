@@ -1,3 +1,4 @@
+import { useIsOnlineMode } from "@/hooks/useWatchMode";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { ExternalLink, Heart, Info, Pause, Play, Star, Trash2 } from "lucide-react";
 import { Link, useNavigate } from "react-router";
@@ -201,6 +202,7 @@ type FollowAction = ReturnType<typeof useFollowAction>;
 
 /** 长按卡片（或点已追番的爱心）弹出的操作表 */
 function CardActions({ anime, followed, follow, open, onOpenChange }: { anime: AnimeSummary; followed: boolean; follow: FollowAction; open: boolean; onOpenChange: (open: boolean) => void }) {
+  const online = useIsOnlineMode();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { data: subs } = useSubscriptions();
@@ -276,8 +278,8 @@ function CardActions({ anime, followed, follow, open, onOpenChange }: { anime: A
                 </button>
               }
               title={t("follow.unfollowConfirmTitle", { name: title })}
-              description={t("follow.unfollowDeleteDesc")}
-              confirmLabel={t("follow.unfollowConfirm")}
+              description={t(online ? "follow.unfollowOnlineDesc" : "follow.unfollowDeleteDesc")}
+              confirmLabel={t(online ? "follow.unfollow" : "follow.unfollowConfirm")}
               danger
               onConfirm={() => {
                 close();

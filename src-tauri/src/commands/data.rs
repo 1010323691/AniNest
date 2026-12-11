@@ -116,7 +116,8 @@ pub struct SeriesRow {
 
 const BACKED_UP_ANIME: &str = "SELECT anime_id FROM subscription WHERE draft = 0
     UNION SELECT anime_id FROM media_file WHERE anime_id IS NOT NULL
-    UNION SELECT anime_id FROM pending_playback";
+    UNION SELECT anime_id FROM pending_playback
+    UNION SELECT anime_id FROM episode_progress";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -232,6 +233,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
     }
     let mut report = ImportReport::default();
 
+    let _effects = state.gate.begin_change().await;
     let mut guard = state.settings.write().await;
     let prepared_settings = if let Some(incoming) = data.settings.as_object().filter(|o| !o.is_empty()) {
         let mut merged = serde_json::to_value(&*guard)?;

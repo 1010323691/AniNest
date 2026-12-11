@@ -248,7 +248,7 @@ export function EpisodeTile({
     );
   }
 
-  if (!file && onOnline && aired) {
+  if ((!file || file.missing) && onOnline && aired) {
     return (
       <Tooltip side="top" content={tooltip}>
         <button
@@ -590,7 +590,8 @@ export function EpisodeSheet({
               disabled={!pb.canPlay}
               onClick={() => {
                 onOpenChange(false);
-                pb.play(file);
+                if (onOnline) onOnline();
+                else pb.play(file);
               }}
             >
               <Play className="fill-current" />

@@ -1,3 +1,4 @@
+import { useNavigate } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, CheckCircle2, CloudOff, Loader2 } from "lucide-react";
@@ -76,7 +77,12 @@ export function WatchModeSection({ settings: s }: { settings: Settings }) {
 
 function StatusLine({ status, onConfirmDirs }: { status: NonNullable<ReturnType<typeof useWatchStatus>["data"]>; onConfirmDirs: () => void }) {
   const { t } = useTranslation();
-  const goStorage = () => document.getElementById("settings-storage")?.scrollIntoView({ behavior: "smooth" });
+  const navigate = useNavigate();
+  const goStorage = () => {
+    const section = document.getElementById("settings-storage");
+    if (section) section.scrollIntoView({ behavior: "smooth" });
+    else void navigate("/settings/storage");
+  };
   if (status.gate === "online") {
     return (
       <>

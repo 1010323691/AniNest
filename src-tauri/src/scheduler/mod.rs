@@ -99,11 +99,12 @@ pub(crate) fn ui_idle(host: &Host) -> bool {
 pub async fn refresh_one(app: &Host, id: i64) -> crate::core::AppResult<crate::subscription::service::RefreshOutcome> {
     let state = app;
     let _guard = state.refresh_lock.lock().await;
+    let epoch = state.gate.epoch();
     let settings = state.settings.read().await.clone();
     let svc = SubscriptionService { db: &state.db };
     let outcome = match tokio::time::timeout(
         PER_SUBSCRIPTION_TIMEOUT,
-        svc.refresh(&state.custom_rss, &state.sites, &state.bangumi, &settings, id),
+        svc.refresh(&state.custom_rss, &state.sites, &state.bangumi, &settings, id, (&state.gate, epoch)),
     )
     .await
     {
@@ -153,14 +154,15 @@ async fn run_once(app: &Host, all: bool) {
     let mut any_selected = false;
     let mut replaced = Vec::new();
     {
-        let settings = state.settings.read().await.clone();
         let svc = SubscriptionService { db: &state.db };
         for id in ids {
             // 逐个订阅持锁：手动刷新可以插在两个订阅之间，不必等整批跑完
             let _guard = state.refresh_lock.lock().await;
+            let epoch = state.gate.epoch();
+            let settings = state.settings.read().await.clone();
             match tokio::time::timeout(
                 PER_SUBSCRIPTION_TIMEOUT,
-                svc.refresh(&state.custom_rss, &state.sites, &state.bangumi, &settings, id),
+                svc.refresh(&state.custom_rss, &state.sites, &state.bangumi, &settings, id, (&state.gate, epoch)),
             )
             .await
             {
@@ -185,7 +187,9 @@ async fn run_once(app: &Host, all: bool) {
         state.download_notify.notify_one();
     }
     app.emit(EVENT_SUBSCRIPTIONS_CHANGED);
-    check_missing(app).await;
+    if state.gate.open() {
+        check_missing(app).await;
+    }
 }
 
 /// 缺集提醒：刷新后检查，最多每 6 小时一次
@@ -207,7 +211,8 @@ const MISSING_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 /// 洗版后移除旧版本的下载任务与下载目录中的数据（媒体库里的旧文件等新版本入库时再替换）
 async fn drop_replaced(state: &AppState, tasks: &[i64]) {
-    if tasks.is_empty() {
+    let _effects = state.gate.effects.read().await;
+    if tasks.is_empty() || !state.gate.open() {
         return;
     }
     // 与下载整理互斥：调用方已释放刷新锁，单独取清理锁不会与取消追番形成相反的加锁顺序

@@ -17,7 +17,7 @@ export interface PlayEpisode {
   title: string;
   airdate: string | null;
   aired: boolean;
-  /** 正式库里可读的文件 */
+  /** 正式库索引中的本地版本，点播时再确认可读性 */
   localMediaId: number | null;
   localVersions: number;
   progress: EpisodeProgress | null;
@@ -86,6 +86,8 @@ export interface StreamFileOption {
 }
 
 export interface LeaseView {
+  /** 宿主时间（微秒），作为播放进度序号的基准 */
+  hostTimeUs: number;
   playbackId: string;
   token: string;
   phase: StreamPhase;

@@ -200,7 +200,7 @@ export function installMockIpc() {
         return [...subs.values()];
       case "subscribe": {
         const { animeId, range } = args as { animeId: number; range?: { start: number; end: number | null } | null };
-        return createSub(animeId, mockRange(range));
+        return createSub(animeId, { ...mockRange(range), rangeConfirmed: settings.general.watchMode !== "online" || !!range });
       }
       case "unsubscribe":
         subs.delete((args as { id: number }).id);
@@ -210,9 +210,10 @@ export function installMockIpc() {
       case "import_subscriptions":
         return { added: 0, skipped: (args as { data: { subscriptions?: unknown[] } }).data.subscriptions?.length ?? 0, failed: [] };
       case "update_subscription": {
-        const { id, patch } = args as { id: number; patch: Partial<Subscription> & { archived?: boolean } };
-        const { archived, ...rest } = patch;
+        const { id, patch } = args as { id: number; patch: Partial<Subscription> & { archived?: boolean; confirmRange?: boolean } };
+        const { archived, confirmRange, ...rest } = patch;
         const next = { ...subs.get(id)!, ...rest };
+        if (confirmRange !== undefined || rest.startEpisode !== undefined || rest.skippedEpisodes !== undefined) next.rangeConfirmed = confirmRange ?? true;
         if (archived !== undefined) Object.assign(next, { archivedAt: archived ? new Date().toISOString() : null, status: archived ? "paused" : "active" });
         subs.set(id, next);
         return next;
@@ -349,7 +350,7 @@ export function installMockIpc() {
       }
       case "create_stream": {
         const { animeId, episodeKey } = args as { animeId: number; episodeKey: string };
-        return { kind: "stream", lease: { playbackId: "0123456789abcdef01234567", token: "00", phase: "metadata", reason: null, message: null, animeId, episodeKey, title: "示例资源", file: null, options: [], bufferedAhead: 0, verifiedBytes: 0, downloadRate: 0, peers: 0, seeds: 0, subtitles: [] } };
+        return { kind: "stream", lease: { hostTimeUs: Date.now() * 1000, playbackId: "0123456789abcdef01234567", token: "00", phase: "metadata", reason: null, message: null, animeId, episodeKey, title: "示例资源", file: null, options: [], bufferedAhead: 0, verifiedBytes: 0, downloadRate: 0, peers: 0, seeds: 0, subtitles: [] } };
       }
       case "stream_heartbeat":
         throw { code: "conflict", key: "streamExpired", message: "浏览器预览不能在线播放", field: null };

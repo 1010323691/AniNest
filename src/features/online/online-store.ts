@@ -12,6 +12,8 @@ export interface EpisodeRef {
   episodeTitle?: string;
   /** 正式文件终态不兼容时的显式回退：失败的媒体 ID */
   fallbackMediaId?: number;
+  /** 同集换源时优先使用刚才的播放位置 */
+  resumeAt?: number;
 }
 
 /** 选源面板：打开时是哪一集 */

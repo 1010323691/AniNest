@@ -395,7 +395,7 @@ void Session::connect_peer(rust::Str hash, rust::Str ip, std::uint16_t port) con
   h.connect_peer(lt::tcp::endpoint(lt::make_address(std::string(ip)), port));
 }
 
-rust::String Session::stream_add(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str save_path) const {
+static lt::add_torrent_params parse_source(rust::Slice<const std::uint8_t> data, rust::Str magnet) {
   lt::add_torrent_params p;
   if (data.size() > 0) {
     lt::error_code ec;
@@ -407,6 +407,16 @@ rust::String Session::stream_add(rust::Slice<const std::uint8_t> data, rust::Str
     p = lt::parse_magnet_uri(std::string(magnet), ec);
     if (ec) throw std::runtime_error("磁力链接无效：" + ec.message());
   }
+  return p;
+}
+
+rust::String source_hash(rust::Slice<const std::uint8_t> data, rust::Str magnet) {
+  auto p = parse_source(data, magnet);
+  return lossy(p.ti ? hash_str(p.ti->info_hashes()) : hash_str(p.info_hashes));
+}
+
+rust::String Session::stream_add(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str save_path) const {
+  auto p = parse_source(data, magnet);
   std::string hash = p.ti ? hash_str(p.ti->info_hashes()) : hash_str(p.info_hashes);
   if (exists(hash)) return lossy(hash);
   p.save_path = std::string(save_path);

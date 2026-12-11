@@ -101,14 +101,15 @@ function useInvalidateSubscriptionData() {
 }
 
 export function useSubscribe() {
+  const online = useIsOnlineMode();
   const { t } = useTranslation();
   const invalidate = useInvalidateSubscriptionData();
   return useMutation<Subscription, AppError, { anime: AnimeSummary; range: EpisodeRange | null }>({
     mutationFn: ({ anime, range }) => ipc.subscribe(anime.id, range),
     onSuccess: (sub, { anime }) => {
       invalidate(anime.id, sub);
-      useFollowWatch.getState().add(sub.id);
-      toast.success(t("follow.followed", { name: displayName(sub.anime) }), t("follow.followedDesc"));
+      if (!online) useFollowWatch.getState().add(sub.id);
+      toast.success(t("follow.followed", { name: displayName(sub.anime) }), t(online ? "follow.followedOnlineDesc" : "follow.followedDesc"));
     },
     onError: (e) => toast.error(t("follow.failed"), e.message),
   });
@@ -174,10 +175,11 @@ export function useAcceptDowngrade() {
 }
 
 export function useUnsubscribe() {
+  const online = useIsOnlineMode();
   const { t } = useTranslation();
   const invalidate = useInvalidateSubscriptionData();
   return useMutation<void, AppError, Subscription>({
-    mutationFn: (sub) => ipc.unsubscribe(sub.id),
+    mutationFn: (sub) => ipc.unsubscribe(sub.id, online ? "online" : "library"),
     onSuccess: (_, sub) => {
       invalidate(sub.animeId, null);
       toast.info(t("follow.unfollowed", { name: displayName(sub.anime) }));

@@ -10,7 +10,6 @@ pub mod stream;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 tokio::task_local! {
     /// 发起命令的登录会话（服务端版按会话 Cookie 区分）：在线租约归属于「登录会话 + 客户端实例」，
@@ -35,21 +34,12 @@ pub fn scope_of_session(token: Option<&str>) -> String {
     }
 }
 
-/// 新建在线会话的入口：切回资源库模式后关闭，已开始的播放保留到正常离开或租约到期
-static ADMISSION: AtomicBool = AtomicBool::new(true);
 /// 在线会话正在使用的种子（规范化 info hash → 引用数）：资源库不在会话退出前把同一种子派发为活跃任务
 static IN_USE: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 
-pub fn close_admission() {
-    ADMISSION.store(false, Ordering::Release);
-}
-
-pub fn open_admission() {
-    ADMISSION.store(true, Ordering::Release);
-}
-
-pub fn admission_open() -> bool {
-    ADMISSION.load(Ordering::Acquire)
+#[cfg(aninest_lt)]
+pub(crate) fn any_in_use() -> bool {
+    IN_USE.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|m| !m.is_empty())
 }
 
 pub fn hash_in_use(hash: &str) -> bool {

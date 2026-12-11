@@ -66,6 +66,11 @@ impl GateState {
 
 /// 宿主的闸门状态。`epoch` 在每次状态变化时递增：长操作开始前记下，写入前复核没有变化
 pub struct Gate {
+    /// 设置切换持写锁，资源库副作用持读锁。先于设置锁和下载清理锁获取。
+    pub(crate) effects: tokio::sync::RwLock<()>,
+    // 刷新已持 refresh_lock，不能再排队等 effects（手动选集按相反顺序持锁）。
+    // 写方先独占 effects 再独占此锁，故等待 effects 的写方不会挡住正在进行的刷新。
+    refresh_effects: tokio::sync::RwLock<()>,
     state: AtomicU8,
     epoch: AtomicU64,
     storage: Mutex<StorageStatus>,
@@ -78,6 +83,8 @@ impl Default for Gate {
     fn default() -> Self {
         Self {
             state: AtomicU8::new(GateState::StorageNotReady.to_u8()),
+            effects: Default::default(),
+            refresh_effects: Default::default(),
             epoch: AtomicU64::new(0),
             storage: Mutex::new(StorageStatus {
                 ready: false,
@@ -95,6 +102,19 @@ impl Gate {
         // 启动时的初次判定不算重新打开：启动流程自己做整理与首轮刷新
         gate.take_reopened();
         gate
+    }
+
+    pub(crate) async fn begin_change(&self) -> (tokio::sync::RwLockWriteGuard<'_, ()>, tokio::sync::RwLockWriteGuard<'_, ()>) {
+        let effects = self.effects.write().await;
+        (effects, self.refresh_effects.write().await)
+    }
+
+    pub(crate) async fn library_refresh(&self, epoch: u64, mode: WatchMode) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
+        if mode != WatchMode::Library {
+            return None;
+        }
+        let guard = self.refresh_effects.read().await;
+        (self.open() && self.epoch() == epoch).then_some(guard)
     }
 
     /// 取走「闸门重新打开」标记（只有一个消费者：下载循环）
@@ -216,7 +236,7 @@ pub fn save_path_available(save_path: &Path) -> bool {
 }
 
 /// 下载循环每轮用的轻量检查：只看挂载与目录是否还在，不写盘（不让 NAS 硬盘无法休眠）。
-/// 写入探测由每 30 秒一次的闸门检查和手动继续时做
+/// 写入探测在初始化、保存设置、手动校验和恢复前做
 pub fn save_path_present(save_path: &Path) -> bool {
     let Some(parent) = save_path.parent() else { return false };
     if let Some(root) = media_root()
@@ -278,6 +298,44 @@ fn probe_writable(dir: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn refresh_waits_for_writers_and_rechecks_policy() {
+        use tokio::time::{Duration, timeout};
+        let gate = Gate::default();
+        let ready = StorageStatus { ready: true, issues: vec![] };
+        gate.update(&Settings::default(), ready.clone());
+        let epoch = gate.epoch();
+        for switched in [false, true] {
+            let writer = gate.begin_change().await;
+            let refresh = gate.library_refresh(epoch, WatchMode::Library);
+            tokio::pin!(refresh);
+            assert!(timeout(Duration::from_millis(10), &mut refresh).await.is_err());
+            if switched {
+                gate.close_for_switch(GateState::Online);
+                gate.update(&Settings::default(), ready.clone());
+            }
+            drop(writer);
+            assert_eq!(timeout(Duration::from_secs(1), refresh).await.unwrap().is_some(), !switched);
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_writer_cannot_block_refresh_behind_manual_selection() {
+        use tokio::time::{Duration, timeout};
+        let gate = Gate::default();
+        gate.update(&Settings::default(), StorageStatus { ready: true, issues: vec![] });
+        let _manual = gate.effects.read().await;
+        let writer = gate.begin_change();
+        tokio::pin!(writer);
+        assert!(timeout(Duration::from_millis(10), &mut writer).await.is_err());
+        assert!(
+            timeout(Duration::from_secs(1), gate.library_refresh(gate.epoch(), WatchMode::Library))
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
 
     #[test]
     fn unconfirmed_ranges_only_allow_known_short_shows() {

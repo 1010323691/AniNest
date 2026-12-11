@@ -2,7 +2,7 @@
 //!
 //! - 章节来自 Bangumi（正片与特别篇分开查询，正片口径与订阅、放送统计一致）；章节缺失时用总集数、
 //!   正式库文件与已有进度补出可选集，并标记 `needsLookup` 供界面触发资源站反查
-//! - 本地命中只认未标删、文件实际可读、番剧与集号都对得上的正式媒体；排队与未完成任务、在线缓存都不算
+//! - 目录按库记录提示本地版本，点播时再确认这一集的文件实际可读；排队与未完成任务、在线缓存都不算
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ pub struct PlayEpisode {
     pub title: String,
     pub airdate: Option<String>,
     pub aired: bool,
-    /// 正式库里可读的文件（多个版本时取最近入库的；界面可在媒体库里选其他版本）
+    /// 正式库里未标记丢失的文件（多个版本时取最近入库的；界面可在媒体库里选其他版本）
     pub local_media_id: Option<i64>,
     pub local_versions: usize,
     pub progress: Option<Progress>,
@@ -116,23 +116,8 @@ pub async fn play_catalog(host: &Host, anime_id: i64) -> AppResult<PlayCatalog> 
         }
     }
 
-    // 正式库：未标删、未丢失且文件可读的才是本地命中；没有章节的集同样列出
-    let files: Vec<(i64, i64, String)> = sqlx::query_as(
-        "SELECT id, episode, path FROM media_file WHERE anime_id = ? AND episode IS NOT NULL AND deleted = 0 AND missing = 0 ORDER BY added_at DESC, id DESC",
-    )
-    .bind(anime_id)
-    .fetch_all(&host.db)
-    .await?;
-    let readable: Vec<(i64, i64)> = tokio::task::spawn_blocking(move || {
-        files
-            .into_iter()
-            .filter(|(_, _, path)| crate::library::fsutil::long_path(&PathBuf::from(path)).is_file())
-            .map(|(id, ep, _)| (id, ep))
-            .collect()
-    })
-    .await
-    .unwrap_or_default();
-    for (id, ep) in readable {
+    // 目录只查索引，避免打开整季文件唤醒 NAS。实际点播由 local_media 复核。
+    for (id, ep) in indexed_media(&host.db, anime_id).await? {
         let e = list.entry(sort_key(EpisodeKind::Ep, ep as f64)).or_insert_with(|| PlayEpisode {
             key: EpisodeKey::main(ep).to_string(),
             kind: EpisodeKind::Ep,
@@ -203,7 +188,7 @@ fn sort_key(kind: EpisodeKind, number: f64) -> (u8, i64) {
 fn resume_target(episodes: &[PlayEpisode]) -> Option<String> {
     let latest = episodes
         .iter()
-        .filter_map(|e| e.progress.as_ref().map(|p| (e, p)))
+        .filter_map(|e| e.progress.as_ref().filter(|p| p.finished || p.position > 0.).map(|p| (e, p)))
         .max_by(|a, b| a.1.updated_at.cmp(&b.1.updated_at));
     if let Some((e, p)) = latest {
         if !p.finished && p.position > 0.0 {
@@ -222,19 +207,37 @@ fn resume_target(episodes: &[PlayEpisode]) -> Option<String> {
         .map(|e| e.key.clone())
 }
 
-/// 正式库里这一集现在能不能直接播放（点集、创建在线会话前都重新检查）：返回最近入库的可读文件
+async fn indexed_media(db: &sqlx::SqlitePool, anime_id: i64) -> AppResult<Vec<(i64, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT id, episode FROM media_file WHERE anime_id = ? AND episode IS NOT NULL
+        AND deleted = 0 AND missing = 0 ORDER BY added_at DESC, id DESC",
+    )
+    .bind(anime_id)
+    .fetch_all(db)
+    .await?)
+}
+
+fn readable_file(path: &str) -> bool {
+    let path = crate::library::fsutil::long_path(&PathBuf::from(path));
+    path.is_file() && std::fs::File::open(path).and_then(|f| f.metadata()).is_ok_and(|m| m.len() > 0)
+}
+
+/// 正式库里这一集现在能不能直接播放（点集、创建在线会话前都重新检查）：优先继续上次观看的版本，同进度再选最近入库的可读文件
 pub async fn local_media(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Option<i64>> {
     let Some(ep) = key.main_episode() else { return Ok(None) };
-    let files: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, path FROM media_file WHERE anime_id = ? AND episode = ? AND deleted = 0 AND missing = 0 ORDER BY added_at DESC, id DESC")
-            .bind(anime_id)
-            .bind(ep)
-            .fetch_all(&host.db)
-            .await?;
+    let files: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT m.id, m.path FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id
+            WHERE m.anime_id = ? AND m.episode = ? AND m.deleted = 0
+            ORDER BY COALESCE(h.marked_at, h.updated_at) DESC, m.added_at DESC, m.id DESC",
+    )
+    .bind(anime_id)
+    .bind(ep)
+    .fetch_all(&host.db)
+    .await?;
     let (hit, gone) = tokio::task::spawn_blocking(move || {
         let mut gone = Vec::new();
         for (id, path) in files {
-            if crate::library::fsutil::long_path(&PathBuf::from(&path)).is_file() {
+            if readable_file(&path) {
                 return (Some(id), gone);
             }
             gone.push(id);
@@ -247,12 +250,86 @@ pub async fn local_media(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppRes
     for id in gone {
         sqlx::query("UPDATE media_file SET missing = 1 WHERE id = ?").bind(id).execute(&host.db).await?;
     }
+    if let Some(id) = hit {
+        // 上次播放的版本可能已经从库中删除。只给命中的文件接续较新的剧集记录，保留更新的手动标记。
+        let mut conn = host.db.acquire().await?;
+        progress::attach_to_media(&mut conn, Some(id)).await?;
+        sqlx::query("UPDATE media_file SET missing=0 WHERE id=? AND missing=1")
+            .bind(id)
+            .execute(&mut *conn)
+            .await?;
+    }
     Ok(hit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn two_local_versions() -> (tempfile::TempDir, Host) {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(tmp.path()).await;
+        let lib = crate::library::service::Library { db: &host.db };
+        sqlx::query("INSERT INTO anime(id,name,name_cn) VALUES (1,'A','A')")
+            .execute(&host.db)
+            .await
+            .unwrap();
+        for name in ["old.mp4", "new.mp4"] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, b"x").unwrap();
+            lib.register(Some(1), "A", Some(1), &path, 1, "scan", None).await.unwrap();
+        }
+        (tmp, host)
+    }
+
+    #[tokio::test]
+    async fn local_target_keeps_progress_after_watched_version_is_deleted() {
+        let (_tmp, host) = two_local_versions().await;
+        let lib = crate::library::service::Library { db: &host.db };
+        lib.save_progress(1, 164., Some(1400.), false).await.unwrap();
+        lib.forget(1).await.unwrap();
+        let key = EpisodeKey::main(1);
+        assert_eq!(local_media(&host, 1, &key).await.unwrap(), Some(2));
+        assert_eq!(lib.file(2).await.unwrap().position, Some(164.));
+    }
+
+    #[tokio::test]
+    async fn local_target_resumes_the_last_version_and_recovers_when_offline() {
+        let (tmp, host) = two_local_versions().await;
+        let lib = crate::library::service::Library { db: &host.db };
+        let key = EpisodeKey::main(1);
+        assert_eq!(local_media(&host, 1, &key).await.unwrap(), Some(2));
+        lib.save_progress(1, 164., Some(1400.), false).await.unwrap();
+        assert_eq!(local_media(&host, 1, &key).await.unwrap(), Some(1));
+        assert_eq!(lib.file(1).await.unwrap().position, Some(164.));
+        std::fs::remove_file(tmp.path().join("old.mp4")).unwrap();
+        assert_eq!(local_media(&host, 1, &key).await.unwrap(), Some(2));
+        assert_eq!(lib.file(2).await.unwrap().position, Some(164.));
+        lib.set_watched(&[2], false, true).await.unwrap();
+        assert_eq!(local_media(&host, 1, &key).await.unwrap(), Some(2));
+        assert_eq!(lib.file(2).await.unwrap().position, None);
+    }
+
+    #[tokio::test]
+    async fn catalog_uses_index_and_playback_rechecks_only_requested_episode() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime(id,name,name_cn) VALUES (1,'A','A');
+            INSERT INTO media_file(id,anime_id,title,episode,path,size,source,missing,deleted) VALUES
+            (1,1,'A',1,'offline/1.mp4',1,'import',0,0),
+            (2,1,'A',1,'offline/1b.mp4',1,'import',0,0),
+            (3,1,'A',2,'offline/2.mp4',1,'import',0,0),
+            (4,1,'A',3,'offline/3.mp4',1,'import',1,0),
+            (5,1,'A',4,'offline/4.mp4',1,'import',0,1)",
+        )
+        .execute(&host.db)
+        .await
+        .unwrap();
+        assert_eq!(indexed_media(&host.db, 1).await.unwrap(), [(3, 2), (2, 1), (1, 1)]);
+        assert_eq!(local_media(&host, 1, &EpisodeKey::main(1)).await.unwrap(), None);
+        assert_eq!(indexed_media(&host.db, 1).await.unwrap(), [(3, 2)]);
+    }
 
     fn ep(key: &str, aired: bool, progress: Option<(f64, bool, &str)>) -> PlayEpisode {
         let k = EpisodeKey::parse(key).unwrap();
@@ -277,6 +354,8 @@ mod tests {
 
     #[test]
     fn resume_prefers_unfinished_then_next_then_first_aired() {
+        let reset = vec![ep("ep:1", true, Some((0., false, "2026-01-02"))), ep("ep:2", true, None)];
+        assert_eq!(resume_target(&reset).as_deref(), Some("ep:1"));
         let list = vec![ep("ep:1", true, None), ep("ep:2", true, None), ep("ep:3", false, None)];
         assert_eq!(resume_target(&list).as_deref(), Some("ep:1"));
         let list = vec![

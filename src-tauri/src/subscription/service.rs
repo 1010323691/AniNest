@@ -576,6 +576,7 @@ impl SubscriptionPatch {
             || self.include_words.is_some()
             || self.exclude_words.is_some()
             || self.episode_offset.is_some()
+            || self.confirm_range.is_some()
             || self.start_episode.is_some()
             || self.skipped_episodes.is_some()
             || self.include_any.is_some()
@@ -1417,6 +1418,7 @@ impl SubscriptionService<'_> {
         .execute(&mut *tx)
         .await?;
         if let Some(confirmed) = range_flag {
+            sub.range_confirmed = confirmed;
             sqlx::query("UPDATE subscription SET range_confirmed = ? WHERE id = ?")
                 .bind(confirmed)
                 .bind(id)
@@ -1498,10 +1500,11 @@ impl SubscriptionService<'_> {
         // 在线已看第 2 集不会抵消正式库里未看的第 1 集
         let watched = crate::library::progress::watched_main_episodes(self.db, subscription.anime_id).await?;
         let watched_count = downloaded.iter().filter(|(e,)| watched.contains(e)).count() as i64;
-        let (last_watched_at,): (Option<String>,) = sqlx::query_as("SELECT MAX(updated_at) FROM episode_progress WHERE anime_id = ?")
-            .bind(subscription.anime_id)
-            .fetch_one(self.db)
-            .await?;
+        let (last_watched_at,): (Option<String>,) =
+            sqlx::query_as("SELECT MAX(updated_at) FROM episode_progress WHERE anime_id = ? AND (finished=1 OR position>0)")
+                .bind(subscription.anime_id)
+                .fetch_one(self.db)
+                .await?;
         Ok(SubscriptionView {
             subscription,
             anime: anime.into(),
@@ -1530,9 +1533,17 @@ impl SubscriptionService<'_> {
 
     /// 刷新单个订阅：拉取 RSS → 入库新资源 → 为缺失的集数自动选择最佳资源。
     /// 失败原因写入 `last_error`，需要用户留意的提示（例如来源未确认）写入 `last_notice`。
-    pub async fn refresh(&self, custom: &CustomRss, sites: &SiteSearch, bangumi: &Bangumi, settings: &Settings, id: i64) -> AppResult<RefreshOutcome> {
+    pub async fn refresh(
+        &self,
+        custom: &CustomRss,
+        sites: &SiteSearch,
+        bangumi: &Bangumi,
+        settings: &Settings,
+        id: i64,
+        policy: (&crate::core::policy::Gate, u64),
+    ) -> AppResult<RefreshOutcome> {
         let mut sub = self.get(id).await?;
-        let result = self.refresh_inner(custom, sites, bangumi, settings, &mut sub).await;
+        let result = self.refresh_inner(custom, sites, bangumi, settings, &mut sub, policy).await;
         let (error, notice) = match &result {
             Ok((_, notice)) => (None, notice.clone()),
             Err(e) => (Some(e.to_string()), None),
@@ -1717,7 +1728,10 @@ impl SubscriptionService<'_> {
         bangumi: &Bangumi,
         settings: &Settings,
         sub: &mut Subscription,
+        (gate, epoch): (&crate::core::policy::Gate, u64),
     ) -> AppResult<(RefreshOutcome, Option<String>)> {
+        // 网络请求不持策略锁。写入前等待短暂的设置或下载操作，随后复核策略是否仍然有效。
+        let library_effects = || gate.library_refresh(epoch, settings.general.watch_mode);
         let (name, name_cn, air_date, mut eps, known_aliases, _) = self.anime_info(sub.anime_id).await?;
         let extra = bangumi.data.entry(sub.anime_id, air_date.as_deref(), Utc::now().timestamp());
         self.save_schedule(sub.anime_id, extra.as_ref()).await?;
@@ -1756,7 +1770,9 @@ impl SubscriptionService<'_> {
                 air_date: root.as_ref().map_or(air_date.as_deref(), |r| r.air_date.as_deref()),
                 tmdb: root_extra.as_ref().and_then(|e| e.tmdb_show),
             };
-            if let Err(e) = crate::library::sidecar::write(&crate::library::fsutil::long_path(&show), &info) {
+            if let Some(_effects) = library_effects().await
+                && let Err(e) = crate::library::sidecar::write(&crate::library::fsutil::long_path(&show), &info)
+            {
                 tracing::warn!(id = sub.anime_id, error = %e, "写入番剧信息文件失败");
             }
         }
@@ -1813,7 +1829,9 @@ impl SubscriptionService<'_> {
                 },
                 Some(direct) => Some((direct, false)),
             };
-            if let Some((offset, chained)) = resolved {
+            if let Some((offset, chained)) = resolved
+                && let Some(_effects) = library_effects().await
+            {
                 let source = offset.map(|n| if chained && n > 0 { "chain" } else { "direct" });
                 // 章节从 1 编号、前传链又推不出偏移的 TV 番可能是续作：集号一律待确认
                 let unresolved = if chained && offset.is_none() {
@@ -1867,6 +1885,7 @@ impl SubscriptionService<'_> {
             )
             .await?;
 
+        let effects = library_effects().await;
         let mut seen = Seen::default();
         let existing: Vec<(String, Option<String>, String, Option<String>)> =
             sqlx::query_as("SELECT guid, info_hash, title, site FROM release WHERE subscription_id = ?")
@@ -1931,7 +1950,7 @@ impl SubscriptionService<'_> {
                     .bind(duplicate.as_deref().unwrap_or(&item.guid))
                     .execute(&mut *tx)
                     .await?;
-                if f.proven_absolute {
+                if effects.is_some() && f.proven_absolute {
                     // 同标题的镜像补齐原始发布时间证据，人工确认优先。
                     sqlx::query(
                         "UPDATE release SET episode = ?, ep_to = NULL, alternate_episode = NULL, alternate_ep_to = NULL,
@@ -1949,12 +1968,13 @@ impl SubscriptionService<'_> {
             }
         }
         tx.commit().await?;
-        self.reparse(sub).await?;
-        self.adopt_series_numbering(sub.id, &series_groups).await?;
-        if let Some(episodes) = chapters.as_deref() {
-            self.resolve_local_numbers(sub.id, numbering, episodes).await?;
+        if effects.is_some() {
+            self.reparse(sub).await?;
+            self.adopt_series_numbering(sub.id, &series_groups).await?;
+            if let Some(episodes) = chapters.as_deref() {
+                self.resolve_local_numbers(sub.id, numbering, episodes).await?;
+            }
         }
-
         // 没有按番剧页定位到的来源、也没有确认过番名的资源时提示用户
         let keyword_only = !batches.iter().any(|b| b.site.is_none() || b.verified);
         let mut notices = Vec::new();
@@ -1982,7 +2002,7 @@ impl SubscriptionService<'_> {
         // 按最新的订阅设置选源：刷新期间可能已被暂停或改了偏好
         let latest = self.get(sub.id).await?;
         let unchanged = latest.keyword == sub.keyword && latest.custom_feed_url == sub.custom_feed_url;
-        if latest.status == "active" && !latest.draft && unchanged {
+        if effects.is_some() && latest.status == "active" && !latest.draft && unchanged {
             let sub = &latest;
             outcome.selected = self.auto_select(sub, settings).await?;
             if settings.subscription.auto_upgrade {
@@ -2120,9 +2140,8 @@ impl SubscriptionService<'_> {
             Some(n) if n > eps.unwrap_or(0) => Some(n),
             _ => eps,
         };
-        // 未追番：只读地按章节推算偏移（不写回订阅）
-        if sub.id == 0
-            && sub.episode_offset.is_none()
+        // 在线追番不会写回自动偏移。和未追番一样，缺少已知偏移时只在本次查询中推算。
+        if sub.effective_offset().is_none()
             && let Some(Some(offset)) = chapters.as_deref().map(direct_offset)
         {
             sub.auto_offset = Some(offset);
@@ -4429,7 +4448,14 @@ mod tests {
             .map(|s| s.id.clone())
             .collect();
         let out = svc
-            .refresh(&CustomRss::new(http.clone()), &search, &bangumi, &settings, 1)
+            .refresh(
+                &CustomRss::new(http.clone()),
+                &search,
+                &bangumi,
+                &settings,
+                1,
+                (&crate::core::policy::Gate::default(), 0),
+            )
             .await
             .expect("refresh");
         let sub = svc.get(1).await.expect("sub");

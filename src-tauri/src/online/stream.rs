@@ -85,6 +85,8 @@ pub struct FileOption {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeaseView {
+    /// 播放进度的宿主时钟采样值，心跳时重新采样。
+    pub host_time_us: i64,
     pub playback_id: String,
     /// 读取凭据：只授权这个租约所选文件的媒体与字幕
     pub token: String,
@@ -118,6 +120,7 @@ struct Lease {
     hash: String,
     target_episode: Option<i64>,
     file: Option<i32>,
+    admitted: bool,
     options: Vec<FileOption>,
     phase: Phase,
     reason: Option<String>,
@@ -151,6 +154,7 @@ struct State {
 }
 
 pub struct Manager {
+    creating: Mutex<()>,
     state: Mutex<State>,
     backend: Mutex<Option<Arc<dyn StreamBackend>>>,
     cache_dir: PathBuf,
@@ -160,16 +164,10 @@ pub struct Manager {
     changed: tokio::sync::Notify,
 }
 
-fn random_hex(bytes: usize) -> String {
+fn random_hex(bytes: usize) -> AppResult<String> {
     let mut raw = vec![0u8; bytes];
-    if getrandom_fill(&mut raw).is_err() {
-        // 退化为时间与地址混合（只在系统随机源不可用时）
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        for (i, b) in raw.iter_mut().enumerate() {
-            *b = (t >> ((i % 16) * 8)) as u8 ^ (i as u8).wrapping_mul(31);
-        }
-    }
-    raw.iter().map(|b| format!("{b:02x}")).collect()
+    getrandom_fill(&mut raw).map_err(|_| AppError::Platform("无法生成在线播放凭据".into()))?;
+    Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(feature = "media")]
@@ -185,6 +183,7 @@ fn getrandom_fill(_: &mut [u8]) -> Result<(), ()> {
 impl Manager {
     pub fn new(cache_dir: PathBuf) -> Self {
         Self {
+            creating: Mutex::new(()),
             state: Mutex::new(State::default()),
             backend: Mutex::new(None),
             cache_dir,
@@ -231,13 +230,17 @@ impl Manager {
                     _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                     _ = cancel.cancelled() => break,
                 }
+                if me.closed.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
                 let settings = host.settings.read().await.clone();
                 if let Err(e) = me.tick(&host, &settings).await {
                     tracing::debug!(error = %e, "在线会话维护失败");
                 }
                 if last_clean.elapsed() >= Duration::from_secs(600) {
                     last_clean = Instant::now();
-                    me.clean_cache(None).await;
+                    let _guard = me.creating.lock().await;
+                    me.cache_fits(None, None).await;
                 }
             }
         });
@@ -255,24 +258,36 @@ impl Manager {
         release: &FoundRelease,
         torrent: StreamSourceOwned,
     ) -> AppResult<LeaseView> {
+        let _guard = self.creating.lock().await;
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(AppError::conflict_t("onlineClosed", "服务正在退出"));
         }
         let settings = host.settings.read().await.clone();
-        if let Some(id) = self.state.lock().await.idem.get(&(owner.to_owned(), idem.to_owned())).cloned()
-            && let Ok(v) = self.view(&id, owner).await
-        {
-            return Ok(v);
-        }
+        // 远程取种期间可能已登出，先拒绝这类请求，再在登记租约时原子复核。
+        #[cfg(feature = "server")]
+        crate::server::check_stream_session().await?;
         {
             let st = self.state.lock().await;
+            if let Some(id) = st.idem.get(&(owner.to_owned(), idem.to_owned())) {
+                let l = st.leases.get(id).filter(|l| l.owner == owner && l.phase != Phase::Ended).ok_or_else(expired)?;
+                return Ok(view_of(l, st.torrents.get(&l.hash)));
+            }
             let live = st.leases.values().filter(|l| l.phase != Phase::Ended).count();
             if live >= MAX_LEASES {
                 return Err(AppError::conflict_t("onlineBusy", "同时在线播放的会话太多，请先关闭其他播放"));
             }
         }
-        self.clean_cache(Some(release.size.unwrap_or(0).max(0) as u64)).await;
+        // 合集按实际选中的文件计费，未知大小的磁力在拿到元数据后复核。
+        let estimate = if release.is_batch || release.ep_to.is_some() {
+            0
+        } else {
+            release.size.unwrap_or(0).max(0) as u64
+        };
+        tokio::fs::create_dir_all(&self.cache_dir).await?;
         let save_path = self.cache_dir.join(source_dir(&torrent));
+        if estimate > CACHE_QUOTA || !self.cache_fits(None, Some((save_path.clone(), estimate))).await {
+            return Err(AppError::conflict_t("cacheFull", "在线播放缓存空间不足"));
+        }
         tokio::fs::create_dir_all(&save_path).await?;
         tokio::fs::write(save_path.join(MARKER), b"").await?;
         let sp = save_path.clone();
@@ -314,10 +329,14 @@ impl Manager {
             files_sig: Vec::new(),
             deadline_sig: Vec::new(),
         });
-        let id = random_hex(12);
+        self.ensure_driver(host);
+        // revoke 同样在 state 锁中结束租约。复核之后发生的登出必能看到新租约。
+        #[cfg(feature = "server")]
+        crate::server::check_stream_session().await?;
+        let id = random_hex(12)?;
         let lease = Lease {
             id: id.clone(),
-            token: random_hex(16),
+            token: random_hex(16)?,
             owner: owner.to_owned(),
             anime_id,
             key: key.clone(),
@@ -325,6 +344,7 @@ impl Manager {
             hash: hash.clone(),
             target_episode: key.main_episode(),
             file: None,
+            admitted: false,
             options: Vec::new(),
             phase: Phase::Metadata,
             reason: None,
@@ -340,10 +360,9 @@ impl Manager {
         };
         st.leases.insert(id.clone(), lease);
         st.idem.insert((owner.to_owned(), idem.to_owned()), id.clone());
-        drop(st);
         super::mark_in_use(&hash, true);
+        drop(st);
         tracing::info!(anime_id, episode = %key, %hash, "在线播放：已加入种子，等待元数据");
-        self.ensure_driver(host);
         self.view(&id, owner).await
     }
 
@@ -429,6 +448,9 @@ impl Manager {
         let l = st.leases.get(id).filter(|l| l.phase != Phase::Ended).ok_or_else(expired)?;
         if !crate::core::policy::constant_eq(l.token.as_bytes(), token.as_bytes()) {
             return Err(AppError::NotFound);
+        }
+        if !l.admitted {
+            return Err(not_ready());
         }
         let t = st.torrents.get(&l.hash).ok_or_else(expired)?;
         let (Some(meta), Some(index)) = (t.meta.as_ref(), l.file) else {
@@ -519,12 +541,35 @@ impl Manager {
                 advance(l, t);
             }
         }
+        // 仅在选中或确认文件时检查一次。单一维护循环依次预留，未获准前不能设置分片优先级。
+        let pending: Vec<String> = self
+            .state
+            .lock()
+            .await
+            .leases
+            .values()
+            .filter(|l| l.phase == Phase::Buffering && !l.admitted)
+            .map(|l| l.id.clone())
+            .collect();
+        for id in pending {
+            let _guard = self.creating.lock().await;
+            let fits = self.cache_fits(Some(&id), None).await;
+            let mut st = self.state.lock().await;
+            if let Some(l) = st.leases.get_mut(&id).filter(|l| l.phase == Phase::Buffering) {
+                if fits {
+                    l.admitted = true;
+                } else {
+                    l.phase = Phase::Failed;
+                    l.reason = Some("cacheFull".into());
+                }
+            }
+        }
         // 已选文件的租约：查询已校验范围，更新阶段
         let active: Vec<(String, String, i32, i64)> = {
             let st = self.state.lock().await;
             st.leases
                 .values()
-                .filter(|l| matches!(l.phase, Phase::Buffering | Phase::Ready))
+                .filter(|l| l.admitted && matches!(l.phase, Phase::Buffering | Phase::Ready))
                 .filter_map(|l| l.file.map(|f| (l.id.clone(), l.hash.clone(), f, l.cursor)))
                 .collect()
         };
@@ -564,7 +609,7 @@ impl Manager {
                 p += 1;
             }
             let mut st = self.state.lock().await;
-            if let Some(l) = st.leases.get_mut(&id) {
+            if let Some(l) = st.leases.get_mut(&id).filter(|l| matches!(l.phase, Phase::Buffering | Phase::Ready)) {
                 if verified > l.verified {
                     l.last_progress = Instant::now();
                 }
@@ -607,6 +652,7 @@ impl Manager {
             self.reschedule(hash, settings).await;
         }
         // 没有租约的种子：停止获取，闲置一段时间后从内核移除（缓存文件留给冷缓存清理）
+        let _guard = self.creating.lock().await;
         let idle: Vec<String> = {
             let mut st = self.state.lock().await;
             let State { leases, torrents, .. } = &mut *st;
@@ -629,6 +675,7 @@ impl Manager {
                 tracing::info!(%hash, "在线种子闲置，已停止");
             }
         }
+        drop(_guard);
         // 速率分配：有在线租约时在线内核优先，资源库内核让出带宽
         self.apply_rates(host, settings).await;
         self.changed.notify_waiters();
@@ -644,7 +691,7 @@ impl Manager {
             let leases: Vec<&Lease> = st
                 .leases
                 .values()
-                .filter(|l| l.hash == hash && l.file.is_some() && matches!(l.phase, Phase::Buffering | Phase::Ready))
+                .filter(|l| l.hash == hash && l.admitted && l.file.is_some() && matches!(l.phase, Phase::Buffering | Phase::Ready))
                 .collect();
             let mut files: BTreeSet<i32> = BTreeSet::new();
             let mut queues: Vec<Vec<i32>> = Vec::new();
@@ -750,21 +797,49 @@ impl Manager {
         }
     }
 
-    /// 回收冷缓存：只动带标记的受管目录；正在使用的种子目录保留。`need` 为即将新增的大小
-    pub async fn clean_cache(&self, need: Option<u64>) {
-        let in_use: Vec<PathBuf> = self.state.lock().await.torrents.values().map(|t| t.save_path.clone()).collect();
-        let dir = self.cache_dir.clone();
-        let need = need.unwrap_or(0);
-        let res = tokio::task::spawn_blocking(move || clean_dir(&dir, &in_use, need)).await;
-        if let Ok(Some(n)) = res.map_err(|_| ())
-            && n > 0
-        {
-            tracing::info!(n, "已回收在线播放缓存");
+    /// 回收冷缓存：只动带标记的受管目录；正在使用的种子目录保留。准入按当前租约和候选文件合计
+    async fn cache_fits(&self, candidate: Option<&str>, incoming: Option<(PathBuf, u64)>) -> bool {
+        let st = self.state.lock().await;
+        let mut in_use: Vec<PathBuf> = st.torrents.values().map(|t| t.save_path.clone()).collect();
+        let incoming = incoming.filter(|(path, _)| !in_use.contains(path));
+        if let Some((path, _)) = &incoming {
+            in_use.push(path.clone());
         }
+        // 相同种子的多租约共享文件。磁盘已有部分由 dir_size 统计，只预留余量。
+        let mut files = HashMap::new();
+        for l in st
+            .leases
+            .values()
+            .filter(|l| matches!(l.phase, Phase::Buffering | Phase::Ready | Phase::Complete) && (l.admitted || candidate == Some(l.id.as_str())))
+        {
+            let Some(t) = st.torrents.get(&l.hash) else { return false };
+            let Some(meta) = &t.meta else { return false };
+            let Some(video) = meta.files.iter().find(|f| Some(f.index) == l.file) else {
+                return false;
+            };
+            let subs = paired_subtitles(meta, video);
+            for f in meta.files.iter().filter(|f| f.index == video.index || subs.contains(&f.index)) {
+                let Some(path) = safe_join(&t.save_path, &f.path) else { return false };
+                files.insert(path, f.size.max(0) as u64);
+            }
+        }
+        drop(st);
+        let dir = self.cache_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let estimate = incoming.map_or(0, |(path, size)| size.saturating_sub(dir_size(&path)));
+            let need = files.into_iter().fold(estimate, |sum, (path, size)| {
+                let written = std::fs::metadata(path).map(|m| allocated(&m)).unwrap_or(0);
+                sum.saturating_add(size.saturating_sub(written))
+            });
+            clean_dir(&dir, &in_use, need).is_some()
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// 宿主停止：关闭准入、撤销全部租约、唤醒等待中的读取，再停止内核
     pub async fn shutdown(&self) {
+        let _guard = self.creating.lock().await;
         self.closed.store(true, std::sync::atomic::Ordering::Release);
         self.revoke("").await;
         if let Some(b) = self.backend.lock().await.take() {
@@ -853,6 +928,7 @@ fn view_of(l: &Lease, t: Option<&Torrent>) -> LeaseView {
         })
     });
     LeaseView {
+        host_time_us: crate::library::progress::host_seq(),
         playback_id: l.id.clone(),
         token: l.token.clone(),
         phase: l.phase,
@@ -984,12 +1060,21 @@ pub fn choose_file(meta: &StreamMeta, target: Option<i64>) -> (Option<i32>, Vec<
     (None, options)
 }
 
-/// 与所选视频同名（去掉扩展名后为前缀）的外挂字幕
+/// 只配对同目录、同主名的字幕，允许 .zh-Hans 等语言后缀。不要把 10 或 1.5 集当作第 1 集。
 fn paired_subtitles(meta: &StreamMeta, video: &StreamFile) -> Vec<i32> {
-    let stem = Path::new(&video.path).with_extension("").to_string_lossy().into_owned();
+    let Some((stem, _)) = video.path.rsplit_once('.') else { return Vec::new() };
     meta.files
         .iter()
-        .filter(|f| !f.pad && f.size < (32 << 20) && crate::library::fsutil::is_subtitle(Path::new(&f.path)) && f.path.starts_with(&stem))
+        .filter(|f| {
+            let Some(tail) = f.path.strip_prefix(stem).and_then(|s| s.strip_prefix('.')) else {
+                return false;
+            };
+            !f.pad
+                && f.size < (32 << 20)
+                && !tail.contains(['/', '\\'])
+                && !tail.starts_with(|c: char| c.is_ascii_digit())
+                && crate::library::fsutil::is_subtitle(Path::new(&f.path))
+        })
         .map(|f| f.index)
         .collect()
 }
@@ -1006,6 +1091,9 @@ fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
 
 /// 清理缓存目录：只删带标记的子目录；先删闲置超过期限的，再按最近使用由旧到新删到总量与空闲空间满足要求
 fn clean_dir(dir: &Path, in_use: &[PathBuf], need: u64) -> Option<usize> {
+    if need > CACHE_QUOTA {
+        return None;
+    }
     let entries = std::fs::read_dir(dir).ok()?;
     let mut dirs: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
     for e in entries.flatten() {
@@ -1019,7 +1107,7 @@ fn clean_dir(dir: &Path, in_use: &[PathBuf], need: u64) -> Option<usize> {
     dirs.sort_by_key(|(_, m, _)| *m);
     let mut total: u64 = dirs.iter().map(|d| d.2).sum::<u64>() + in_use.iter().map(|p| dir_size(p)).sum::<u64>();
     let mut removed = 0;
-    let free = || fs4::available_space(dir).unwrap_or(u64::MAX);
+    let free = || fs4::available_space(dir).unwrap_or(0);
     for (p, modified, size) in dirs {
         let stale = modified.elapsed().is_ok_and(|e| e > CACHE_IDLE);
         let over = total + need > CACHE_QUOTA || free() < MIN_FREE + need;
@@ -1035,7 +1123,7 @@ fn clean_dir(dir: &Path, in_use: &[PathBuf], need: u64) -> Option<usize> {
             Err(e) => tracing::debug!(path = %p.display(), error = %e, "回收在线缓存失败，稍后重试"),
         }
     }
-    Some(removed)
+    (total.saturating_add(need) <= CACHE_QUOTA && free() >= MIN_FREE + need).then_some(removed)
 }
 
 fn dir_size(p: &Path) -> u64 {
@@ -1120,6 +1208,24 @@ mod tests {
     }
 
     #[test]
+    fn subtitles_match_only_the_selected_episode_in_its_directory() {
+        let m = meta(&[
+            ("P/Show - 1.mkv", 5 << 20),
+            ("P/Show - 10.mkv", 5 << 20),
+            ("P/Show - 1.5.mkv", 5 << 20),
+            ("P/Show - 1.ass", 10),
+            ("P/Show - 1.zh-Hans.srt", 10),
+            ("P/Show - 10.ass", 10),
+            ("P/Show - 1.5.sc.ass", 10),
+            ("P/Show - 1.extra/sub.ass", 10),
+            ("P/Show - 1.extra\\sub.ass", 10),
+        ]);
+        assert_eq!(paired_subtitles(&m, &m.files[0]), vec![3, 4]);
+        assert_eq!(paired_subtitles(&m, &m.files[1]), vec![5]);
+        assert_eq!(paired_subtitles(&m, &m.files[2]), vec![6]);
+    }
+
+    #[test]
     fn picks_the_only_video_or_the_unique_episode_match() {
         let m = meta(&[
             ("Show/[G] Show - 01 [1080p].mkv", 100 << 20),
@@ -1185,7 +1291,11 @@ mod tests {
         // 不超额、不过期：保留
         assert_eq!(clean_dir(tmp.path(), &[], 0), Some(0));
         // 需要的空间超过总量：回收受管目录，不碰其他目录
-        assert_eq!(clean_dir(tmp.path(), &[], CACHE_QUOTA), Some(1));
+        assert!(clean_dir(tmp.path(), &[], CACHE_QUOTA + 1).is_none());
+        assert!(marked.exists());
+        assert!(clean_dir(tmp.path(), std::slice::from_ref(&marked), CACHE_QUOTA).is_none());
+        assert!(marked.exists());
+        let _ = clean_dir(tmp.path(), &[], CACHE_QUOTA);
         assert!(!marked.exists() && foreign.exists());
     }
 }

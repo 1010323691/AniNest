@@ -35,7 +35,6 @@ function browserCanPlay(path: string): boolean {
 }
 
 const streamBase = (l: LeaseView) => mediaHref(`/api/stream/${l.playbackId}/${l.token}`);
-const seqNow = () => Date.now();
 
 /** 在线播放页：边下边播宿主的在线会话，进度写入剧集级记录 */
 export function OnlinePlayer() {
@@ -50,7 +49,24 @@ function OnlineStage({ session }: { session: OnlineSession }) {
   const settings = useSettings().data;
   const playEpisode = usePlayEpisode();
   const { ref } = session;
-  const [lease, setLease] = useState<LeaseView>(session.lease);
+  const [lease, updateLease] = useState<LeaseView>(session.lease);
+  // 以宿主采样值为基准，只用客户端单调时钟计时。忽略乱序心跳，连续回调也分配不同序号。
+  const clock = useRef({ sample: session.lease.hostTimeUs, base: session.lease.hostTimeUs, at: performance.now(), last: 0 });
+  const setLease = (next: LeaseView) => {
+    const c = clock.current;
+    if (next.hostTimeUs < c.sample) return;
+    c.sample = next.hostTimeUs;
+    const now = performance.now();
+    // 延迟到达的心跳不能把时钟拨慢，避免刚做的本地操作挡住接下来的在线写回。
+    c.base = Math.max(next.hostTimeUs, c.base + Math.floor((now - c.at) * 1000));
+    c.at = now;
+    updateLease(next);
+  };
+  const seqNow = () => {
+    const c = clock.current;
+    c.last = Math.max(c.last + 1, c.base + Math.floor((performance.now() - c.at) * 1000));
+    return c.last;
+  };
   const [expired, setExpired] = useState(false);
   const [src, setSrc] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
@@ -64,7 +80,7 @@ function OnlineStage({ session }: { session: OnlineSession }) {
   const lastSaved = useRef(0);
   const retries = useRef(0);
   /** 最后一个确认过的播放位置：重连、换源后从这里接着播 */
-  const lastPos = useRef<number | null>(null);
+  const lastPos = useRef<number | null>(ref.resumeAt ?? null);
   const handedOff = useRef(false);
   const catalog = useQuery<PlayCatalog>({ queryKey: queryKeys.playCatalog(ref.animeId), queryFn: () => ipc.getPlayCatalog(ref.animeId), staleTime: 30_000 }).data;
   const episode = catalog?.episodes.find((e) => e.key === ref.episodeKey);
@@ -159,8 +175,13 @@ function OnlineStage({ session }: { session: OnlineSession }) {
       .catch(() => {});
   };
 
+  const refreshProgress = () => {
+    void qc.invalidateQueries({ queryKey: queryKeys.playCatalog(ref.animeId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.subscriptions });
+  };
+
   const close = () => {
-    void save(false).then(() => void qc.invalidateQueries({ queryKey: ["play-catalog"] }));
+    void save(false).then(refreshProgress);
     closeOnlineSession();
   };
 
@@ -217,10 +238,15 @@ function OnlineStage({ session }: { session: OnlineSession }) {
     reconnect();
   };
 
-  const changeSource = () => {
-    void save(false);
+  const changeSource = async () => {
+    const current = video.current;
+    current?.pause();
+    const resumeAt = current && Number.isFinite(current.currentTime) && current.currentTime > 0 ? current.currentTime : lastPos.current;
+    await save(false);
+    refreshProgress();
+    if (useOnlinePlayer.getState().session !== session) return;
     closeOnlineSession();
-    useSourcePicker.setState({ target: { ...ref } });
+    useSourcePicker.setState({ target: { ...ref, resumeAt: resumeAt ?? undefined } });
   };
 
   const nextEpisode = () => {
@@ -323,7 +349,11 @@ function OnlineStage({ session }: { session: OnlineSession }) {
               const saved = episode?.progress;
               const start = lastPos.current ?? (resume && saved && !saved.finished ? saved.position : 0);
               // 换了版本时长不同：续播位置不超过新版本
-              if (start > 5 && Number.isFinite(el.duration) && start < el.duration - 10) el.currentTime = start;
+              if (lastPos.current != null && start > 0 && Number.isFinite(el.duration)) {
+                el.currentTime = Math.min(start, Math.max(0, el.duration - 1));
+              } else if (start > 5 && Number.isFinite(el.duration) && start < el.duration - 10) {
+                el.currentTime = start;
+              }
             }}
             onWaiting={() => setWaiting(true)}
             onPlaying={() => {
@@ -501,6 +531,8 @@ function statusText(l: LeaseView, t: TFunction): string {
         return t("online.reason.metadataTimeout");
       case "badTorrent":
         return t("online.reason.badTorrent");
+      case "cacheFull":
+        return t("online.reason.cacheFull");
       case "noVideo":
         return t("online.reason.noVideo");
       default:

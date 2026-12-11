@@ -65,6 +65,25 @@ impl axum::extract::FromRef<App> for Host {
     }
 }
 
+tokio::task_local! {
+    /// 只在当前请求内持有登录信息，不写入租约或日志。
+    static STREAM_SESSION: (Arc<Auth>, String);
+}
+
+/// 获取资源可能跨越登出或改密。与撤销操作共用租约表锁，在登记前复核。
+pub(crate) async fn check_stream_session() -> AppResult<()> {
+    if let Ok((auth, token)) = STREAM_SESSION.try_with(Clone::clone)
+        && !auth.check_session(&token).await
+    {
+        return Err(AppError::Localized {
+            code: "unauthorized",
+            key: "authRequired",
+            message: "请重新登录".into(),
+        });
+    }
+    Ok(())
+}
+
 /// 请求体必须是 JSON（`Content-Type: application/json`）：跨站网页不经预检发不出这样的请求，
 /// 不带请求体的空 POST 也会被拒绝，免得别的网页借用户的浏览器执行无参命令（如重置设置）
 async fn invoke(
@@ -87,10 +106,15 @@ async fn invoke(
         }
         _ => {
             let scope = crate::online::scope_of_session(session_token.as_deref());
-            crate::online::OWNER_SCOPE
-                .scope(scope, crate::commands::dispatch(&app.host, &cmd, args))
-                .await
-                .map(axum::Json)
+            let request = crate::online::OWNER_SCOPE.scope(scope, crate::commands::dispatch(&app.host, &cmd, args));
+            if cmd == "create_stream" && app.auth.mode().await == Mode::Stored {
+                STREAM_SESSION
+                    .scope((app.auth, session_token.unwrap_or_default()), request)
+                    .await
+                    .map(axum::Json)
+            } else {
+                request.await.map(axum::Json)
+            }
         }
     }
 }
@@ -313,10 +337,10 @@ async fn auth_login(State(app): State<App>, req: Request) -> Result<Response, Ap
 async fn auth_logout(State(app): State<App>, req: Request) -> Result<Response, AppError> {
     // 只撤销这个登录会话的在线租约
     let scope = crate::online::scope_of_session(cookie(req.headers(), COOKIE));
-    app.host.online.revoke(&scope).await;
     if let Some(token) = cookie(req.headers(), COOKIE) {
         app.auth.revoke_session(token).await?;
     }
+    app.host.online.revoke(&scope).await;
     let mut res = axum::Json(json!({ "ok": true })).into_response();
     res.headers_mut().insert(header::SET_COOKIE, session_cookie(req.headers(), "", 0));
     Ok(res)
@@ -523,6 +547,29 @@ mod tests {
         let text = String::from_utf8(body.to_vec()).expect("utf8");
         assert!(text.contains("event: subscriptions-changed\n"), "{text}");
         assert!(text.contains("\ndata: "), "没有 data 行的事件会被浏览器丢弃：{text}");
+    }
+
+    #[tokio::test]
+    async fn creating_after_logout_rechecks_the_request_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("auth.db")).await.unwrap();
+        let auth = Arc::new(Auth::load(db).await.unwrap());
+        if auth.mode().await == Mode::Off {
+            return;
+        }
+        if auth.mode().await == Mode::Setup {
+            auth.setup("test-pass-78").await.unwrap();
+        }
+        let session = auth.issue_session().await.unwrap();
+        let other = auth.issue_session().await.unwrap();
+        STREAM_SESSION
+            .scope((auth.clone(), session.clone()), async {
+                check_stream_session().await.unwrap();
+                auth.revoke_session(&session).await.unwrap();
+                assert!(check_stream_session().await.is_err());
+            })
+            .await;
+        STREAM_SESSION.scope((auth, other), check_stream_session()).await.unwrap();
     }
 
     #[test]

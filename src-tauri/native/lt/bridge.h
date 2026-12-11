@@ -18,6 +18,8 @@ struct torrent_handle;
 
 namespace aninest_lt {
 
+rust::String source_hash(rust::Slice<const std::uint8_t> data, rust::Str magnet);
+
 struct LtSettings;
 struct LtTorrent;
 struct LtFile;

@@ -17,6 +17,7 @@ pub async fn get_settings(state: &Host) -> AppResult<Settings> {
 
 /// 局部更新：前端只提交改动的字段，在后端写锁内合并，避免并发保存互相覆盖。
 pub async fn update_settings(state: &Host, patch: Value) -> AppResult<Settings> {
+    let _effects = state.gate.begin_change().await;
     let mut guard = state.settings.write().await;
     let mut next = apply_patch(&guard, &patch)?;
     // 界面拿到的是掩码，原样提交回来表示密码不变
@@ -38,6 +39,7 @@ pub async fn test_notification(state: &Host, channel: crate::notify::Channel) ->
 }
 
 pub async fn reset_settings(state: &Host) -> AppResult<Settings> {
+    let _effects = state.gate.begin_change().await;
     let mut guard = state.settings.write().await;
     // 目录不变时保留已确认状态：重置设置不应让在用的默认目录变成「未确认」而关闭自动下载
     let mut next = Settings::default();
@@ -105,7 +107,7 @@ async fn apply(state: &Host, guard: &mut Settings, mut next: Settings) -> AppRes
     if let Err(e) = save_settings(&state.db, &next).await {
         if mode_changed {
             // 保存失败回到旧的有效状态
-            crate::downloader::runner::refresh_gate(state, guard).await;
+            crate::downloader::runner::refresh_gate_locked(state, guard).await;
         }
         return Err(e);
     }
@@ -116,7 +118,7 @@ async fn apply(state: &Host, guard: &mut Settings, mut next: Settings) -> AppRes
             tracing::error!(error = %re, "回滚设置失败");
         }
         if mode_changed {
-            crate::downloader::runner::refresh_gate(state, guard).await;
+            crate::downloader::runner::refresh_gate_locked(state, guard).await;
         }
         return Err(e);
     }
@@ -152,13 +154,13 @@ pub(super) async fn publish(state: &Host, guard: &mut Settings, next: Settings, 
         tracing::warn!(error = %e, "同步下载设置失败");
     }
     if mode_changed || dirs_changed || next.storage.dirs_confirmed != guard_storage_confirmed {
-        let (prev, now) = crate::downloader::runner::refresh_gate(state, &next).await;
+        let (prev, now) = crate::downloader::runner::refresh_gate_locked(state, &next).await;
         tracing::info!(mode = ?next.general.watch_mode, ?prev, ?now, "业务模式或保存位置已更新");
-        if mode_changed && next.general.watch_mode == crate::config::WatchMode::Library {
-            // 切回资源库模式：关闭新建在线会话的入口（已开始的播放保留到正常离开或租约到期）
-            crate::online::close_admission();
-        } else if mode_changed {
-            crate::online::open_admission();
+        if !state.gate.open()
+            && matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. })
+            && let Err(e) = crate::downloader::runner::hold(state, state, state.engine.as_ref(), false).await
+        {
+            tracing::warn!(error=%e,"暂停资源库任务失败，下载循环会重试");
         }
         state.download_notify.notify_one();
         state.emit(EVENT_SETTINGS_CHANGED);
@@ -188,9 +190,12 @@ pub struct WatchStatus {
 
 pub async fn get_watch_status(state: &Host) -> AppResult<WatchStatus> {
     let settings = state.settings.read().await.clone();
-    // 每次查询都重查目录：界面打开设置页时看到的是当前真实状态
-    crate::downloader::runner::refresh_gate(state, &settings).await;
+    // 在线模式不定期唤醒媒体盘。切回资源库时发布设置会重新探测。
+    if settings.general.watch_mode == crate::config::WatchMode::Library {
+        crate::downloader::runner::refresh_gate(state, &settings).await;
+    }
     let online_supported = cfg!(feature = "media") && matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. });
+    let settings = state.settings.read().await;
     Ok(WatchStatus {
         watch_mode: settings.general.watch_mode,
         gate: state.gate.state(),

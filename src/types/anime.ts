@@ -93,6 +93,7 @@ export interface Subscription {
   offsetSource: "direct" | "chain" | null;
   /** 从第几集开始追；null 为全部 */
   startEpisode: number | null;
+  rangeConfirmed?: boolean;
   /** 跳过的集，如「3,7-9」 */
   skippedEpisodes: string;
   /** 包含词满足任一即可 */
@@ -210,6 +211,7 @@ export interface SubscriptionPatch {
   episodeOffset?: number;
   /** 0 表示全部 */
   startEpisode?: number;
+  confirmRange?: boolean;
   skippedEpisodes?: string;
   includeAny?: boolean;
   archived?: boolean;

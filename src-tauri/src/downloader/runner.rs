@@ -22,6 +22,7 @@ pub fn spawn(app: Host) {
         let cancel = app.cancel_token().clone();
         {
             let state = &app;
+            let _effects = state.gate.effects.read().await;
             let settings = state.settings.read().await.clone();
             if let Err(e) = state.engine.apply_settings(&settings).await {
                 tracing::warn!(error = %e, "应用下载设置失败");
@@ -43,6 +44,7 @@ pub fn spawn(app: Host) {
                     Ok(0) => {}
                     Ok(n) => {
                         tracing::info!(n, "已解析番剧所属系列");
+                        let _effects = bg.gate.effects.read().await;
                         if bg.gate.open() {
                             migrate_layout(&bg).await;
                         }
@@ -66,6 +68,7 @@ pub fn spawn(app: Host) {
         let mut last_purge: Option<std::time::Instant> = None;
         loop {
             let state = &app;
+            let _effects = state.gate.effects.read().await;
             let settings = state.settings.read().await.clone();
             if state.gate.open() && last_purge.is_none_or(|t| t.elapsed() >= PURGE_INTERVAL) {
                 last_purge = Some(std::time::Instant::now());
@@ -76,13 +79,30 @@ pub fn spawn(app: Host) {
                     tracing::info!(n, "已清除过期的媒体库回收目录");
                 }
             }
+            drop(_effects);
             let downloads = Downloads { db: &state.db };
             // 定期重查保存位置（盘掉线、挂载变成占位目录时立即关闭自动下载）
-            if last_check.is_none_or(|t| t.elapsed() >= STORAGE_CHECK_INTERVAL) || state.gate.epoch() != seen_epoch {
+            if settings.general.watch_mode == crate::config::WatchMode::Library
+                && (last_check.is_none_or(|t| t.elapsed() >= STORAGE_CHECK_INTERVAL) || state.gate.epoch() != seen_epoch)
+            {
                 last_check = Some(std::time::Instant::now());
-                refresh_gate(state, &settings).await;
+                // 正常运行时只检查挂载和目录属性，恢复前再实际写入探测文件。
+                let storage = settings.storage.clone();
+                let present = state.gate.open()
+                    && tokio::task::spawn_blocking(move || {
+                        [storage.download_dir, storage.library_dir]
+                            .iter()
+                            .all(|p| crate::core::policy::save_path_present(&p.join("probe")) && p.metadata().is_ok_and(|m| !m.permissions().readonly()))
+                    })
+                    .await
+                    .unwrap_or(false);
+                if !present {
+                    refresh_gate(state, &settings).await;
+                }
                 seen_epoch = state.gate.epoch();
             }
+            let effects = state.gate.effects.read().await;
+            let settings = state.settings.read().await.clone();
             // 闸门由关到开（不论是谁先观察到）：补做推迟的工作
             if state.gate.take_reopened() && state.gate.open() {
                 reopen(&app).await;
@@ -98,18 +118,21 @@ pub fn spawn(app: Host) {
             // 两次循环之间的实际间隔（上限一分钟，系统休眠等不计入无进度时间）
             let elapsed = last.elapsed().as_secs().min(60) as i64;
             last = std::time::Instant::now();
-            if matches!(state.engine.status().await, EngineStatus::Running { .. }) {
-                let result = if open {
-                    match resume_policy_paused(state, state.engine.as_ref()).await {
-                        Ok(_) => tick(&app, state, state.engine.as_ref(), &settings, elapsed).await,
-                        Err(e) => Err(e),
+            {
+                let effects = effects;
+                if matches!(state.engine.status().await, EngineStatus::Running { .. }) {
+                    let result = if open {
+                        match resume_policy_paused(state, state.engine.as_ref()).await {
+                            Ok(_) => tick(&app, state, state.engine.as_ref(), &settings, elapsed, effects).await,
+                            Err(e) => Err(e),
+                        }
+                    } else {
+                        hold(&app, state, state.engine.as_ref(), first_hold).await
+                    };
+                    first_hold = false;
+                    if let Err(e) = result {
+                        tracing::debug!(error = %e, "下载同步失败");
                     }
-                } else {
-                    hold(&app, state, state.engine.as_ref(), first_hold).await
-                };
-                first_hold = false;
-                if let Err(e) = result {
-                    tracing::debug!(error = %e, "下载同步失败");
                 }
             }
             tokio::select! {
@@ -139,7 +162,14 @@ async fn migrate_layout(app: &Host) {
     }
 }
 
-async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, settings: &Settings, elapsed: i64) -> crate::core::AppResult<()> {
+async fn tick(
+    app: &Host,
+    state: &AppState,
+    engine: &dyn DownloadEngine,
+    settings: &Settings,
+    elapsed: i64,
+    effects: tokio::sync::RwLockReadGuard<'_, ()>,
+) -> crate::core::AppResult<()> {
     let downloads = Downloads { db: &state.db };
     let site_hosts: Vec<String> = settings.subscription.sites.iter().filter_map(|s| s.host()).collect();
     {
@@ -153,11 +183,17 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     let present = tokio::task::spawn_blocking(move || crate::core::policy::save_path_present(&probe))
         .await
         .unwrap_or(false);
+    let epoch = state.gate.epoch();
+    drop(effects);
     let sent = if present {
-        downloads.dispatch(engine, &state.http, &site_hosts).await?
+        downloads.dispatch_guarded(engine, &state.http, &site_hosts, Some((&state.gate, epoch))).await?
     } else {
         0
     };
+    let _effects = state.gate.effects.read().await;
+    if !state.gate.open() || state.gate.epoch() != epoch {
+        return Ok(());
+    }
     let torrents = engine.torrents().await?;
     let completed = downloads.sync(&torrents).await?;
 
@@ -539,6 +575,16 @@ async fn switch_stalled(
 
 /// 重新检查保存位置并更新闸门，返回 (旧状态, 新状态)
 pub async fn refresh_gate(state: &AppState, settings: &Settings) -> (GateState, GateState) {
+    let _effects = state.gate.begin_change().await;
+    let current = state.settings.read().await;
+    if current.storage != settings.storage || current.general.watch_mode != settings.general.watch_mode {
+        return (state.gate.state(), state.gate.state());
+    }
+    refresh_gate_locked(state, settings).await
+}
+
+/// 调用方持有 effects 写锁，设置和目录检查结果作为一个整体发布。
+pub(crate) async fn refresh_gate_locked(state: &AppState, settings: &Settings) -> (GateState, GateState) {
     let s = settings.clone();
     let storage = tokio::task::spawn_blocking(move || crate::core::policy::check_storage(&s))
         .await
@@ -561,7 +607,7 @@ async fn reopen(app: &Host) {
 }
 
 /// 闸门关闭时的一轮：只同步进度，把已派发且未完成的任务策略暂停（保留断点），不入队、不派发、不换源、不整理
-async fn hold(app: &Host, state: &AppState, engine: &dyn DownloadEngine, startup: bool) -> crate::core::AppResult<()> {
+pub(crate) async fn hold(app: &Host, state: &AppState, engine: &dyn DownloadEngine, startup: bool) -> crate::core::AppResult<()> {
     let downloads = Downloads { db: &state.db };
     let torrents = engine.torrents().await?;
     let paused = downloads.policy_pause(engine, &torrents, startup).await?;

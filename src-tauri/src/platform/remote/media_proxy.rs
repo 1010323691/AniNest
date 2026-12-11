@@ -50,7 +50,8 @@ async fn proxy_get(client: &RemoteClient, remote_path: &str, req: Request) -> Re
     let res = match out.send().await {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!(path = remote_path, error = %e, "远程媒体代理请求失败");
+            // 在线播放路径含读取凭据，错误及 URL 均不能原样写入日志。
+            tracing::warn!(connect = e.is_connect(), timeout = e.is_timeout(), "远程媒体代理请求失败");
             return StatusCode::BAD_GATEWAY.into_response();
         }
     };

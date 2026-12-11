@@ -128,6 +128,7 @@ pub async fn confirm_subscribe(
     version: Option<String>,
     range: Option<EpisodeRange>,
 ) -> AppResult<SubscriptionView> {
+    let _effects = state.gate.effects.read().await;
     let version = parse_version(&group, version)?;
     let svc = SubscriptionService { db: &state.db };
     let settings = state.settings.read().await.clone();
@@ -177,6 +178,7 @@ pub async fn downgrade_offer(state: &Host, id: i64) -> AppResult<Option<Downgrad
 
 /// 接受降级：记入订阅后按新要求重新选集
 pub async fn accept_downgrade(state: &Host, id: i64, tiers: Vec<String>) -> AppResult<SubscriptionView> {
+    let _effects = state.gate.effects.read().await;
     crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     let svc = SubscriptionService { db: &state.db };
     let _guard = state.refresh_lock.lock().await;
@@ -203,6 +205,7 @@ pub async fn cancel_subscribe(state: &Host, draft_id: i64) -> AppResult<()> {
 /// 中途更换字幕组：已下载完成的集保留，未完成的集（排队、下载中、等待资源）移除后按新字幕组重新选。
 /// 有任务在下载内核里而内核没运行时整体不动，稍后重试。
 pub async fn switch_group(state: &Host, id: i64, group: Option<String>, version: Option<String>) -> AppResult<SubscriptionView> {
+    let _effects = state.gate.effects.read().await;
     crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     let version = parse_version(&group, version)?;
     let _downloads_guard = state.download_cleanup_lock.lock().await;
@@ -231,11 +234,17 @@ pub async fn switch_group(state: &Host, id: i64, group: Option<String>, version:
 
 /// 取消追番：移除这部番的下载任务并删除已下载的文件，清理媒体库已登记的该番视频及外挂字幕，最后删除订阅。
 /// 任一下载任务删不掉（例如下载内核未运行）时整体中止，订阅保留，可以稍后重试。
-pub async fn unsubscribe(state: &Host, id: i64) -> AppResult<()> {
+pub async fn unsubscribe(state: &Host, id: i64, expected_mode: Option<crate::config::WatchMode>) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
     // 先等正在进行的入库结束，避免等大文件复制时占用刷新锁
     let _downloads_guard = state.download_cleanup_lock.lock().await;
     // 持刷新锁：清理期间不会有刷新为这部番再选出新资源
     let _guard = state.refresh_lock.lock().await;
+    if let Some(expected) = expected_mode
+        && expected != state.settings.read().await.general.watch_mode
+    {
+        return Err(crate::core::AppError::conflict_t("watchModeChanged", "追番模式已切换，请重新确认取消追番"));
+    }
     unsubscribe_locked(state, id).await
 }
 
@@ -275,7 +284,7 @@ pub(super) async fn unsubscribe_locked(state: &Host, id: i64) -> AppResult<()> {
 /// 未派发的自动任务撤销，已派发未完成的任务停止传输并解除自动调度归属（下载页仍可手动管理），切回资源库模式也不会补下
 async fn unsubscribe_only(state: &Host, svc: &SubscriptionService<'_>, id: i64) -> AppResult<()> {
     let tasks: Vec<(i64, Option<String>, bool, bool)> =
-        sqlx::query_as("SELECT id, info_hash, attempts > 0, completed_at IS NOT NULL FROM download_task WHERE subscription_id = ?")
+        sqlx::query_as("SELECT id, info_hash, attempts > 0 AND (state <> 'queued' OR dispatched_at IS NOT NULL), completed_at IS NOT NULL FROM download_task WHERE subscription_id = ?")
             .bind(id)
             .fetch_all(&state.db)
             .await?;
@@ -284,7 +293,7 @@ async fn unsubscribe_only(state: &Host, svc: &SubscriptionService<'_>, id: i64) 
             continue;
         }
         if !dispatched {
-            sqlx::query("DELETE FROM download_task WHERE id = ? AND attempts = 0")
+            sqlx::query("DELETE FROM download_task WHERE id = ? AND (attempts = 0 OR (state='queued' AND dispatched_at IS NULL))")
                 .bind(task)
                 .execute(&state.db)
                 .await?;
@@ -309,6 +318,7 @@ async fn unsubscribe_only(state: &Host, svc: &SubscriptionService<'_>, id: i64) 
 }
 
 pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch) -> AppResult<SubscriptionView> {
+    let _effects = state.gate.effects.read().await;
     let reselect = patch.affects_selection();
     let svc = SubscriptionService { db: &state.db };
     // 改集数偏移会在媒体库里挪文件：与下载整理、取消追番互斥。加锁顺序与取消追番一致（先清理锁再刷新锁）
@@ -324,7 +334,7 @@ pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch
             state.emit(EVENT_LIBRARY_CHANGED);
         }
     }
-    if reselect {
+    if reselect && state.gate.open() {
         let settings = state.settings.read().await.clone();
         if svc.reevaluate(id, &settings).await? > 0 {
             state.download_notify.notify_one();
@@ -337,6 +347,7 @@ pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch
 
 /// 手动「改用此版本」：同集其他版本未完成的下载会被移除；已完成的文件在新版本整理时替换（旧文件进回收站）。
 pub async fn choose_release(state: &Host, release_id: i64, episode: Option<i64>) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
     crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     let tasks = SubscriptionService { db: &state.db }.choose_release(release_id, episode).await?;
     // 选源已生效；旧任务移除失败（如内核暂不可用）由下载循环持续重试，不把整个操作报成失败
@@ -643,7 +654,7 @@ pub(crate) mod tests {
         let cleanup = host.download_cleanup_lock.lock().await;
         let task = tokio::spawn({
             let host = host.clone();
-            async move { unsubscribe(&host, 1).await }
+            async move { unsubscribe(&host, 1, None).await }
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!task.is_finished(), "整理未结束时取消追番不应完成");
@@ -681,7 +692,7 @@ pub(crate) mod tests {
             .expect("media");
 
         host.settings.write().await.storage.library_dir = tmp.path().join("lib");
-        unsubscribe(&host, 1).await.expect("unsubscribe");
+        unsubscribe(&host, 1, None).await.expect("unsubscribe");
         let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription")
             .fetch_one(&host.db)
             .await

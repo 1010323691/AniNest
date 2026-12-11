@@ -23,6 +23,8 @@ use super::engine::{DownloadEngine, EngineStatus, NetStatus, PeerStats, TorrentF
 use crate::config::Settings;
 use crate::core::{AppError, AppResult};
 
+pub(super) use self::ffi::bridge::source_hash;
+
 const RESUME_EXT: &str = "fastresume";
 const TAGS_FILE: &str = "tags.json";
 /// 定期保存有变化的断点数据

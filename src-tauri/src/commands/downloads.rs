@@ -57,21 +57,22 @@ pub async fn get_downloads(state: &Host) -> AppResult<DownloadOverview> {
 
 /// 暂停任务；并行下载中的任务两个来源一起暂停
 pub async fn pause_download(state: &Host, id: i64) -> AppResult<()> {
+    let _effects = state.gate.begin_change().await;
     let group = Downloads { db: &state.db }.group_of(id).await?;
-    let targets: Vec<&str> = group
-        .iter()
-        .filter(|t| t.attempts > 0 && matches!(t.state.as_str(), "downloading" | "seeding"))
-        .filter_map(|t| t.info_hash.as_deref())
-        .collect();
-    if targets.is_empty() {
+    let downloads = Downloads { db: &state.db };
+    let mut paused = false;
+    for t in group.iter().filter(|t| t.attempts > 0 && matches!(t.state.as_str(), "downloading" | "seeding")) {
+        if let Some(hash) = &t.info_hash {
+            state.engine.pause(hash).await?;
+            downloads.record_manual_pause(t.id).await?;
+            paused = true;
+        }
+    }
+    if !paused {
         return Err(AppError::Platform("任务尚未开始".into()));
     }
-    for hash in targets {
-        state.engine.pause(hash).await?;
-    }
-    // 用户手动暂停：不再随闸门打开自动继续
     for t in &group {
-        Downloads { db: &state.db }.clear_policy_pause(t.id).await?;
+        downloads.clear_policy_pause(t.id).await?;
     }
     state.download_notify.notify_one();
     state.emit(EVENT_DOWNLOADS_CHANGED);
@@ -80,6 +81,7 @@ pub async fn pause_download(state: &Host, id: i64) -> AppResult<()> {
 
 /// 继续下载（或继续做种）；并行下载中的任务两个来源一起继续
 pub async fn resume_download(state: &Host, id: i64) -> AppResult<()> {
+    let _effects = state.gate.begin_change().await;
     let _guard = state.download_cleanup_lock.lock().await;
     let downloads = Downloads { db: &state.db };
     let group = downloads.group_of(id).await?;
@@ -96,10 +98,23 @@ pub async fn resume_download(state: &Host, id: i64) -> AppResult<()> {
             }
         }
     }
+    if group
+        .iter()
+        .any(|t| t.completed_at.is_none() && t.info_hash.as_deref().is_some_and(crate::online::hash_in_use))
+    {
+        return Err(AppError::Platform("该资源正在在线播放，请结束播放后再试".into()));
+    }
     let mut resumed = false;
     for task in group.iter().filter(|t| t.attempts > 0 && matches!(t.state.as_str(), "paused" | "completed")) {
         if let Some(hash) = &task.info_hash {
             state.engine.resume(hash).await?;
+            sqlx::query(
+                "UPDATE download_task SET detached=0,policy_paused=0,
+                state=CASE WHEN completed_at IS NULL THEN 'downloading' ELSE 'seeding' END WHERE id=?",
+            )
+            .bind(task.id)
+            .execute(&state.db)
+            .await?;
             downloads.cancel_seed_cleanup(task.id).await?;
             resumed = true;
         }
@@ -117,6 +132,7 @@ pub async fn resume_download(state: &Host, id: i64) -> AppResult<()> {
 
 /// 并行下载中只保留这个来源：视同手动选择（锁定）这个版本，同一集的其他来源连同已下载的部分移除
 pub async fn keep_download_source(state: &Host, id: i64) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
     crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     // 会移除其他来源，与下载整理互斥
     let _guard = state.download_cleanup_lock.lock().await;
@@ -143,6 +159,7 @@ async fn keep_source(state: &AppState, id: i64) -> AppResult<()> {
 }
 
 pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
     crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     // 可能移除自动换上的版本，同样与下载整理互斥
     let _guard = state.download_cleanup_lock.lock().await;
@@ -160,6 +177,9 @@ pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
             .await
             .is_ok_and(|list| list.iter().any(|t| t.hash.eq_ignore_ascii_case(hash)));
         if in_engine {
+            if crate::online::hash_in_use(hash) {
+                return Err(AppError::Platform("该资源正在在线播放，请结束播放后再试".into()));
+            }
             state.engine.resume(hash).await?;
             downloads.resume_errored(id).await?;
             state.download_notify.notify_one();
@@ -174,6 +194,7 @@ pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
 /// 重置一集的导入：移除这一集未完成的下载任务（含并行来源与已下载的部分），清除选源、换源与降级记录后按正常规则重新选择并下载。
 /// 只影响这一集，其他集的任务不受影响。
 pub async fn reset_download_episode(state: &Host, id: i64) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
     crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     let _guard = state.download_cleanup_lock.lock().await;
     let downloads = Downloads { db: &state.db };

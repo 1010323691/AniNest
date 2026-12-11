@@ -22,7 +22,7 @@ pub struct Fallback {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum PlayTarget {
     /// 正式库里有可读文件：走原播放链路，不查资源站、不建 BT 任务
     Local { media_id: i64 },
@@ -73,6 +73,8 @@ pub async fn save_episode_progress(
     if !position.is_finite() || duration.is_some_and(|d| !d.is_finite()) {
         return Err(AppError::validation("position", "播放位置无效"));
     }
+    // 用宿主接收时间限制上界，设备时钟或异常序号不能阻塞后续写入。
+    let seq = seq.min(progress::host_seq());
     let saved = progress::save(&state.db, anime_id, &key, position, duration, finished, seq).await?;
     if saved && finished {
         state.emit(EVENT_LIBRARY_CHANGED);
@@ -80,9 +82,9 @@ pub async fn save_episode_progress(
     Ok(saved)
 }
 
-pub async fn set_episode_watched(state: &Host, anime_id: i64, episode_keys: Vec<String>, watched: bool, seq: i64) -> AppResult<()> {
+pub async fn set_episode_watched(state: &Host, anime_id: i64, episode_keys: Vec<String>, watched: bool) -> AppResult<()> {
     let keys = episode_keys.iter().map(|k| EpisodeKey::parse(k)).collect::<AppResult<Vec<_>>>()?;
-    progress::set_watched(&state.db, anime_id, &keys, watched, seq).await?;
+    progress::set_watched(&state.db, anime_id, &keys, watched, progress::host_seq()).await?;
     state.emit(EVENT_LIBRARY_CHANGED);
     Ok(())
 }
@@ -122,9 +124,7 @@ pub async fn create_stream(
     if state.settings.read().await.general.watch_mode != crate::config::WatchMode::Online {
         return Err(AppError::conflict_t("onlineModeOnly", "只有在线追番模式可以在线播放"));
     }
-    if !crate::online::admission_open() {
-        return Err(AppError::conflict_t("onlineClosed", "在线播放暂不可用，请稍后再试"));
-    }
+    let epoch = state.gate.epoch();
     let release = candidates::resolve(state, anime_id, &key, &candidate_id).await?;
     let source = if release.torrent_url.starts_with("magnet:") {
         crate::online::stream::StreamSourceOwned::Magnet(release.torrent_url.clone())
@@ -134,6 +134,10 @@ pub async fn create_stream(
         crate::downloader::engine::validate_torrent_bytes(&bytes)?;
         crate::online::stream::StreamSourceOwned::File(bytes)
     };
+    let _effects = state.gate.effects.read().await;
+    if state.gate.epoch() != epoch || state.settings.read().await.general.watch_mode != crate::config::WatchMode::Online {
+        return Err(AppError::conflict_t("onlineClosed", "在线播放暂不可用，请稍后再试"));
+    }
     let lease = state.online.create(state, &owner, &idem_key, anime_id, &key, &release, source).await?;
     Ok(StreamStart::Stream { lease: Box::new(lease) })
 }
@@ -164,7 +168,7 @@ async fn trusted_torrent_host(state: &Host, anime_id: i64, torrent_url: &str) ->
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum StreamStart {
     Local { media_id: i64 },
     Stream { lease: Box<LeaseView> },

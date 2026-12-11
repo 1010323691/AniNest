@@ -173,10 +173,6 @@ impl Library<'_> {
             Self::restore_pending(&mut tx, Some(id)).await?;
         }
         tx.commit().await?;
-        // 先在线看过、之后才入库的集：接上剧集级进度
-        if anime_id.is_some() {
-            super::progress::attach_to_media(self.db, id).await?;
-        }
         Ok(())
     }
 
@@ -253,6 +249,7 @@ impl Library<'_> {
         .bind(media_id)
         .execute(&mut *tx)
         .await?;
+        super::progress::attach_to_media(tx, media_id).await?;
         Ok(updated)
     }
 
@@ -304,6 +301,7 @@ impl Library<'_> {
 
     /// 记录播放进度；播放到 92% 以上或自然播完视为看完。
     pub async fn save_progress(&self, media_id: i64, position: f64, duration: Option<f64>, ended: bool) -> AppResult<()> {
+        let mut tx = self.db.begin().await?;
         let finished = ended || duration.is_some_and(|d| d > 0.0 && position / d >= 0.92);
         let position = if finished { 0.0 } else { position.max(0.0) };
         sqlx::query(
@@ -316,8 +314,10 @@ impl Library<'_> {
         .bind(duration)
         .bind(finished)
         .bind(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.9f").to_string())
-        .execute(self.db)
+        .execute(&mut *tx)
         .await?;
+        super::progress::mirror_from_media(&mut tx, media_id).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -354,6 +354,7 @@ impl Library<'_> {
                 .execute(&mut *tx)
                 .await?;
             }
+            super::progress::mirror_from_media(&mut tx, *id).await?;
         }
         tx.commit().await?;
         Ok(())
@@ -1686,7 +1687,11 @@ mod tests {
             .execute(&db)
             .await
             .expect("anime");
+        crate::library::progress::save(&db, 7, &crate::library::progress::EpisodeKey::main(1), 164., Some(1000.), false, 1)
+            .await
+            .unwrap();
         assert_eq!(l.match_title("番", 7).await.expect("match"), 3);
+        assert_eq!(l.file(files[0].id).await.unwrap().position, Some(164.));
         assert!(l.files_of(None, "番").await.expect("files").is_empty());
         assert_eq!(l.files_of(Some(7), "").await.expect("files").len(), 3);
         assert_eq!(l.entries().await.expect("entries")[0].title, "正式名");

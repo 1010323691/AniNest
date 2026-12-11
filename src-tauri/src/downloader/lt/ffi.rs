@@ -166,6 +166,7 @@ pub mod bridge {
         fn post_stats(self: &Session) -> Result<()>;
         fn net_status(self: &Session) -> Result<LtNetStatus>;
         /// 在线播放：加入种子（data 非空为 .torrent 内容，否则用磁力），只取元数据、不下载任何文件
+        fn source_hash(data: &[u8], magnet: &str) -> Result<String>;
         fn stream_add(self: &Session, data: &[u8], magnet: &str, save_path: &str) -> Result<String>;
         fn stream_info(self: &Session, hash: &str) -> Result<LtStreamInfo>;
         /// [first, last] 分片是否已下载并通过校验（1 是 0 否）

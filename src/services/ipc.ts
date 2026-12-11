@@ -194,7 +194,7 @@ export const ipc = {
   /** 中途换字幕组：已下载完成的集保留，其余集按新字幕组重新选；group 为 null 回到自动选种 */
   switchGroup: (id: number, group: string | null, version: string | null) => call<Subscription>("switch_group", { id, group, version }),
   /** 同时删除已下载的文件与媒体库里的番剧目录 */
-  unsubscribe: (id: number) => call<void>("unsubscribe", { id }),
+  unsubscribe: (id: number, expectedMode: "online" | "library") => call<void>("unsubscribe", { id, expectedMode }),
   exportSubscriptions: () => call<unknown>("export_subscriptions"),
   /** 保存文本文件：桌面版弹出「另存为」（取消时返回 false），网页版交给浏览器下载 */
   saveTextFile: async (title: string, fileName: string, contents: string): Promise<boolean> => {
@@ -257,8 +257,8 @@ export const ipc = {
     call<PlayTarget>("get_episode_target", { animeId, episodeKey, refresh, fallback: fallbackMediaId == null ? null : { mediaId: fallbackMediaId } }),
   saveEpisodeProgress: (animeId: number, episodeKey: string, position: number, duration: number | null, finished: boolean, seq: number) =>
     call<boolean>("save_episode_progress", { animeId, episodeKey, position, duration, finished, seq }),
-  setEpisodeWatched: (animeId: number, episodeKeys: string[], watched: boolean, seq: number) =>
-    call<void>("set_episode_watched", { animeId, episodeKeys, watched, seq }),
+  setEpisodeWatched: (animeId: number, episodeKeys: string[], watched: boolean) =>
+    call<void>("set_episode_watched", { animeId, episodeKeys, watched }),
   createStream: (animeId: number, episodeKey: string, candidateId: string, clientId: string, idemKey: string, fallbackMediaId?: number) =>
     call<StreamStart>("create_stream", { animeId, episodeKey, candidateId, clientId, idemKey, fallback: fallbackMediaId == null ? null : { mediaId: fallbackMediaId } }),
   streamHeartbeat: (playbackId: string, clientId: string) => call<LeaseView>("stream_heartbeat", { playbackId, clientId }),

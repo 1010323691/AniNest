@@ -224,13 +224,9 @@ pub fn match_state(r: &FoundRelease, key: &EpisodeKey) -> Option<MatchState> {
         }
         // 特别篇的编号解析器不区分：按标题里的 SP / OVA 编号推断，一律需核对
         EpisodeKind::Sp => {
-            let n = key.number.as_str();
-            let title = r.title.to_ascii_uppercase();
-            let hit = ["SP", "OVA", "OAD"].iter().any(|tag| {
-                [format!("{tag}{n}"), format!("{tag} {n}"), format!("{tag}0{n}"), format!("{tag}{n:0>2}")]
-                    .iter()
-                    .any(|p| title.contains(p.as_str()))
-            });
+            static SPECIAL: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)(?:^|[^a-z0-9])(?:SP|OVA|OAD)[ _-]*([0-9]+(?:\.[0-9]+)?)").unwrap());
+            let hit = SPECIAL.captures_iter(&r.title).any(|m| m[1].parse::<f64>().ok() == Some(key.as_number()));
             hit.then_some(MatchState::NeedsReview)
         }
     }
@@ -387,5 +383,58 @@ mod tests {
         let mut again = vec![a, b];
         rank(&mut again, &Settings::default());
         assert_eq!(again[0].id, list[0].id, "排序稳定");
+    }
+    #[test]
+    fn special_episode_number_matches_exactly() {
+        let k = EpisodeKey::parse("sp:1").unwrap();
+        assert_eq!(match_state(&release("Show SP10", None, None, false, false, None), &k), None);
+    }
+    #[cfg(aninest_lt)]
+    #[tokio::test]
+    async fn repeat_create_returns_same_lease() {
+        use crate::online::stream::StreamSourceOwned;
+        let tmp = tempfile::tempdir().unwrap();
+        let h = crate::commands::subscription::tests::host(tmp.path()).await;
+        let r = release("Show 1", Some(1), None, false, false, None);
+        let k = EpisodeKey::main(1);
+        let create = || {
+            h.online.create(
+                &h,
+                "local:client",
+                "retry",
+                1,
+                &k,
+                &r,
+                StreamSourceOwned::Magnet(format!("magnet:?xt=urn:btih:{}", "1".repeat(40))),
+            )
+        };
+        let v = create().await.unwrap();
+        let result = tokio::time::timeout(Duration::from_millis(500), create()).await;
+        h.online.shutdown().await;
+        assert_eq!(result.expect("retry timeout").unwrap().playback_id, v.playback_id);
+    }
+
+    #[cfg(aninest_lt)]
+    #[tokio::test]
+    async fn oversized_single_release_is_rejected() {
+        use crate::online::stream::{CACHE_QUOTA, StreamSourceOwned};
+        let tmp = tempfile::tempdir().unwrap();
+        let h = crate::commands::subscription::tests::host(tmp.path()).await;
+        let mut r = release("Show 1", Some(1), None, false, false, None);
+        r.size = Some((CACHE_QUOTA + 1) as i64);
+        let result = h
+            .online
+            .create(
+                &h,
+                "local:client",
+                "quota",
+                1,
+                &EpisodeKey::main(1),
+                &r,
+                StreamSourceOwned::Magnet(format!("magnet:?xt=urn:btih:{}", "2".repeat(40))),
+            )
+            .await;
+        h.online.shutdown().await;
+        assert!(result.is_err());
     }
 }

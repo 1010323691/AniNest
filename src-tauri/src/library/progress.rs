@@ -3,7 +3,7 @@
 //! - 身份是「番剧 ID + 规范剧集键」：正片 `ep:12`、小数集 `ep:12.5`、特别篇 `sp:1`；不同类型、非整数集号不会合并
 //! - 旧的 `playback_history`（按媒体文件）保留：本地文件的读写照旧，并同步一份到剧集记录；
 //!   剧集记录也接到之后入库的新文件上，先在线看、后入库仍读同一进度
-//! - `seq` 是客户端的写入序号（毫秒时间戳）：较旧的异步写回不覆盖新状态；已看只能被显式「标为未看」撤销
+//! - `seq` 是宿主时间基准上的写入序号（微秒）：较旧的异步写回不覆盖新状态；已看只能被显式「标为未看」撤销
 
 use std::collections::HashMap;
 
@@ -124,7 +124,7 @@ pub async fn of_anime(db: &SqlitePool, anime_id: i64) -> AppResult<HashMap<Strin
     // 还没同步到剧集记录的旧媒体进度（升级前的记录）
     let legacy: Vec<(i64, f64, Option<f64>, bool, String)> = sqlx::query_as(
         "SELECT m.episode, h.position, h.duration, h.finished, h.updated_at FROM media_file m JOIN playback_history h ON h.media_file_id = m.id
-         WHERE m.anime_id = ? AND m.episode IS NOT NULL ORDER BY h.updated_at",
+         WHERE m.anime_id = ? AND m.episode IS NOT NULL AND h.reset=0 ORDER BY h.updated_at",
     )
     .bind(anime_id)
     .fetch_all(db)
@@ -133,6 +133,10 @@ pub async fn of_anime(db: &SqlitePool, anime_id: i64) -> AppResult<HashMap<Strin
         let key = EpisodeKey::main(ep).to_string();
         match out.get_mut(&key) {
             Some(p) => {
+                // 较旧版本的已看记录不能覆盖用户后来显式清空的共同状态。
+                if !p.finished && p.position == 0. && p.updated_at >= updated_at {
+                    continue;
+                }
                 if updated_at > p.updated_at {
                     p.position = position;
                     p.duration = duration.or(p.duration);
@@ -156,16 +160,23 @@ pub async fn of_anime(db: &SqlitePool, anime_id: i64) -> AppResult<HashMap<Strin
     Ok(out)
 }
 
+/// 统一使用宿主时间。微秒序号比旧客户端写入的毫秒序号大，即使旧设备时钟快了几秒也能立即接续。
+pub fn host_seq() -> i64 {
+    chrono::Utc::now().timestamp_micros()
+}
+
 /// 保存一集的进度。`seq` 比已存的小（较旧的异步写回）时忽略；普通进度保存不会把已看改回未看
 pub async fn save(db: &SqlitePool, anime_id: i64, key: &EpisodeKey, position: f64, duration: Option<f64>, ended: bool, seq: i64) -> AppResult<bool> {
     let finished = ended || duration.is_some_and(|d| d > 0.0 && position / d >= FINISH_RATIO);
     let position = if finished { 0.0 } else { position.max(0.0) };
+    let mut tx = db.begin().await?;
+    let now = media_timestamp();
     let res = sqlx::query(
-        "INSERT INTO episode_progress (anime_id, episode_key, position, duration, finished, seq, updated_at) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        "INSERT INTO episode_progress (anime_id, episode_key, position, duration, finished, seq, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(anime_id, episode_key) DO UPDATE SET position = excluded.position,
            duration = COALESCE(excluded.duration, episode_progress.duration),
-           finished = MAX(episode_progress.finished, excluded.finished), seq = excluded.seq, updated_at = CURRENT_TIMESTAMP
-         WHERE excluded.seq >= episode_progress.seq",
+           finished = MAX(episode_progress.finished, excluded.finished), seq = excluded.seq, updated_at = excluded.updated_at
+         WHERE excluded.seq > episode_progress.seq",
     )
     .bind(anime_id)
     .bind(key.to_string())
@@ -173,13 +184,15 @@ pub async fn save(db: &SqlitePool, anime_id: i64, key: &EpisodeKey, position: f6
     .bind(duration)
     .bind(finished)
     .bind(seq)
-    .execute(db)
+    .bind(&now)
+    .execute(&mut *tx)
     .await?;
     if res.rows_affected() > 0
         && let Some(ep) = key.main_episode()
     {
-        mirror_to_media(db, anime_id, ep, position, duration, finished).await?;
+        mirror_to_media(&mut tx, anime_id, ep, position, duration, finished, &now).await?;
     }
+    tx.commit().await?;
     Ok(res.rows_affected() > 0)
 }
 
@@ -187,21 +200,23 @@ pub async fn save(db: &SqlitePool, anime_id: i64, key: &EpisodeKey, position: f6
 pub async fn set_watched(db: &SqlitePool, anime_id: i64, keys: &[EpisodeKey], watched: bool, seq: i64) -> AppResult<()> {
     let mut tx = db.begin().await?;
     for key in keys {
+        let marked_at = media_timestamp();
         sqlx::query(
-            "INSERT INTO episode_progress (anime_id, episode_key, position, finished, seq, updated_at) VALUES (?, ?, 0, ?, ?, CURRENT_TIMESTAMP)
-             ON CONFLICT(anime_id, episode_key) DO UPDATE SET position = 0, finished = excluded.finished, seq = MAX(episode_progress.seq, excluded.seq),
-               updated_at = CURRENT_TIMESTAMP",
+            "INSERT INTO episode_progress (anime_id, episode_key, position, finished, seq, updated_at) VALUES (?, ?, 0, ?, ?, ?)
+             ON CONFLICT(anime_id, episode_key) DO UPDATE SET position = 0, finished = excluded.finished, seq = MAX(episode_progress.seq + 1, excluded.seq),
+               duration = CASE WHEN excluded.finished THEN episode_progress.duration ELSE NULL END,
+               updated_at = excluded.updated_at",
         )
         .bind(anime_id)
         .bind(key.to_string())
         .bind(watched)
         .bind(seq)
+        .bind(&marked_at)
         .execute(&mut *tx)
         .await?;
         // 同步到该集的本地文件，语义与 `Library::set_watched` 一致：手动标记记 `marked_at`，
         // 标为未看留下 `reset` 记录（不删行），以免待入库进度或导入把旧的已看状态带回来
         if let Some(ep) = key.main_episode() {
-            let marked_at = media_timestamp();
             let sql = if watched {
                 "INSERT INTO playback_history (media_file_id, position, finished, updated_at, marked_at)
                  SELECT id, 0, 1, ?, ? FROM media_file WHERE anime_id = ? AND episode = ?
@@ -227,44 +242,20 @@ pub async fn set_watched(db: &SqlitePool, anime_id: i64, keys: &[EpisodeKey], wa
     Ok(())
 }
 
-type MediaProgressRow = (Option<i64>, Option<i64>, Option<f64>, Option<f64>, Option<bool>);
-
-/// 本地文件的进度（`Library::save_progress` / `set_watched` 之后调用）同步到剧集记录
-pub async fn mirror_from_media(db: &SqlitePool, media_id: i64) -> AppResult<()> {
-    let row: Option<MediaProgressRow> = sqlx::query_as(
-        "SELECT m.anime_id, m.episode, h.position, h.duration, h.finished FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id WHERE m.id = ?",
+/// 在本地写入的同一事务中推进序号，拒绝仍在途的旧播放回调（包括 mpv 与手动重置）。
+pub(super) async fn mirror_from_media(db: &mut sqlx::SqliteConnection, media_id: i64) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO episode_progress (anime_id, episode_key, position, duration, finished, seq, updated_at)
+         SELECT m.anime_id, 'ep:' || m.episode, h.position, h.duration, h.finished, ?, COALESCE(h.marked_at,h.updated_at)
+         FROM media_file m JOIN playback_history h ON h.media_file_id=m.id
+         WHERE m.id=? AND m.anime_id IS NOT NULL AND m.episode IS NOT NULL
+         ON CONFLICT(anime_id,episode_key) DO UPDATE SET position=excluded.position, duration=excluded.duration,
+           finished=excluded.finished, seq=MAX(episode_progress.seq+1,excluded.seq), updated_at=excluded.updated_at",
     )
+    .bind(host_seq())
     .bind(media_id)
-    .fetch_optional(db)
+    .execute(db)
     .await?;
-    let Some((Some(anime_id), Some(ep), position, duration, finished)) = row else {
-        return Ok(());
-    };
-    let key = EpisodeKey::main(ep).to_string();
-    match finished {
-        // 媒体记录被「标为未看」删除：共同状态同样清除
-        None => {
-            sqlx::query("UPDATE episode_progress SET position = 0, finished = 0, updated_at = CURRENT_TIMESTAMP WHERE anime_id = ? AND episode_key = ?")
-                .bind(anime_id)
-                .bind(&key)
-                .execute(db)
-                .await?;
-        }
-        Some(finished) => {
-            sqlx::query(
-                "INSERT INTO episode_progress (anime_id, episode_key, position, duration, finished, updated_at) VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                 ON CONFLICT(anime_id, episode_key) DO UPDATE SET position = excluded.position,
-                   duration = COALESCE(excluded.duration, episode_progress.duration), finished = excluded.finished, updated_at = CURRENT_TIMESTAMP",
-            )
-            .bind(anime_id)
-            .bind(&key)
-            .bind(position.unwrap_or(0.0))
-            .bind(duration)
-            .bind(finished)
-            .execute(db)
-            .await?;
-        }
-    }
     Ok(())
 }
 
@@ -275,7 +266,15 @@ fn media_timestamp() -> String {
 
 /// 剧集记录写回该集的本地文件（让媒体库视图里的已看、继续播放一致）。
 /// 与 `Library::save_progress` 相同：真实播放清除手动标记与重置标记
-async fn mirror_to_media(db: &SqlitePool, anime_id: i64, ep: i64, position: f64, duration: Option<f64>, finished: bool) -> AppResult<()> {
+async fn mirror_to_media(
+    db: &mut sqlx::SqliteConnection,
+    anime_id: i64,
+    ep: i64,
+    position: f64,
+    duration: Option<f64>,
+    finished: bool,
+    now: &str,
+) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at)
          SELECT id, ?, ?, ?, ? FROM media_file WHERE anime_id = ? AND episode = ? AND deleted = 0
@@ -285,7 +284,7 @@ async fn mirror_to_media(db: &SqlitePool, anime_id: i64, ep: i64, position: f64,
     .bind(position)
     .bind(duration)
     .bind(finished)
-    .bind(media_timestamp())
+    .bind(now)
     .bind(anime_id)
     .bind(ep)
     .execute(db)
@@ -293,15 +292,20 @@ async fn mirror_to_media(db: &SqlitePool, anime_id: i64, ep: i64, position: f64,
     Ok(())
 }
 
-/// 新文件入库后接上剧集记录（先在线看、后入库）：文件还没有播放记录时用剧集记录补上
-pub async fn attach_to_media(db: &SqlitePool, media_id: i64) -> AppResult<()> {
+/// 在入库、匹配归属和导入备份的同一事务内接续较新的剧集记录，保留较新的本地手动标记。
+pub(crate) async fn attach_to_media(db: &mut sqlx::SqliteConnection, media_id: Option<i64>) -> AppResult<()> {
     sqlx::query(
-        "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at)
-         SELECT m.id, e.position, e.duration, e.finished, e.updated_at FROM media_file m
+        "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at, marked_at, reset)
+         SELECT m.id, e.position, e.duration, e.finished, e.updated_at,
+           CASE WHEN e.finished=0 AND e.position=0 THEN e.updated_at END, (e.finished=0 AND e.position=0)
+         FROM media_file m
          JOIN episode_progress e ON e.anime_id = m.anime_id AND e.episode_key = 'ep:' || m.episode
-         WHERE m.id = ? AND m.episode IS NOT NULL
-         ON CONFLICT(media_file_id) DO NOTHING",
+         WHERE m.deleted = 0 AND (? IS NULL OR m.id = ?)
+         ON CONFLICT(media_file_id) DO UPDATE SET position=excluded.position,duration=excluded.duration,
+           finished=excluded.finished,updated_at=excluded.updated_at,marked_at=excluded.marked_at,reset=excluded.reset
+         WHERE COALESCE(playback_history.marked_at, playback_history.updated_at) < excluded.updated_at",
     )
+    .bind(media_id)
     .bind(media_id)
     .execute(db)
     .await?;
@@ -378,7 +382,7 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        attach_to_media(&db, 2).await.unwrap();
+        attach_to_media(&mut db.acquire().await.unwrap(), Some(2)).await.unwrap();
         let (finished,): (bool,) = sqlx::query_as("SELECT finished FROM playback_history WHERE media_file_id = 2")
             .fetch_one(&db)
             .await
@@ -389,7 +393,6 @@ mod tests {
             .save_progress(1, 300.0, Some(1400.0), false)
             .await
             .unwrap();
-        mirror_from_media(&db, 1).await.unwrap();
         assert_eq!(of_anime(&db, 1).await.unwrap()["ep:1"].position, 300.0);
     }
 

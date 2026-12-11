@@ -20,7 +20,7 @@ import type { MediaFile } from "@/types/library";
 import { OnlineResumeButton, useOnlineEpisodes } from "@/features/online/online-entry";
 import { EpisodeSheet, FileList, ManageToggle, OtherFiles, PlayerNotice, useLibraryPlayback, useManaging, type LibraryPlayback } from "@/features/library/episodes";
 import { MoreMenu, SubscriptionMenu } from "./anime-page";
-import { SubscriptionPanel, SubscriptionSettingsFields } from "./subscription-panel";
+import { needsDownloadRange, SubscriptionPanel, SubscriptionSettingsFields } from "./subscription-panel";
 import { Summary } from "./summary";
 
 /* ─────────────── 通用片段：番剧详情与未识别本地番共用 ─────────────── */
@@ -261,7 +261,7 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
     const shown = new Set<number>();
     const tiles: Tile[] = anime.episodes.map((e) => {
       const n = e.ep ?? e.sort;
-      const key = Math.round(n);
+      const key = n;
       const file = byEpisode.get(key);
       if (file) shown.add(file.id);
       const aired = (!e.airdate || e.airdate <= todayStr) && (next == null || e.ep == null || e.ep < next.n);
@@ -280,12 +280,12 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
 
   const badgeOf = (x: Tile): EpisodeBadge => (x.file && !x.file.missing ? "downloaded" : !x.aired ? "unaired" : x.n === latestAired ? "new" : "missing");
   const tap = (x: Tile) => {
-    if (x.file && !x.file.missing && pb.canPlay) {
-      setSheet(null);
-      pb.play(x.file);
-    } else if (online && x.aired && (!x.file || x.file.missing)) {
+    if (online && x.aired) {
       setSheet(null);
       online.play(x.n, x.e.nameCn || x.e.name || "");
+    } else if (x.file && !x.file.missing && pb.canPlay) {
+      setSheet(null);
+      pb.play(x.file);
     } else setDetail(x.e.id);
   };
   const card = (x: Tile) => {
@@ -391,7 +391,7 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
 
         {(sub || pb.list.length > 0) && (
           <Block className="overflow-hidden p-0">
-            {sub && <Cell label={t("subscription.settings")} value={[groupValue, subtitleValue].filter(Boolean).join(" · ")} onClick={() => setSheet("settings")} />}
+            {sub && <Cell label={t("subscription.settings")} value={needsDownloadRange(sub) ? t("subscription.rangePending") : [groupValue, subtitleValue].filter(Boolean).join(" · ")} onClick={() => setSheet("settings")} />}
             {sub && <Cell label={t("subscription.releases")} dot={!!sub.lastError} value={sub.lastError ? t("subscription.hasError") : sub.groupName ?? t("anime.auto")} onClick={() => setSheet("releases")} />}
             {pb.list.length > 0 && <Cell label={t("anime.files")} value={`${t("anime.downloadedStat", { count: present.length })} · ${formatBytes(size)}`} onClick={toggleManaging} />}
           </Block>

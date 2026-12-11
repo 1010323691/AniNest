@@ -46,7 +46,7 @@ export function EpisodeGrid({
   const shown = new Set<number>();
   const tiles = episodes.map((e) => {
     const n = e.ep ?? e.sort;
-    const key = Math.round(n);
+    const key = n;
     const file = byEpisode.get(key);
     if (file) shown.add(file.id);
     return { e, n, key, file };
@@ -77,11 +77,11 @@ export function EpisodeGrid({
                   playing={!!file && pb.playingId === file.id}
                   isNext={!!file && pb.next?.id === file.id}
                   canPlay={pb.canPlay}
-                  onPlay={pb.play}
+                  onPlay={online ? () => online.play(n, label) : pb.play}
                   found={foundSet.has(key)}
                   aired={aired || !!file}
                   onDetail={touch ? () => setDetail(e.id) : undefined}
-                  onOnline={online && !file ? () => online.play(n, label) : undefined}
+                  onOnline={online ? () => online.play(n, label) : undefined}
                   onlineWatched={online?.watched.has(n)}
                 />
               );

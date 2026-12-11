@@ -90,7 +90,6 @@ pub async fn import_folder(state: &Host, path: std::path::PathBuf) -> AppResult<
 /// 网页版播放器回报的进度（桌面版由 mpv 回报）
 pub async fn save_playback(state: &Host, id: i64, position: f64, duration: Option<f64>, finished: bool) -> AppResult<()> {
     Library { db: &state.db }.save_progress(id, position, duration, finished).await?;
-    crate::library::progress::mirror_from_media(&state.db, id).await?;
     if finished {
         state.emit(EVENT_LIBRARY_CHANGED);
     }
@@ -101,6 +100,7 @@ pub async fn save_playback(state: &Host, id: i64, position: f64, duration: Optio
 /// 追番等于有文件：删掉这部番的最后一个文件、且没有还在下载的集时一并取消追番。
 /// 只有主动删除才这样做；暂时找不到的文件（比如网络盘没挂上）仍算有文件
 pub async fn delete_media_file(state: &Host, id: i64, resume_only: Option<bool>) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
     let library_dir = state.settings.read().await.storage.library_dir.clone();
     let library = Library { db: &state.db };
     let anime_id = library.file(id).await?.anime_id;
@@ -148,9 +148,6 @@ async fn unfollow_if_empty(state: &Host, anime_id: i64) -> AppResult<()> {
 /// 手动标记一组文件已看 / 未看
 pub async fn set_watched(state: &Host, ids: Vec<i64>, watched: bool, all_versions: Option<bool>) -> AppResult<()> {
     Library { db: &state.db }.set_watched(&ids, watched, all_versions.unwrap_or(false)).await?;
-    for id in &ids {
-        crate::library::progress::mirror_from_media(&state.db, *id).await?;
-    }
     state.emit(EVENT_LIBRARY_CHANGED);
     Ok(())
 }

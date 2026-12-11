@@ -33,6 +33,8 @@ pub struct Failure {
 }
 
 pub struct Http {
+    #[cfg(test)]
+    pub(crate) byte_requests: AtomicU64,
     client: RwLock<Client>,
     /// 下载外部来源提供的种子用：跟随重定向时拒绝跳到本机或局域网地址
     public_client: RwLock<Client>,
@@ -62,6 +64,8 @@ struct Flight {
 impl Http {
     pub fn new(network: &NetworkSettings, db: SqlitePool) -> AppResult<Self> {
         Ok(Self {
+            #[cfg(test)]
+            byte_requests: AtomicU64::new(0),
             client: RwLock::new(build_client(network, false)?),
             public_client: RwLock::new(build_client(network, true)?),
             bangumi_mirror: RwLock::new(network.mirror_hosts()),
@@ -131,6 +135,8 @@ impl Http {
     /// GET 二进制内容（如 .torrent），带大小限制与重试。
     /// `allow_private` 为假时（地址来自外部 RSS），拒绝访问本机与局域网地址，重定向也一样。
     pub async fn get_bytes(&self, url: &str, allow_private: bool) -> AppResult<Vec<u8>> {
+        #[cfg(test)]
+        self.byte_requests.fetch_add(1, Ordering::Relaxed);
         let client = if allow_private {
             self.client()
         } else {

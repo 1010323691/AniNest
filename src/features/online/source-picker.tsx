@@ -13,6 +13,8 @@ import { formatBytes, formatRelative } from "@/lib/format";
 import { sheetActionsOnMobile, sheetOnMobile } from "@/lib/mobile";
 import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
+import { queryKeys } from "@/services/queryClient";
+import { isDesktopLocal } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { Candidate, CandidateList, PlayTarget, StreamStart } from "@/types/online";
@@ -45,6 +47,7 @@ export function SourcePicker() {
   const openLocal = async (mediaId: number) => {
     if (!target) return;
     const file = await localFile(target.animeId, mediaId);
+    if (useSourcePicker.getState().target !== target) return;
     close();
     if (file) {
       closeOnlineSession();
@@ -52,18 +55,38 @@ export function SourcePicker() {
       toast.info(t("online.nowLocal"));
     }
   };
-  const start = useMutation<StreamStart, AppError, Candidate>({
+  const start = useMutation<StreamStart, AppError, Candidate, typeof target>({
+    onMutate: () => target,
     mutationFn: (c) => ipc.createStream(target?.animeId ?? 0, target?.episodeKey ?? "", c.id, clientId, newIdemKey(), target?.fallbackMediaId),
-    onSuccess: (res, c) => {
-      if (!target) return;
+    onSuccess: async (res, c, request) => {
+      if (!target || request !== useSourcePicker.getState().target) {
+        if (res.kind === "stream") void ipc.releaseStream(res.lease.playbackId, clientId).catch(() => {});
+        return;
+      }
       if (res.kind === "local") return void openLocal(res.mediaId);
+      if (isDesktopLocal()) {
+        // mpv 退出时才写最后的断点。等待它关闭再挂载在线播放页，避免同时出声。
+        try {
+          await ipc.stopPlayer();
+        } catch (e) {
+          void ipc.releaseStream(res.lease.playbackId, clientId).catch(() => {});
+          if (request === useSourcePicker.getState().target) toast.error(t("player.failed"), (e as AppError).message);
+          return;
+        }
+        void qc.invalidateQueries({ queryKey: ["player"] });
+        void qc.invalidateQueries({ queryKey: queryKeys.playCatalog(target.animeId) });
+        if (request !== useSourcePicker.getState().target) {
+          void ipc.releaseStream(res.lease.playbackId, clientId).catch(() => {});
+          return;
+        }
+      }
       closeOnlineSession();
       useOnlinePlayer.setState({ session: { ref: target, candidateId: c.id, lease: res.lease } });
       close();
     },
     onError: (e) => {
       if (e.key === "candidateGone") void refresh.mutate();
-      toast.error(t("online.startFailed"), e.message);
+      toast.error(t("online.startFailed"), e.key === "cacheFull" ? t("online.reason.cacheFull") : e.message);
     },
   });
 
