@@ -64,6 +64,10 @@ pub struct SubscriptionRow {
     /// 接受的降级档位（逗号分隔）
     #[serde(default)]
     pub accepted_downgrade: String,
+    /// 下载范围是否已确认（在线模式新增的长番可能待确认）；旧备份没有这个字段，视为已确认
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[sqlx(default)]
+    pub range_confirmed: Option<bool>,
 }
 
 /// 观看进度按（番剧，集数）记录：两台机器上的文件路径不同
@@ -173,7 +177,7 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
     .fetch_all(&state.db)
     .await?;
     let subscriptions = sqlx::query_as::<_, SubscriptionRow>(
-        "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade
+        "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade, range_confirmed
          FROM subscription WHERE draft = 0 ORDER BY id",
     )
     .fetch_all(&state.db)
@@ -308,8 +312,8 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
             "active"
         };
         let added = sqlx::query(
-            "INSERT INTO subscription (anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING",
+            "INSERT INTO subscription (anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade, range_confirmed)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING",
         )
         .bind(s.anime_id)
         .bind(status)
@@ -327,6 +331,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         .bind(&s.archived_at)
         .bind(s.group_name.as_ref().and(s.pinned_version.as_ref()))
         .bind(&s.accepted_downgrade)
+        .bind(s.range_confirmed.unwrap_or(true))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -620,7 +625,7 @@ mod tests {
         assert!(detect_first_run(&db).await.unwrap());
         sqlx::raw_sql(
             "INSERT INTO anime (id, name, name_cn) VALUES (1, 'A', '甲');
-             INSERT INTO subscription (anime_id, keyword, status) VALUES (1, '甲', 'paused');
+             INSERT INTO subscription (anime_id, keyword, status, range_confirmed) VALUES (1, '甲', 'paused', 0);
              INSERT INTO media_file (id, anime_id, title, episode, path, size, source) VALUES
                 (10, 1, '甲', 3, '/x/甲 03.mkv', 1, 'download'), (11, 1, '甲', 3, '/x/甲 03.mp4', 1, 'import');
              INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at) VALUES
@@ -631,13 +636,14 @@ mod tests {
         .unwrap();
         assert!(!detect_first_run(&db).await.unwrap());
         let subs = sqlx::query_as::<_, SubscriptionRow>(
-            "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade FROM subscription",
+            "SELECT anime_id, status, custom_feed_url, keyword, group_name, resolution, subtitle, include_words, exclude_words, episode_offset, start_episode, skipped_episodes, include_any, archived_at, pinned_version, accepted_downgrade, range_confirmed FROM subscription",
         )
         .fetch_all(&db)
         .await
         .unwrap();
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].status, "paused");
+        assert_eq!(subs[0].range_confirmed, Some(false), "范围待确认随备份导出");
         let playback = export_playback(&db).await.unwrap();
         assert_eq!(playback.len(), 1);
         assert_eq!(playback[0].episode, 3);

@@ -39,7 +39,10 @@ pub async fn test_notification(state: &Host, channel: crate::notify::Channel) ->
 
 pub async fn reset_settings(state: &Host) -> AppResult<Settings> {
     let mut guard = state.settings.write().await;
-    apply(state, &mut guard, Settings::default()).await.map(|s| secret::redacted(&s))
+    // 目录不变时保留已确认状态：重置设置不应让在用的默认目录变成「未确认」而关闭自动下载
+    let mut next = Settings::default();
+    next.storage.dirs_confirmed = guard.storage.dirs_confirmed;
+    apply(state, &mut guard, next).await.map(|s| secret::redacted(&s))
 }
 
 /// 用独占创建的临时文件测试目录可写，只删除本次自己创建的文件（不会碰到用户已有的同名文件）

@@ -69,6 +69,9 @@ pub struct Gate {
     state: AtomicU8,
     epoch: AtomicU64,
     storage: Mutex<StorageStatus>,
+    /// 由关到开的转换待下载循环处理（补做推迟的重新解析、整理并刷新订阅）。
+    /// 设置保存、状态查询都可能先观察到这次转换，所以记成标记，而不是让循环自己比较前后状态
+    reopened: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Gate {
@@ -80,6 +83,7 @@ impl Default for Gate {
                 ready: false,
                 issues: Vec::new(),
             }),
+            reopened: Default::default(),
         }
     }
 }
@@ -88,7 +92,14 @@ impl Gate {
     pub fn new(settings: &Settings) -> Self {
         let gate = Self::default();
         gate.update(settings, check_storage(settings));
+        // 启动时的初次判定不算重新打开：启动流程自己做整理与首轮刷新
+        gate.take_reopened();
         gate
+    }
+
+    /// 取走「闸门重新打开」标记（只有一个消费者：下载循环）
+    pub fn take_reopened(&self) -> bool {
+        self.reopened.swap(false, Ordering::AcqRel)
     }
 
     pub fn state(&self) -> GateState {
@@ -116,6 +127,9 @@ impl Gate {
         if prev != next {
             self.epoch.fetch_add(1, Ordering::AcqRel);
             tracing::info!(?prev, ?next, "自动下载闸门状态变化");
+            if next == GateState::Open {
+                self.reopened.store(true, Ordering::Release);
+            }
         }
         (prev, next)
     }
@@ -296,6 +310,24 @@ mod tests {
         std::fs::create_dir_all(&s.storage.download_dir).unwrap();
         std::fs::create_dir_all(&s.storage.library_dir).unwrap();
         assert!(check_storage(&s).ready);
+    }
+
+    #[test]
+    fn reopen_is_flagged_even_when_someone_else_observes_the_transition() {
+        let mut s = Settings::default();
+        s.general.watch_mode = WatchMode::Online;
+        let gate = Gate::new(&s);
+        assert!(!gate.take_reopened(), "启动时的初次判定不算重新打开");
+        s.general.watch_mode = WatchMode::Library;
+        let ready = StorageStatus {
+            ready: true,
+            issues: Vec::new(),
+        };
+        // 设置保存先观察到这次转换，下载循环之后再查看时前后状态已相同
+        gate.update(&s, ready.clone());
+        gate.update(&s, ready);
+        assert!(gate.take_reopened());
+        assert!(!gate.take_reopened(), "只处理一次");
     }
 
     #[test]

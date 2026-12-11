@@ -80,11 +80,12 @@ pub fn spawn(app: Host) {
             // 定期重查保存位置（盘掉线、挂载变成占位目录时立即关闭自动下载）
             if last_check.is_none_or(|t| t.elapsed() >= STORAGE_CHECK_INTERVAL) || state.gate.epoch() != seen_epoch {
                 last_check = Some(std::time::Instant::now());
-                let (prev, next) = refresh_gate(state, &settings).await;
-                if prev != next && next == GateState::Open {
-                    reopen(&app).await;
-                }
+                refresh_gate(state, &settings).await;
                 seen_epoch = state.gate.epoch();
+            }
+            // 闸门由关到开（不论是谁先观察到）：补做推迟的工作
+            if state.gate.take_reopened() && state.gate.open() {
+                reopen(&app).await;
             }
             let open = state.gate.open();
             if open {
