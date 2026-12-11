@@ -351,8 +351,14 @@ pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
         Ok(()) => Ok(()),
         Err(e) => {
             tracing::debug!(error = %e, "回收站不可用，移到媒体库内的回收目录");
-            let dir = library.join(FALLBACK_TRASH).join(chrono::Local::now().format(TRASH_STAMP).to_string());
-            std::fs::create_dir_all(long_path(&dir))?;
+            let library = std::path::absolute(library)?;
+            let dir = long_path(&library.join(FALLBACK_TRASH).join(chrono::Local::now().format(TRASH_STAMP).to_string()));
+            let durable_parent = dir
+                .ancestors()
+                .skip(2)
+                .find(|path| path.is_dir())
+                .ok_or_else(|| io::Error::other("没有可用的回收目录上级路径"))?;
+            std::fs::create_dir_all(&dir)?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
             let name = name.trim_end_matches(".aninest-old").to_owned();
             let mut target = dir.join(&name);
@@ -364,16 +370,16 @@ pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
             let source = long_path(path);
             let target = long_path(&target);
             match std::fs::rename(&source, &target) {
-                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_into_trash(&source, &target),
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_into_trash(&source, &target, durable_parent),
                 result => result,
             }
         }
     }
 }
 
-fn copy_into_trash(source: &Path, target: &Path) -> io::Result<()> {
+fn copy_into_trash(source: &Path, target: &Path, durable_parent: &Path) -> io::Result<()> {
     let (staged, dir) = stage_trash_source(source)?;
-    finish_trash_copy(source, target, staged, &dir)
+    finish_trash_copy(source, target, staged, &dir, durable_parent)
 }
 
 fn stage_trash_source(source: &Path) -> io::Result<(tempfile::TempPath, PathBuf)> {
@@ -383,6 +389,8 @@ fn stage_trash_source(source: &Path) -> io::Result<(tempfile::TempPath, PathBuf)
         return Err(io::Error::other("只能将普通文件复制到回收目录"));
     }
     let dir = tempfile::Builder::new().prefix(".aninest-trash-").tempdir_in(source_dir)?;
+    #[cfg(unix)]
+    std::fs::File::open(source_dir)?.sync_all()?;
     let staged = dir.path().join(name);
     let mut recoverable = tempfile::TempPath::try_from_path(&staged)?;
     recoverable.disable_cleanup(true);
@@ -391,8 +399,8 @@ fn stage_trash_source(source: &Path) -> io::Result<(tempfile::TempPath, PathBuf)
     Ok((recoverable, dir.keep()))
 }
 
-fn finish_trash_copy(source: &Path, target: &Path, staged: tempfile::TempPath, dir: &Path) -> io::Result<()> {
-    let result = publish_trash_copy(&staged, target);
+fn finish_trash_copy(source: &Path, target: &Path, staged: tempfile::TempPath, dir: &Path, durable_parent: &Path) -> io::Result<()> {
+    let result = publish_trash_copy(&staged, target, durable_parent);
     if let Err(error) = result {
         if let Err(restore) = staged.persist_noclobber(source) {
             return Err(io::Error::other(format!(
@@ -409,7 +417,7 @@ fn finish_trash_copy(source: &Path, target: &Path, staged: tempfile::TempPath, d
     Ok(())
 }
 
-fn publish_trash_copy(staged: &Path, target: &Path) -> io::Result<()> {
+fn publish_trash_copy(staged: &Path, target: &Path, durable_parent: &Path) -> io::Result<()> {
     let dir = target.parent().ok_or_else(|| io::Error::other("无效的回收目录"))?;
     if !std::fs::symlink_metadata(staged)?.is_file() {
         return Err(io::Error::other("只能将普通文件复制到回收目录"));
@@ -422,7 +430,43 @@ fn publish_trash_copy(staged: &Path, target: &Path) -> io::Result<()> {
         return Err(io::Error::other("复制期间源文件已改动"));
     }
     temporary.as_file().sync_all()?;
-    temporary.persist_noclobber(target).map_err(|e| e.error)?;
+    commit_trash_copy(temporary, target, dir, durable_parent)
+}
+
+#[cfg(unix)]
+fn commit_trash_copy(temporary: tempfile::NamedTempFile, target: &Path, dir: &Path, durable_parent: &Path) -> io::Result<()> {
+    let file = temporary.persist_noclobber(target).map_err(|e| e.error)?;
+    // 从批次目录向上写入目录项，确认目的位置持久化后才能删除源卷暂存。
+    for parent in dir.ancestors() {
+        std::fs::File::open(parent)?.sync_all()?;
+        if parent == durable_parent {
+            break;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: file still owns the open descriptor and F_FULLFSYNC takes no extra argument.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    drop(file);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn commit_trash_copy(temporary: tempfile::NamedTempFile, target: &Path, _dir: &Path, _durable_parent: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+    let temporary = temporary.into_temp_path();
+    let from: Vec<_> = temporary.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<_> = target.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: both paths are live, NUL-terminated UTF-16 buffers. Existing targets are kept.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
     Ok(())
 }
 
@@ -500,11 +544,11 @@ mod tests {
         let target = tmp.path().join("trash.mkv");
         std::fs::write(&source, b"source").unwrap();
         std::fs::write(&target, b"existing").unwrap();
-        assert!(copy_into_trash(&source, &target).is_err());
+        assert!(copy_into_trash(&source, &target, tmp.path()).is_err());
         assert_eq!(std::fs::read(&source).unwrap(), b"source");
         assert_eq!(std::fs::read(&target).unwrap(), b"existing");
         std::fs::remove_file(&target).unwrap();
-        copy_into_trash(&source, &target).unwrap();
+        copy_into_trash(&source, &target, tmp.path()).unwrap();
         assert!(!source.exists());
         assert_eq!(std::fs::read(target).unwrap(), b"source");
     }
@@ -517,14 +561,14 @@ mod tests {
         std::fs::write(&source, b"before").unwrap();
         let (staged, dir) = stage_trash_source(&source).unwrap();
         std::fs::write(&source, b"replacement").unwrap();
-        finish_trash_copy(&source, &target, staged, &dir).unwrap();
+        finish_trash_copy(&source, &target, staged, &dir, tmp.path()).unwrap();
         assert_eq!(std::fs::read(&source).unwrap(), b"replacement");
         assert_eq!(std::fs::read(&target).unwrap(), b"before");
 
         let (staged, dir) = stage_trash_source(&source).unwrap();
         let retained = staged.to_path_buf();
         std::fs::write(&source, b"second replacement").unwrap();
-        assert!(finish_trash_copy(&source, &target, staged, &dir).is_err());
+        assert!(finish_trash_copy(&source, &target, staged, &dir, tmp.path()).is_err());
         assert_eq!(std::fs::read(source).unwrap(), b"second replacement");
         assert_eq!(std::fs::read(target).unwrap(), b"before");
         assert_eq!(std::fs::read(retained).unwrap(), b"replacement");

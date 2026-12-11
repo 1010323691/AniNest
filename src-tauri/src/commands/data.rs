@@ -124,20 +124,7 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
     )
     .fetch_all(&state.db)
     .await?;
-    let playback = sqlx::query_as::<_, PlaybackRow>(
-        "WITH candidates AS (
-           SELECT m.anime_id, m.episode, p.position, p.duration, p.finished, p.updated_at, m.id
-           FROM playback_history p JOIN media_file m ON m.id = p.media_file_id
-           WHERE m.anime_id IS NOT NULL AND m.episode IS NOT NULL
-           UNION ALL
-           SELECT anime_id, episode, position, duration, finished, updated_at, 0 FROM pending_playback
-         ), ranked AS (
-           SELECT *, ROW_NUMBER() OVER (PARTITION BY anime_id, episode ORDER BY updated_at DESC, id DESC) AS rank FROM candidates
-         )
-         SELECT anime_id, episode, position, duration, finished, updated_at FROM ranked WHERE rank = 1 ORDER BY anime_id, episode",
-    )
-    .fetch_all(&state.db)
-    .await?;
+    let playback = export_playback(&state.db).await?;
     Ok(ExportData {
         format: EXPORT_FORMAT.into(),
         version: EXPORT_VERSION,
@@ -148,6 +135,23 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
         subscriptions,
         playback,
     })
+}
+
+async fn export_playback(db: &sqlx::SqlitePool) -> AppResult<Vec<PlaybackRow>> {
+    Ok(sqlx::query_as::<_, PlaybackRow>(
+        "WITH candidates AS (
+           SELECT m.anime_id, m.episode, p.position, p.duration, p.finished, COALESCE(p.marked_at, p.updated_at) AS updated_at, m.id
+           FROM playback_history p JOIN media_file m ON m.id = p.media_file_id
+           WHERE m.anime_id IS NOT NULL AND m.episode IS NOT NULL
+           UNION ALL
+           SELECT anime_id, episode, position, duration, finished, updated_at, 0 FROM pending_playback
+         ), ranked AS (
+           SELECT *, ROW_NUMBER() OVER (PARTITION BY anime_id, episode ORDER BY updated_at DESC, id DESC) AS rank FROM candidates
+         )
+         SELECT anime_id, episode, position, duration, finished, updated_at FROM ranked WHERE rank = 1 ORDER BY anime_id, episode",
+    )
+    .fetch_all(db)
+    .await?)
 }
 
 /// 导入：设置覆盖（保留本机目录与代理），订阅只新增不覆盖，观看进度取较新的一方
@@ -506,8 +510,10 @@ mod tests {
         sqlx::raw_sql(
             "INSERT INTO anime (id, name, name_cn) VALUES (1, 'A', '甲');
              INSERT INTO subscription (anime_id, keyword, status) VALUES (1, '甲', 'paused');
-             INSERT INTO media_file (id, anime_id, title, episode, path, size, source) VALUES (10, 1, '甲', 3, '/x/甲 03.mkv', 1, 'download');
-             INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at) VALUES (10, 42.5, 1400, 0, '2026-01-01 00:00:00');",
+             INSERT INTO media_file (id, anime_id, title, episode, path, size, source) VALUES
+                (10, 1, '甲', 3, '/x/甲 03.mkv', 1, 'download'), (11, 1, '甲', 3, '/x/甲 03.mp4', 1, 'import');
+             INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at) VALUES
+                (10, 27, 1200, 0, '2025-12-31 00:00:00'), (11, 42.5, 1400, 0, '2026-01-01 00:00:00');",
         )
         .execute(&db)
         .await
@@ -521,15 +527,15 @@ mod tests {
         .unwrap();
         assert_eq!(subs.len(), 1);
         assert_eq!(subs[0].status, "paused");
-        let playback = sqlx::query_as::<_, PlaybackRow>(
-            "SELECT m.anime_id, m.episode, MAX(p.position) AS position, MAX(p.duration) AS duration, MAX(p.finished) AS finished, MAX(p.updated_at) AS updated_at
-             FROM playback_history p JOIN media_file m ON m.id = p.media_file_id GROUP BY m.anime_id, m.episode",
-        )
-        .fetch_all(&db)
-        .await
-        .unwrap();
+        let playback = export_playback(&db).await.unwrap();
         assert_eq!(playback.len(), 1);
         assert_eq!(playback[0].episode, 3);
         assert!((playback[0].position - 42.5).abs() < f64::EPSILON);
+
+        let library = crate::library::service::Library { db: &db };
+        library.set_watched(&[10], true).await.unwrap();
+        assert_eq!(library.file(10).await.unwrap().played_at.as_deref(), Some("2025-12-31 00:00:00"));
+        let playback = export_playback(&db).await.unwrap();
+        assert_eq!((playback[0].position, playback[0].duration, playback[0].finished), (0.0, Some(1200.0), true));
     }
 }

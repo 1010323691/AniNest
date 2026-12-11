@@ -532,8 +532,7 @@ impl Downloads<'_> {
         let mut placed = 0;
         let mut replaced = 0;
         let mut errors = Vec::new();
-        let (parsed, mapped) = map_episodes(&t, &title, &videos);
-        let single = videos.len() == 1;
+        let (parsed, mapped, single) = map_episodes(&t, &title, &videos);
         let film = !single && is_single_episode_release(&t);
         let mut seen = std::collections::HashSet::new();
         let duplicates: std::collections::HashSet<_> = mapped.iter().flatten().filter(|ep| !seen.insert(**ep)).copied().collect();
@@ -1320,7 +1319,7 @@ impl Downloads<'_> {
             return Ok(Vec::new());
         }
         let title = t.anime_title.clone().unwrap_or_else(|| t.title.clone());
-        let (_, mapped) = map_episodes(t, &title, &videos);
+        let (_, mapped, _) = map_episodes(t, &title, &videos);
         let mut extras = Vec::new();
         let mut owned = Vec::new();
         for (f, ep) in videos.iter().zip(&mapped) {
@@ -1458,7 +1457,7 @@ fn map_episodes(
     t: &DownloadTask,
     title: &str,
     videos: &[&super::engine::TorrentFile],
-) -> (Vec<crate::providers::release_parser::ParsedRelease>, Vec<Option<i64>>) {
+) -> (Vec<crate::providers::release_parser::ParsedRelease>, Vec<Option<i64>>, bool) {
     let parsed: Vec<_> = videos
         .iter()
         .map(|f| parse_title(&Path::new(&f.path).file_stem().unwrap_or_default().to_string_lossy()))
@@ -1517,7 +1516,7 @@ fn map_episodes(
     // 只有一集的番（剧场版）的整部资源里带着花絮、映像特典：最大的那个正片视频（没有编号或编号为 1）是第 1 集，其余进 Specials。
     // 带编号的特典（「映像特典 01」）不抢第 1 集
     let mut mapped = mapped;
-    if videos.len() > 1 && is_single_episode_release(t) {
+    if !single && is_single_episode_release(t) {
         mapped.fill(None);
         let film = videos
             .iter()
@@ -1531,7 +1530,7 @@ fn map_episodes(
             mapped[i] = Some(1);
         }
     }
-    (parsed, mapped)
+    (parsed, mapped, single)
 }
 
 fn is_single_episode_release(task: &DownloadTask) -> bool {
@@ -2222,6 +2221,47 @@ mod tests {
         let names: Vec<_> = std::fs::read_dir(&specials).expect("dir").map(|e| e.expect("e").file_name()).collect();
         assert_eq!(names, ["番剧 - S00E01.mkv"]);
         assert_eq!(std::fs::read(specials.join("番剧 - S00E01.mkv")).expect("sp"), b"v2");
+    }
+
+    #[tokio::test]
+    async fn organize_replaces_single_episode_with_preview_and_keeps_numbered_film_main() {
+        use super::super::engine::TorrentFile;
+        let (tmp, db) = setup().await;
+        let downloads = Downloads { db: &db };
+        let save = tmp.path().join("dl");
+        downloads.enqueue_selected(&save).await.unwrap();
+        let save = save.join("aninest-1");
+        std::fs::create_dir_all(&save).unwrap();
+        sqlx::raw_sql("UPDATE release SET episode = 1; UPDATE download_task SET info_hash = 'abc', episode = 1;")
+            .execute(&db)
+            .await
+            .unwrap();
+        let mut settings = Settings::default();
+        settings.storage.library_dir = tmp.path().join("lib");
+        std::fs::create_dir_all(&settings.storage.library_dir).unwrap();
+        let library = Library { db: &db };
+        let old = settings.storage.library_dir.join("old.mkv");
+        std::fs::write(&old, b"old").unwrap();
+        library.register(Some(1), "番剧", Some(1), &old, 3, "scan", None).await.unwrap();
+        let name = "[G] 番剧 - 02 [1080p].mkv";
+        std::fs::write(save.join(name), b"new").unwrap();
+        let mut preview = TorrentFile::new("Preview/番剧 - 01.mkv", 2, 0.0);
+        preview.wanted = false;
+        let engine = FilesEngine(vec![TorrentFile::new(name, 3, 1.0), preview]);
+        assert_eq!(downloads.organize(&engine, &settings, 1).await.unwrap(), 1);
+        assert!(downloads.get(1).await.unwrap().organize_error.is_none());
+
+        sqlx::raw_sql(
+            "UPDATE anime SET eps = 1 WHERE id = 1;
+             INSERT INTO anime_series (anime_id, root_id, season, film_title) VALUES (1, 1, 0, '番剧 电影 (2026)');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(downloads.organize(&engine, &settings, 1).await.unwrap(), 1);
+        assert!(downloads.get(1).await.unwrap().organize_error.is_none());
+        let fields = library.files_of(Some(1), "").await.unwrap();
+        assert!(fields.iter().any(|file| file.episode == Some(1) && file.path.ends_with("番剧 电影 (2026).mkv")));
     }
 
     #[tokio::test]
