@@ -531,7 +531,7 @@ impl Downloads<'_> {
         let mut paused = 0;
         for (id, hash, save_path) in rows {
             let path = PathBuf::from(&save_path);
-            let ok = tokio::task::spawn_blocking(move || crate::core::policy::save_path_available(&path))
+            let ok = tokio::task::spawn_blocking(move || crate::core::policy::save_path_present(&path))
                 .await
                 .unwrap_or(false);
             if ok {

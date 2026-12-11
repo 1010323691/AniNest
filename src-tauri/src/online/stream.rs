@@ -599,9 +599,7 @@ impl Manager {
                 .map(|l| l.id.clone())
                 .collect();
             for id in gone {
-                if let Some(l) = st.leases.remove(&id) {
-                    super::mark_in_use(&l.hash, false);
-                }
+                st.leases.remove(&id);
                 st.idem.retain(|_, v| v != &id);
             }
         }
@@ -832,7 +830,12 @@ fn not_ready() -> AppError {
     AppError::conflict_t("streamNotReady", "还在准备在线播放，请稍候")
 }
 
+/// 结束租约（重复调用无副作用）：同时释放对种子的占用，资源库的同一任务不必等租约从表里删除
 fn end(l: &mut Lease, reason: &str) {
+    if l.phase == Phase::Ended {
+        return;
+    }
+    super::mark_in_use(&l.hash, false);
     l.phase = Phase::Ended;
     l.reason = Some(reason.into());
     l.cancel.cancel();

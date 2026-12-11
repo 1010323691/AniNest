@@ -1122,7 +1122,17 @@ impl SubscriptionService<'_> {
     }
 
     /// 草稿转正并写入用户选定的字幕组与版本（字幕组为空表示按自动选种追番）。之后由调用方重新选种。
-    pub async fn confirm_draft(&self, id: i64, group: Option<&str>, version: Option<&rules::VersionPin>, range: Option<EpisodeRange>) -> AppResult<()> {
+    pub async fn confirm_draft(
+        &self,
+        id: i64,
+        group: Option<&str>,
+        version: Option<&rules::VersionPin>,
+        range: Option<EpisodeRange>,
+        range_confirmed: bool,
+    ) -> AppResult<()> {
+        // 同 `subscribe_with`：资源库模式长番必须选范围；在线模式不选范围的记为待确认
+        let require_range = range_confirmed;
+        let range_confirmed = range_confirmed || range.is_some();
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         let draft: Option<(bool, Option<i64>)> = sqlx::query_as("SELECT s.draft, a.eps FROM subscription s JOIN anime a ON a.id = s.anime_id WHERE s.id = ?")
             .bind(id)
@@ -1130,17 +1140,18 @@ impl SubscriptionService<'_> {
             .await?;
         let Some((draft, episodes)) = draft else { return Err(AppError::NotFound) };
         if draft {
-            let (start, skipped) = EpisodeRange::for_follow(range, episodes, true)?;
+            let (start, skipped) = EpisodeRange::for_follow(range, episodes, require_range)?;
             let group = group.map(str::trim).filter(|g| !g.is_empty());
             Self::check_group(group)?;
             sqlx::query(
                 "UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP, group_name = ?, pinned_version = ?,
-                 resolution = NULL, subtitle = NULL, start_episode = ?, skipped_episodes = ? WHERE id = ?",
+                 resolution = NULL, subtitle = NULL, start_episode = ?, skipped_episodes = ?, range_confirmed = ? WHERE id = ?",
             )
             .bind(group)
             .bind(group.and(version).map(rules::VersionPin::key))
             .bind(start)
             .bind(skipped)
+            .bind(range_confirmed)
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -4475,7 +4486,7 @@ mod tests {
         assert_eq!(svc.subscribe_draft(&bangumi, 1).await.unwrap(), (id, true));
         // 确认：只下选定的版本（720p），即使 1080p 是偏好
         let pin = rules::VersionPin::parse(&v720.key).expect("pin");
-        svc.confirm_draft(id, Some("云光字幕组"), Some(&pin), None).await.unwrap();
+        svc.confirm_draft(id, Some("云光字幕组"), Some(&pin), None, true).await.unwrap();
         assert_eq!(svc.reevaluate(id, &settings).await.unwrap(), 1);
         assert_eq!(selected(&db, id).await, vec!["a2"]);
         assert!(svc.find_by_anime(1).await.unwrap().is_some());

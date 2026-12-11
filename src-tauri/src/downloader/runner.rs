@@ -148,7 +148,11 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     // 保存目录掉线的任务暂停（原路径恢复后由 resume_policy_paused 继续），其他目录的任务照常
     let held = downloads.pause_unavailable_paths(engine).await?;
     // 当前下载目录不可用时不派发：闸门已按当前目录检查，这里只防检查间隔内掉线
-    let sent = if crate::core::policy::save_path_available(&settings.storage.download_dir.join("probe")) {
+    let probe = settings.storage.download_dir.join("probe");
+    let present = tokio::task::spawn_blocking(move || crate::core::policy::save_path_present(&probe))
+        .await
+        .unwrap_or(false);
+    let sent = if present {
         downloads.dispatch(engine, &state.http, &site_hosts).await?
     } else {
         0
@@ -575,7 +579,7 @@ async fn resume_policy_paused(state: &AppState, engine: &dyn DownloadEngine) -> 
     let mut resumed = 0;
     for (id, hash, save_path) in downloads.policy_paused().await? {
         let path = std::path::PathBuf::from(&save_path);
-        let available = tokio::task::spawn_blocking(move || crate::core::policy::save_path_available(&path))
+        let available = tokio::task::spawn_blocking(move || crate::core::policy::save_path_present(&path))
             .await
             .unwrap_or(false);
         if !available {

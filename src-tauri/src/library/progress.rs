@@ -198,24 +198,29 @@ pub async fn set_watched(db: &SqlitePool, anime_id: i64, keys: &[EpisodeKey], wa
         .bind(seq)
         .execute(&mut *tx)
         .await?;
+        // 同步到该集的本地文件，语义与 `Library::set_watched` 一致：手动标记记 `marked_at`，
+        // 标为未看留下 `reset` 记录（不删行），以免待入库进度或导入把旧的已看状态带回来
         if let Some(ep) = key.main_episode() {
-            if watched {
-                sqlx::query(
-                    "INSERT INTO playback_history (media_file_id, position, finished, updated_at)
-                     SELECT id, 0, 1, CURRENT_TIMESTAMP FROM media_file WHERE anime_id = ? AND episode = ?
-                     ON CONFLICT(media_file_id) DO UPDATE SET position = 0, finished = 1",
-                )
+            let marked_at = media_timestamp();
+            let sql = if watched {
+                "INSERT INTO playback_history (media_file_id, position, finished, updated_at, marked_at)
+                 SELECT id, 0, 1, ?, ? FROM media_file WHERE anime_id = ? AND episode = ?
+                 ON CONFLICT(media_file_id) DO UPDATE SET position = 0, finished = 1,
+                     updated_at = CASE WHEN playback_history.reset = 1 THEN excluded.updated_at ELSE playback_history.updated_at END,
+                     marked_at = excluded.marked_at, reset = 0"
+            } else {
+                "INSERT INTO playback_history (media_file_id, position, finished, updated_at, marked_at, reset)
+                 SELECT id, 0, 0, ?, ?, 1 FROM media_file WHERE anime_id = ? AND episode = ?
+                 ON CONFLICT(media_file_id) DO UPDATE SET position = 0, duration = NULL, finished = 0,
+                     marked_at = excluded.marked_at, reset = 1"
+            };
+            sqlx::query(sql)
+                .bind(&marked_at)
+                .bind(&marked_at)
                 .bind(anime_id)
                 .bind(ep)
                 .execute(&mut *tx)
                 .await?;
-            } else {
-                sqlx::query("DELETE FROM playback_history WHERE media_file_id IN (SELECT id FROM media_file WHERE anime_id = ? AND episode = ?)")
-                    .bind(anime_id)
-                    .bind(ep)
-                    .execute(&mut *tx)
-                    .await?;
-            }
         }
     }
     tx.commit().await?;
@@ -263,17 +268,24 @@ pub async fn mirror_from_media(db: &SqlitePool, media_id: i64) -> AppResult<()> 
     Ok(())
 }
 
-/// 剧集记录写回该集的本地文件（让媒体库视图里的已看、继续播放一致）
+/// 媒体播放记录的时间格式（与 `Library::save_progress` 一致）
+fn media_timestamp() -> String {
+    chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.9f").to_string()
+}
+
+/// 剧集记录写回该集的本地文件（让媒体库视图里的已看、继续播放一致）。
+/// 与 `Library::save_progress` 相同：真实播放清除手动标记与重置标记
 async fn mirror_to_media(db: &SqlitePool, anime_id: i64, ep: i64, position: f64, duration: Option<f64>, finished: bool) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at)
-         SELECT id, ?, ?, ?, CURRENT_TIMESTAMP FROM media_file WHERE anime_id = ? AND episode = ? AND deleted = 0
+         SELECT id, ?, ?, ?, ? FROM media_file WHERE anime_id = ? AND episode = ? AND deleted = 0
          ON CONFLICT(media_file_id) DO UPDATE SET position = excluded.position, duration = COALESCE(excluded.duration, playback_history.duration),
-           finished = MAX(playback_history.finished, excluded.finished), updated_at = CURRENT_TIMESTAMP",
+           finished = MAX(playback_history.finished, excluded.finished), updated_at = excluded.updated_at, marked_at = NULL, reset = 0",
     )
     .bind(position)
     .bind(duration)
     .bind(finished)
+    .bind(media_timestamp())
     .bind(anime_id)
     .bind(ep)
     .execute(db)
@@ -379,5 +391,30 @@ mod tests {
             .unwrap();
         mirror_from_media(&db, 1).await.unwrap();
         assert_eq!(of_anime(&db, 1).await.unwrap()["ep:1"].position, 300.0);
+    }
+
+    #[tokio::test]
+    async fn online_marks_keep_the_media_reset_marker() {
+        let (_tmp, db) = db().await;
+        sqlx::query("INSERT INTO media_file (id, anime_id, title, episode, path, size, source) VALUES (1, 1, 't', 1, '/l/1.mkv', 1, 'scan')")
+            .execute(&db)
+            .await
+            .unwrap();
+        let k = EpisodeKey::main(1);
+        let row = || async {
+            sqlx::query_as::<_, (bool, bool, Option<String>)>("SELECT finished, reset, marked_at FROM playback_history WHERE media_file_id = 1")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        set_watched(&db, 1, std::slice::from_ref(&k), true, 1).await.unwrap();
+        let (finished, reset, marked) = row().await;
+        assert!(finished && !reset && marked.is_some(), "手动已看记下标记时间");
+        set_watched(&db, 1, std::slice::from_ref(&k), false, 2).await.unwrap();
+        let (finished, reset, _) = row().await;
+        assert!(!finished && reset, "标为未看保留重置记录而不是删除");
+        save(&db, 1, &k, 300.0, Some(1400.0), false, 3).await.unwrap();
+        let (_, reset, marked) = row().await;
+        assert!(!reset && marked.is_none(), "真实播放清除手动与重置标记");
     }
 }

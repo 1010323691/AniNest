@@ -198,6 +198,12 @@ pub fn check_storage(settings: &Settings) -> StorageStatus {
 
 /// 已派发任务登记的保存目录是否仍然可用（换了保存位置后旧任务按原路径验证，不自动改指新目录）
 pub fn save_path_available(save_path: &Path) -> bool {
+    save_path_present(save_path) && save_path.parent().is_some_and(|p| probe_writable(p).is_ok())
+}
+
+/// 下载循环每轮用的轻量检查：只看挂载与目录是否还在，不写盘（不让 NAS 硬盘无法休眠）。
+/// 写入探测由每 30 秒一次的闸门检查和手动继续时做
+pub fn save_path_present(save_path: &Path) -> bool {
     let Some(parent) = save_path.parent() else { return false };
     if let Some(root) = media_root()
         && save_path.starts_with(&root)
@@ -205,7 +211,7 @@ pub fn save_path_available(save_path: &Path) -> bool {
     {
         return false;
     }
-    parent.is_dir() && probe_writable(parent).is_ok()
+    parent.is_dir()
 }
 
 /// 容器里部署约定的媒体根目录（镜像默认 `ANINEST_MEDIA_DIR=/data`）。环境变量本身不能证明已挂载：

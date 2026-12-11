@@ -130,9 +130,10 @@ pub async fn confirm_subscribe(
 ) -> AppResult<SubscriptionView> {
     let version = parse_version(&group, version)?;
     let svc = SubscriptionService { db: &state.db };
-    let _guard = state.refresh_lock.lock().await;
-    svc.confirm_draft(draft_id, group.as_deref(), version.as_ref(), range).await?;
     let settings = state.settings.read().await.clone();
+    let library = settings.general.watch_mode == crate::config::WatchMode::Library;
+    let _guard = state.refresh_lock.lock().await;
+    svc.confirm_draft(draft_id, group.as_deref(), version.as_ref(), range, library).await?;
     if svc.reevaluate(draft_id, &settings).await? > 0 {
         state.download_notify.notify_one();
     }

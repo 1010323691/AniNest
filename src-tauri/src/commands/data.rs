@@ -16,6 +16,8 @@ pub const EXPORT_FORMAT: &str = "aninest-export";
 pub const EXPORT_VERSION: u32 = 2;
 /// 导入时从导出文件里取用的设置分区；存储目录随机器而定、代理含密码，都保留本机的
 const IMPORT_SECTIONS: [&str; 5] = ["general", "download", "subscription", "player", "network"];
+/// 分区里随宿主而定、不随备份迁移的字段：业务模式由目标宿主自己决定
+const LOCAL_ONLY: [(&str, &str); 2] = [("network", "proxyUrl"), ("general", "watchMode")];
 const ONBOARDING_KEY: &str = "onboarding.done";
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
@@ -143,8 +145,10 @@ fn export_settings(s: &Settings) -> Value {
     let mut v = serde_json::to_value(secret::redacted(s)).unwrap_or(Value::Null);
     if let Some(obj) = v.as_object_mut() {
         obj.retain(|k, _| IMPORT_SECTIONS.contains(&k.as_str()));
-        if let Some(net) = obj.get_mut("network").and_then(Value::as_object_mut) {
-            net.remove("proxyUrl");
+        for (section, key) in LOCAL_ONLY {
+            if let Some(sec) = obj.get_mut(section).and_then(Value::as_object_mut) {
+                sec.remove(key);
+            }
         }
     }
     v
@@ -235,7 +239,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
                 continue;
             };
             for (k, v) in src {
-                if section == "network" && k == "proxyUrl" {
+                if LOCAL_ONLY.contains(&(section, k.as_str())) {
                     continue;
                 }
                 if dst.contains_key(k) {
@@ -360,7 +364,7 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
             "INSERT INTO episode_progress (anime_id, episode_key, bgm_episode_id, position, duration, finished, seq, updated_at)
              SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM anime WHERE id = ?)
              ON CONFLICT(anime_id, episode_key) DO UPDATE SET bgm_episode_id = COALESCE(excluded.bgm_episode_id, episode_progress.bgm_episode_id),
-                position = excluded.position, duration = excluded.duration, finished = excluded.finished OR episode_progress.finished,
+                position = excluded.position, duration = excluded.duration, finished = excluded.finished,
                 seq = MAX(excluded.seq, episode_progress.seq), updated_at = excluded.updated_at
              WHERE episode_progress.updated_at < excluded.updated_at",
         )
@@ -590,7 +594,9 @@ mod tests {
     fn export_settings_skips_local_sections() {
         let mut s = Settings::default();
         s.network.proxy_url = "http://u:p@127.0.0.1:1".into();
+        s.general.watch_mode = crate::config::WatchMode::Online;
         let v = export_settings(&s);
+        assert!(v["general"].get("watchMode").is_none(), "业务模式由目标宿主决定");
         assert!(v.get("storage").is_none());
         assert!(v.get("diagnostics").is_none());
         assert!(v["network"].get("proxyUrl").is_none());

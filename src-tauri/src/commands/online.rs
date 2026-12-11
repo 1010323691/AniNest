@@ -41,13 +41,7 @@ pub async fn get_episode_target(state: &Host, anime_id: i64, episode_key: String
     let local = catalog::local_media(state, anime_id, &key).await?;
     match (&fallback, local) {
         (None, Some(media_id)) => return Ok(PlayTarget::Local { media_id }),
-        (Some(f), _) => {
-            // 回退资格只对这一集的这个文件有效，不能拿去绕过其他集的本地短路
-            let file = crate::library::service::Library { db: &state.db }.file(f.media_id).await?;
-            if file.anime_id != Some(anime_id) || file.episode != key.main_episode() {
-                return Err(AppError::validation("fallback", "回退请求与当前剧集不符"));
-            }
-        }
+        (Some(f), _) => check_fallback(state, anime_id, &key, f).await?,
         (None, None) => {}
     }
     if state.settings.read().await.general.watch_mode != crate::config::WatchMode::Online {
@@ -55,6 +49,15 @@ pub async fn get_episode_target(state: &Host, anime_id: i64, episode_key: String
     }
     let list = candidates::episode_candidates(state, anime_id, &key, refresh.unwrap_or(false)).await?;
     Ok(PlayTarget::Candidates { list })
+}
+
+/// 回退资格只对这一集的这个文件有效，不能拿去绕过其他集的本地短路
+async fn check_fallback(state: &Host, anime_id: i64, key: &EpisodeKey, f: &Fallback) -> AppResult<()> {
+    let file = crate::library::service::Library { db: &state.db }.file(f.media_id).await?;
+    if file.anime_id != Some(anime_id) || file.episode != key.main_episode() {
+        return Err(AppError::validation("fallback", "回退请求与当前剧集不符"));
+    }
+    Ok(())
 }
 
 pub async fn save_episode_progress(
@@ -108,10 +111,13 @@ pub async fn create_stream(
     if idem_key.is_empty() || idem_key.len() > 80 {
         return Err(AppError::validation("idemKey", "请求标识无效"));
     }
-    if fallback.is_none()
-        && let Some(media_id) = catalog::local_media(state, anime_id, &key).await?
-    {
-        return Ok(StreamStart::Local { media_id });
+    match &fallback {
+        Some(f) => check_fallback(state, anime_id, &key, f).await?,
+        None => {
+            if let Some(media_id) = catalog::local_media(state, anime_id, &key).await? {
+                return Ok(StreamStart::Local { media_id });
+            }
+        }
     }
     if state.settings.read().await.general.watch_mode != crate::config::WatchMode::Online {
         return Err(AppError::conflict_t("onlineModeOnly", "只有在线追番模式可以在线播放"));
