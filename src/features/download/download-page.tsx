@@ -1,7 +1,8 @@
+import { useWatchStatus } from "@/hooks/useWatchMode";
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDown, ArrowUp, Download, ExternalLink, Globe, HardDrive, MoreHorizontal, Pause, Pin, Play, RotateCcw, RotateCw, Trash2 } from "lucide-react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { AlertDialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -88,6 +89,7 @@ export function DownloadPage() {
           <EngineStatus overview={o} />
         </div>
       )}
+      <AutoDownloadBanner />
       {query.isPending ? (
         <DownloadSkeleton />
       ) : query.isError ? (
@@ -530,8 +532,18 @@ function TaskRow({ task }: { task: DownloadTask }) {
         ? t("download.state.queued")
         : parked
           ? t("download.state.parked")
-          : t(`download.state.${task.state}`);
-  const hint = task.racing ? t("download.racingHint") : parked ? t("download.parkedHint") : null;
+          : task.policyPaused && task.state === "paused"
+            ? t("download.state.policyPaused")
+            : t(`download.state.${task.state}`);
+  const hint = task.racing
+    ? t("download.racingHint")
+    : parked
+      ? t("download.parkedHint")
+      : task.detached
+        ? t("download.detachedHint")
+        : task.policyPaused && task.state === "paused"
+          ? t("download.policyPausedHint")
+          : null;
   const tone = failed ? "danger" : task.superseded ? "muted" : isDone(task) ? "success" : task.state === "paused" || task.state === "queued" || waiting || parked ? "muted" : "accent";
   const stats = [
     `${Math.floor(task.progress * 100)}%`,
@@ -879,8 +891,18 @@ function MobileTaskCard({ task }: { task: DownloadTask }) {
         ? t("download.state.queued")
         : parked
           ? t("download.state.parked")
-          : t(`download.state.${task.state}`);
-  const hint = task.racing ? t("download.racingHint") : parked ? t("download.parkedHint") : null;
+          : task.policyPaused && task.state === "paused"
+            ? t("download.state.policyPaused")
+            : t(`download.state.${task.state}`);
+  const hint = task.racing
+    ? t("download.racingHint")
+    : parked
+      ? t("download.parkedHint")
+      : task.detached
+        ? t("download.detachedHint")
+        : task.policyPaused && task.state === "paused"
+          ? t("download.policyPausedHint")
+          : null;
   const tone = failed ? "danger" : task.superseded ? "muted" : isDone(task) ? "success" : task.state === "paused" || task.state === "queued" || waiting || parked ? "muted" : "accent";
   const stats = [
     `${Math.floor(task.progress * 100)}%`,
@@ -1105,5 +1127,20 @@ function MobileGroupCard({ primary, sources }: { primary: DownloadTask; sources:
       {sheet?.kind === "confirm" && <ConfirmSheet confirm={sheet.confirm} onClose={close} />}
       {sheet?.kind === "remove" && <RemoveSheet onClose={close} onConfirm={(deleteFiles) => run(() => ipc.removeDownload(primary.id, deleteFiles))} />}
     </li>
+  );
+}
+
+/** 自动下载关闭时（在线追番模式、保存位置待配置或不可用）说明原因与入口 */
+function AutoDownloadBanner() {
+  const { t } = useTranslation();
+  const status = useWatchStatus().data;
+  if (!status || status.autoDownload) return null;
+  return (
+    <div className="mb-4 flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-3 text-[13px] shadow-card mobile:mb-3">
+      <span className="min-w-0 flex-1 text-fg-muted">{t(status.gate === "online" ? "download.onlineModeBanner" : "download.storageBanner")}</span>
+      <Link to="/settings" className="shrink-0 text-accent hover:underline">
+        {t("watchMode.openStorage")}
+      </Link>
+    </div>
   );
 }

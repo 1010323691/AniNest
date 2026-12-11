@@ -32,7 +32,7 @@ public:
   void apply_settings(LtSettings const& settings) const;
   rust::String add_torrent_file(rust::Slice<const std::uint8_t> data, rust::Str save_path) const;
   rust::String add_magnet(rust::Str uri, rust::Str save_path) const;
-  rust::String add_resume_data(rust::Slice<const std::uint8_t> data) const;
+  rust::String add_resume_data(rust::Slice<const std::uint8_t> data, bool paused) const;
   rust::Vec<LtTorrent> torrents() const;
   rust::Vec<LtFile> files(rust::Str hash) const;
   void set_file_priorities(rust::Str hash, rust::Slice<const std::int32_t> indices, rust::Slice<const std::uint8_t> priorities) const;

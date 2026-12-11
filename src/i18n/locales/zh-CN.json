@@ -609,7 +609,8 @@
       "superseded": "已换源",
       "racing": "换源中",
       "parallel": "并行下载中",
-      "parked": "等待资源"
+      "parked": "等待资源",
+      "policyPaused": "自动下载已暂停"
     },
     "organizeFailed": "未整理到媒体库：{{reason}}",
     "resumeSeeding": "继续做种",
@@ -661,7 +662,11 @@
       "dhtOnly": "仅 DHT"
     },
     "viewAnime": "查看番剧详情",
-    "viewReason": "查看原因"
+    "viewReason": "查看原因",
+    "policyPausedHint": "自动下载关闭时暂停，断点保留；切回资源库模式且保存位置可用后自动继续",
+    "detachedHint": "已取消追番，任务保留但不再自动下载，可手动删除",
+    "onlineModeBanner": "在线追番模式：不新建资源库下载，未完成的任务已暂停并保留断点",
+    "storageBanner": "保存位置待配置或不可用：自动下载已暂停"
   },
   "library": {
     "continueWatching": "继续观看",
@@ -855,7 +860,7 @@
     "ok": "确定"
   },
   "mode": {
-    "sectionTitle": "运行模式与远程连接",
+    "sectionTitle": "连接方式（本地一体 / 远程服务端）",
     "setupTitle": "选择运行模式",
     "setupDesc": "AniNest 支持在本机独立运行，或作为轻量客户端连接家里 NAS / Docker 上的服务端。两种模式的配置、数据与存储严格隔离。",
     "localTitle": "本地一体模式",
@@ -982,7 +987,9 @@
     "authRequired": "请先登录",
     "importInvalid": "不是 AniNest 导出的文件",
     "importTooNew": "导出文件来自更新的版本，请先升级 AniNest",
-    "authNotSet": "尚未设置访问密码"
+    "authNotSet": "尚未设置访问密码",
+    "onlineModeDownload": "在线追番模式下不新建资源库下载：如需下载入库，请到设置切回资源库模式",
+    "savePathUnavailable": "保存位置暂时不可用：请检查磁盘或挂载后再继续"
   },
   "auth": {
     "loadFailed": "连不上 AniNest 服务，请稍后重试。",
@@ -1024,6 +1031,12 @@
       "allFailed": "全部无法连接：请检查网络，或在设置 › 高级 › 网络里填写代理后重试。",
       "useMirror": "使用「{{name}}」",
       "retest": "重新检测"
+    },
+    "mode": {
+      "title": "选择使用方式",
+      "desc": "之后可以随时在「设置 → 当前运行模式」切换，追番与观看进度两种模式共用",
+      "libraryDesc": "追番后自动下载新集、整理进媒体库，适合常开的电脑或 NAS。需要选择下载与媒体库目录",
+      "onlineDesc": "不建媒体库：点开任意已播集，选一个资源边下边播。无需选择媒体库目录"
     }
   },
   "pickGroup": {
@@ -1103,5 +1116,25 @@
     "pending": "，未播出的集播出后自动下载",
     "cancel": "不追了",
     "confirm": "追番"
+  },
+  "watchMode": {
+    "title": "当前运行模式",
+    "mode": "业务模式",
+    "library": "资源库模式",
+    "online": "在线追番模式",
+    "libraryHint": "追番后自动下载、整理入库，在本地播放",
+    "onlineHint": "不建资源库下载：播放时临时下载当前集，边下边播",
+    "checking": "正在检查…",
+    "statusFailed": "无法读取运行状态：{{message}}",
+    "unsupported": "连接的服务端版本较旧，不支持在线追番；资源库功能照常可用，升级服务端后可切换",
+    "onlineActive": "在线追番中：追番只更新订阅，不新建资源库下载；已有的正式文件、追番与观看进度都保留",
+    "engineMissing": "在线追番需要下载内核，当前宿主的下载内核不可用",
+    "autoDownloadOn": "自动下载已开启",
+    "storageNotReady": "配置保存位置后开始自动下载",
+    "issueUnconfirmed": "还没有确认下载与媒体库目录",
+    "issueNotMounted": "媒体目录 {{path}} 没有挂载（写入的只会是容器里的占位目录），请检查 Docker 的卷映射",
+    "issueUnavailable": "{{path}} 不可用：{{detail}}",
+    "confirmDirs": "使用当前目录",
+    "openStorage": "保存位置设置"
   }
 }

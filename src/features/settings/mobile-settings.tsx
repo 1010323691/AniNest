@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation, useNavigate } from "react-router";
-import { Bell, ChevronLeft, ChevronRight, Database, Download, HardDrive, Heart, KeyRound, Palette, Play, Rss, SlidersHorizontal, Sparkles, Wifi, type LucideIcon } from "lucide-react";
+import { Bell, ChevronLeft, ChevronRight, Database, Download, HardDrive, Heart, KeyRound, MonitorPlay, Palette, Play, Rss, SlidersHorizontal, Sparkles, Wifi, type LucideIcon } from "lucide-react";
 import { LogoMark } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { useUpdateStore } from "@/features/updater/update-store";
@@ -29,6 +29,7 @@ export function useSectionTitle() {
   const { t } = useTranslation();
   return (key: MobileSection): string =>
     ({
+      watchMode: t("watchMode.title"),
       general: t("settings.mobile.appearance"),
       security: t("settings.security.title"),
       storage: t("settings.sections.storage"),
@@ -44,7 +45,7 @@ export function useSectionTitle() {
     })[key];
 }
 
-export const MOBILE_SECTIONS: MobileSection[] = ["general", "security", "storage", "sites", "preference", "selection", "download", "player", "enhance", "network", "notification", "data"];
+export const MOBILE_SECTIONS: MobileSection[] = ["watchMode", "general", "security", "storage", "sites", "preference", "selection", "download", "player", "enhance", "network", "notification", "data"];
 
 /** 当前环境下有内容的二级页（访问密码只在网页服务端，画质增强只在桌面本地） */
 export function sectionAvailable(key: MobileSection): boolean {
@@ -68,7 +69,11 @@ export function MobileSettingsHome({ settings: s }: { settings: Settings }) {
   const groups: { title: string; items: Entry[] }[] = [
     {
       title: t("settings.sections.general"),
-      items: [entry("general", Palette, "#6b6fd6", { value: `${themeLabel} · ${langLabel}` }), entry("security", KeyRound, "#61666d")],
+      items: [
+        entry("watchMode", MonitorPlay, "#2f9bd9", { value: s.general.watchMode === "online" ? t("watchMode.online") : t("watchMode.library") }),
+        entry("general", Palette, "#6b6fd6", { value: `${themeLabel} · ${langLabel}` }),
+        entry("security", KeyRound, "#61666d"),
+      ],
     },
     {
       title: t("settings.mobile.groupSubscribe"),

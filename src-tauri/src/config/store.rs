@@ -21,6 +21,10 @@ pub async fn load_settings(db: &SqlitePool) -> AppResult<Settings> {
         Ok(stored) => {
             let (mut s, dropped) = tolerant_merge(&stored);
             migrate_legacy_site(&stored, &mut s);
+            // 旧版本保存过的目录（含沿用的默认路径）继续有效：没有确认标记的视为已确认
+            if stored.pointer("/storage/dirsConfirmed").is_none() {
+                s.storage.dirs_confirmed = true;
+            }
             (s, dropped)
         }
         Err(_) => (Settings::default(), vec!["*".to_owned()]),

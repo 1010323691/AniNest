@@ -69,6 +69,10 @@ pub async fn pause_download(state: &Host, id: i64) -> AppResult<()> {
     for hash in targets {
         state.engine.pause(hash).await?;
     }
+    // 用户手动暂停：不再随闸门打开自动继续
+    for t in &group {
+        Downloads { db: &state.db }.clear_policy_pause(t.id).await?;
+    }
     state.download_notify.notify_one();
     state.emit(EVENT_DOWNLOADS_CHANGED);
     Ok(())
@@ -77,6 +81,19 @@ pub async fn pause_download(state: &Host, id: i64) -> AppResult<()> {
 /// 继续下载（或继续做种）；并行下载中的任务两个来源一起继续
 pub async fn resume_download(state: &Host, id: i64) -> AppResult<()> {
     let group = Downloads { db: &state.db }.group_of(id).await?;
+    // 未完成的任务继续下载属于资源库下载；已完成的继续做种不受模式限制
+    if group.iter().any(|t| t.completed_at.is_none()) {
+        crate::core::policy::require_library_mode(&*state.settings.read().await)?;
+        for t in group.iter().filter(|t| t.completed_at.is_none()) {
+            let path = std::path::PathBuf::from(&t.save_path);
+            if !tokio::task::spawn_blocking(move || crate::core::policy::save_path_available(&path))
+                .await
+                .unwrap_or(false)
+            {
+                return Err(AppError::conflict_t("savePathUnavailable", "保存位置暂时不可用：请检查磁盘或挂载后再继续"));
+            }
+        }
+    }
     let targets: Vec<&str> = group
         .iter()
         .filter(|t| t.attempts > 0 && matches!(t.state.as_str(), "paused" | "completed"))
@@ -88,6 +105,9 @@ pub async fn resume_download(state: &Host, id: i64) -> AppResult<()> {
     for hash in targets {
         state.engine.resume(hash).await?;
     }
+    for t in &group {
+        Downloads { db: &state.db }.clear_policy_pause(t.id).await?;
+    }
     state.download_notify.notify_one();
     state.emit(EVENT_DOWNLOADS_CHANGED);
     Ok(())
@@ -95,6 +115,7 @@ pub async fn resume_download(state: &Host, id: i64) -> AppResult<()> {
 
 /// 并行下载中只保留这个来源：视同手动选择（锁定）这个版本，同一集的其他来源连同已下载的部分移除
 pub async fn keep_download_source(state: &Host, id: i64) -> AppResult<()> {
+    crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     // 会移除其他来源，与下载整理互斥
     let _guard = state.download_cleanup_lock.lock().await;
     keep_source(state, id).await?;
@@ -120,6 +141,7 @@ async fn keep_source(state: &AppState, id: i64) -> AppResult<()> {
 }
 
 pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
+    crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     // 可能移除自动换上的版本，同样与下载整理互斥
     let _guard = state.download_cleanup_lock.lock().await;
     let downloads = Downloads { db: &state.db };
@@ -150,6 +172,7 @@ pub async fn retry_download(state: &Host, id: i64) -> AppResult<()> {
 /// 重置一集的导入：移除这一集未完成的下载任务（含并行来源与已下载的部分），清除选源、换源与降级记录后按正常规则重新选择并下载。
 /// 只影响这一集，其他集的任务不受影响。
 pub async fn reset_download_episode(state: &Host, id: i64) -> AppResult<()> {
+    crate::core::policy::require_library_mode(&*state.settings.read().await)?;
     let _guard = state.download_cleanup_lock.lock().await;
     let downloads = Downloads { db: &state.db };
     let task = downloads.get(id).await?;

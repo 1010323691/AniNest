@@ -108,8 +108,8 @@ pub mod bridge {
         /// 返回 info hash；同一种子已存在时直接返回其 hash
         fn add_torrent_file(self: &Session, data: &[u8], save_path: &str) -> Result<String>;
         fn add_magnet(self: &Session, uri: &str, save_path: &str) -> Result<String>;
-        /// 从断点数据恢复任务（同步添加，返回后即可在任务列表中查到）
-        fn add_resume_data(self: &Session, data: &[u8]) -> Result<String>;
+        /// 从断点数据恢复任务（同步添加，返回后即可在任务列表中查到）；paused 为 true 时以暂停、非自动管理状态登记
+        fn add_resume_data(self: &Session, data: &[u8], paused: bool) -> Result<String>;
         fn torrents(self: &Session) -> Result<Vec<LtTorrent>>;
         fn files(self: &Session, hash: &str) -> Result<Vec<LtFile>>;
         /// 设置文件优先级：`indices[i]` 号文件设为 `priorities[i]`，其余不变

@@ -93,7 +93,9 @@ pub async fn delete_media_file(state: &Host, id: i64) -> AppResult<()> {
     let anime_id = library.file(id).await?.anime_id;
     library.delete_file(id, &library_dir).await?;
     state.emit(EVENT_LIBRARY_CHANGED);
-    if let Some(anime_id) = anime_id {
+    // 在线追番模式：删除最后一集只更新本地可用性，订阅保留
+    let online = state.settings.read().await.general.watch_mode == crate::config::WatchMode::Online;
+    if let Some(anime_id) = anime_id.filter(|_| !online) {
         // 文件已经删掉了：取消追番失败（例如下载内核没在运行）只记日志，不把删除报成失败
         if let Err(e) = unfollow_if_empty(state, anime_id).await {
             tracing::warn!(anime_id, error = %e, "文件已删光，但取消追番失败");

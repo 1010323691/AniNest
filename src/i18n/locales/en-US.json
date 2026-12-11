@@ -609,7 +609,8 @@
       "superseded": "Replaced",
       "racing": "Racing",
       "parallel": "Parallel",
-      "parked": "Waiting for peers"
+      "parked": "Waiting for peers",
+      "policyPaused": "On hold"
     },
     "organizeFailed": "Not added to library: {{reason}}",
     "resumeSeeding": "Resume seeding",
@@ -661,7 +662,11 @@
       "dhtOnly": "DHT only"
     },
     "viewAnime": "View anime",
-    "viewReason": "Details"
+    "viewReason": "Details",
+    "policyPausedHint": "Paused while automatic downloads are off; resumes when Library mode and storage are available",
+    "detachedHint": "Unfollowed: kept but no longer downloaded automatically",
+    "onlineModeBanner": "Online mode: no new library downloads; unfinished tasks are paused and kept",
+    "storageBanner": "Storage isn't set up or is unavailable: automatic downloads are paused"
   },
   "library": {
     "continueWatching": "Continue watching",
@@ -855,7 +860,7 @@
     "ok": "OK"
   },
   "mode": {
-    "sectionTitle": "Run Mode & Remote Server",
+    "sectionTitle": "Connection (local / remote server)",
     "setupTitle": "Choose Run Mode",
     "setupDesc": "AniNest can run standalone on this device or act as a lightweight client connected to your NAS / Docker server. Configuration, databases, and storage are strictly isolated between modes.",
     "localTitle": "Local Standalone Mode",
@@ -982,7 +987,9 @@
     "authRequired": "Please sign in",
     "importInvalid": "This isn't an AniNest export file",
     "importTooNew": "This export comes from a newer version. Please update AniNest first",
-    "authNotSet": "No access password has been set"
+    "authNotSet": "No access password has been set",
+    "onlineModeDownload": "Online mode doesn't create library downloads. Switch back to Library mode in Settings to download.",
+    "savePathUnavailable": "The save location is unavailable. Check the disk or mount and try again."
   },
   "auth": {
     "loadFailed": "Can't reach the AniNest server. Please try again later.",
@@ -1024,6 +1031,12 @@
       "allFailed": "Nothing is reachable. Check your network, or set a proxy in Settings › Advanced › Network and retry.",
       "useMirror": "Use \"{{name}}\"",
       "retest": "Check again"
+    },
+    "mode": {
+      "title": "How do you want to watch?",
+      "desc": "You can switch any time in Settings; follows and progress are shared",
+      "libraryDesc": "New episodes download and get organized into your library automatically. Needs download and library folders.",
+      "onlineDesc": "No library: pick any aired episode and a source, and it plays while downloading. No library folders needed."
     }
   },
   "pickGroup": {
@@ -1104,5 +1117,25 @@
     "pending": "; unaired ones download once they air",
     "cancel": "Don't follow",
     "confirm": "Follow"
+  },
+  "watchMode": {
+    "title": "Watch mode",
+    "mode": "Mode",
+    "library": "Library",
+    "online": "Online",
+    "libraryHint": "Followed shows are downloaded and organized automatically",
+    "onlineHint": "No library downloads: the current episode streams while it downloads",
+    "checking": "Checking…",
+    "statusFailed": "Couldn't read status: {{message}}",
+    "unsupported": "This server is too old for online mode. Library features still work; update the server to switch.",
+    "onlineActive": "Following only updates subscriptions; no new library downloads. Files, follows and progress are kept.",
+    "engineMissing": "Online mode needs the download engine, which isn't available on this host",
+    "autoDownloadOn": "Automatic downloads are on",
+    "storageNotReady": "Set up storage to start automatic downloads",
+    "issueUnconfirmed": "Download and library folders haven't been confirmed",
+    "issueNotMounted": "Media folder {{path}} isn't mounted; check the Docker volume mapping",
+    "issueUnavailable": "{{path}} is unavailable: {{detail}}",
+    "confirmDirs": "Use these folders",
+    "openStorage": "Storage settings"
   }
 }

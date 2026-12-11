@@ -7,6 +7,9 @@ use crate::config::{Settings, apply_patch, save_settings, secret};
 use crate::core::host::Host;
 use crate::core::{AppError, AppResult};
 
+/// 宿主设置变化（业务模式等）：连接同一宿主的其他客户端据此重新读取
+pub const EVENT_SETTINGS_CHANGED: &str = "settings-changed";
+
 pub async fn get_settings(state: &Host) -> AppResult<Settings> {
     Ok(secret::redacted(&*state.settings.read().await))
 }
@@ -53,7 +56,26 @@ fn ensure_writable(field: &str, dir: &Path) -> AppResult<()> {
 
 /// 顺序：先做不产生副作用的校验，再落库，最后应用运行时变更。
 /// 开机启动这类外部副作用失败时回滚已保存的设置，保证返回失败时系统、内存与数据库一致。
-pub(crate) async fn apply(state: &Host, guard: &mut Settings, next: Settings) -> AppResult<Settings> {
+pub(crate) async fn apply(state: &Host, guard: &mut Settings, mut next: Settings) -> AppResult<Settings> {
+    // 显式保存目录即确认；只确认建议路径（不改路径）时同样要能写入
+    let dirs_changed = guard.storage.download_dir != next.storage.download_dir || guard.storage.library_dir != next.storage.library_dir;
+    if dirs_changed {
+        next.storage.dirs_confirmed = true;
+    }
+    if next.storage.dirs_confirmed && !guard.storage.dirs_confirmed && !dirs_changed {
+        #[cfg(feature = "desktop")]
+        {
+            crate::core::path_guard::validate_local_business_path("storage.downloadDir", &next.storage.download_dir, &state.paths.root)?;
+            crate::core::path_guard::validate_local_business_path("storage.libraryDir", &next.storage.library_dir, &state.paths.root)?;
+        }
+        ensure_writable("storage.libraryDir", &next.storage.library_dir)?;
+        ensure_writable("storage.downloadDir", &next.storage.download_dir)?;
+    }
+    let mode_changed = guard.general.watch_mode != next.general.watch_mode;
+    if mode_changed {
+        // 切换开始先关闭新派发入口：持久化与目录检查完成后再按结果打开
+        state.gate.close_for_switch(crate::core::policy::decide(next.general.watch_mode, false));
+    }
     if guard.storage.download_dir != next.storage.download_dir {
         #[cfg(feature = "desktop")]
         crate::core::path_guard::validate_local_business_path("storage.downloadDir", &next.storage.download_dir, &state.paths.root)?;
@@ -74,7 +96,13 @@ pub(crate) async fn apply(state: &Host, guard: &mut Settings, next: Settings) ->
         guard.download != next.download || guard.storage.download_dir != next.storage.download_dir || guard.network.proxy_url != next.network.proxy_url;
     // 换了资源来源或增删了资源站：立即按新来源刷新全部订阅
     let source_changed = guard.subscription.source != next.subscription.source || guard.subscription.sites != next.subscription.sites;
-    save_settings(&state.db, &next).await?;
+    if let Err(e) = save_settings(&state.db, &next).await {
+        if mode_changed {
+            // 保存失败回到旧的有效状态
+            crate::downloader::runner::refresh_gate(state, guard).await;
+        }
+        return Err(e);
+    }
     if guard.general.launch_at_login != next.general.launch_at_login {
         if let Err(e) = state.platform().set_launch_at_login(next.general.launch_at_login) {
             if let Err(re) = save_settings(&state.db, guard).await {
@@ -97,6 +125,7 @@ pub(crate) async fn apply(state: &Host, guard: &mut Settings, next: Settings) ->
     if guard.general.language != next.general.language {
         state.platform().set_language(next.general.language);
     }
+    let guard_storage_confirmed = guard.storage.dirs_confirmed;
     *guard = next.clone();
     state.minimize_to_tray.store(next.general.minimize_to_tray, Ordering::Relaxed);
     tracing::info!("设置已更新");
@@ -106,8 +135,53 @@ pub(crate) async fn apply(state: &Host, guard: &mut Settings, next: Settings) ->
             tracing::warn!(error = %e, "同步下载设置失败");
         }
     }
+    if mode_changed || dirs_changed || next.storage.dirs_confirmed != guard_storage_confirmed {
+        let (prev, now) = crate::downloader::runner::refresh_gate(state, &next).await;
+        tracing::info!(mode = ?next.general.watch_mode, ?prev, ?now, "业务模式或保存位置已更新");
+        if mode_changed && next.general.watch_mode == crate::config::WatchMode::Library {
+            // 切回资源库模式：关闭新建在线会话的入口（已开始的播放保留到正常离开或租约到期）
+            crate::online::close_admission();
+        } else if mode_changed {
+            crate::online::open_admission();
+        }
+        state.download_notify.notify_one();
+        state.emit(EVENT_SETTINGS_CHANGED);
+        state.emit(crate::downloader::runner::EVENT_DOWNLOADS_CHANGED);
+    }
     if source_changed {
         state.trigger_refresh();
     }
     Ok(next)
+}
+
+/// 业务模式与自动下载状态：界面据此显示模式、保存位置是否就绪与需要配置的项。
+/// 旧版服务端没有这个命令（返回未找到），界面据此判断不支持在线追番
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchStatus {
+    pub watch_mode: crate::config::WatchMode,
+    pub gate: crate::core::policy::GateState,
+    pub auto_download: bool,
+    pub storage: crate::core::policy::StorageStatus,
+    /// 支持在线追番（本宿主的构建包含下载内核与媒体服务）
+    pub online_supported: bool,
+    /// 已添加 / 已启用的资源站数量（在线点播前提示「尚未添加资源站」「资源站均已停用」）
+    pub sites: usize,
+    pub enabled_sites: usize,
+}
+
+pub async fn get_watch_status(state: &Host) -> AppResult<WatchStatus> {
+    let settings = state.settings.read().await.clone();
+    // 每次查询都重查目录：界面打开设置页时看到的是当前真实状态
+    crate::downloader::runner::refresh_gate(state, &settings).await;
+    let online_supported = cfg!(feature = "media") && matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. });
+    Ok(WatchStatus {
+        watch_mode: settings.general.watch_mode,
+        gate: state.gate.state(),
+        auto_download: state.gate.open(),
+        storage: state.gate.storage(),
+        online_supported,
+        sites: settings.subscription.sites.len(),
+        enabled_sites: settings.subscription.sites.iter().filter(|s| s.enabled).count(),
+    })
 }

@@ -1,3 +1,4 @@
+import { useIsOnlineMode } from "@/hooks/useWatchMode";
 import { type QueryClient, type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ipc } from "@/services/ipc";
@@ -132,12 +133,15 @@ export function useSwitchGroup() {
  * 接受降级或取消追番后自然不再出现
  */
 export function useDowngradeOffer(sub: Subscription | null | undefined) {
-  const ready = !!sub && sub.status === "active" && sub.lastCheckedAt != null;
+  // 下载降级只在资源库模式下有意义：在线追番模式不查询，切入在线后晚到的结果也不展示
+  const online = useIsOnlineMode();
+  const ready = !!sub && sub.status === "active" && sub.lastCheckedAt != null && !online;
   return useQuery<DowngradeOffer | null, AppError>({
     queryKey: ["downgrade-offer", sub?.id, sub?.lastCheckedAt, sub?.releaseCount, sub?.selectedEpisodes.length, sub?.downloadedEpisodes.length, sub?.acceptedDowngrade],
     queryFn: () => ipc.downgradeOffer(sub!.id),
     enabled: ready,
     staleTime: Infinity,
+    select: (offer) => (online ? null : offer),
   });
 }
 

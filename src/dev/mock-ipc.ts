@@ -90,8 +90,8 @@ const mockGroups: GroupSummary[] = [
 let nextSubId = 1;
 
 const defaults: Settings = {
-  general: { language: "zh-CN", theme: "system", launchAtLogin: false, minimizeToTray: true },
-  storage: { downloadDir: "C:\\Users\\Demo\\Videos\\AniNest\\Downloads", libraryDir: "C:\\Users\\Demo\\Videos\\AniNest\\Anime", organizeMode: "hardlinkFirst" },
+  general: { language: "zh-CN", theme: "system", launchAtLogin: false, minimizeToTray: true, watchMode: "library" },
+  storage: { downloadDir: "C:\\Users\\Demo\\Videos\\AniNest\\Downloads", libraryDir: "C:\\Users\\Demo\\Videos\\AniNest\\Anime", organizeMode: "hardlinkFirst", dirsConfirmed: true },
   download: { maxDownloadKib: 0, maxUploadKib: 0, maxActiveDownloads: 3, seedAfterComplete: true, seedRatioLimit: 0, seedTimeLimitMinutes: 0, deleteAfterSeeding: false, listenPort: 6881, skipUnneededFiles: true },
   subscription: { preferredResolution: "1080p", subtitleLanguage: "zh-Hans", refreshIntervalMinutes: 30, source: "all", sites: [
     { id: "page.example.invalid", name: "示例番剧页站", kind: "bangumiPage", url: "https://page.example.invalid", originalName: false, enabled: true },
@@ -130,6 +130,10 @@ export function installMockIpc() {
           return sub;
         });
     switch (cmd) {
+      case "get_watch_status": {
+        const mode = settings.general.watchMode ?? "library";
+        return { watchMode: mode, gate: mode === "online" ? "online" : "open", autoDownload: mode === "library", storage: { ready: true, issues: [] }, onlineSupported: true, sites: settings.subscription.sites.length, enabledSites: settings.subscription.sites.filter((x) => x.enabled).length };
+      }
       case "get_settings":
         return settings;
       case "update_settings": {

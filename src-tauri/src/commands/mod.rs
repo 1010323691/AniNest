@@ -43,6 +43,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_release_notes" => app::get_release_notes, since: Option<String>;
         "list_dirs" => app::list_dirs, path: Option<std::path::PathBuf>;
         "get_settings" => settings::get_settings;
+        "get_watch_status" => settings::get_watch_status;
         "export_data" => data::export_data;
         "import_data" => data::import_data, data: Value;
         "get_diagnostics" => data::get_diagnostics;

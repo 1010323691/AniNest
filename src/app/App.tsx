@@ -1,3 +1,4 @@
+import { useSettingsEvents } from "@/hooks/useWatchMode";
 import { useSyncExternalStore } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "react-router";
@@ -35,6 +36,7 @@ function Preferences() {
   const effectiveLang = isDesktopRemote() ? ctx.prefs?.language : data?.general.language;
   useApplyPreferences(effectiveTheme, effectiveLang);
   useSubscriptionEvents();
+  useSettingsEvents();
   useServerUpgradeReload();
   useSourceWatcher();
   return null;

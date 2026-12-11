@@ -6,6 +6,7 @@ use super::engine::{DownloadEngine, EngineStatus, TorrentState};
 use super::service::Downloads;
 use crate::config::Settings;
 use crate::core::host::Host;
+use crate::core::policy::GateState;
 use crate::core::state::AppState;
 use crate::subscription::service::{SubscriptionService, Switch, SwitchMode};
 
@@ -13,6 +14,8 @@ pub const EVENT_DOWNLOADS_CHANGED: &str = "downloads-changed";
 pub const EVENT_LIBRARY_CHANGED: &str = "library-changed";
 const TICK: Duration = Duration::from_secs(2);
 const PURGE_INTERVAL: Duration = Duration::from_secs(24 * 3600);
+/// 定期重查保存位置是否仍可用
+const STORAGE_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 pub fn spawn(app: Host) {
     Host::spawn(async move {
@@ -26,8 +29,10 @@ pub fn spawn(app: Host) {
             if let Err(e) = (crate::library::service::Library { db: &state.db }).recover_replacements().await {
                 tracing::warn!(error = %e, "检查中断的文件替换失败");
             }
-            // 旧版本入库的文件统一改成标准命名（可重复执行，已规整的不动）
-            migrate_layout(&app).await;
+            // 旧版本入库的文件统一改成标准命名（可重复执行，已规整的不动）；在线模式或目录未就绪时推迟到闸门打开
+            if state.gate.open() {
+                migrate_layout(&app).await;
+            }
             // 续作归入第一季的系列目录：系列要联网解析，放到后台，不耽误下载；解析出新归属后再挪一次文件
             let bg = app.clone();
             Host::spawn(async move {
@@ -35,23 +40,31 @@ pub fn spawn(app: Host) {
                     Ok(0) => {}
                     Ok(n) => {
                         tracing::info!(n, "已解析番剧所属系列");
-                        migrate_layout(&bg).await;
+                        if bg.gate.open() {
+                            migrate_layout(&bg).await;
+                        }
                     }
                     Err(e) => tracing::warn!(error = %e, "解析番剧所属系列失败"),
                 }
             });
-            sweep_empty_task_dirs(&settings.storage.download_dir);
+            if state.gate.open() {
+                sweep_empty_task_dirs(&settings.storage.download_dir);
+            }
             if let Err(e) = (Downloads { db: &state.db }).reset_active_time().await {
                 tracing::warn!(error = %e, "重置无进度计时失败");
             }
         }
         let mut last = std::time::Instant::now();
+        let mut last_check: Option<std::time::Instant> = None;
+        let mut seen_epoch = app.gate.epoch();
+        // 启动时闸门关闭：断点任务是以暂停状态登记的，第一轮按数据库核对哪些要保持暂停、哪些可继续做种
+        let mut first_hold = !app.gate.open();
         // 媒体库回收目录过期清理：启动时一次，之后每天一次
         let mut last_purge: Option<std::time::Instant> = None;
         loop {
             let state = &app;
             let settings = state.settings.read().await.clone();
-            if last_purge.is_none_or(|t| t.elapsed() >= PURGE_INTERVAL) {
+            if state.gate.open() && last_purge.is_none_or(|t| t.elapsed() >= PURGE_INTERVAL) {
                 last_purge = Some(std::time::Instant::now());
                 let library = settings.storage.library_dir.clone();
                 let purge =
@@ -61,7 +74,17 @@ pub fn spawn(app: Host) {
                 }
             }
             let downloads = Downloads { db: &state.db };
-            {
+            // 定期重查保存位置（盘掉线、挂载变成占位目录时立即关闭自动下载）
+            if last_check.is_none_or(|t| t.elapsed() >= STORAGE_CHECK_INTERVAL) || state.gate.epoch() != seen_epoch {
+                last_check = Some(std::time::Instant::now());
+                let (prev, next) = refresh_gate(state, &settings).await;
+                if prev != next && next == GateState::Open {
+                    reopen(&app).await;
+                }
+                seen_epoch = state.gate.epoch();
+            }
+            let open = state.gate.open();
+            if open {
                 // 取消追番清理任务期间，不为即将删除的订阅创建新任务
                 let _guard = state.download_cleanup_lock.lock().await;
                 if let Err(e) = downloads.enqueue_selected(&settings.storage.download_dir).await {
@@ -72,7 +95,16 @@ pub fn spawn(app: Host) {
             let elapsed = last.elapsed().as_secs().min(60) as i64;
             last = std::time::Instant::now();
             if matches!(state.engine.status().await, EngineStatus::Running { .. }) {
-                if let Err(e) = tick(&app, state, state.engine.as_ref(), &settings, elapsed).await {
+                let result = if open {
+                    match resume_policy_paused(state, state.engine.as_ref()).await {
+                        Ok(_) => tick(&app, state, state.engine.as_ref(), &settings, elapsed).await,
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    hold(&app, state, state.engine.as_ref(), first_hold).await
+                };
+                first_hold = false;
+                if let Err(e) = result {
                     tracing::debug!(error = %e, "下载同步失败");
                 }
             }
@@ -106,7 +138,14 @@ async fn migrate_layout(app: &Host) {
 async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, settings: &Settings, elapsed: i64) -> crate::core::AppResult<()> {
     let downloads = Downloads { db: &state.db };
     let site_hosts: Vec<String> = settings.subscription.sites.iter().filter_map(|s| s.host()).collect();
-    let sent = downloads.dispatch(engine, &state.http, &site_hosts).await?;
+    // 保存目录掉线的任务暂停（原路径恢复后由 resume_policy_paused 继续），其他目录的任务照常
+    let held = downloads.pause_unavailable_paths(engine).await?;
+    // 当前下载目录不可用时不派发：闸门已按当前目录检查，这里只防检查间隔内掉线
+    let sent = if crate::core::policy::save_path_available(&settings.storage.download_dir.join("probe")) {
+        downloads.dispatch(engine, &state.http, &site_hosts).await?
+    } else {
+        0
+    };
     let torrents = engine.torrents().await?;
     let completed = downloads.sync(&torrents).await?;
 
@@ -189,7 +228,7 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     }
 
     let active = torrents.iter().any(|t| t.dl_speed > 0 || t.up_speed > 0 || t.progress < 1.0);
-    if sent > 0 || switched > 0 || parked > 0 || raced > 0 || cleaned > 0 || seed_stopped > 0 || !completed.is_empty() || active {
+    if held > 0 || sent > 0 || switched > 0 || parked > 0 || raced > 0 || cleaned > 0 || seed_stopped > 0 || !completed.is_empty() || active {
         app.emit(EVENT_DOWNLOADS_CHANGED);
     }
     if organized > 0 {
@@ -477,6 +516,73 @@ async fn switch_stalled(
         state.download_notify.notify_one();
     }
     Ok(switched)
+}
+
+/// 重新检查保存位置并更新闸门，返回 (旧状态, 新状态)
+pub async fn refresh_gate(state: &AppState, settings: &Settings) -> (GateState, GateState) {
+    let s = settings.clone();
+    let storage = tokio::task::spawn_blocking(move || crate::core::policy::check_storage(&s))
+        .await
+        .unwrap_or_else(|_| crate::core::policy::StorageStatus {
+            ready: false,
+            issues: Vec::new(),
+        });
+    state.gate.update(settings, storage)
+}
+
+/// 闸门重新打开（切回资源库模式、保存位置恢复）：补做推迟的重新解析与整理，再按订阅重评并补下缺集
+async fn reopen(app: &Host) {
+    tracing::info!("自动下载已恢复：重新解析并刷新全部订阅");
+    if let Err(e) = crate::reparse_outdated(&app.db).await {
+        tracing::warn!(error = %e, "重新解析资源失败");
+    }
+    migrate_layout(app).await;
+    app.trigger_refresh();
+    app.emit(EVENT_DOWNLOADS_CHANGED);
+}
+
+/// 闸门关闭时的一轮：只同步进度，把已派发且未完成的任务策略暂停（保留断点），不入队、不派发、不换源、不整理
+async fn hold(app: &Host, state: &AppState, engine: &dyn DownloadEngine, startup: bool) -> crate::core::AppResult<()> {
+    let downloads = Downloads { db: &state.db };
+    let torrents = engine.torrents().await?;
+    let paused = downloads.policy_pause(engine, &torrents, startup).await?;
+    downloads.sync(&torrents).await?;
+    if paused > 0 {
+        tracing::info!(paused, "自动下载已关闭：暂停未完成的资源库任务");
+        app.emit(EVENT_DOWNLOADS_CHANGED);
+    }
+    Ok(())
+}
+
+/// 闸门打开后恢复策略暂停的任务（用户手动暂停、已取消、已完成或被替代的不动）；
+/// 保存位置不可用的任务继续暂停，等原路径恢复
+async fn resume_policy_paused(state: &AppState, engine: &dyn DownloadEngine) -> crate::core::AppResult<usize> {
+    let downloads = Downloads { db: &state.db };
+    let mut resumed = 0;
+    for (id, hash, save_path) in downloads.policy_paused().await? {
+        let path = std::path::PathBuf::from(&save_path);
+        let available = tokio::task::spawn_blocking(move || crate::core::policy::save_path_available(&path))
+            .await
+            .unwrap_or(false);
+        if !available {
+            continue;
+        }
+        // 正在被在线播放使用的同一种子：等在线会话结束再恢复，避免同一内容两处传输
+        if crate::online::hash_in_use(&hash) {
+            continue;
+        }
+        match engine.resume(&hash).await {
+            Ok(()) => {
+                downloads.clear_policy_pause(id).await?;
+                resumed += 1;
+            }
+            Err(e) => tracing::debug!(id, error = %e, "恢复策略暂停的任务失败，下轮重试"),
+        }
+    }
+    if resumed > 0 {
+        tracing::info!(resumed, "已恢复因自动下载关闭而暂停的任务");
+    }
+    Ok(resumed)
 }
 
 #[cfg(test)]

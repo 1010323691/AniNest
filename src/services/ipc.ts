@@ -17,6 +17,7 @@ import type {
   RunMode,
   RuntimeContext,
   UpdateInfo,
+  WatchStatus,
 } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaAudio, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
@@ -147,6 +148,7 @@ export const ipc = {
   pickDirectory: (title: string, initial?: string) =>
     call<string | null>("pick_directory", { title, initial: initial ?? null }),
   getSettings: () => call<Settings>("get_settings"),
+  getWatchStatus: () => call<WatchStatus>("get_watch_status"),
   /** 只提交改动的字段，后端合并，避免并发保存互相覆盖 */
   updateSettings: (patch: SettingsPatch) => call<Settings>("update_settings", { patch }),
   resetSettings: () => call<Settings>("reset_settings"),

@@ -64,6 +64,9 @@ pub struct Subscription {
     pub draft: bool,
     /// 追番后在弹窗里接受的降级档位（逗号分隔，见 [`rules::downgrade_tier`]），追加在降级顺序末尾
     pub accepted_downgrade: String,
+    /// 下载范围已确认；在线模式一键追番的长番为 false，确认前不自动下载
+    #[sqlx(default)]
+    pub range_confirmed: bool,
 }
 
 impl Subscription {
@@ -454,6 +457,8 @@ pub struct SubscriptionPatch {
     pub archived: Option<bool>,
     /// 接受的降级档位，逗号分隔；空串表示撤销
     pub accepted_downgrade: Option<String>,
+    /// 确认下载范围（含「全部」）：在线模式新增的长番确认后才自动下载。改起始集或跳过的集同样视为确认
+    pub confirm_range: Option<bool>,
 }
 
 impl SubscriptionPatch {
@@ -879,6 +884,16 @@ pub struct SubscriptionService<'a> {
 }
 
 impl SubscriptionService<'_> {
+    /// 下载范围未确认的长番（或总集数未知的在线新增番）不自动下载
+    pub async fn range_allows_auto(&self, id: i64) -> AppResult<bool> {
+        let row: Option<(bool, Option<i64>)> =
+            sqlx::query_as("SELECT s.range_confirmed, a.eps FROM subscription s LEFT JOIN anime a ON a.id = s.anime_id WHERE s.id = ?")
+                .bind(id)
+                .fetch_optional(self.db)
+                .await?;
+        Ok(row.is_none_or(|(confirmed, eps)| crate::core::policy::range_allows_auto(confirmed, eps)))
+    }
+
     pub async fn upsert_anime(&self, a: &AnimeSummary) -> AppResult<()> {
         sqlx::query(
             "INSERT INTO anime (id, name, name_cn, cover, air_date, air_weekday, eps, score, platform) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -928,6 +943,12 @@ impl SubscriptionService<'_> {
     /// 追番。已追则直接返回现有订阅（幂等）；有未确认的草稿时直接转正。
     /// `range` 是追番时选的下载范围，与建订阅写在同一条语句里（定时刷新不会先按「全部」选集）；已追番时忽略
     pub async fn subscribe(&self, bangumi: &Bangumi, anime_id: i64, range: Option<EpisodeRange>) -> AppResult<SubscriptionView> {
+        self.subscribe_with(bangumi, anime_id, range, true).await
+    }
+
+    /// `range_confirmed`：下载范围是否已确认。在线模式一键追番不选范围时为 false，确认前不自动下载长番
+    pub async fn subscribe_with(&self, bangumi: &Bangumi, anime_id: i64, range: Option<EpisodeRange>, range_confirmed: bool) -> AppResult<SubscriptionView> {
+        let range_confirmed = range_confirmed || range.is_some();
         if let Some(existing) = self.find_by_anime(anime_id).await? {
             return Ok(existing);
         }
@@ -936,10 +957,11 @@ impl SubscriptionService<'_> {
             None => (None, String::new()),
         };
         sqlx::query(
-            "UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP, start_episode = ?, skipped_episodes = ? WHERE anime_id = ? AND draft = 1",
+            "UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP, start_episode = ?, skipped_episodes = ?, range_confirmed = ? WHERE anime_id = ? AND draft = 1",
         )
         .bind(start)
         .bind(&skipped)
+        .bind(range_confirmed)
         .bind(anime_id)
         .execute(self.db)
         .await?;
@@ -949,11 +971,14 @@ impl SubscriptionService<'_> {
         let detail = bangumi.detail(anime_id).await?;
         self.upsert_anime(&detail.base).await?;
         self.save_aliases(anime_id, &detail.aliases).await?;
-        sqlx::query("INSERT INTO subscription (anime_id, keyword, start_episode, skipped_episodes) VALUES (?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING")
+        sqlx::query(
+            "INSERT INTO subscription (anime_id, keyword, start_episode, skipped_episodes, range_confirmed) VALUES (?, ?, ?, ?, ?) ON CONFLICT(anime_id) DO NOTHING",
+        )
             .bind(anime_id)
             .bind(detail.base.display_name())
             .bind(start)
             .bind(&skipped)
+            .bind(range_confirmed)
             .execute(self.db)
             .await?;
         self.find_by_anime(anime_id).await?.ok_or(AppError::NotFound)
@@ -1010,7 +1035,7 @@ impl SubscriptionService<'_> {
     /// 写入追番时选的下载范围（覆盖起始集与跳过的集）
     pub async fn set_episode_range(&self, id: i64, range: EpisodeRange) -> AppResult<()> {
         let (start, skipped) = range.to_fields()?;
-        sqlx::query("UPDATE subscription SET start_episode = ?, skipped_episodes = ? WHERE id = ?")
+        sqlx::query("UPDATE subscription SET start_episode = ?, skipped_episodes = ?, range_confirmed = 1 WHERE id = ?")
             .bind(start)
             .bind(skipped)
             .bind(id)
@@ -1142,6 +1167,9 @@ impl SubscriptionService<'_> {
 
     /// 修改订阅，同时返回手动集数偏移的变化量（读取与写入在同一个写事务里，并发保存不会互相覆盖）。
     pub async fn update_with_delta(&self, id: i64, patch: SubscriptionPatch) -> AppResult<(SubscriptionView, i64)> {
+        let range_flag = patch
+            .confirm_range
+            .or((patch.start_episode.is_some() || patch.skipped_episodes.is_some()).then_some(true));
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         let mut sub = sqlx::query_as::<_, Subscription>("SELECT * FROM subscription WHERE id = ?")
             .bind(id)
@@ -1272,6 +1300,13 @@ impl SubscriptionService<'_> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        if let Some(confirmed) = range_flag {
+            sqlx::query("UPDATE subscription SET range_confirmed = ? WHERE id = ?")
+                .bind(confirmed)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
         if patch_offset_changed {
             Self::invalidate_numbering(&mut tx, id).await?;
         }
@@ -2145,8 +2180,8 @@ impl SubscriptionService<'_> {
 
     /// 为缺失的集数自动选择资源（不受资源列表的展示上限影响）。
     pub async fn auto_select(&self, sub: &Subscription, settings: &Settings) -> AppResult<usize> {
-        // 草稿只供用户挑选字幕组，确认前不下载
-        if sub.draft {
+        // 草稿只供用户挑选字幕组，确认前不下载；在线追番模式不自动选版（已有选择保留）
+        if sub.draft || settings.general.watch_mode == crate::config::WatchMode::Online || !self.range_allows_auto(sub.id).await? {
             return Ok(0);
         }
         let prefs = self.prefs(sub, settings).await?;
@@ -2325,6 +2360,9 @@ impl SubscriptionService<'_> {
     /// 每集最多洗版一次（从降级档位洗回不计）。返回被替换且未完成的下载任务 ID，由调用方立即移除；
     /// 已完成的旧任务标记 `replaced_by`，新版本整理入库（旧文件移入回收站）后再移除。
     pub async fn upgrade(&self, sub: &Subscription, settings: &Settings) -> AppResult<(usize, Vec<i64>)> {
+        if settings.general.watch_mode == crate::config::WatchMode::Online || !self.range_allows_auto(sub.id).await? {
+            return Ok((0, Vec::new()));
+        }
         let since = (Utc::now() - chrono::Duration::days(UPGRADE_DAYS)).to_rfc3339();
         let current: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {RELEASE_COLUMNS} FROM release r WHERE r.subscription_id = ? AND r.status = 'selected' AND r.locked = 0
@@ -2400,6 +2438,10 @@ impl SubscriptionService<'_> {
     /// 已开始下载或已完成的集保持不变（避免浪费已下载的数据），手动选择的版本也不变。
     pub async fn reevaluate(&self, id: i64, settings: &Settings) -> AppResult<usize> {
         let sub = self.get(id).await?;
+        // 在线追番模式：保留既有选择与已排队任务，切回资源库模式后整体重评
+        if settings.general.watch_mode == crate::config::WatchMode::Online {
+            return Ok(0);
+        }
         let pending = "SELECT r.id FROM release r WHERE r.subscription_id = ? AND r.status = 'selected' AND r.locked = 0
              AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.release_id = r.id AND (t.attempts > 0 OR t.state <> 'queued'))";
         let mut tx = self.db.begin().await?;
@@ -3068,6 +3110,7 @@ mod tests {
             pinned_version: None,
             draft: false,
             accepted_downgrade: String::new(),
+            range_confirmed: true,
         };
         let have: std::collections::BTreeSet<i64> = [1, 2, 4].into();
         assert_eq!(missing_episodes(&sub, 6, &have), vec![3, 5, 6]);
@@ -3679,6 +3722,22 @@ mod tests {
             .await
             .expect("missing");
         let sub = svc.get(id).await.expect("get");
+        // 在线追番模式不自动选版
+        let mut online = quick_settings();
+        online.general.watch_mode = crate::config::WatchMode::Online;
+        assert_eq!(svc.auto_select(&sub, &online).await.expect("online"), 0);
+        assert_eq!(svc.upgrade(&sub, &online).await.expect("online upgrade").0, 0);
+        assert!(selected(&db, id).await.is_empty());
+        // 下载范围未确认、总集数未知的在线新增番：切回资源库模式也不自动选
+        sqlx::query("UPDATE subscription SET range_confirmed = 0 WHERE id = ?")
+            .bind(id)
+            .execute(&db)
+            .await
+            .expect("u");
+        sqlx::query("UPDATE anime SET eps = NULL").execute(&db).await.expect("eps");
+        assert_eq!(svc.auto_select(&sub, &quick_settings()).await.expect("unconfirmed"), 0);
+        sqlx::query("UPDATE anime SET eps = 12").execute(&db).await.expect("eps");
+        // 已明确为短番：按原默认范围处理
         assert_eq!(svc.auto_select(&sub, &quick_settings()).await.expect("select"), 1);
         assert_eq!(selected(&db, id).await, vec!["a".to_owned()]);
     }

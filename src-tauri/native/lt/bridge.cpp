@@ -161,11 +161,16 @@ rust::String Session::add_magnet(rust::Str uri, rust::Str save_path) const {
   return lossy(hash);
 }
 
-rust::String Session::add_resume_data(rust::Slice<const std::uint8_t> data) const {
+rust::String Session::add_resume_data(rust::Slice<const std::uint8_t> data, bool paused) const {
   lt::error_code ec;
   lt::add_torrent_params p = lt::read_resume_data(as_span(data), ec);
   if (ec) throw std::runtime_error("断点数据损坏：" + ec.message());
   std::string hash = hash_str(p.info_hashes);
+  if (paused) {
+    // 只登记、不传输：应用层验证保存位置与任务资格后再恢复
+    p.flags |= lt::torrent_flags::paused;
+    p.flags &= ~lt::torrent_flags::auto_managed;
+  }
   if (!exists(hash)) ses_->add_torrent(std::move(p));
   return lossy(hash);
 }

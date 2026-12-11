@@ -52,7 +52,13 @@ fn ffi_err(e: cxx::Exception) -> AppError {
 }
 
 impl LibtorrentEngine {
+    #[cfg(test)]
     pub fn start(resume_dir: PathBuf, settings: &Settings) -> AppResult<Self> {
+        Self::start_with(resume_dir, settings, true)
+    }
+
+    /// `transfer_allowed` 为 false 时断点任务以暂停状态登记（不进自动队列），不产生任何传输
+    pub fn start_with(resume_dir: PathBuf, settings: &Settings, transfer_allowed: bool) -> AppResult<Self> {
         fs::create_dir_all(&resume_dir)?;
         let session = lt::new_session(&to_lt_settings(settings)).map_err(ffi_err)?;
         let tags = load_tags(&resume_dir);
@@ -62,7 +68,7 @@ impl LibtorrentEngine {
             tags: Mutex::new(tags),
             closed: AtomicBool::new(false),
         });
-        let restored = inner.restore();
+        let restored = inner.restore(transfer_allowed);
         let version = format!("libtorrent {}", lt::lt_version());
         tracing::info!(%version, restored, port = inner.session.listen_port().unwrap_or(0), "下载内核已启动");
 
@@ -103,7 +109,7 @@ impl Inner {
     }
 
     /// 从断点文件恢复任务，返回恢复数量。损坏的文件改名保留，便于排查。
-    fn restore(&self) -> usize {
+    fn restore(&self, transfer_allowed: bool) -> usize {
         let Ok(entries) = fs::read_dir(&self.resume_dir) else { return 0 };
         let mut restored = 0;
         for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
@@ -112,7 +118,7 @@ impl Inner {
             }
             match fs::read(&path)
                 .map_err(AppError::from)
-                .and_then(|b| self.session.add_resume_data(&b).map_err(ffi_err))
+                .and_then(|b| self.session.add_resume_data(&b, !transfer_allowed).map_err(ffi_err))
             {
                 Ok(_) => restored += 1,
                 Err(e) => {

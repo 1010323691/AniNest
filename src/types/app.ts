@@ -131,3 +131,20 @@ export interface AppError {
   key?: string | null;
   params?: Record<string, string>;
 }
+
+/** 保存位置不可用的原因（与 src-tauri/src/core/policy.rs 一致） */
+export type StorageIssue =
+  | { code: "unconfirmed" }
+  | { code: "unavailable"; field: string; path: string; detail: string }
+  | { code: "notMounted"; path: string };
+
+/** 业务模式与自动下载状态（get_watch_status）。旧版服务端没有这个命令 */
+export interface WatchStatus {
+  watchMode: import("./settings").WatchMode;
+  gate: "open" | "online" | "storageNotReady";
+  autoDownload: boolean;
+  storage: { ready: boolean; issues: StorageIssue[] };
+  onlineSupported: boolean;
+  sites: number;
+  enabledSites: number;
+}
