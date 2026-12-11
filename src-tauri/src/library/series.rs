@@ -349,12 +349,20 @@ pub async fn resolve_pending(db: &SqlitePool, bangumi: &Bangumi) -> AppResult<us
 
 /// 扫描到 `<系列目录>/Season NN/` 下的文件时，按季数与这一季里的集号找到对应的那部番，返回（番剧，本部集号）。
 /// 一季分几部分时，集号落在哪一部的范围就是哪一部；没有集号时取这一季的第一部
-pub async fn season_of_series(db: &SqlitePool, root_id: i64, season: i64, episode: Option<i64>) -> AppResult<Option<(i64, Option<i64>)>> {
+pub async fn season_of_series(db: &SqlitePool, anime_id: i64, season: i64, episode: Option<i64>) -> AppResult<Option<(i64, Option<i64>)>> {
+    // 目录直接用了续作的番名时，其集号属于这部番。系列根目录才使用跨分段的整季编号。
+    let member_season: Option<i64> = sqlx::query_scalar("SELECT season FROM anime_series WHERE anime_id = ? AND root_id <> anime_id")
+        .bind(anime_id)
+        .fetch_optional(db)
+        .await?;
+    if let Some(member_season) = member_season {
+        return Ok((member_season == season).then_some((anime_id, episode)));
+    }
     let row: Option<(i64, i64)> = sqlx::query_as(
         "SELECT anime_id, episode_offset FROM anime_series WHERE root_id = ? AND season = ? AND episode_offset < ?
          ORDER BY episode_offset DESC, anime_id LIMIT 1",
     )
-    .bind(root_id)
+    .bind(anime_id)
     .bind(season)
     .bind(episode.unwrap_or(1))
     .fetch_optional(db)
@@ -431,6 +439,8 @@ mod tests {
         let r = root(&db, 3).await.unwrap().unwrap();
         assert_eq!((r.id, r.display_name(), r.air_date.as_deref()), (1, "进击的巨人", Some("2013-04-06")));
         assert_eq!(season_of_series(&db, 1, 2, Some(5)).await.unwrap(), Some((2, Some(5))));
+        assert_eq!(season_of_series(&db, 2, 2, Some(5)).await.unwrap(), Some((2, Some(5))));
+        assert_eq!(season_of_series(&db, 2, 3, Some(5)).await.unwrap(), None);
         // 一季分两部分：集号落在第二部分的范围里就是第二部分，集号换回本部编号
         named(&db, 20, "進撃の巨人 Season 3 Part.2", "进击的巨人 第三季 Part.2", "2019-04-29").await;
         sqlx::query("INSERT INTO anime_series (anime_id, root_id, root_name, season, episode_offset, version) VALUES (20, 1, 'x', 3, 12, ?)")

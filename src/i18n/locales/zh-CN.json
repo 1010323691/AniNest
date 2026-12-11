@@ -233,7 +233,9 @@
       "save": "保存",
       "changed": "密码已修改",
       "logout": "退出登录",
-      "logoutHint": "退出本浏览器的登录"
+      "logoutHint": "退出本浏览器的登录",
+      "logoutDesktopHint": "退出此客户端的登录",
+      "logoutFailed": "退出登录未完全完成"
     },
     "notification": {
       "test": "测试",
@@ -965,6 +967,8 @@
     "noSites": "还没有添加资源站：请到设置里粘贴资源站链接添加",
     "noEnabledSites": "资源站都已停用：请到设置里启用至少一个资源站",
     "confirmEpisode": "请先确认该资源的本季集号",
+    "rescanFilmGroups": "请先重新扫描媒体库，再分别匹配每部剧场版",
+    "remoteLogoutUnconfirmed": "已退出此客户端，未能确认远程服务器已撤销会话",
     "episodeUnknown": "无法识别该资源的集数，不能用于替换",
     "resetOnlySingle": "只有订阅下载的单集任务可以重置",
     "engineDownRemove": "下载内核未运行，暂时无法删除该任务",

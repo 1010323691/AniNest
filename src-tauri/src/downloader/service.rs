@@ -544,7 +544,7 @@ impl Downloads<'_> {
             if f.progress < 1.0 {
                 continue;
             }
-            if !single && !film && p.numbered_range().is_some() && episode.is_none_or(|ep| duplicates.contains(&ep)) {
+            if !single && !film && !is_extra_video(&f.path) && p.numbered_range().is_some() && episode.is_none_or(|ep| duplicates.contains(&ep)) {
                 errors.push(format!("{}：无法唯一确定本季集号", f.path));
                 continue;
             }
@@ -1471,9 +1471,10 @@ fn map_episodes(
     let numbering = Numbering::for_subject(t.ep_offset, t.season_total, t.known_first, &names);
     // 单文件任务沿用资源已判定的集号（订阅刷新后以资源为准）
     let selected = t.release_episode.or(t.episode);
-    let single = videos.len() == 1;
     // 合集：各文件的编号整段只采用同一种解释（都按本季编号或都按系列编号），且落在资源判定的范围内
     let pack = t.release_end.zip(selected).map(|(last, first)| EpisodeRange { first, last });
+    let extras: Vec<_> = videos.iter().map(|f| videos.len() > 1 && is_extra_video(&f.path)).collect();
+    let single = videos.len() == 1 || (pack.is_none() && extras.iter().filter(|&&extra| !extra).count() == 1);
     let interpretations: Vec<_> = parsed
         .iter()
         .map(|p| {
@@ -1486,13 +1487,17 @@ fn map_episodes(
         parsed
             .iter()
             .zip(&interpretations)
-            .all(|(p, r)| p.numbered_range().is_none() || if p.season.is_some() { r[0].or(r[1]).is_some() } else { r[i].is_some() })
+            .zip(&extras)
+            .all(|((p, r), extra)| *extra || p.numbered_range().is_none() || if p.season.is_some() { r[0].or(r[1]).is_some() } else { r[i].is_some() })
     });
     let mapped: Vec<Option<i64>> = parsed
         .iter()
         .zip(&interpretations)
-        .map(|(p, &[relative, absolute])| {
-            if single {
+        .zip(&extras)
+        .map(|((p, &[relative, absolute]), extra)| {
+            if *extra {
+                None
+            } else if single {
                 selected.or_else(|| p.episode.map(i64::from))
             } else if p.season.is_some() {
                 // 分割放送按整季连续编号（第 3 部分合集写 S04E25–37）：本季编号放不下时用偏移换算后的集号
@@ -1512,14 +1517,15 @@ fn map_episodes(
     // 只有一集的番（剧场版）的整部资源里带着花絮、映像特典：最大的那个正片视频（没有编号或编号为 1）是第 1 集，其余进 Specials。
     // 带编号的特典（「映像特典 01」）不抢第 1 集
     let mut mapped = mapped;
-    if !single && is_single_episode_release(t) {
+    if videos.len() > 1 && is_single_episode_release(t) {
         mapped.fill(None);
         let film = videos
             .iter()
             .zip(&parsed)
+            .zip(&extras)
             .enumerate()
-            .filter(|(_, (f, p))| p.numbered_range().is_none_or(|r| r.first == 1 && r.last == 1) && !is_extra_video(&f.path))
-            .max_by_key(|(_, (f, _))| f.size)
+            .filter(|(_, ((_, p), extra))| !**extra && p.numbered_range().is_none_or(|r| r.first == 1 && r.last == 1))
+            .max_by_key(|(_, ((f, _), _))| f.size)
             .map(|(i, _)| i);
         if let Some(i) = film {
             mapped[i] = Some(1);
@@ -2111,9 +2117,13 @@ mod tests {
                 item
             })
             .collect();
+        let mut preview = TorrentFile::new("Preview/[G] Show - 03 [1080p].mkv", 5, 0.0);
+        preview.index = 3;
+        preview.wanted = false;
+        files.push(preview);
         let task = downloads.get(1).await.unwrap();
         let skipped = downloads.plan_skipped_files(&task, &files).await.unwrap();
-        assert_eq!(skipped, [0, 1], "{skipped:?}");
+        assert_eq!(skipped, [3, 0, 1], "{skipped:?}");
         let engine = FilesEngine(std::mem::take(&mut files));
         let n = downloads.organize(&engine, &settings, 1).await.unwrap();
         let rows = library.files_of(Some(1), "").await.unwrap();

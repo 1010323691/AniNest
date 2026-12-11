@@ -140,14 +140,17 @@ impl Library<'_> {
 
     /// 同一集重新入库时保留旧进度。
     async fn inherit_history(tx: &mut sqlx::SqliteConnection, id: i64, anime_id: Option<i64>, title: &str, episode: i64) -> AppResult<()> {
-        // 同一条目和集号的旧路径已缺失时，可以继承进度，保留原登记以便网络盘重新挂载后恢复。
+        // 同集的新增版本可从已有文件继承进度；已播放的版本仍保留自己的进度。
         sqlx::query(
             "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at)
              SELECT ?, h.position, h.duration, h.finished, h.updated_at
              FROM media_file m JOIN playback_history h ON h.media_file_id = m.id
              WHERE m.id <> ? AND m.episode = ? AND m.anime_id IS ?
                AND (m.anime_id IS NOT NULL OR m.title = ?)
-               AND (m.deleted = 1 OR (m.anime_id IS NOT NULL AND m.missing = 1))
+               AND (m.deleted = 1 OR (m.anime_id IS NOT NULL AND m.missing = 1)
+                    OR (m.anime_id IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM playback_history current WHERE current.media_file_id = ?
+                    )))
              ORDER BY h.updated_at DESC, m.id DESC LIMIT 1
              ON CONFLICT(media_file_id) DO UPDATE SET
                  position = excluded.position, duration = excluded.duration,
@@ -159,6 +162,7 @@ impl Library<'_> {
         .bind(episode)
         .bind(anime_id)
         .bind(title)
+        .bind(id)
         .execute(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM media_file WHERE deleted = 1 AND id <> ? AND episode = ? AND anime_id IS ? AND (anime_id IS NOT NULL OR title = ?)")
@@ -310,15 +314,31 @@ impl Library<'_> {
 
     /// 把未识别的本地番剧（按标题分组）归到一个番剧条目下；条目须已在 `anime` 表中。返回改动的文件数
     pub async fn match_title(&self, title: &str, anime_id: i64) -> AppResult<u64> {
-        let mut tx = self.db.begin().await?;
-        let res = sqlx::query("UPDATE media_file SET anime_id = ? WHERE anime_id IS NULL AND title = ?")
-            .bind(anime_id)
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let files: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM media_file WHERE anime_id IS NULL AND title = ?")
             .bind(title)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
+        let films: HashSet<_> = files.iter().filter_map(|(_, path)| film_key(Path::new(path))).collect();
+        if films.len() > 1 || (!films.is_empty() && files.iter().any(|(_, path)| !is_film_layout(Path::new(path)))) {
+            return Err(AppError::validation_t(
+                "title",
+                "rescanFilmGroups",
+                &[],
+                "请先重新扫描媒体库，再分别匹配每部剧场版",
+            ));
+        }
+        for (id, path) in &files {
+            sqlx::query("UPDATE media_file SET anime_id = ?, episode = CASE WHEN ? THEN 1 ELSE episode END WHERE id = ?")
+                .bind(anime_id)
+                .bind(is_film_layout(Path::new(path)))
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
         Self::restore_pending(&mut tx, None).await?;
         tx.commit().await?;
-        Ok(res.rows_affected())
+        Ok(files.len() as u64)
     }
 
     /// 某个目录下仍未识别的番名，每个番名附一条文件路径（用来取目录里的年份）
@@ -344,12 +364,16 @@ impl Library<'_> {
                 .bind(&prefix)
                 .fetch_all(self.db)
                 .await?;
-        let mut assigned = Vec::new();
+        let film = super::series::folder(self.db, anime_id)
+            .await?
+            .and_then(|folder| folder.film_path(Path::new(""), "mkv"))
+            .and_then(|path| film_key(&path));
+        let mut targets = Vec::new();
         for (id, path, episode) in rows {
             let path = Path::new(&path);
             let season = season_of(path);
-            let target = if is_film_layout(path) {
-                Some((anime_id, Some(1)))
+            let target = if let Some(key) = film_key(path) {
+                (film.as_ref() == Some(&key)).then_some((anime_id, Some(1)))
             } else if season > 1 || is_standard_layout(path) {
                 match super::series::season_of_series(self.db, anime_id, i64::from(season), episode).await? {
                     Some(hit) => Some(hit),
@@ -360,20 +384,28 @@ impl Library<'_> {
                 Some((anime_id, episode))
             };
             if let Some((aid, ep)) = target {
-                sqlx::query("UPDATE media_file SET anime_id = ?, episode = ? WHERE id = ?")
-                    .bind(aid)
-                    .bind(ep)
-                    .bind(id)
-                    .execute(self.db)
-                    .await?;
+                targets.push((id, aid, ep));
+            }
+        }
+        if targets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let mut assigned = Vec::new();
+        for (id, aid, ep) in targets {
+            let result = sqlx::query("UPDATE media_file SET anime_id = ?, episode = ? WHERE id = ? AND anime_id IS NULL AND title = ? AND deleted = 0")
+                .bind(aid)
+                .bind(ep)
+                .bind(id)
+                .bind(title)
+                .execute(&mut *tx)
+                .await?;
+            if result.rows_affected() > 0 {
                 assigned.push(aid);
             }
         }
-        if !assigned.is_empty() {
-            let mut tx = self.db.begin().await?;
-            Self::restore_pending(&mut tx, None).await?;
-            tx.commit().await?;
-        }
+        Self::restore_pending(&mut tx, None).await?;
+        tx.commit().await?;
         Ok(assigned)
     }
 
@@ -442,7 +474,7 @@ impl Library<'_> {
             let film = film_key(&path);
             let year = if let Some((_, leaf)) = &film {
                 title = strip_year(leaf).to_owned();
-                split_year(leaf).1
+                None
             } else if season_dir(dir) || rel.parent() == Some(Path::new("")) {
                 split_year(&root_name).1
             } else {
@@ -455,7 +487,7 @@ impl Library<'_> {
                     Some([id]) => Some(*id),
                     _ => None,
                 };
-                episode = anime_id.map(|_| 1);
+                episode = Some(1);
             } else if let (Some(root), true) = (anime_id, season > 1 || is_standard_layout(&path)) {
                 match super::series::season_of_series(self.db, root, i64::from(season), episode).await? {
                     Some((id, ep)) => {
@@ -467,16 +499,25 @@ impl Library<'_> {
                 }
             }
             if anime_id.is_none() {
-                if let Some(year) = year {
+                if let Some((series, leaf)) = &film {
+                    title = format!("{series} / {leaf}");
+                } else if let Some(year) = year {
                     title = format!("{title} ({year})");
                 }
                 if known.is_some() {
-                    sqlx::query("UPDATE media_file SET title = ? WHERE path = ? AND title <> ? AND anime_id IS NULL")
-                        .bind(&title)
-                        .bind(path.to_string_lossy().as_ref())
-                        .bind(&title)
-                        .execute(self.db)
-                        .await?;
+                    let film_episode = film.as_ref().map(|_| 1);
+                    sqlx::query(
+                        "UPDATE media_file SET title = ?, episode = COALESCE(?, episode)
+                         WHERE path = ? AND (title <> ? OR (? IS NOT NULL AND episode IS NOT ?)) AND anime_id IS NULL",
+                    )
+                    .bind(&title)
+                    .bind(film_episode)
+                    .bind(path.to_string_lossy().as_ref())
+                    .bind(&title)
+                    .bind(film_episode)
+                    .bind(film_episode)
+                    .execute(self.db)
+                    .await?;
                     continue;
                 }
             }
@@ -989,7 +1030,7 @@ fn is_film_layout(path: &Path) -> bool {
     film_key(path).is_some()
 }
 
-fn film_key(path: &Path) -> Option<(String, String)> {
+pub(super) fn film_key(path: &Path) -> Option<(String, String)> {
     let dir = path.parent()?;
     let name = dir.file_name()?.to_str()?;
     let series = dir.parent()?.file_name()?.to_str()?;
@@ -1775,6 +1816,49 @@ mod tests {
         let ids: Vec<(Option<i64>, Option<i64>)> = rows.iter().map(|(a, e, _)| (*a, *e)).collect();
         let ids: Vec<_> = ids.into_iter().filter(|(a, _)| a.is_some_and(|a| a != 899)).collect();
         assert_eq!(ids, [(Some(2), Some(1)), (Some(2968), Some(1)), (Some(2969), Some(1))], "{rows:?}");
+    }
+
+    #[tokio::test]
+    async fn unmatched_films_keep_separate_groups_and_restore_history_after_matching() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = database::connect(&tmp.path().join("t.db")).await.unwrap();
+        let library = Library { db: &db };
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, name_cn, air_date, eps) VALUES
+                (1, 'Shared Title', '', '2024-01-01', 12), (2, 'Shared Title', '', '2024-01-01', 1);
+             INSERT INTO pending_playback (anime_id, episode, position, duration, finished, updated_at)
+                VALUES (2, 1, 74, 150, 0, '2026-11-01 00:00:00');",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let film_title = "Shared Title (2024)";
+        for series in ["First", "Second"] {
+            let file = tmp.path().join(format!("{series} 剧场版/{film_title}/{film_title}.mp4"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"video").unwrap();
+        }
+        let first = format!("First 剧场版 / {film_title}");
+        let second = format!("Second 剧场版 / {film_title}");
+        assert_eq!(library.scan(tmp.path(), "scan").await.unwrap().added, 2);
+        assert_eq!(library.unmatched_under(tmp.path()).await.unwrap().len(), 2);
+        assert!(library.assign_title(tmp.path(), &first, 1).await.unwrap().is_empty());
+        // 兼容已经登记成无集号的旧文件。
+        sqlx::query("UPDATE media_file SET episode = NULL WHERE title = ?")
+            .bind(&first)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(library.match_title(&first, 2).await.unwrap(), 1);
+        let matched = library.files_of(Some(2), "").await.unwrap();
+        assert_eq!((matched[0].episode, matched[0].position), (Some(1), Some(74.0)));
+        assert_eq!(library.files_of(None, &second).await.unwrap()[0].episode, Some(1));
+
+        let new = Path::new(&matched[0].path).with_extension("mkv");
+        std::fs::write(&new, b"another version").unwrap();
+        library.register(Some(2), &first, Some(1), &new, 15, "scan", None).await.unwrap();
+        let versions = library.files_of(Some(2), "").await.unwrap();
+        assert_eq!(versions.iter().map(|file| file.position).collect::<Vec<_>>(), [Some(74.0), Some(74.0)]);
     }
 
     #[tokio::test]

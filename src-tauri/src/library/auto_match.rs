@@ -20,7 +20,9 @@ pub async fn match_imported(db: &SqlitePool, bangumi: &Bangumi, web: bool, root:
     let mut matched = 0;
     let mut ids = Vec::new();
     for (title, path) in titles.iter().take(MAX_LOOKUPS) {
-        let (name, named_year) = super::service::split_year(title);
+        let film = super::service::film_key(Path::new(path));
+        let name = film.as_ref().map_or(title.as_str(), |(_, leaf)| leaf.as_str());
+        let (name, named_year) = super::service::split_year(name);
         let page = match bangumi.search(name, 0, web).await {
             Ok(page) => page,
             // 连不上 Bangumi：不再逐个等超时，剩下的都留给手动匹配

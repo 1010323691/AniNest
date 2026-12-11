@@ -28,6 +28,7 @@ use axum::routing::{get, post};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tower::ServiceExt;
+use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::core::host::{Host, Platform};
@@ -38,6 +39,7 @@ use crate::web_auth::{Auth, COOKIE, Mode, SESSION_SECS};
 
 pub const BIND_ENV: &str = "ANINEST_BIND";
 pub const WEB_DIR_ENV: &str = "ANINEST_WEB_DIR";
+const BACKUP_IMPORT_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
 struct Web(broadcast::Sender<&'static str>);
 
@@ -356,8 +358,13 @@ fn router(app: App, web_dir: PathBuf) -> Router {
     let pages = files.clone().fallback(ServeFile::new(web_dir.join("index.html")));
     Router::new()
         .route("/api/invoke/{cmd}", post(invoke))
-        // 导出文件的大小随历史记录增长。其他命令仍使用 Axum 默认的请求体限制。
-        .route("/api/invoke/import_data", post(import_backup).layer(DefaultBodyLimit::disable()))
+        // 备份改用路由专用的大小限制，读取 JSON 前先拒绝声明过大的上传。
+        .route(
+            "/api/invoke/import_data",
+            post(import_backup)
+                .route_layer(DefaultBodyLimit::disable())
+                .layer(RequestBodyLimitLayer::new(BACKUP_IMPORT_LIMIT_BYTES)),
+        )
         .route("/api/events", get(events))
         .merge(media_http::routes())
         .route("/api/health", get(health))

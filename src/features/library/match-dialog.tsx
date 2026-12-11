@@ -25,7 +25,10 @@ export function MatchDialog({ title, trigger, stay }: { title: string; trigger?:
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
-  const [keyword, setKeyword] = useState(title);
+  const [keyword, setKeyword] = useState(() => {
+    const movie = title.split(" 剧场版 / ")[1];
+    return movie?.replace(/ \(\d{4}\)$/, "") ?? title;
+  });
   const k = keyword.trim();
   const results = useQuery<Page<AnimeSummary>, AppError>({
     queryKey: ["match-search", k],

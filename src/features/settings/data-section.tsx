@@ -213,7 +213,17 @@ export function SecuritySection() {
     }
   };
 
-  const logout = () => auth.logout().finally(() => window.location.reload());
+  const logout = async () => {
+    setBusy(true);
+    try {
+      await auth.logout();
+      if (!isTauri) window.location.reload();
+    } catch (e) {
+      toast.error(t("settings.security.logoutFailed"), (e as AppError).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <SettingsSection title={t("settings.security.title")}>
@@ -227,8 +237,8 @@ export function SecuritySection() {
           </Button>
         </div>
       </SettingRow>
-      <SettingRow label={t("settings.security.logout")} hint={t("settings.security.logoutHint")}>
-        <Button size="sm" variant="outline" onClick={() => void logout()}>
+      <SettingRow label={t("settings.security.logout")} hint={t(isTauri ? "settings.security.logoutDesktopHint" : "settings.security.logoutHint")}>
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void logout()}>
           <LogOut />
           {t("settings.security.logout")}
         </Button>

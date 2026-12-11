@@ -428,20 +428,34 @@ impl RemoteClient {
     }
 
     pub async fn auth_logout(&self) -> AppResult<()> {
-        let (base, session) = self.base_and_cookie().await?;
-        let mut req = self.api_http.post(format!("{base}/api/auth/logout")).json(&json!({}));
-        if let Some(tok) = session {
-            req = req.header(reqwest::header::COOKIE, format!("{COOKIE_NAME}={tok}"));
-        }
-        let res = req.send().await.map_err(|e| AppError::Network(describe_reqwest_error(&e)))?;
-        let status = res.status();
-        if !status.is_success() {
-            return Err(parse_remote_error(status, res.json().await.ok()));
-        }
-        self.clear_session().await;
-        let ver = self.server_version().await.unwrap_or_default();
-        self.set_state(ConnectionState::AuthRequired { server_version: ver }).await;
+        let (base, session, cleared) = {
+            let mut g = self.inner.write().await;
+            let profile = g
+                .profile
+                .as_ref()
+                .ok_or_else(|| AppError::conflict_t("remoteNotConfigured", "尚未配置远程服务端"))?;
+            let base = profile.url.clone();
+            let cleared = secret::store_remote_session(&profile.id, None);
+            let session = g.session.take();
+            g.state = ConnectionState::AuthRequired {
+                server_version: g.server_version.clone().unwrap_or_default(),
+            };
+            (base, session, cleared)
+        };
         self.emit(EVENT_REMOTE_AUTH_REQUIRED);
+        self.notify_reconnect();
+        let Some(tok) = session else { return cleared };
+        let response = self
+            .api_http
+            .post(format!("{base}/api/auth/logout"))
+            .header(reqwest::header::COOKIE, format!("{COOKIE_NAME}={tok}"))
+            .json(&json!({}))
+            .send()
+            .await;
+        cleared?;
+        if !response.is_ok_and(|res| res.status().is_success()) {
+            return Err(AppError::conflict_t("remoteLogoutUnconfirmed", "已退出此客户端，未能确认远程服务器已撤销会话"));
+        }
         Ok(())
     }
 
@@ -477,17 +491,6 @@ impl RemoteClient {
             secret::store_remote_session(&id, Some(&token))?;
         }
         Ok(())
-    }
-
-    pub async fn clear_session(&self) {
-        let profile_id = {
-            let mut g = self.inner.write().await;
-            g.session = None;
-            g.profile.as_ref().map(|p| p.id.clone())
-        };
-        if let Some(id) = profile_id {
-            let _ = secret::store_remote_session(&id, None);
-        }
     }
 
     /// 转发业务命令到远程 Docker 服务端
@@ -712,6 +715,13 @@ mod tests {
 
         cancel.cancel();
         srv_handle.abort();
+        let _ = srv_handle.await;
+
+        // 服务器离线时仍应退出本地并移除钥匙串中的会话，且返回撤销未确认的错误。
+        assert!(client.auth_logout().await.is_err());
+        assert_eq!(client.base_and_cookie().await.unwrap().1, None);
+        assert!(secret::load_remote_session(&profile.id).is_none());
+        assert!(matches!(client.state().await, ConnectionState::AuthRequired { .. }));
     }
 
     /// 针对真实 Docker / NAS 服务端的手工联调测试：

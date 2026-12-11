@@ -372,12 +372,50 @@ pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
 }
 
 fn copy_into_trash(source: &Path, target: &Path) -> io::Result<()> {
-    let dir = target.parent().ok_or_else(|| io::Error::other("无效的回收目录"))?;
-    let mut input = std::fs::File::open(source)?;
-    let metadata = input.metadata()?;
-    if !metadata.is_file() {
+    let (staged, dir) = stage_trash_source(source)?;
+    finish_trash_copy(source, target, staged, &dir)
+}
+
+fn stage_trash_source(source: &Path) -> io::Result<(tempfile::TempPath, PathBuf)> {
+    let source_dir = source.parent().ok_or_else(|| io::Error::other("无效的源目录"))?;
+    let name = source.file_name().ok_or_else(|| io::Error::other("无效的源文件名"))?;
+    if !std::fs::symlink_metadata(source)?.is_file() {
         return Err(io::Error::other("只能将普通文件复制到回收目录"));
     }
+    let dir = tempfile::Builder::new().prefix(".aninest-trash-").tempdir_in(source_dir)?;
+    let staged = dir.path().join(name);
+    let mut recoverable = tempfile::TempPath::try_from_path(&staged)?;
+    recoverable.disable_cleanup(true);
+    std::fs::rename(source, &staged)?;
+    // 源文件移走后保留暂存目录，进程中断时用户仍能找回文件。
+    Ok((recoverable, dir.keep()))
+}
+
+fn finish_trash_copy(source: &Path, target: &Path, staged: tempfile::TempPath, dir: &Path) -> io::Result<()> {
+    let result = publish_trash_copy(&staged, target);
+    if let Err(error) = result {
+        if let Err(restore) = staged.persist_noclobber(source) {
+            return Err(io::Error::other(format!(
+                "回收失败（{error}），无法恢复到原路径（{}）；文件保存在 {}",
+                restore.error,
+                restore.path.display()
+            )));
+        }
+        let _ = std::fs::remove_dir(dir);
+        return Err(error);
+    }
+    std::fs::remove_file(&staged).map_err(|e| io::Error::other(format!("回收副本已保存，暂存文件 {} 清理失败：{e}", staged.display())))?;
+    let _ = std::fs::remove_dir(dir);
+    Ok(())
+}
+
+fn publish_trash_copy(staged: &Path, target: &Path) -> io::Result<()> {
+    let dir = target.parent().ok_or_else(|| io::Error::other("无效的回收目录"))?;
+    if !std::fs::symlink_metadata(staged)?.is_file() {
+        return Err(io::Error::other("只能将普通文件复制到回收目录"));
+    }
+    let mut input = std::fs::File::open(staged)?;
+    let metadata = input.metadata()?;
     let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
     let size = io::copy(&mut input, temporary.as_file_mut())?;
     if size != metadata.len() || input.metadata()?.modified()? != metadata.modified()? {
@@ -385,8 +423,7 @@ fn copy_into_trash(source: &Path, target: &Path) -> io::Result<()> {
     }
     temporary.as_file().sync_all()?;
     temporary.persist_noclobber(target).map_err(|e| e.error)?;
-    drop(input);
-    std::fs::remove_file(source)
+    Ok(())
 }
 
 /// 清除回收目录里超过 `max_days` 天的批次（按目录名里的时间），返回清除的批次数
@@ -470,6 +507,27 @@ mod tests {
         copy_into_trash(&source, &target).unwrap();
         assert!(!source.exists());
         assert_eq!(std::fs::read(target).unwrap(), b"source");
+    }
+
+    #[test]
+    fn copied_trash_entry_preserves_a_file_recreated_at_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source.mkv");
+        let target = tmp.path().join("trash.mkv");
+        std::fs::write(&source, b"before").unwrap();
+        let (staged, dir) = stage_trash_source(&source).unwrap();
+        std::fs::write(&source, b"replacement").unwrap();
+        finish_trash_copy(&source, &target, staged, &dir).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), b"replacement");
+        assert_eq!(std::fs::read(&target).unwrap(), b"before");
+
+        let (staged, dir) = stage_trash_source(&source).unwrap();
+        let retained = staged.to_path_buf();
+        std::fs::write(&source, b"second replacement").unwrap();
+        assert!(finish_trash_copy(&source, &target, staged, &dir).is_err());
+        assert_eq!(std::fs::read(source).unwrap(), b"second replacement");
+        assert_eq!(std::fs::read(target).unwrap(), b"before");
+        assert_eq!(std::fs::read(retained).unwrap(), b"replacement");
     }
 
     #[test]

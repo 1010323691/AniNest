@@ -136,6 +136,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const file = useWebPlayer((s) => s.file);
   const generation = useWebPlayer((s) => s.generation);
   const switchRequest = useRef(0);
+  const manualSwitch = useRef<{ request: number; generation: number } | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const lastSaved = useRef(0);
@@ -502,27 +503,28 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     open(target);
     return true;
   };
-  const switchTo = (forward: boolean) => {
+  const hasManualSwitch = () => manualSwitch.current?.generation === generation;
+  const selectManually = (select: (request: number) => void | Promise<boolean>) => {
     const request = ++switchRequest.current;
+    manualSwitch.current = { request, generation };
     void save(false)
       .catch(() => {})
-      .then(() => go(forward, request));
-  };
-  /** 从选集面板换集：先保存当前进度 */
-  const playFile = (target: MediaFile) => {
-    const request = ++switchRequest.current;
-    void save(false)
-      .catch(() => {})
-      .then(() => {
-        if (currentSwitch(request)) open(target);
+      .then(async () => { await select(request); })
+      .finally(() => {
+        if (manualSwitch.current?.request === request) manualSwitch.current = null;
       });
   };
+  const switchTo = (forward: boolean) => selectManually((request) => go(forward, request));
+  /** 从选集面板换集：先保存当前进度 */
+  const playFile = (target: MediaFile) => selectManually((request) => {
+    if (currentSwitch(request)) open(target);
+  });
   const ended = () => {
-    const request = ++switchRequest.current;
+    const request = autoPlayNext && !hasManualSwitch() ? ++switchRequest.current : null;
     void save(true)
       .catch(() => {})
       .then(async () => {
-        if (autoPlayNext && (await go(true, request))) return;
+        if (request !== null && (await go(true, request))) return;
         void qc.invalidateQueries({ queryKey: ["library"] });
         void qc.invalidateQueries({ queryKey: ["library-files"] });
       });
@@ -574,11 +576,13 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   closeRef.current = close;
   /** 桌面版：播放页解码不了时保存进度，用 mpv 从同一位置接着播；找不到 mpv 时显示失败提示 */
   const fallbackToMpv = async () => {
+    if (hasManualSwitch()) return;
+    const request = switchRequest.current;
     const state = await qc.fetchQuery({ queryKey: ["player"], queryFn: ipc.getPlayerState, staleTime: 5_000 }).catch(() => null);
-    if (!active()) return;
+    if (!currentSwitch(request)) return;
     if (!state?.available) return setFailed(true);
     await save(false).catch(() => {});
-    if (active()) toMpv(file, true);
+    if (currentSwitch(request)) toMpv(file, true);
   };
   const skipTo = (kind: SkipKind) => {
     const v = video.current;

@@ -233,7 +233,9 @@
       "save": "Save",
       "changed": "Password changed",
       "logout": "Sign out",
-      "logoutHint": "Sign out of this browser"
+      "logoutHint": "Sign out of this browser",
+      "logoutDesktopHint": "Sign out of this client",
+      "logoutFailed": "Sign-out could not fully complete"
     },
     "notification": {
       "test": "Test",
@@ -965,6 +967,8 @@
     "noSites": "No sources yet: paste a source site link in Settings to add one",
     "noEnabledSites": "All sources are disabled: enable at least one in Settings",
     "confirmEpisode": "Please confirm this release's episode number first",
+    "rescanFilmGroups": "Rescan the library, then match each film separately",
+    "remoteLogoutUnconfirmed": "Signed out of this client. Could not verify session revocation on the server",
     "episodeUnknown": "Couldn't detect the episode of this release, so it can't be used as a replacement",
     "resetOnlySingle": "Only single-episode subscription downloads can be reset",
     "engineDownRemove": "The download engine isn't running, so this task can't be removed right now",

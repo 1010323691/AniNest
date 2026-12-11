@@ -79,10 +79,11 @@ let source: EventSource | null = null;
 export function onServerEvent(event: string, handler: Handler): () => void {
   if (!source) {
     source = new EventSource("/api/events");
-    let opened = false;
+    let needsRefresh = false;
+    source.addEventListener("error", () => { needsRefresh = true; });
     source.addEventListener("open", () => {
-      if (opened) window.dispatchEvent(new Event(SERVER_RECONNECTED_EVENT));
-      opened = true;
+      if (needsRefresh) window.dispatchEvent(new Event(SERVER_RECONNECTED_EVENT));
+      needsRefresh = true;
     });
   }
   let set = handlers.get(event);
