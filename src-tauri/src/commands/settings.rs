@@ -68,28 +68,18 @@ fn normalize_storage(guard: &Settings, next: &mut Settings) {
 }
 
 pub(super) fn prepare(_state: &Host, guard: &Settings, next: &Settings) -> AppResult<Option<HttpConfiguration>> {
-    if guard.storage.download_dir != next.storage.download_dir {
-        #[cfg(feature = "desktop")]
-        crate::core::path_guard::validate_local_business_path("storage.downloadDir", &next.storage.download_dir, &_state.paths.root)?;
-        super::app::ensure_browsable("storage.downloadDir", &next.storage.download_dir)?;
-        ensure_writable("storage.downloadDir", &next.storage.download_dir)?;
-    }
-    if guard.storage.library_dir != next.storage.library_dir {
-        #[cfg(feature = "desktop")]
-        crate::core::path_guard::validate_local_business_path("storage.libraryDir", &next.storage.library_dir, &_state.paths.root)?;
-        super::app::ensure_browsable("storage.libraryDir", &next.storage.library_dir)?;
-        ensure_writable("storage.libraryDir", &next.storage.library_dir)?;
-    }
-    // 只确认建议路径（不改路径）时同样要能写入
-    let dirs_changed = guard.storage.download_dir != next.storage.download_dir || guard.storage.library_dir != next.storage.library_dir;
-    if next.storage.dirs_confirmed && !guard.storage.dirs_confirmed && !dirs_changed {
-        #[cfg(feature = "desktop")]
-        {
-            crate::core::path_guard::validate_local_business_path("storage.downloadDir", &next.storage.download_dir, &_state.paths.root)?;
-            crate::core::path_guard::validate_local_business_path("storage.libraryDir", &next.storage.library_dir, &_state.paths.root)?;
+    // 首次确认覆盖两条路径。即使只自定义一条，另一条建议路径也要创建并校验。
+    let confirming = next.storage.dirs_confirmed && !guard.storage.dirs_confirmed;
+    for (field, previous, dir) in [
+        ("storage.downloadDir", &guard.storage.download_dir, &next.storage.download_dir),
+        ("storage.libraryDir", &guard.storage.library_dir, &next.storage.library_dir),
+    ] {
+        if confirming || previous != dir {
+            #[cfg(feature = "desktop")]
+            crate::core::path_guard::validate_local_business_path(field, dir, &_state.paths.root)?;
+            super::app::ensure_browsable(field, dir)?;
+            ensure_writable(field, dir)?;
         }
-        ensure_writable("storage.libraryDir", &next.storage.library_dir)?;
-        ensure_writable("storage.downloadDir", &next.storage.download_dir)?;
     }
     (guard.network != next.network).then(|| Http::prepare(&next.network)).transpose()
 }
@@ -189,11 +179,8 @@ pub struct WatchStatus {
 }
 
 pub async fn get_watch_status(state: &Host) -> AppResult<WatchStatus> {
-    let settings = state.settings.read().await.clone();
-    // 在线模式不定期唤醒媒体盘。切回资源库时发布设置会重新探测。
-    if settings.general.watch_mode == crate::config::WatchMode::Library {
-        crate::downloader::runner::refresh_gate(state, &settings).await;
-    }
+    // 只读闸门快照：不取策略写锁、不写探测文件，免得状态查询排在整理大文件之后，并挡住后续命令。
+    // 闸门由保存设置时与下载循环（目录不可用时每 30 秒）刷新
     let online_supported = cfg!(feature = "media") && matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. });
     let settings = state.settings.read().await;
     Ok(WatchStatus {
@@ -205,4 +192,25 @@ pub async fn get_watch_status(state: &Host) -> AppResult<WatchStatus> {
         sites: settings.subscription.sites.len(),
         enabled_sites: settings.subscription.sites.iter().filter(|s| s.enabled).count(),
     })
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[tokio::test]
+async fn first_directory_change_checks_both_locations() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = super::subscription::tests::host(tmp.path()).await;
+    let library = tmp.path().join("suggested");
+    {
+        let mut settings = host.settings.write().await;
+        settings.storage.library_dir = library.clone();
+        settings.storage.dirs_confirmed = false;
+    }
+    let patch = serde_json::json!({"storage":{"downloadDir":tmp.path().join("custom")}});
+    std::fs::write(&library, "occupied").unwrap();
+    assert!(update_settings(&host, patch.clone()).await.is_err());
+    assert!(!host.settings.read().await.storage.dirs_confirmed);
+    std::fs::remove_file(&library).unwrap();
+    let settings = update_settings(&host, patch).await.unwrap();
+    assert!(settings.storage.dirs_confirmed && library.is_dir());
+    assert!(get_watch_status(&host).await.unwrap().auto_download);
 }

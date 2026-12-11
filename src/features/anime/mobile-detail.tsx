@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bell, ChevronLeft, ChevronRight, ExternalLink, FolderCog, Layers, Play, RefreshCw, Star, Users } from "lucide-react";
@@ -15,8 +15,9 @@ import { nextEpisode } from "@/lib/airing";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
-import { displayName, type AnimeDetail, type Episode } from "@/types/anime";
-import type { MediaFile } from "@/types/library";
+import { displayName, type AnimeDetail } from "@/types/anime";
+import { episodeTiles, type EpisodeItem as Tile } from "./episode-grid";
+import { episodeLabel } from "@/features/online/online-store";
 import { OnlineResumeButton, useOnlineEpisodes } from "@/features/online/online-entry";
 import { EpisodeSheet, FileList, ManageToggle, OtherFiles, PlayerNotice, useLibraryPlayback, useManaging, type LibraryPlayback } from "@/features/library/episodes";
 import { MoreMenu, SubscriptionMenu } from "./anime-page";
@@ -235,8 +236,6 @@ export function EpisodesSheet({
 
 /* ─────────────── 番剧详情（手机） ─────────────── */
 
-type Tile = { e: Episode; n: number; key: number; file?: MediaFile; aired: boolean };
-
 export function MobileDetail({ anime }: { anime: AnimeDetail }) {
   const { t } = useTranslation();
   const sub = anime.subscription;
@@ -247,30 +246,9 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
   const [managing, toggleManaging] = useManaging(pb);
   const refresh = useRefreshSubscription();
   const [sheet, setSheet] = useState<"episodes" | "settings" | "releases" | null>(null);
-  const [detail, setDetail] = useState<number | null>(null);
-
-  // Bangumi 的放送日期是日本日期：按日本时间（UTC+9）的今天比较
-  const todayStr = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
-  const { tiles, others, latestAired } = useMemo(() => {
-    const byEpisode = new Map<number, MediaFile>();
-    for (const f of pb.list) {
-      if (f.episode == null) continue;
-      const cur = byEpisode.get(f.episode);
-      if (!cur || (cur.missing && !f.missing)) byEpisode.set(f.episode, f);
-    }
-    const shown = new Set<number>();
-    const tiles: Tile[] = anime.episodes.map((e) => {
-      const n = e.ep ?? e.sort;
-      const key = n;
-      const file = byEpisode.get(key);
-      if (file) shown.add(file.id);
-      const aired = (!e.airdate || e.airdate <= todayStr) && (next == null || e.ep == null || e.ep < next.n);
-      return { e, n, key, file, aired: aired || !!file };
-    });
-    const latestAired = tiles.reduce((m, x) => (x.aired ? Math.max(m, x.n) : m), 0);
-    return { tiles, others: pb.list.filter((f) => !shown.has(f.id)), latestAired };
-    // next 每次渲染都是新对象，只依赖集数
-  }, [anime.episodes, pb.list, todayStr, next?.n]);
+  const [detail, setDetail] = useState<string | null>(null);
+  const { tiles, others } = episodeTiles(anime.episodes, pb.list, next?.n, online?.catalog);
+  const latestAired = tiles.reduce((m, x) => (x.aired && !x.special ? Math.max(m, x.n) : m), 0);
 
   const present = pb.list.filter((f) => !f.missing);
   const size = present.reduce((n, f) => n + (f.size ?? 0), 0);
@@ -278,25 +256,25 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
   const meta = [anime.platform, anime.airDate?.slice(0, 7).replace("-", "."), anime.eps ? t("anime.eps", { count: anime.eps }) : null].filter(Boolean).join(" · ");
   const tags = anime.tags.filter((tag) => tag !== title && tag !== anime.name && !/^\d{4}年\d{1,2}月$/.test(tag)).slice(0, 8);
 
-  const badgeOf = (x: Tile): EpisodeBadge => (x.file && !x.file.missing ? "downloaded" : !x.aired ? "unaired" : x.n === latestAired ? "new" : "missing");
+  const badgeOf = (x: Tile): EpisodeBadge => (x.file && !x.file.missing ? "downloaded" : !x.aired ? "unaired" : !x.special && x.n === latestAired ? "new" : "missing");
   const tap = (x: Tile) => {
     if (online && x.aired) {
       setSheet(null);
-      online.play(x.n, x.e.nameCn || x.e.name || "");
+      online.playKey(x.key, x.title);
     } else if (x.file && !x.file.missing && pb.canPlay) {
       setSheet(null);
       pb.play(x.file);
-    } else setDetail(x.e.id);
+    } else setDetail(x.key);
   };
   const card = (x: Tile) => {
     const playing = !!x.file && x.file.id === current?.id;
     return (
       <EpisodeCard
-        key={x.e.id}
-        n={x.n}
-        title={x.e.nameCn || x.e.name || undefined}
+        key={x.key}
+        n={x.special ? episodeLabel(x.key, t) : x.n}
+        title={x.title || undefined}
         badge={badgeOf(x)}
-        watched={!!x.file?.finished || !!online?.watched.has(x.n)}
+        watched={!!x.file?.finished || x.watched}
         playing={playing}
         progress={playing && x.file?.duration ? (x.file.position ?? 0) / x.file.duration : undefined}
         dim={!x.aired}
@@ -304,7 +282,7 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
       />
     );
   };
-  const detailTile = tiles.find((x) => x.e.id === detail);
+  const detailTile = tiles.find((x) => x.key === detail);
   const episodesNote = [latestAired > 0 && t("anime.updatedTo", { n: latestAired }), present.length > 0 && t("anime.downloadedStat", { count: present.length })].filter(Boolean).join(" · ");
   const manage = () => {
     setSheet(null);
@@ -412,10 +390,10 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
       <EpisodeSheet
         open={!!detailTile}
         onOpenChange={(v) => !v && setDetail(null)}
-        title={detailTile ? [t("anime.episodeN", { n: detailTile.n }), detailTile.e.nameCn || detailTile.e.name].filter(Boolean).join(" · ") : ""}
-        airdate={detailTile?.e.airdate}
+        title={detailTile ? [episodeLabel(detailTile.key, t), detailTile.title].filter(Boolean).join(" · ") : ""}
+        airdate={detailTile?.airdate}
         aired={!!detailTile?.aired}
-        found={!!detailTile && (sub?.selectedEpisodes ?? []).includes(detailTile.key)}
+        found={!!detailTile && !detailTile.special && (sub?.selectedEpisodes ?? []).includes(detailTile.n)}
         file={detailTile?.file}
         pb={pb}
       />

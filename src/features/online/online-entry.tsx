@@ -22,16 +22,11 @@ export function useOnlineEpisodes(animeId: number, animeTitle: string) {
   }).data;
   const play = usePlayEpisode();
   if (!online) return undefined;
-  const main = catalog?.episodes.filter((e) => e.kind === "ep") ?? [];
-  const watched = new Set(main.filter((e) => e.progress?.finished).map((e) => e.number));
   const resume = catalog?.resumeKey ? (catalog.episodes.find((e) => e.key === catalog.resumeKey) ?? null) : null;
   return {
     catalog,
-    watched,
     resume,
     pending: play.isPending,
-    /** 正片第 n 集（统一入口：本地优先，没有时选源） */
-    play: (n: number, title: string) => play.mutate({ animeId, episodeKey: `ep:${n}`, animeTitle, episodeTitle: title || undefined }),
     playKey: (key: string, title: string) => play.mutate({ animeId, episodeKey: key, animeTitle, episodeTitle: title || undefined }),
   };
 }

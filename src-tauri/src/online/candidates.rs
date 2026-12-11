@@ -202,9 +202,24 @@ fn candidate_id_of(anime_id: i64, r: &FoundRelease) -> String {
 
 /// 这条资源能不能解释为目标集，以及可信程度
 pub fn match_state(r: &FoundRelease, key: &EpisodeKey) -> Option<MatchState> {
+    static SPECIAL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)(?:^|[^a-z0-9])(?:SP|OVA|OAD)[ _-]*([0-9]+(?:\.[0-9]+)?)").unwrap());
     match key.kind {
         EpisodeKind::Ep => {
-            let n = key.main_episode()?;
+            let Some(n) = key.main_episode() else {
+                // 资源库解析器只存整数。小数集仅接受完整的集号标记，不从版本号、音轨或 SP 猜测。
+                static FRACTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"(?ix)(?:^|[\s\[【(（_-])(?:(?:s\d+)?e(?:p)?\s*|第\s*)?(\d+\.\d+)(?:v\d+)?(?:$|[\s\]】)）_集話话-]|\.(?:mkv|mp4|webm)$)")
+                        .unwrap()
+                });
+                let hit = FRACTION.captures_iter(&r.title).any(|m| {
+                    m[1].parse::<f64>().ok() == Some(key.as_number())
+                        && !SPECIAL
+                            .captures_iter(&r.title)
+                            .any(|sp| sp.get(1).map(|v| v.start()) == m.get(1).map(|v| v.start()))
+                });
+                return hit.then_some(MatchState::NeedsReview);
+            };
             let covers = |from: Option<i64>, to: Option<i64>| from.is_some_and(|a| a <= n && to.unwrap_or(a) >= n);
             if r.episode_pending {
                 // 两种解释之一是本集：显示出来让用户核对
@@ -224,8 +239,6 @@ pub fn match_state(r: &FoundRelease, key: &EpisodeKey) -> Option<MatchState> {
         }
         // 特别篇的编号解析器不区分：按标题里的 SP / OVA 编号推断，一律需核对
         EpisodeKind::Sp => {
-            static SPECIAL: std::sync::LazyLock<regex::Regex> =
-                std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)(?:^|[^a-z0-9])(?:SP|OVA|OAD)[ _-]*([0-9]+(?:\.[0-9]+)?)").unwrap());
             let hit = SPECIAL.captures_iter(&r.title).any(|m| m[1].parse::<f64>().ok() == Some(key.as_number()));
             hit.then_some(MatchState::NeedsReview)
         }
@@ -357,6 +370,26 @@ mod tests {
         let mut untrusted = release("f", Some(2), None, false, false, None);
         untrusted.trusted = false;
         assert_eq!(match_state(&untrusted, &k), Some(MatchState::NeedsReview));
+    }
+
+    #[test]
+    fn fractional_candidates_require_the_exact_episode() {
+        let key = EpisodeKey::parse("ep:12.5").unwrap();
+        let matches = |title| match_state(&release(title, None, None, false, false, None), &key);
+        for title in ["Show - 12.5 [1080p].mp4", "Show [012.50v2]", "Show 第12.5话", "Show S02E12.5.mkv"] {
+            assert_eq!(matches(title), Some(MatchState::NeedsReview), "{title}");
+        }
+        for title in [
+            "Show - 12",
+            "Show 112.5",
+            "Show [12.51]",
+            "Show SP12.5",
+            "Show SP 12.5",
+            "Show v12.5",
+            "Show 12.5GB",
+        ] {
+            assert_eq!(matches(title), None, "{title}");
+        }
     }
 
     #[test]

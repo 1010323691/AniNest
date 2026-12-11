@@ -389,6 +389,25 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         .rows_affected();
         report.episodes_restored += restored;
     }
+    // v1 只有按文件导出的进度。消费待恢复记录前，同步比剧集和本机各版本都新的记录。
+    // 手动标记按 marked_at 比较，写入序号使用本机时间，拒绝导入前在途的播放回调。
+    report.episodes_restored += sqlx::query(
+        "INSERT INTO episode_progress (anime_id, episode_key, position, duration, finished, seq, updated_at)
+         SELECT p.anime_id, 'ep:' || p.episode, p.position, p.duration, p.finished, ?, COALESCE(p.marked_at, p.updated_at)
+         FROM pending_playback p JOIN anime a ON a.id = p.anime_id
+         WHERE NOT EXISTS (
+             SELECT 1 FROM media_file m JOIN playback_history h ON h.media_file_id = m.id
+             WHERE m.anime_id = p.anime_id AND m.episode = p.episode
+               AND COALESCE(h.marked_at, h.updated_at) >= COALESCE(p.marked_at, p.updated_at)
+         )
+         ON CONFLICT(anime_id, episode_key) DO UPDATE SET position = excluded.position, duration = excluded.duration,
+             finished = excluded.finished, seq = MAX(episode_progress.seq + 1, excluded.seq), updated_at = excluded.updated_at
+         WHERE episode_progress.updated_at < excluded.updated_at",
+    )
+    .bind(crate::library::progress::host_seq())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     report.playback_restored = crate::library::service::Library::restore_pending(&mut tx, None).await?;
     let launch_changed = if let Some((next, _)) = &prepared_settings {
         crate::config::save_imported_settings(&mut tx, next).await?;
@@ -664,6 +683,44 @@ mod tests {
         let cleared = export_playback(&db).await.unwrap();
         assert!(cleared[0].reset && !cleared[0].finished);
         assert_eq!(library.file(11).await.unwrap().position, None);
+    }
+
+    #[tokio::test]
+    async fn newer_v1_reset_restores_shared_progress() {
+        use crate::library::progress::{self, EpisodeKey};
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime(id,name) VALUES(1,'A');
+             INSERT INTO subscription(anime_id) VALUES(1);
+             INSERT INTO media_file(id,anime_id,title,episode,path,size,source) VALUES(1,1,'A',1,'test.mp4',1,'import');
+             INSERT INTO episode_progress(anime_id,episode_key,finished,updated_at) VALUES(1,'ep:1',1,'2026-01-02 00:00:00');",
+        )
+        .execute(&host.db)
+        .await
+        .unwrap();
+        let backup = |marked| {
+            json!({
+                "format": EXPORT_FORMAT, "version": 1, "appVersion": "0.6.3", "exportedAt": "2026-01-03T00:00:00Z",
+                "settings": {}, "anime": [], "subscriptions": [], "playback": [{
+                    "animeId":1, "episode":1, "position":0, "finished":false, "updatedAt":"2025-01-01 00:00:00",
+                    "markedAt":marked, "reset":true
+                }]
+            })
+        };
+        import_data(&host, backup("2026-01-01 00:00:00")).await.unwrap();
+        assert!(progress::of_anime(&host.db, 1).await.unwrap()["ep:1"].finished);
+        let stale = progress::host_seq();
+        import_data(&host, backup("2026-01-03 00:00:00")).await.unwrap();
+        assert!(!progress::save(&host.db, 1, &EpisodeKey::main(1), 0., None, true, stale).await.unwrap());
+        assert!(!progress::of_anime(&host.db, 1).await.unwrap()["ep:1"].finished);
+        let reset: bool = sqlx::query_scalar("SELECT reset FROM playback_history WHERE media_file_id = 1")
+            .fetch_one(&host.db)
+            .await
+            .unwrap();
+        assert!(reset);
+        let subs = super::super::dispatch(&host, "list_subscriptions", json!({})).await.unwrap();
+        assert_eq!(subs[0]["watchedCount"], 0);
     }
 
     #[test]
