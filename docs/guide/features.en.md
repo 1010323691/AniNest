@@ -19,7 +19,7 @@ After you click "Follow", AniNest checks for new episodes on a schedule: more of
 - Searches all the source sites you added at once and merges the results without duplicates; Traditional Chinese titles and aliases are recognized as the same show.
 - Releases found by keyword are checked against the show title and episode range, so sequels, movies and same-name shows aren't downloaded by mistake; uncertain ones are only listed for you to decide.
 - When a sequel is released with absolute episode numbers (e.g. season 2 labeled "13"), they are converted to this season's episode numbers automatically; if that can't be worked out, the episode is marked "Episode number pending" for you to choose.
-- Followed shows and local anime share the "My Anime" page: cards show downloaded / aired / total and unwatched episodes, with search, sorting and filters for "Airing / Unfinished / Finished / Unmatched / Missing / Error / Archived".
+- Followed shows and local anime share the "My Anime" page. Cards show download and watch progress, such as “Got 9/11 · 9 unwatched”. The page supports search, sorting and filters for Airing, Unfinished, Finished, Unmatched, Missing, Error and Archived.
 - Per show you can set the fansub group, include / exclude words (regex supported), search keyword, custom RSS, episode offset, the episode to start from, and episodes to skip.
 - Episodes with no matching release two days after airing show as "Missing"; finished shows can be archived; the subscription list can be imported and exported in Settings.
 - Unfollowing also deletes the show's download tasks, downloaded files and library directory (you are asked to confirm first); to just stop updates, use "Pause" or "Archive".

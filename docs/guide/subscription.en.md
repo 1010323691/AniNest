@@ -63,7 +63,7 @@ On the Downloads page, two sources downloading in parallel are merged into one e
 
 The following list is now part of "My Anime"; see [Library organization](library.en.md#my-anime).
 
-- Followed-show cards show downloaded / aired / total episodes, unwatched episodes and missing episodes. **Missing** means episodes that aired more than two days ago and still have no matching release; check the fansub group, resolution and keywords, or try another source site. If notifications are on, you'll be alerted.
+- Followed-show cards show the downloaded and unwatched episode counts. When the total is known, download progress appears as “Got 9/11”. **Missing** means episodes that aired more than two days ago and still have no matching release; check the fansub group, resolution and keywords, or try another source site. If notifications are on, you'll be alerted.
 - The follow button on the details page shows the current status (Following / Paused / Archived); open it for Check now, Pause, Archive and Unfollow.
 - **Pause**: stops checking for new episodes; downloaded episodes are kept. **Archive**: archiving a finished show pauses it and puts it under its own filter; "Resume" unarchives it.
 - **Following follows your files**: when local files are matched to a show (import, manual matching, or placing them in the library folder) it is followed automatically and missing episodes are downloaded; deleting all of a show's files in Manage files also unfollows it.
