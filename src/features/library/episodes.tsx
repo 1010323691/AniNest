@@ -183,6 +183,8 @@ export function EpisodeTile({
   aired = true,
   wide,
   onDetail,
+  onOnline,
+  onlineWatched,
 }: {
   label: ReactNode;
   tooltip: ReactNode;
@@ -196,6 +198,10 @@ export function EpisodeTile({
   wide?: boolean;
   /** 触屏：点格子打开单集抽屉（代替悬停提示），不直接播放 */
   onDetail?: () => void;
+  /** 在线追番模式：没有本地文件的已播集点击后在线选源播放 */
+  onOnline?: () => void;
+  /** 在线看过（共享剧集进度） */
+  onlineWatched?: boolean;
 }) {
   const { t } = useTranslation();
   const pct = file?.duration && file.position && !file.finished ? file.position / file.duration : 0;
@@ -236,6 +242,20 @@ export function EpisodeTile({
     );
   }
 
+  if (!file && onOnline && aired) {
+    return (
+      <Tooltip side="top" content={tooltip}>
+        <button
+          type="button"
+          onClick={onOnline}
+          className={cn(base, "ring-inset ring-accent/40 hover:bg-accent/10 hover:text-accent", onlineWatched ? "text-fg-subtle" : "text-fg")}
+        >
+          {content}
+          {onlineWatched && <Check aria-label={t("player.watched")} className="absolute top-0.5 right-0.5 size-3 text-success" strokeWidth={3} />}
+        </button>
+      </Tooltip>
+    );
+  }
   if (!file) {
     return (
       <Tooltip side="top" content={tooltip}>
@@ -496,6 +516,7 @@ export function EpisodeSheet({
   found,
   file,
   pb,
+  onOnline,
 }: {
   open: boolean;
   onOpenChange: (v: boolean) => void;
@@ -506,6 +527,8 @@ export function EpisodeSheet({
   found?: boolean;
   file?: MediaFile;
   pb: LibraryPlayback;
+  /** 在线追番模式：没有本地文件的已播集在线选源播放 */
+  onOnline?: () => void;
 }) {
   const { t } = useTranslation();
   const mark = useSetWatched();
@@ -533,6 +556,20 @@ export function EpisodeSheet({
             </div>
           ) : (
             <p className="rounded-xl bg-surface-3/70 px-3.5 py-3 text-sm text-fg-muted">{status}</p>
+          )}
+          {(!file || file.missing) && onOnline && aired && (
+            <Button
+              size="lg"
+              variant="primary"
+              className="h-12 w-full text-base"
+              onClick={() => {
+                onOpenChange(false);
+                onOnline();
+              }}
+            >
+              <Play className="fill-current" />
+              {t("online.playOnline")}
+            </Button>
           )}
           {file && !file.missing && (
             <Button

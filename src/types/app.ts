@@ -31,6 +31,8 @@ export interface ImportReport {
   subscriptionsAdded: number;
   subscriptionsSkipped: number;
   playbackRestored: number;
+  /** 剧集级观看进度（含在线播放）；旧版服务端没有 */
+  episodesRestored?: number;
 }
 
 /** 检查到的新版本（桌面版自动更新） */

@@ -94,13 +94,14 @@ export function sortShelf(list: ShelfItem[], sort: ShelfSort): ShelfItem[] {
 }
 
 /** 追番卡片的副标题：状态优先（归档、暂停、出错、缺集），否则显示下载进度与未看集数 */
-export function subscriptionMeta(s: Subscription, t: TFunction): string {
+export function subscriptionMeta(s: Subscription, t: TFunction, online = false): string {
   if (s.archivedAt) return t("follow.archived");
   if (s.status === "paused") return t("follow.paused");
   if (s.lastError) return t("subscription.hasError");
   if (s.missingEpisodes.length) return t("subscription.missingCount", { count: s.missingEpisodes.length });
   const have = s.downloadedEpisodes.length;
-  if (have === 0 && s.selectedEpisodes.length === 0) return isCompleted(s.anime) ? t("subscription.finished") : t("subscription.searching");
+  // 在线追番模式不自动找资源下载：没有本地文件时写「在线追番」
+  if (have === 0 && (online || s.selectedEpisodes.length === 0)) return isCompleted(s.anime) ? t("subscription.finished") : online ? t("online.following") : t("subscription.searching");
   const total = s.anime.eps;
   const progress = total != null && total > 0
     ? t("subscription.downloadProgress", { downloaded: have, total })

@@ -270,6 +270,8 @@ pub struct SubscriptionView {
     pub downloaded_episodes: Vec<i64>,
     /// 已看完的集数
     pub watched_count: i64,
+    /// 最近一次保存剧集进度的时间（本地与在线播放合并）：只有在线进度的追番也能出现在「继续观看」
+    pub last_watched_at: Option<String>,
     /// 已播出的集数（推算，列表接口填）
     pub aired_episodes: Option<i64>,
     /// 播出超过 [`MISSING_GRACE`] 仍没有选到版本的集（列表接口填；暂停、归档的订阅为空）
@@ -1477,6 +1479,10 @@ impl SubscriptionService<'_> {
         // 在线已看第 2 集不会抵消正式库里未看的第 1 集
         let watched = crate::library::progress::watched_main_episodes(self.db, subscription.anime_id).await?;
         let watched_count = downloaded.iter().filter(|(e,)| watched.contains(e)).count() as i64;
+        let (last_watched_at,): (Option<String>,) = sqlx::query_as("SELECT MAX(updated_at) FROM episode_progress WHERE anime_id = ?")
+            .bind(subscription.anime_id)
+            .fetch_one(self.db)
+            .await?;
         Ok(SubscriptionView {
             subscription,
             anime: anime.into(),
@@ -1484,6 +1490,7 @@ impl SubscriptionService<'_> {
             selected_episodes: selected.into_iter().collect(),
             downloaded_episodes: downloaded.into_iter().map(|(e,)| e).collect(),
             watched_count,
+            last_watched_at,
             aired_episodes: None,
             missing_episodes: Vec::new(),
         })

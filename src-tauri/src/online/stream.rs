@@ -383,6 +383,22 @@ impl Manager {
         self.view(id, owner).await
     }
 
+    /// 把租约转交给另一个所有者（播放页 → 宿主的 mpv 会话，失败时交回）：只有当前所有者能转交，结束的租约不能转交
+    #[cfg(feature = "desktop")]
+    pub async fn transfer(&self, id: &str, from: &str, to: &str) -> AppResult<LeaseView> {
+        let mut st = self.state.lock().await;
+        let l = st
+            .leases
+            .get_mut(id)
+            .filter(|l| l.owner == from && l.phase != Phase::Ended)
+            .ok_or_else(expired)?;
+        l.owner = to.to_owned();
+        l.heartbeat = Instant::now();
+        let hash = l.hash.clone();
+        let l = &st.leases[id];
+        Ok(view_of(l, st.torrents.get(&hash)))
+    }
+
     /// 关闭只释放这个租约，重复调用一致
     pub async fn release(&self, id: &str, owner: &str) -> AppResult<()> {
         let mut st = self.state.lock().await;

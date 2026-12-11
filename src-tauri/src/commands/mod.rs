@@ -103,6 +103,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "stream_heartbeat" => online::stream_heartbeat, playback_id: String, client_id: String;
         "confirm_stream_file" => online::confirm_stream_file, playback_id: String, client_id: String, file_index: i32;
         "release_stream" => online::release_stream, playback_id: String, client_id: String;
+        "play_stream_external" => online::play_stream_external, playback_id: String, client_id: String;
         "play_media" => player::play_media, id: i64;
         "stop_player" => player::stop_player;
         "get_player_state" => player::get_player_state;

@@ -56,6 +56,7 @@ export function useSubscriptionEvents() {
     refetchFresh(qc, ["library-files"]);
     // 追番卡片上的「已下 N / 未看 N」也随之变化
     refetchFresh(qc, queryKeys.subscriptions);
+    refetchFresh(qc, ["play-catalog"]);
   });
   // 播放器事件在根部处理：离开剧集页时关闭播放器，回来也不会显示过时的「正在播放」
   // 播放进度变化影响媒体库排序（最近播放的在前）与详情页「继续」的集数
@@ -64,6 +65,7 @@ export function useSubscriptionEvents() {
     refetchFresh(qc, queryKeys.library);
     refetchFresh(qc, ["library-files"]);
     refetchFresh(qc, queryKeys.subscriptions);
+    refetchFresh(qc, ["play-catalog"]);
   });
 }
 

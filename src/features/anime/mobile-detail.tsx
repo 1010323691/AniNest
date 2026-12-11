@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
 import { displayName, type AnimeDetail, type Episode } from "@/types/anime";
 import type { MediaFile } from "@/types/library";
+import { OnlineResumeButton, useOnlineEpisodes } from "@/features/online/online-entry";
 import { EpisodeSheet, FileList, ManageToggle, OtherFiles, PlayerNotice, useLibraryPlayback, useManaging, type LibraryPlayback } from "@/features/library/episodes";
 import { MoreMenu, SubscriptionMenu } from "./anime-page";
 import { SubscriptionPanel, SubscriptionSettingsFields } from "./subscription-panel";
@@ -242,6 +243,7 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
   const title = displayName(anime);
   const next = nextEpisode(anime);
   const pb = useLibraryPlayback(anime.id, title);
+  const online = useOnlineEpisodes(anime.id, title);
   const [managing, toggleManaging] = useManaging(pb);
   const refresh = useRefreshSubscription();
   const [sheet, setSheet] = useState<"episodes" | "settings" | "releases" | null>(null);
@@ -281,6 +283,9 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
     if (x.file && !x.file.missing && pb.canPlay) {
       setSheet(null);
       pb.play(x.file);
+    } else if (online && x.aired && (!x.file || x.file.missing)) {
+      setSheet(null);
+      online.play(x.n, x.e.nameCn || x.e.name || "");
     } else setDetail(x.e.id);
   };
   const card = (x: Tile) => {
@@ -291,7 +296,7 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
         n={x.n}
         title={x.e.nameCn || x.e.name || undefined}
         badge={badgeOf(x)}
-        watched={!!x.file?.finished}
+        watched={!!x.file?.finished || !!online?.watched.has(x.n)}
         playing={playing}
         progress={playing && x.file?.duration ? (x.file.position ?? 0) / x.file.duration : undefined}
         dim={!x.aired}
@@ -327,7 +332,7 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
     }>
       <MobileActionCard>
         <div className="flex gap-2.5">
-          {pb.list.length > 0 && <MobilePlayButton pb={pb} className="flex-[1.7]" />}
+          {online ? <OnlineResumeButton online={online} compact className="flex-[1.7]" /> : pb.list.length > 0 && <MobilePlayButton pb={pb} className="flex-[1.7]" />}
           {sub ? (
             <SubscriptionMenu anime={anime} className="h-11 min-w-0 flex-1 rounded-full border-transparent bg-surface-3 px-3 text-[15px]" />
           ) : (

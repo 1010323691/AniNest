@@ -17,6 +17,7 @@ export const queryClient = new QueryClient({
 export const queryKeys = {
   settings: ["settings"] as const,
   watchStatus: ["watch-status"] as const,
+  playCatalog: (animeId: number) => ["play-catalog", animeId] as const,
   appInfo: ["app-info"] as const,
   calendar: ["calendar"] as const,
   sourceStatus: ["source-status"] as const,

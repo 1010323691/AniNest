@@ -1,0 +1,220 @@
+import { useEffect, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, Layers, Loader2, Play, RefreshCw, Star } from "lucide-react";
+import { Dialog } from "radix-ui";
+import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
+import { usePlay } from "@/hooks/usePlayer";
+import { useSettings } from "@/hooks/useSettings";
+import { subtitleLabel } from "@/components/anime/group-version-list";
+import type { Release } from "@/types/anime";
+import { formatBytes, formatRelative } from "@/lib/format";
+import { sheetActionsOnMobile, sheetOnMobile } from "@/lib/mobile";
+import { cn } from "@/lib/utils";
+import { ipc } from "@/services/ipc";
+import { toast } from "@/stores/toast";
+import type { AppError } from "@/types/app";
+import type { Candidate, CandidateList, PlayTarget, StreamStart } from "@/types/online";
+import { clientId, episodeLabel, newIdemKey, useOnlinePlayer, useSourcePicker } from "./online-store";
+import { candidatesKey, closeOnlineSession, localFile } from "./use-play-episode";
+
+/**
+ * 选源面板：一集在所有启用站点与自定义 RSS 上查到、能解释为本集的 BT 版本。
+ * 只列出不下载；用户选了才建在线会话。宿主创建前再查一次正式文件，期间入库了就直接本地播放
+ */
+export function SourcePicker() {
+  const { t, i18n } = useTranslation();
+  const qc = useQueryClient();
+  const target = useSourcePicker((s) => s.target);
+  const play = usePlay();
+  const close = () => useSourcePicker.setState({ target: null });
+  const key = target ? candidatesKey(target.animeId, target.episodeKey, target.fallbackMediaId) : ["episode-candidates", "none"];
+  const query = useQuery<PlayTarget, AppError>({
+    queryKey: key,
+    queryFn: () => ipc.getEpisodeTarget(target?.animeId ?? 0, target?.episodeKey ?? "", false, target?.fallbackMediaId),
+    enabled: !!target,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const refresh = useMutation<PlayTarget, AppError>({
+    mutationFn: () => ipc.getEpisodeTarget(target?.animeId ?? 0, target?.episodeKey ?? "", true, target?.fallbackMediaId),
+    onSuccess: (data) => qc.setQueryData(key, data),
+    onError: (e) => toast.error(t("online.targetFailed"), e.message),
+  });
+  const openLocal = async (mediaId: number) => {
+    if (!target) return;
+    const file = await localFile(target.animeId, mediaId);
+    close();
+    if (file) {
+      closeOnlineSession();
+      play.mutate(file);
+      toast.info(t("online.nowLocal"));
+    }
+  };
+  const start = useMutation<StreamStart, AppError, Candidate>({
+    mutationFn: (c) => ipc.createStream(target?.animeId ?? 0, target?.episodeKey ?? "", c.id, clientId, newIdemKey(), target?.fallbackMediaId),
+    onSuccess: (res, c) => {
+      if (!target) return;
+      if (res.kind === "local") return void openLocal(res.mediaId);
+      closeOnlineSession();
+      useOnlinePlayer.setState({ session: { ref: target, candidateId: c.id, lease: res.lease } });
+      close();
+    },
+    onError: (e) => {
+      if (e.key === "candidateGone") void refresh.mutate();
+      toast.error(t("online.startFailed"), e.message);
+    },
+  });
+
+  const data = query.data;
+  // 选源期间同集入库：宿主返回的是本地目标
+  const localId = data?.kind === "local" ? data.mediaId : null;
+  useEffect(() => {
+    if (localId != null) void openLocal(localId);
+    // openLocal 每次渲染都是新函数，只随目标变化触发
+  }, [localId]);
+  const list: CandidateList | null = data?.kind === "candidates" ? data : null;
+  const title = target ? [target.animeTitle, episodeLabel(target.episodeKey, t), target.episodeTitle].filter(Boolean).join(" · ") : "";
+
+  return (
+    <Dialog.Root open={!!target} onOpenChange={(v) => !v && close()}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[60] animate-fade-in bg-black/50" />
+        <Dialog.Content
+          className={cn(
+            "fixed top-1/2 left-1/2 z-[60] flex max-h-[80vh] w-[min(680px,94vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop",
+            sheetOnMobile,
+            "mobile:h-[85dvh] mobile:overflow-hidden mobile:px-4 mobile:pt-5",
+          )}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <Dialog.Title className="truncate text-base font-semibold mobile:text-[17px]">{t("online.pickTitle")}</Dialog.Title>
+              <Dialog.Description className="mt-1 truncate text-[13px] text-fg-muted">{title}</Dialog.Description>
+            </div>
+            <Button variant="ghost" size="sm" disabled={refresh.isPending || query.isFetching} onClick={() => refresh.mutate()} aria-label={t("online.refresh")}>
+              <RefreshCw className={cn(refresh.isPending && "animate-spin")} />
+              <span className="mobile:hidden">{t("online.refresh")}</span>
+            </Button>
+          </div>
+          {list && (
+            <p className="mt-2 text-xs text-fg-subtle">
+              {t("online.fetchedAt", { when: formatRelative(new Date(list.fetchedAt * 1000).toISOString(), i18n.language) })}
+              {list.sources.length > 0 && ` · ${t("online.sourcesOk", { ok: list.sources.filter((s) => s.ok).length, total: list.sources.length })}`}
+            </p>
+          )}
+          <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
+            {query.isPending && !data ? (
+              <div className="flex flex-col gap-2">
+                {Array.from({ length: 4 }, (_, i) => (
+                  <Skeleton key={i} className="h-[72px] rounded-md" />
+                ))}
+              </div>
+            ) : query.isError ? (
+              <StatusBox tone="danger" text={query.error.message} action={<Button size="sm" variant="secondary" onClick={() => void query.refetch()}>{t("common.retry")}</Button>} />
+            ) : data?.kind === "libraryOnly" ? (
+              <StatusBox text={t("online.libraryOnly")} />
+            ) : list ? (
+              <>
+                {list.sources.length === 0 ? (
+                  <StatusBox text={t("online.noSources")} />
+                ) : list.status === "allFailed" ? (
+                  <StatusBox tone="danger" text={t("online.allFailed")} action={<Button size="sm" variant="secondary" onClick={() => refresh.mutate()}>{t("common.retry")}</Button>} />
+                ) : list.status === "empty" ? (
+                  <StatusBox text={t("online.empty")} />
+                ) : list.status === "partial" ? (
+                  <p className="mb-2 flex items-center gap-1.5 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">
+                    <AlertTriangle className="size-3.5 shrink-0" />
+                    {t("online.partial", { names: list.sources.filter((s) => !s.ok).map((s) => s.name).join("、") })}
+                  </p>
+                ) : null}
+                <ul className="flex flex-col gap-1.5">
+                  {list.candidates.map((c) => (
+                    <li key={c.id}>
+                      <CandidateRow c={c} busy={start.isPending} active={start.isPending && start.variables?.id === c.id} onPick={() => start.mutate(c)} />
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+          </div>
+          <div className={cn("mt-4 flex items-center justify-between gap-3", sheetActionsOnMobile)}>
+            <p className="text-xs text-fg-subtle mobile:hidden">{t("online.pickHint")}</p>
+            <Dialog.Close asChild>
+              <Button variant="ghost">{t("common.cancel")}</Button>
+            </Dialog.Close>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+function StatusBox({ text, tone, action }: { text: string; tone?: "danger"; action?: ReactNode }) {
+  return (
+    <div className="flex flex-col items-center gap-3 py-8 text-center">
+      <p className={cn("max-w-md text-[13px]", tone === "danger" ? "text-danger" : "text-fg-muted")}>{text}</p>
+      {action}
+    </div>
+  );
+}
+
+function CandidateRow({ c, busy, active, onPick }: { c: Candidate; busy: boolean; active: boolean; onPick: () => void }) {
+  const { t, i18n } = useTranslation();
+  const { data: settings } = useSettings();
+  const siteNames = new Map(settings?.subscription.sites.map((s) => [s.id, s.name]));
+  const chips = [
+    c.group,
+    c.resolution,
+    subtitleLabel(t, c.subtitle, c.subFormat as Release["subFormat"]),
+    c.source === "bdrip" ? "BD" : null,
+    c.codec === "hevc" ? "HEVC" : null,
+    c.version > 1 ? `v${c.version}` : null,
+    c.size ? formatBytes(c.size) : null,
+  ].filter(Boolean) as string[];
+  const sites = [c.site ? (siteNames.get(c.site) ?? c.site) : t("online.customFeed"), ...c.alsoOn.map((x) => siteNames.get(x) ?? x)].join(" / ");
+  return (
+    <button
+      disabled={busy}
+      onClick={onPick}
+      className={cn(
+        "group flex w-full items-start gap-3 rounded-lg border border-border p-3 text-left transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-60 mobile:min-h-[64px]",
+        c.recommended && "border-accent/40",
+      )}
+    >
+      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent">
+        {active ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4 fill-current" />}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-1.5">
+          {c.recommended && (
+            <span className="inline-flex items-center gap-0.5 rounded-sm bg-accent px-1 text-[11px] leading-[18px] text-accent-fg">
+              <Star className="size-3" />
+              {t("online.recommended")}
+            </span>
+          )}
+          {c.matchState === "batch" && (
+            <span className="inline-flex items-center gap-0.5 rounded-sm bg-surface-3 px-1 text-[11px] leading-[18px] text-fg-muted">
+              <Layers className="size-3" />
+              {t("online.batch", { from: c.episode ?? "?", to: c.epTo ?? "?" })}
+            </span>
+          )}
+          {c.matchState === "needsReview" && <span className="rounded-sm bg-warning/15 px-1 text-[11px] leading-[18px] text-warning">{t("online.needsReview")}</span>}
+          {!c.trusted && <span className="rounded-sm bg-surface-3 px-1 text-[11px] leading-[18px] text-fg-muted">{t("online.untrusted")}</span>}
+          {chips.map((x) => (
+            <span key={x} className="rounded-sm bg-surface-3 px-1 text-[11px] leading-[18px] text-fg-muted">
+              {x}
+            </span>
+          ))}
+        </span>
+        <span data-selectable className="mt-1 block text-[13px] break-all text-fg">
+          {c.title}
+        </span>
+        <span className="mt-0.5 block truncate text-xs text-fg-subtle">
+          {[sites, c.publishedAt && formatRelative(c.publishedAt, i18n.language)].filter(Boolean).join(" · ")}
+        </span>
+      </span>
+    </button>
+  );
+}

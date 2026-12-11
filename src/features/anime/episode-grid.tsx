@@ -10,7 +10,24 @@ import { EpisodeSheet, EpisodeTile, OtherFiles, SectionHead, fileDetail, type Li
  * `next`：已知精确时刻时下一集的集数，它及之后的集都还没播。
  * 对不上剧集列表的本地文件（无集号、集号超出列表）放在下面的「其他文件」。
  */
-export function EpisodeGrid({ episodes, found, next, pb, action, stats }: { episodes: Episode[]; found: number[]; next?: number; pb: LibraryPlayback; action?: ReactNode; stats?: string }) {
+export function EpisodeGrid({
+  episodes,
+  found,
+  next,
+  pb,
+  action,
+  stats,
+  online,
+}: {
+  episodes: Episode[];
+  found: number[];
+  next?: number;
+  pb: LibraryPlayback;
+  action?: ReactNode;
+  stats?: string;
+  /** 在线追番模式：没有本地文件的已播集在线选源播放；`watched` 是共享剧集进度里看完的集 */
+  online?: { play: (n: number, title: string) => void; watched: Set<number> };
+}) {
   const { t } = useTranslation();
   // 触屏没有悬停提示：点格子打开单集抽屉，在抽屉里播放 / 标记 / 删除
   const touch = useIsTouch();
@@ -64,6 +81,8 @@ export function EpisodeGrid({ episodes, found, next, pb, action, stats }: { epis
                   found={foundSet.has(key)}
                   aired={aired || !!file}
                   onDetail={touch ? () => setDetail(e.id) : undefined}
+                  onOnline={online && !file ? () => online.play(n, label) : undefined}
+                  onlineWatched={online?.watched.has(n)}
                 />
               );
             })}
@@ -85,6 +104,7 @@ export function EpisodeGrid({ episodes, found, next, pb, action, stats }: { epis
               found={!!tile && foundSet.has(tile.key)}
               file={tile?.file}
               pb={pb}
+              onOnline={online && tile ? () => online.play(tile.n, label ?? "") : undefined}
             />
           );
         })()}

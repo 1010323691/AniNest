@@ -69,7 +69,7 @@ impl Player {
         }
         PlayerState {
             available: locate(app.resource_dir()).or_else(|| enhance::bundled_mpv(&app.paths.root)).is_some(),
-            playing_media_id: guard.as_ref().map(|a| a.media_id.load(Ordering::Relaxed)),
+            playing_media_id: guard.as_ref().map(|a| a.media_id.load(Ordering::Relaxed)).filter(|id| *id > 0),
         }
     }
 
@@ -81,25 +81,19 @@ impl Player {
         }
     }
 
-    pub async fn play(&self, app: &Host, media_id: i64) -> AppResult<()> {
-        let _launching = self.launching.lock().await;
+    /// 启动 mpv（先关掉正在播放的）并连上它的 IPC；`target` 是本地文件或宿主的在线媒体地址
+    #[allow(clippy::too_many_arguments)]
+    async fn launch(
+        &self,
+        app: &Host,
+        target: &std::path::Path,
+        title: &str,
+        start: Option<f64>,
+        settings: &crate::config::PlayerSettings,
+        prefer_traditional: bool,
+        network: &[String],
+    ) -> AppResult<(Child, ipc::MpvConn, mpsc::UnboundedReceiver<MpvEvent>)> {
         let state = app;
-        let lib = Library { db: &state.db };
-        let file = lib.file(media_id).await?;
-        let path = std::path::PathBuf::from(&file.path);
-        if !path.is_file() {
-            return Err(AppError::Platform("文件不存在，可能已被移动或删除".into()));
-        }
-        let (settings, prefer_traditional) = {
-            let all = state.settings.read().await;
-            (
-                all.player.clone(),
-                all.subscription.subtitle_language == crate::config::SubtitleLanguage::ZhHant,
-            )
-        };
-        // 看完时进度清零；看完后重看中途关闭会留下进度，同样从那里继续
-        let start = settings.resume_playback.then_some(file.position).flatten().filter(|p| *p > 5.0);
-
         self.stop().await;
         let id = self.counter.fetch_add(1, Ordering::Relaxed);
         let ipc_path = ipc::ipc_path(&state.paths.runtime, id);
@@ -114,10 +108,11 @@ impl Player {
         let _ = std::fs::remove_file(&ipc_path);
 
         // 画质增强准备失败（写不了着色器或脚本）不影响播放：本次不开增强
-        let enhance = enhance::prepare(&settings, &config_dir, &state.paths.root).unwrap_or_else(|e| {
+        let mut enhance = enhance::prepare(settings, &config_dir, &state.paths.root).unwrap_or_else(|e| {
             tracing::warn!(error = %e, "画质增强准备失败，本次不启用");
             enhance::Launch::default()
         });
+        enhance.args.extend(network.iter().cloned());
 
         // 开插帧时 macOS 改用组件里带 VapourSynth 支持的 mpv；用户没装 mpv 时也用它兜底
         let binary = enhance
@@ -126,11 +121,10 @@ impl Player {
             .or_else(|| locate(app.resource_dir()))
             .or_else(|| enhance::bundled_mpv(&state.paths.root))
             .ok_or_else(|| AppError::Platform("未找到播放器组件".into()))?;
-        let title = display_title(&file);
         let mut cmd = Command::new(&binary);
         cmd.args(launch_args(&LaunchOptions {
-            file: &path,
-            title: &title,
+            file: target,
+            title,
             start,
             hardware_decoding: settings.hardware_decoding,
             ipc_path: &ipc_path,
@@ -152,6 +146,30 @@ impl Player {
         if let Some(text) = enhance.notice {
             let _ = conn.command(json!(["show-text", text, 5000]));
         }
+        Ok((child, conn, erx))
+    }
+
+    pub async fn play(&self, app: &Host, media_id: i64) -> AppResult<()> {
+        let _launching = self.launching.lock().await;
+        let state = app;
+        let lib = Library { db: &state.db };
+        let file = lib.file(media_id).await?;
+        let path = std::path::PathBuf::from(&file.path);
+        if !path.is_file() {
+            return Err(AppError::Platform("文件不存在，可能已被移动或删除".into()));
+        }
+        let (settings, prefer_traditional) = {
+            let all = state.settings.read().await;
+            (
+                all.player.clone(),
+                all.subscription.subtitle_language == crate::config::SubtitleLanguage::ZhHant,
+            )
+        };
+        // 看完时进度清零；看完后重看中途关闭会留下进度，同样从那里继续
+        let start = settings.resume_playback.then_some(file.position).flatten().filter(|p| *p > 5.0);
+
+        let title = display_title(&file);
+        let (child, conn, erx) = self.launch(app, &path, &title, start, &settings, prefer_traditional, &[]).await?;
         let current = Arc::new(AtomicI64::new(media_id));
         let events = {
             let (app, current) = (app.clone(), current.clone());
@@ -383,6 +401,159 @@ async fn run_events(
     if pos > 0.0 {
         let _ = lib.save_progress(current.load(Ordering::Relaxed), pos, dur, false).await;
     }
+    app.emit(EVENT_PLAYER_CHANGED);
+    app.emit(EVENT_LIBRARY_CHANGED);
+}
+
+/// mpv 接管的在线租约所有者
+#[cfg(feature = "desktop")]
+pub const MPV_STREAM_OWNER: &str = "local:mpv";
+
+impl Player {
+    /// 桌面本地：把播放页的在线租约原子转交给 mpv（播放页解码不了，或开着画质增强）。
+    /// 宿主的媒体服务给 mpv 提供受保护的 HTTP 流；之后心跳、剧集进度与退出释放都由这里管理。
+    /// 启动失败时把租约交回播放页，不提前关流
+    pub async fn play_stream(&self, app: &Host, playback_id: &str, from_owner: &str) -> AppResult<()> {
+        let _launching = self.launching.lock().await;
+        #[cfg(not(feature = "desktop"))]
+        {
+            let _ = (app, playback_id, from_owner);
+            Err(AppError::Platform("此版本不支持本机播放器".into()))
+        }
+        #[cfg(feature = "desktop")]
+        {
+            self.play_stream_desktop(app, playback_id, from_owner).await
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn play_stream_desktop(&self, app: &Host, playback_id: &str, from_owner: &str) -> AppResult<()> {
+        let lease = app.online.transfer(playback_id, from_owner, MPV_STREAM_OWNER).await?;
+        match self.launch_stream(app, &lease).await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let _ = app.online.transfer(playback_id, MPV_STREAM_OWNER, from_owner).await;
+                Err(e)
+            }
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn launch_stream(&self, app: &Host, lease: &crate::online::stream::LeaseView) -> AppResult<()> {
+        use crate::library::progress::{self, EpisodeKey};
+        if lease.file.is_none() {
+            return Err(AppError::conflict_t("streamNotReady", "还在准备在线播放，请稍候"));
+        }
+        let base = crate::media_http::spawn_local(app)?;
+        let key = EpisodeKey::parse(&lease.episode_key)?;
+        let (settings, prefer_traditional) = {
+            let all = app.settings.read().await;
+            (
+                all.player.clone(),
+                all.subscription.subtitle_language == crate::config::SubtitleLanguage::ZhHant,
+            )
+        };
+        let saved = progress::of_anime(&app.db, lease.anime_id).await?.remove(&key.to_string());
+        let start = settings
+            .resume_playback
+            .then_some(saved)
+            .flatten()
+            .filter(|p| !p.finished)
+            .map(|p| p.position)
+            .filter(|p| *p > 5.0);
+        let prefix = format!("{base}/api/stream/{}/{}", lease.playback_id, lease.token);
+        // 数据暂缺时服务端先返回 503 或在发头后中止：让 ffmpeg 按 Range 重连，而不是当作播放结束
+        let mut network = vec![
+            "--network-timeout=90".to_owned(),
+            "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=503,reconnect_delay_max=15".to_owned(),
+            "--cache=yes".to_owned(),
+        ];
+        for t in &lease.subtitles {
+            network.push(format!("--sub-files-append={prefix}/subtitles/{}", t.id));
+        }
+        let title = match key.main_episode() {
+            Some(ep) => format!("{} · 第 {ep} 集", lease.title),
+            None => lease.title.clone(),
+        };
+        let url = std::path::PathBuf::from(format!("{prefix}/media"));
+        let (child, conn, erx) = self.launch(app, &url, &title, start, &settings, prefer_traditional, &network).await?;
+        let events = {
+            let (app, id, anime_id) = (app.clone(), lease.playback_id.clone(), lease.anime_id);
+            tokio::spawn(async move { run_stream_events(app, conn, erx, id, anime_id, key).await })
+        };
+        *self.active.lock().await = Some(Active {
+            child,
+            media_id: Arc::new(AtomicI64::new(0)),
+            events,
+        });
+        app.emit(EVENT_PLAYER_CHANGED);
+        tracing::info!(anime_id = lease.anime_id, episode = %lease.episode_key, "mpv 接管在线播放");
+        Ok(())
+    }
+}
+
+#[cfg(feature = "desktop")]
+fn seq_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(feature = "desktop")]
+async fn run_stream_events(
+    app: Host,
+    conn: ipc::MpvConn,
+    mut events: mpsc::UnboundedReceiver<MpvEvent>,
+    playback_id: String,
+    anime_id: i64,
+    key: crate::library::progress::EpisodeKey,
+) {
+    use crate::library::progress;
+    let (mut pos, mut dur) = (0.0f64, None::<f64>);
+    let mut last_save = Instant::now();
+    let mut beat = tokio::time::interval(crate::online::stream::HEARTBEAT);
+    beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let ev = tokio::select! {
+            ev = events.recv() => match ev { Some(ev) => ev, None => break },
+            _ = beat.tick() => {
+                if app.online.heartbeat(&playback_id, MPV_STREAM_OWNER).await.is_err() {
+                    // 租约被撤销（切换模式、宿主退出）：读不到数据了，提示后关闭
+                    let _ = conn.command(json!(["show-text", "在线播放会话已结束", 3000]));
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    let _ = conn.command(json!(["quit"]));
+                }
+                continue;
+            }
+        };
+        match ev {
+            MpvEvent::TimePos(p) => {
+                pos = p;
+                if last_save.elapsed() >= SAVE_EVERY {
+                    last_save = Instant::now();
+                    let _ = progress::save(&app.db, anime_id, &key, pos, dur, false, seq_now()).await;
+                }
+            }
+            MpvEvent::Duration(d) => dur = Some(d),
+            MpvEvent::ClientMessage(m) if m == NEXT_MESSAGE || m == PREV_MESSAGE => {
+                // 其他集要先经本地优先与在线选源，不能在 mpv 里直接切
+                let _ = conn.command(json!(["show-text", "在线播放请回到应用里选择其他剧集", 3000]));
+            }
+            MpvEvent::EndFile { eof } => {
+                if pos > 0.0 || eof {
+                    let _ = progress::save(&app.db, anime_id, &key, pos, dur, eof, seq_now()).await;
+                }
+                let _ = conn.command(json!(["quit"]));
+                pos = 0.0;
+            }
+            MpvEvent::Shutdown => break,
+            _ => {}
+        }
+    }
+    if pos > 0.0 {
+        let _ = progress::save(&app.db, anime_id, &key, pos, dur, false, seq_now()).await;
+    }
+    let _ = app.online.release(&playback_id, MPV_STREAM_OWNER).await;
     app.emit(EVENT_PLAYER_CHANGED);
     app.emit(EVENT_LIBRARY_CHANGED);
 }

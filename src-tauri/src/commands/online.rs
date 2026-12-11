@@ -176,3 +176,8 @@ pub async fn confirm_stream_file(state: &Host, playback_id: String, client_id: S
 pub async fn release_stream(state: &Host, playback_id: String, client_id: String) -> AppResult<()> {
     state.online.release(&playback_id, &stream_owner(&client_id)?).await
 }
+
+/// 桌面本地：在线播放交给 mpv（宿主确认的原子交接，见 `Player::play_stream`）
+pub async fn play_stream_external(state: &Host, playback_id: String, client_id: String) -> AppResult<()> {
+    state.player.play_stream(state, &playback_id, &stream_owner(&client_id)?).await
+}

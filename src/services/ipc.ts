@@ -21,6 +21,7 @@ import type {
 } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaAudio, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
+import type { LeaseView, PlayCatalog, PlayTarget, StreamStart } from "@/types/online";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
@@ -248,6 +249,23 @@ export const ipc = {
     if (isTauri) return call<void>("open_bangumi", { id });
     window.open(`https://bgm.tv/subject/${id}`, "_blank", "noopener,noreferrer");
   },
+
+  /** 在线追番：番剧播放目录（剧集、正式文件、共享进度、继续观看） */
+  getPlayCatalog: (animeId: number) => call<PlayCatalog>("get_play_catalog", { animeId }),
+  /** 一集的播放目标：宿主先查正式文件，没有时（在线模式）返回候选资源；fallback 是终态不兼容后的显式回退 */
+  getEpisodeTarget: (animeId: number, episodeKey: string, refresh = false, fallbackMediaId?: number) =>
+    call<PlayTarget>("get_episode_target", { animeId, episodeKey, refresh, fallback: fallbackMediaId == null ? null : { mediaId: fallbackMediaId } }),
+  saveEpisodeProgress: (animeId: number, episodeKey: string, position: number, duration: number | null, finished: boolean, seq: number) =>
+    call<boolean>("save_episode_progress", { animeId, episodeKey, position, duration, finished, seq }),
+  setEpisodeWatched: (animeId: number, episodeKeys: string[], watched: boolean, seq: number) =>
+    call<void>("set_episode_watched", { animeId, episodeKeys, watched, seq }),
+  createStream: (animeId: number, episodeKey: string, candidateId: string, clientId: string, idemKey: string, fallbackMediaId?: number) =>
+    call<StreamStart>("create_stream", { animeId, episodeKey, candidateId, clientId, idemKey, fallback: fallbackMediaId == null ? null : { mediaId: fallbackMediaId } }),
+  streamHeartbeat: (playbackId: string, clientId: string) => call<LeaseView>("stream_heartbeat", { playbackId, clientId }),
+  confirmStreamFile: (playbackId: string, clientId: string, fileIndex: number) => call<LeaseView>("confirm_stream_file", { playbackId, clientId, fileIndex }),
+  releaseStream: (playbackId: string, clientId: string) => call<void>("release_stream", { playbackId, clientId }),
+  /** 桌面本地：在线播放交给 mpv（租约原子转交） */
+  playStreamExternal: (playbackId: string, clientId: string) => call<void>("play_stream_external", { playbackId, clientId }),
 
   playMedia: (id: number) => call<void>("play_media", { id }),
   stopPlayer: () => call<void>("stop_player"),

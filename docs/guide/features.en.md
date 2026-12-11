@@ -54,6 +54,10 @@ After downloading, episodes are organized automatically as `番名 (年份)/Seas
 
 See [Library organization](library.en.md).
 
+## Online mode
+
+Switch to online mode in Settings → Current mode: follows are recorded without downloading, episodes without files can be streamed from a release you choose, and library files still play locally. See [Online mode](online.en.md).
+
 ## Playback
 
 - **Built-in player** (all editions): plays right inside the app with resume playback and auto-play next episode, external and MKV embedded subtitles (ASS styled subtitles rendered with libass), and theater, web full-screen and mini-player layouts.
