@@ -972,17 +972,35 @@ impl Library<'_> {
 
     /// 替换文件时若在「旧文件已改名备份、新文件还没就位」之间中断，正式路径会空着：
     /// 启动时把备份改回原名，保证已入库的集仍可播放。返回恢复的文件数。
-    pub async fn recover_replacements(&self) -> AppResult<usize> {
+    /// 新版已就位而旧版备份还在（上次回收失败，如回收目录所在卷已满）时，重试回收旧版。
+    pub async fn recover_replacements(&self, library: &Path) -> AppResult<usize> {
         let rows: Vec<(String,)> = sqlx::query_as("SELECT path FROM media_file WHERE deleted = 0").fetch_all(self.db).await?;
+        let library = library.to_path_buf();
         let restored = tokio::task::spawn_blocking(move || {
             let mut n = 0;
             for (path,) in rows {
                 let path = PathBuf::from(path);
                 let Some(ext) = super::fsutil::ext_of(&path) else { continue };
                 let backup = path.with_extension(format!("{ext}.aninest-old"));
-                if !long_path(&path).exists() && long_path(&backup).exists() && std::fs::rename(long_path(&backup), long_path(&path)).is_ok() {
-                    tracing::info!(file = %path.display(), "已恢复中断替换时备份的旧文件");
-                    n += 1;
+                if !long_path(&backup).exists() {
+                    continue;
+                }
+                if !long_path(&path).exists() {
+                    if std::fs::rename(long_path(&backup), long_path(&path)).is_ok() {
+                        tracing::info!(file = %path.display(), "已恢复中断替换时备份的旧文件");
+                        n += 1;
+                    }
+                } else if inside_library(&library, &backup) {
+                    // 备份与正式文件是同一硬链接时（替换在改名前中断），直接删掉多余的链接即可
+                    let result = if super::fsutil::same_content(&path, &backup).unwrap_or(false) {
+                        std::fs::remove_file(long_path(&backup))
+                    } else {
+                        super::fsutil::discard_backup(&backup, &library)
+                    };
+                    match result {
+                        Ok(()) => tracing::info!(file = %backup.display(), "已回收上次替换遗留的旧版本"),
+                        Err(e) => tracing::warn!(file = %backup.display(), error = %e, "旧版本仍未能回收，保留在原目录"),
+                    }
                 }
             }
             n
@@ -1380,6 +1398,36 @@ fn prune_empty_dirs(mut dir: Option<&Path>, root: &Path) {
 mod tests {
     use super::*;
     use crate::database;
+
+    #[tokio::test]
+    async fn startup_recovers_or_retires_replacement_backups() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
+        let lib = tmp.path().join("Anime/甲");
+        std::fs::create_dir_all(&lib).expect("dir");
+        let (interrupted, replaced, linked) = (lib.join("01.mkv"), lib.join("02.mkv"), lib.join("03.mkv"));
+        // 01：旧版已改名备份、新版没就位；02：新版就位、旧版回收失败；03：备份是正式文件的硬链接
+        std::fs::write(lib.join("01.mkv.aninest-old"), b"old-1").expect("w");
+        std::fs::write(&replaced, b"new-2").expect("w");
+        std::fs::write(lib.join("02.mkv.aninest-old"), b"old-two").expect("w");
+        std::fs::write(&linked, b"same-3").expect("w");
+        std::fs::hard_link(&linked, lib.join("03.mkv.aninest-old")).expect("link");
+        for path in [&interrupted, &replaced, &linked] {
+            sqlx::query("INSERT INTO media_file (title, path, size, source) VALUES ('t', ?, 1, 'download')")
+                .bind(path.to_string_lossy())
+                .execute(&db)
+                .await
+                .expect("f");
+        }
+        let restored = Library { db: &db }.recover_replacements(tmp.path()).await.expect("recover");
+        assert_eq!(restored, 1);
+        assert_eq!(std::fs::read(&interrupted).expect("r"), b"old-1");
+        assert_eq!(std::fs::read(&replaced).expect("r"), b"new-2");
+        assert_eq!(std::fs::read(&linked).expect("r"), b"same-3");
+        for n in ["01", "02", "03"] {
+            assert!(!lib.join(format!("{n}.mkv.aninest-old")).exists(), "{n} 的备份已处理");
+        }
+    }
 
     #[tokio::test]
     async fn deleting_anime_removes_its_folder_only() {

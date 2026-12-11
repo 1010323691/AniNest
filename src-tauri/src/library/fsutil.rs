@@ -307,8 +307,8 @@ pub fn place(src: &Path, dst: &Path, mode: OrganizeMode, library: &Path) -> AppR
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
-        if let Err(e) = discard(&backup, library) {
-            tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录");
+        if let Err(e) = discard_backup(&backup, library) {
+            tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录，下次启动时重试");
         }
         return Ok(Placed::Replaced);
     }
@@ -321,8 +321,8 @@ pub fn place(src: &Path, dst: &Path, mode: OrganizeMode, library: &Path) -> AppR
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
-    if let Err(e) = discard(&backup, library) {
-        tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录");
+    if let Err(e) = discard_backup(&backup, library) {
+        tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录，下次启动时重试");
     }
     Ok(Placed::Replaced)
 }
@@ -404,37 +404,72 @@ fn discard_impl(path: &Path, library: &Path, mode: DiscardMode) -> io::Result<()
         Ok(()) => Ok(()),
         Err(e) => {
             tracing::debug!(error = %e, "回收站不可用，移到媒体库内的回收目录");
-            let library = std::path::absolute(library)?;
-            let dir = long_path(&library.join(FALLBACK_TRASH).join(chrono::Local::now().format(TRASH_STAMP).to_string()));
-            let durable_parent = dir
-                .ancestors()
-                .skip(2)
-                .find(|path| path.is_dir())
-                .ok_or_else(|| io::Error::other("没有可用的回收目录上级路径"))?;
-            std::fs::create_dir_all(&dir)?;
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-            let name = name.trim_end_matches(".aninest-old").to_owned();
-            let mut target = dir.join(&name);
-            let mut n = 2;
-            while target.exists() {
-                target = dir.join(format!("{n}-{name}"));
-                n += 1;
-            }
-            let target = long_path(&target);
+            let (target, durable_parent) = fallback_trash_target(path, library)?;
             if let Some(pending) = staged {
                 let dir = pending.parent().expect("staging path has a directory");
-                finish_trash_copy(&source, &target, recoverable_trash_path(&pending)?, dir, durable_parent)?;
+                finish_trash_copy(&source, &target, recoverable_trash_path(&pending)?, dir, &durable_parent)?;
                 return check_replaced_trash_source(&source);
             }
             match std::fs::rename(&source, &target) {
                 Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-                    copy_into_trash(&source, &target, durable_parent)?;
+                    copy_into_trash(&source, &target, &durable_parent)?;
                     check_replaced_trash_source(&source)
                 }
                 result => result,
             }
         }
     }
+}
+
+/// 在媒体库回收目录里为 `path` 选一个空闲的目标名，返回目标路径和需要同步到的最上层已存在目录。
+fn fallback_trash_target(path: &Path, library: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let library = std::path::absolute(library)?;
+    let dir = long_path(&library.join(FALLBACK_TRASH).join(chrono::Local::now().format(TRASH_STAMP).to_string()));
+    let durable_parent = dir
+        .ancestors()
+        .skip(2)
+        .find(|path| path.is_dir())
+        .ok_or_else(|| io::Error::other("没有可用的回收目录上级路径"))?
+        .to_path_buf();
+    std::fs::create_dir_all(&dir)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let name = name.trim_end_matches(".aninest-old").to_owned();
+    let mut target = dir.join(&name);
+    let mut n = 2;
+    while target.exists() {
+        target = dir.join(format!("{n}-{name}"));
+        n += 1;
+    }
+    Ok((long_path(&target), durable_parent))
+}
+
+/// 丢弃换版留下的旧版本（`*.aninest-old`）。这个文件只由 AniNest 自己创建和使用，
+/// 所以不经源卷上的隐藏暂存：跨卷时直接复制到回收目录，确认持久化后再删除备份。
+/// 任何一步失败，备份都原样留在原目录，由启动时的 [`super::service::Library::recover_replacements`] 重试。
+pub fn discard_backup(backup: &Path, library: &Path) -> io::Result<()> {
+    let source = long_path(backup);
+    if cfg!(test) {
+        return std::fs::remove_file(&source);
+    }
+    #[cfg(feature = "desktop")]
+    match trash::delete(&source) {
+        Ok(()) => return Ok(()),
+        Err(e) => tracing::debug!(error = %e, "回收站不可用，移到媒体库内的回收目录"),
+    }
+    move_backup_to_fallback_trash(&source, library)
+}
+
+fn move_backup_to_fallback_trash(backup: &Path, library: &Path) -> io::Result<()> {
+    let (target, durable_parent) = fallback_trash_target(backup, library)?;
+    match std::fs::rename(backup, &target) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_backup_into_trash(backup, &target, &durable_parent),
+        result => result,
+    }
+}
+
+fn copy_backup_into_trash(backup: &Path, target: &Path, durable_parent: &Path) -> io::Result<()> {
+    publish_trash_copy(backup, target, durable_parent)?;
+    std::fs::remove_file(backup)
 }
 
 fn copy_into_trash(source: &Path, target: &Path, durable_parent: &Path) -> io::Result<()> {
@@ -690,6 +725,22 @@ mod tests {
         copy_into_trash(&source, &target, tmp.path()).unwrap();
         assert!(!source.exists());
         assert_eq!(std::fs::read(target).unwrap(), b"source");
+    }
+
+    #[test]
+    fn failed_backup_copy_keeps_the_backup_in_place_for_a_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backup = tmp.path().join("ep.mkv.aninest-old");
+        let target = tmp.path().join("trash.mkv");
+        std::fs::write(&backup, b"old").unwrap();
+        std::fs::write(&target, b"occupied").unwrap();
+        assert!(copy_backup_into_trash(&backup, &target, tmp.path()).is_err());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old", "失败后备份留在原目录");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2, "不留下隐藏暂存");
+        std::fs::remove_file(&target).unwrap();
+        copy_backup_into_trash(&backup, &target, tmp.path()).unwrap();
+        assert!(!backup.exists());
+        assert_eq!(std::fs::read(target).unwrap(), b"old");
     }
 
     #[test]

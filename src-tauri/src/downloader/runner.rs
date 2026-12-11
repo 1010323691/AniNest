@@ -23,7 +23,10 @@ pub fn spawn(app: Host) {
             if let Err(e) = state.engine.apply_settings(&settings).await {
                 tracing::warn!(error = %e, "应用下载设置失败");
             }
-            if let Err(e) = (crate::library::service::Library { db: &state.db }).recover_replacements().await {
+            if let Err(e) = (crate::library::service::Library { db: &state.db })
+                .recover_replacements(&settings.storage.library_dir)
+                .await
+            {
                 tracing::warn!(error = %e, "检查中断的文件替换失败");
             }
             // 旧版本入库的文件统一改成标准命名（可重复执行，已规整的不动）
