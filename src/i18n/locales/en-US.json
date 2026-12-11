@@ -523,7 +523,7 @@
     "missingDesc": "Missing: episode {{episodes}} aired over two days ago and no matching release has been found. Check the group, resolution and keyword settings, or try another site.",
     "missingCount": "{{count}} missing",
     "downloadProgress": "Got {{downloaded}}/{{total}}",
-    "downloadedCount": "{{count}} downloaded",
+    "downloadedCount": "Got {{count}}",
     "unwatched": "{{count}} unwatched",
     "import": "Import",
     "export": "Export",
