@@ -160,59 +160,69 @@ function StatusBox({ text, tone, action }: { text: string; tone?: "danger"; acti
   );
 }
 
+const RESOLUTION: Record<string, string> = { "2160p": "4K", "1080p": "1080P", "720p": "720P", "480p": "480P" };
+
+/** 封装格式：发布标题里的扩展名或标记（MP4 / MKV），认不出时为空 */
+function containerOf(title: string): string | null {
+  const m = /\.(mp4|mkv)\b|[[\s(【](mp4|mkv)[\]\s)】]/i.exec(title);
+  const ext = m?.[1] ?? m?.[2];
+  return ext ? ext.toUpperCase() : null;
+}
+
+/** 一个候选：用解析后的标签组成规范名称（字幕组 清晰度 字幕 封装），原始标题只在悬停提示里 */
 function CandidateRow({ c, busy, active, onPick }: { c: Candidate; busy: boolean; active: boolean; onPick: () => void }) {
   const { t, i18n } = useTranslation();
   const { data: settings } = useSettings();
   const siteNames = new Map(settings?.subscription.sites.map((s) => [s.id, s.name]));
-  const chips = [
-    c.group,
-    c.resolution,
+  const name = [
+    c.group ?? t("online.unknownGroup"),
+    c.resolution ? (RESOLUTION[c.resolution] ?? c.resolution.toUpperCase()) : null,
     subtitleLabel(t, c.subtitle, c.subFormat as Release["subFormat"]),
-    c.source === "bdrip" ? "BD" : null,
-    c.codec === "hevc" ? "HEVC" : null,
-    c.version > 1 ? `v${c.version}` : null,
-    c.size ? formatBytes(c.size) : null,
-  ].filter(Boolean) as string[];
+    containerOf(c.title),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const tags = [c.source === "bdrip" ? "BD" : null, c.codec === "hevc" ? "HEVC" : null, c.version > 1 ? `v${c.version}` : null].filter(Boolean) as string[];
   const sites = [c.site ? (siteNames.get(c.site) ?? c.site) : t("online.customFeed"), ...c.alsoOn.map((x) => siteNames.get(x) ?? x)].join(" / ");
+  const tag = "rounded-sm px-1 text-[11px] leading-[18px]";
   return (
     <button
       disabled={busy}
       onClick={onPick}
+      title={c.title}
       className={cn(
-        "group flex w-full items-start gap-3 rounded-lg border border-border p-3 text-left transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-60 mobile:min-h-[64px]",
+        "group flex w-full items-center gap-3 rounded-lg border border-border p-3 text-left transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-60 mobile:min-h-[64px]",
         c.recommended && "border-accent/40",
       )}
     >
-      <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent">
         {active ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4 fill-current" />}
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[14px] font-medium text-fg mobile:text-[15px]">{name}</span>
           {c.recommended && (
-            <span className="inline-flex items-center gap-0.5 rounded-sm bg-accent px-1 text-[11px] leading-[18px] text-accent-fg">
+            <span className={cn(tag, "inline-flex items-center gap-0.5 bg-accent text-accent-fg")}>
               <Star className="size-3" />
               {t("online.recommended")}
             </span>
           )}
           {c.matchState === "batch" && (
-            <span className="inline-flex items-center gap-0.5 rounded-sm bg-surface-3 px-1 text-[11px] leading-[18px] text-fg-muted">
+            <span className={cn(tag, "inline-flex items-center gap-0.5 bg-surface-3 text-fg-muted")}>
               <Layers className="size-3" />
               {t("online.batch", { from: c.episode ?? "?", to: c.epTo ?? "?" })}
             </span>
           )}
-          {c.matchState === "needsReview" && <span className="rounded-sm bg-warning/15 px-1 text-[11px] leading-[18px] text-warning">{t("online.needsReview")}</span>}
-          {!c.trusted && <span className="rounded-sm bg-surface-3 px-1 text-[11px] leading-[18px] text-fg-muted">{t("online.untrusted")}</span>}
-          {chips.map((x) => (
-            <span key={x} className="rounded-sm bg-surface-3 px-1 text-[11px] leading-[18px] text-fg-muted">
+          {c.matchState === "needsReview" && <span className={cn(tag, "bg-warning/15 text-warning")}>{t("online.needsReview")}</span>}
+          {!c.trusted && <span className={cn(tag, "bg-surface-3 text-fg-muted")}>{t("online.untrusted")}</span>}
+          {tags.map((x) => (
+            <span key={x} className={cn(tag, "bg-surface-3 text-fg-muted")}>
               {x}
             </span>
           ))}
         </span>
-        <span data-selectable className="mt-1 block text-[13px] break-all text-fg">
-          {c.title}
-        </span>
-        <span className="mt-0.5 block truncate text-xs text-fg-subtle">
-          {[sites, c.publishedAt && formatRelative(c.publishedAt, i18n.language)].filter(Boolean).join(" · ")}
+        <span className="mt-0.5 block truncate text-xs text-fg-subtle tabular-nums">
+          {[c.size ? formatBytes(c.size) : null, sites, c.publishedAt && formatRelative(c.publishedAt, i18n.language)].filter(Boolean).join(" · ")}
         </span>
       </span>
     </button>

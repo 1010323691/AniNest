@@ -1186,6 +1186,7 @@
     "continueOnline": "继续 {{label}}",
     "watchedOnline": "已看",
     "onlineHint": "点击未下载的已播剧集可在线选源播放",
-    "following": "在线追番"
+    "following": "在线追番",
+    "unknownGroup": "未知字幕组"
   }
 }
