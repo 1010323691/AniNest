@@ -1453,14 +1453,15 @@ fn is_extra_video(path: &str) -> bool {
 }
 
 fn is_torrent_extra(path: &str, parsed: &crate::providers::release_parser::ParsedRelease, names: &[String]) -> bool {
+    static EXTRA_DIR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^(?:extras?|bonus|specials|featurettes|NC[ _.-]?(?:OP|ED)|creditless|CM|PV|Menu|Preview|Trailer|Teaser|SPOT|Advertisement|映像特典|特典映像|花絮)(?:[ _.-]?\d+[a-z]?)?$",
+        )
+        .expect("extra directory regex")
+    });
     let mut components = path.rsplit(['/', '\\']);
     let basename = components.next().unwrap_or_default();
-    if components.any(|part| {
-        let name = crate::subscription::matching::normalize(part);
-        !names.contains(&name)
-            && (matches!(name.as_str(), "extra" | "extras" | "bonus" | "specials" | "featurettes")
-                || (is_extra_video(part) && !part.contains(char::is_whitespace)))
-    }) {
+    if components.any(|part| EXTRA_DIR.is_match(part.trim()) && !names.contains(&crate::subscription::matching::normalize(part))) {
         return true;
     }
     if !is_extra_video(basename) {
@@ -2544,12 +2545,14 @@ mod tests {
         for p in [
             "Menu Show [01-02]/[G] Menu Show - 01 [1080p].mkv",
             "Menu Show [01-02]/[G] Menu Show - 02 [1080p].mkv",
+            "Menu.Show.S01.1080p/[G] Menu Show - 02 [1080p].mkv",
         ] {
             let parsed = parse_title(&Path::new(p).file_stem().unwrap().to_string_lossy());
             assert!(!is_torrent_extra(p, &parsed, &names), "{p}");
         }
         for p in [
             "Preview/[G] Menu Show - 01 [1080p].mkv",
+            "Preview.03/[G] Menu Show - 01 [1080p].mkv",
             "[G] Menu Show - 01 [Preview].mkv",
             "Menu Show/映像特典 - 01.mkv",
         ] {

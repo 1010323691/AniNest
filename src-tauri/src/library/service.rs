@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
-use super::fsutil::{discard, inside_library, is_subtitle, is_video, long_path, sanitize_component, special_path, subtitle_lang, subtitle_path};
+use super::fsutil::{discard_if_present, inside_library, is_subtitle, is_video, long_path, sanitize_component, special_path, subtitle_lang, subtitle_path};
 use super::series::Folder;
 use crate::core::{AppError, AppResult};
 use crate::providers::release_parser::parse_title;
@@ -532,7 +532,7 @@ impl Library<'_> {
             let season = season_of(&path);
             let mut anime_id = names.get(&key).and_then(|candidates| pick_local_title(candidates, year));
             let series_root = (season > 1)
-                .then(|| series_names.get(&key).and_then(|candidates| pick_local_title(candidates, year)))
+                .then(|| series_names.get(&(key, season)).and_then(|candidates| pick_local_title(candidates, year)))
                 .flatten();
             if let Some(key) = &film {
                 anime_id = match films.get(key).map(Vec::as_slice) {
@@ -619,17 +619,15 @@ impl Library<'_> {
         Ok(missing)
     }
 
-    /// 删除媒体文件：与洗版换下的旧文件一样经 [`discard`] 丢弃（回收站不可用时移到媒体库的回收目录）
+    /// 删除媒体文件，先回收或完成此前未完成的跨卷操作，再移除登记。
     pub async fn delete_file(&self, id: i64, library_dir: &Path) -> AppResult<()> {
         let f = self.file(id).await?;
         let path = PathBuf::from(&f.path);
-        if path.exists() {
-            let lib = library_dir.to_path_buf();
-            tokio::task::spawn_blocking(move || discard(&path, &lib))
-                .await
-                .map_err(|e| AppError::Platform(e.to_string()))?
-                .map_err(|e| AppError::Platform(format!("无法删除文件：{e}")))?;
-        }
+        let lib = library_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || discard_if_present(&path, &lib))
+            .await
+            .map_err(|e| AppError::Platform(e.to_string()))?
+            .map_err(|e| AppError::Platform(format!("无法删除文件：{e}")))?;
         self.forget(id).await
     }
 
@@ -967,18 +965,22 @@ impl Library<'_> {
         Ok(map)
     }
 
-    /// 剧集从软件生成的系列目录恢复时，第一季的条目可能未收藏过。
-    async fn series_names(&self) -> AppResult<HashMap<String, Vec<LocalTitle>>> {
-        let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
-            "SELECT DISTINCT root_id, COALESCE(NULLIF(root_name_cn, ''), root_name), substr(root_air_date, 1, 4)
-             FROM anime_series WHERE season > 1 AND COALESCE(NULLIF(root_name_cn, ''), NULLIF(root_name, '')) IS NOT NULL",
-        )
+    /// 用同一套目录名称和年份恢复续季，包括缺少前作关系的独立续季。
+    async fn series_names(&self) -> AppResult<HashMap<(String, u32), Vec<LocalTitle>>> {
+        let rows: Vec<(i64, String, Option<String>, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT DISTINCT root_id, folder_title, folder_year, folder_season FROM (
+                SELECT sr.root_id, {} FROM anime a JOIN anime_series sr ON sr.anime_id = a.id WHERE sr.season > 1
+             )",
+            super::series::FOLDER_COLUMNS,
+        )))
         .fetch_all(self.db)
         .await?;
-        let mut map: HashMap<String, Vec<LocalTitle>> = HashMap::new();
-        for (id, name, year) in rows {
-            let key = normalize(&sanitize_component(&super::series::series_title(&name)));
-            let candidates = map.entry(key).or_default();
+        let mut map: HashMap<(String, u32), Vec<LocalTitle>> = HashMap::new();
+        for (id, title, year, season) in rows {
+            let folder = Folder::from_row(title, year.as_deref(), Some(season), 0);
+            let key = normalize(&sanitize_component(&folder.title));
+            let candidates = map.entry((key, folder.season)).or_default();
+            let year = folder.year.map(|year| year.to_string());
             if !candidates.iter().any(|candidate| candidate.id == id && candidate.year == year) {
                 candidates.push(LocalTitle { id, year });
             }
