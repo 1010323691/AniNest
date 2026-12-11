@@ -233,7 +233,9 @@
       "save": "保存",
       "changed": "密码已修改",
       "logout": "退出登录",
-      "logoutHint": "退出本浏览器的登录"
+      "logoutHint": "退出本浏览器的登录",
+      "logoutDesktopHint": "退出此客户端的登录",
+      "logoutFailed": "退出登录未完全完成"
     },
     "notification": {
       "test": "测试",
@@ -374,7 +376,7 @@
     "refreshedNew": "找到 {{count}} 集新资源",
     "refreshedNone": "暂无新剧集",
     "refreshFailed": "检查失败",
-    "unfollowDeleteDesc": "将停止追番，并删除这部番的下载任务、已下载的文件和媒体库里的番剧目录。删除后无法恢复。",
+    "unfollowDeleteDesc": "将停止追番，并删除这部番的下载任务、已下载的文件及媒体库内归属这部番的视频和字幕。删除后无法恢复。",
     "archive": "归档",
     "unarchive": "取消归档",
     "archived": "已归档",
@@ -687,6 +689,8 @@
     "episodes": "{{count}} 集",
     "viewAnime": "番剧详情",
     "fileMissing": "文件不存在",
+    "trashPending": "等待回收",
+    "retryTrash": "重试回收",
     "delete": "删除",
     "deleteTitle": "删除这一集？",
     "deleteDesc": "文件会移入系统回收站；没有回收站时（网页版、网络盘）移到媒体库的 .aninest-trash 目录，保留 30 天，期间可以恢复。观看记录会保留。删光这部番的文件（且没有正在下载的集）会同时取消追番，并清理它在下载目录里的副本。",
@@ -915,6 +919,7 @@
     "serverUpdatingHint": "服务端正在拉取 v{{version}} 并重建容器，完成后客户端会自动重连并同步版本号。"
   },
   "errors": {
+    "episodeRangeRequired": "请先为长番选择下载范围",
     "remoteUrlInvalid": "服务端地址格式无效，请输入完整的 http:// 或 https:// 地址",
     "remoteUrlScheme": "仅支持 http:// 或 https:// 协议",
     "remoteUrlNoCredentials": "服务端地址中不能包含用户名或密码",
@@ -964,6 +969,9 @@
     "noSites": "还没有添加资源站：请到设置里粘贴资源站链接添加",
     "noEnabledSites": "资源站都已停用：请到设置里启用至少一个资源站",
     "confirmEpisode": "请先确认该资源的本季集号",
+    "rescanFilmGroups": "请先重新扫描媒体库，再分别匹配每部剧场版",
+    "rescanSeasonGroups": "请先重新扫描媒体库，再分别匹配每一季",
+    "remoteLogoutUnconfirmed": "已退出此客户端，未能确认远程服务器已撤销会话",
     "episodeUnknown": "无法识别该资源的集数，不能用于替换",
     "resetOnlySingle": "只有订阅下载的单集任务可以重置",
     "engineDownRemove": "下载内核未运行，暂时无法删除该任务",

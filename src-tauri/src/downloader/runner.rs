@@ -23,7 +23,10 @@ pub fn spawn(app: Host) {
             if let Err(e) = state.engine.apply_settings(&settings).await {
                 tracing::warn!(error = %e, "应用下载设置失败");
             }
-            if let Err(e) = (crate::library::service::Library { db: &state.db }).recover_replacements().await {
+            if let Err(e) = (crate::library::service::Library { db: &state.db })
+                .recover_replacements(&settings.storage.library_dir)
+                .await
+            {
                 tracing::warn!(error = %e, "检查中断的文件替换失败");
             }
             // 旧版本入库的文件统一改成标准命名（可重复执行，已规整的不动）
@@ -71,10 +74,10 @@ pub fn spawn(app: Host) {
             // 两次循环之间的实际间隔（上限一分钟，系统休眠等不计入无进度时间）
             let elapsed = last.elapsed().as_secs().min(60) as i64;
             last = std::time::Instant::now();
-            if matches!(state.engine.status().await, EngineStatus::Running { .. }) {
-                if let Err(e) = tick(&app, state, state.engine.as_ref(), &settings, elapsed).await {
-                    tracing::debug!(error = %e, "下载同步失败");
-                }
+            if matches!(state.engine.status().await, EngineStatus::Running { .. })
+                && let Err(e) = tick(&app, state, state.engine.as_ref(), &settings, elapsed).await
+            {
+                tracing::debug!(error = %e, "下载同步失败");
             }
             tokio::select! {
                 _ = tokio::time::sleep(TICK) => {}
@@ -106,6 +109,10 @@ async fn migrate_layout(app: &Host) {
 async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, settings: &Settings, elapsed: i64) -> crate::core::AppResult<()> {
     let downloads = Downloads { db: &state.db };
     let site_hosts: Vec<String> = settings.subscription.sites.iter().filter_map(|s| s.host()).collect();
+    {
+        let _guard = state.download_cleanup_lock.lock().await;
+        downloads.recover_interrupted_dispatch(engine).await?;
+    }
     let sent = downloads.dispatch(engine, &state.http, &site_hosts).await?;
     let torrents = engine.torrents().await?;
     let completed = downloads.sync(&torrents).await?;
@@ -113,10 +120,10 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     // 「完成后不做种」：只在任务刚完成时暂停一次，用户之后手动恢复的不再干预
     if !settings.download.seed_after_complete {
         for id in &completed {
-            if let Some(hash) = downloads.get(*id).await?.info_hash {
-                if let Err(e) = engine.pause(&hash).await {
-                    tracing::warn!(id, error = %e, "完成后暂停做种失败");
-                }
+            if let Some(hash) = downloads.get(*id).await?.info_hash
+                && let Err(e) = engine.pause(&hash).await
+            {
+                tracing::warn!(id, error = %e, "完成后暂停做种失败");
             }
         }
     }
@@ -124,7 +131,6 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
     if settings.download.skip_unneeded_files {
         plan_files(engine, &downloads).await?;
     }
-    let seed_stopped = apply_seed_limits(engine, &downloads, settings, &torrents).await?;
 
     // 并行下载：任一来源下完即留下它，另一个来源连同文件立即移除
     let mut raced = downloads.fix_races().await?;
@@ -188,6 +194,10 @@ async fn tick(app: &Host, state: &AppState, engine: &dyn DownloadEngine, setting
         }
     }
 
+    let seed_stopped = {
+        let _guard = state.download_cleanup_lock.lock().await;
+        apply_seed_limits(engine, &downloads, settings, &torrents).await?
+    };
     let active = torrents.iter().any(|t| t.dl_speed > 0 || t.up_speed > 0 || t.progress < 1.0);
     if sent > 0 || switched > 0 || parked > 0 || raced > 0 || cleaned > 0 || seed_stopped > 0 || !completed.is_empty() || active {
         app.emit(EVENT_DOWNLOADS_CHANGED);
@@ -233,11 +243,15 @@ async fn apply_seed_limits(
         return Ok(0);
     }
     let mut stopped = 0;
-    for (id, hash, organized) in downloads.seeding_tasks().await? {
+    for (id, hash, organized, cleanup_pending) in downloads.seeding_tasks().await? {
+        if cleanup_pending && !d.delete_after_seeding {
+            downloads.cancel_seed_cleanup(id).await?;
+            continue;
+        }
         let Some(t) = torrents.iter().find(|t| t.hash.eq_ignore_ascii_case(&hash)) else {
             continue;
         };
-        if !seed_limit_reached(d, t) {
+        if !cleanup_pending && !seed_limit_reached(d, t) {
             continue;
         }
         let remove = d.delete_after_seeding && organized;
@@ -248,7 +262,7 @@ async fn apply_seed_limits(
         };
         match result {
             Ok(()) => {
-                downloads.set_seed_stopped(id, remove).await?;
+                downloads.set_seed_stopped(id, remove, d.delete_after_seeding && !organized).await?;
                 tracing::info!(
                     id,
                     ratio = t.peers.ratio(t.total_size),
@@ -293,10 +307,10 @@ async fn apply_extra_slots(engine: &dyn DownloadEngine, downloads: &Downloads<'_
     // 只调整正在下载（含内核队列中等待）的任务：暂停、出错、已完成的保持原样
     for t in engine.torrents().await?.iter().filter(|t| t.state == TorrentState::Downloading && !t.finished) {
         let want = extra.iter().any(|h| h.eq_ignore_ascii_case(&t.hash));
-        if want == t.managed {
-            if let Err(e) = engine.set_extra(&t.hash, want).await {
-                tracing::debug!(hash = %t.hash, error = %e, "调整并行来源的下载名额失败");
-            }
+        if want == t.managed
+            && let Err(e) = engine.set_extra(&t.hash, want).await
+        {
+            tracing::debug!(hash = %t.hash, error = %e, "调整并行来源的下载名额失败");
         }
     }
     Ok(())
@@ -447,17 +461,17 @@ async fn switch_stalled(
             }
             Switch::Reselect => {
                 // 没有进度的合集：没有可保留的数据，直接放弃后按正常规则重选
-                if let Some(hash) = &t.info_hash {
-                    if let Err(e) = engine.remove(hash, true).await {
-                        // 确认内核里已没有该任务才换源，否则旧任务可能继续下载，下轮再试
-                        let gone = engine
-                            .torrents()
-                            .await
-                            .is_ok_and(|list| !list.iter().any(|x| x.hash.eq_ignore_ascii_case(hash)));
-                        if !gone {
-                            tracing::warn!(id = t.id, error = %e, "移除停滞的任务失败，暂不换源");
-                            continue;
-                        }
+                if let Some(hash) = &t.info_hash
+                    && let Err(e) = engine.remove(hash, true).await
+                {
+                    // 确认内核里已没有该任务才换源，否则旧任务可能继续下载，下轮再试
+                    let gone = engine
+                        .torrents()
+                        .await
+                        .is_ok_and(|list| !list.iter().any(|x| x.hash.eq_ignore_ascii_case(hash)));
+                    if !gone {
+                        tracing::warn!(id = t.id, error = %e, "移除停滞的任务失败，暂不换源");
+                        continue;
                     }
                 }
                 downloads.supersede(t.id, "下载停滞，已自动换源", None).await?;
@@ -484,10 +498,86 @@ mod tests {
     use super::*;
     use crate::downloader::engine::{PeerStats, TorrentInfo};
 
-    #[test]
-    fn seed_limits() {
-        let mut s = Settings::default();
-        let t = TorrentInfo {
+    #[derive(Default)]
+    struct SeedOperations(std::sync::Mutex<Vec<&'static str>>);
+
+    #[async_trait::async_trait]
+    impl DownloadEngine for SeedOperations {
+        async fn status(&self) -> EngineStatus {
+            EngineStatus::Running { version: "test".into() }
+        }
+        async fn add(&self, _: crate::downloader::engine::TorrentSource<'_>, _: &std::path::Path, _: &str) -> crate::core::AppResult<String> {
+            unreachable!()
+        }
+        async fn torrents(&self) -> crate::core::AppResult<Vec<TorrentInfo>> {
+            unreachable!()
+        }
+        async fn files(&self, _: &str) -> crate::core::AppResult<Vec<crate::downloader::engine::TorrentFile>> {
+            unreachable!()
+        }
+        async fn pause(&self, _: &str) -> crate::core::AppResult<()> {
+            self.0.lock().unwrap().push("pause");
+            Ok(())
+        }
+        async fn resume(&self, _: &str) -> crate::core::AppResult<()> {
+            unreachable!()
+        }
+        async fn remove(&self, _: &str, delete_files: bool) -> crate::core::AppResult<()> {
+            assert!(delete_files);
+            self.0.lock().unwrap().push("remove");
+            Ok(())
+        }
+        async fn apply_settings(&self, _: &Settings) -> crate::core::AppResult<()> {
+            unreachable!()
+        }
+        async fn shutdown(&self) {}
+    }
+
+    #[tokio::test]
+    async fn seed_cleanup_waits_for_successful_organization() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("seed.db")).await.unwrap();
+        sqlx::query(
+            "INSERT INTO download_task
+             (id, title, torrent_url, tag, info_hash, save_path, completed_at, state, attempts)
+             VALUES (1, 'Seed fixture', 'magnet:', 'fixture', 'a', 'test', CURRENT_TIMESTAMP, 'seeding', 1)",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let downloads = Downloads { db: &db };
+        let engine = SeedOperations::default();
+        let mut settings = Settings::default();
+        settings.download.seed_time_limit_minutes = 1;
+        settings.download.delete_after_seeding = true;
+        let mut torrent = seed_fixture();
+
+        assert_eq!(
+            apply_seed_limits(&engine, &downloads, &settings, std::slice::from_ref(&torrent)).await.unwrap(),
+            1
+        );
+        let operations = || engine.0.lock().unwrap().clone();
+        assert_eq!(operations(), ["pause"]);
+        sqlx::query("UPDATE download_task SET state = 'completed', organized = 1, organize_error = 'temporary failure'")
+            .execute(&db)
+            .await
+            .unwrap();
+        torrent.state = TorrentState::Paused;
+        assert_eq!(
+            apply_seed_limits(&engine, &downloads, &settings, std::slice::from_ref(&torrent)).await.unwrap(),
+            0
+        );
+        downloads.set_organized(1, None).await.unwrap();
+        assert_eq!(
+            apply_seed_limits(&engine, &downloads, &settings, std::slice::from_ref(&torrent)).await.unwrap(),
+            1
+        );
+        assert_eq!(apply_seed_limits(&engine, &downloads, &settings, &[torrent]).await.unwrap(), 0);
+        assert_eq!(operations(), ["pause", "remove"]);
+    }
+
+    fn seed_fixture() -> TorrentInfo {
+        TorrentInfo {
             hash: "a".into(),
             name: "n".into(),
             tag: String::new(),
@@ -507,7 +597,13 @@ mod tests {
                 seeding_secs: 3600,
                 ..Default::default()
             },
-        };
+        }
+    }
+
+    #[test]
+    fn seed_limits() {
+        let mut s = Settings::default();
+        let t = seed_fixture();
         assert!(!seed_limit_reached(&s.download, &t), "默认不限");
         s.download.seed_ratio_limit = 2.0;
         assert!(!seed_limit_reached(&s.download, &t));

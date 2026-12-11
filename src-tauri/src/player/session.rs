@@ -357,19 +357,20 @@ async fn run_events(
             MpvEvent::EndFile { eof } => {
                 let _ = lib.save_progress(id, pos, dur, eof).await;
                 // mpv 以 idle 模式运行，播完后等这里决定：有下一集就加载，否则让它退出
-                if eof && settings.auto_play_next {
-                    if let Ok(Some(next)) = lib.next_episode(id).await {
-                        // 连播的下一集从头开始（看过一半的除外，且遵循续播设置）
-                        if load_episode(&conn, &next, settings.resume_playback) {
-                            current.store(next.id, Ordering::Relaxed);
-                            (pos, dur) = (0.0, None);
-                            stale_time = true;
-                            memory = TrackMemory::for_file(&next);
-                            app.emit(EVENT_PLAYER_CHANGED);
-                            app.emit(EVENT_LIBRARY_CHANGED);
-                            tracing::info!(media_id = next.id, "自动播放下一集");
-                            continue;
-                        }
+                if eof
+                    && settings.auto_play_next
+                    && let Ok(Some(next)) = lib.next_episode(id).await
+                {
+                    // 连播的下一集从头开始（看过一半的除外，且遵循续播设置）
+                    if load_episode(&conn, &next, settings.resume_playback) {
+                        current.store(next.id, Ordering::Relaxed);
+                        (pos, dur) = (0.0, None);
+                        stale_time = true;
+                        memory = TrackMemory::for_file(&next);
+                        app.emit(EVENT_PLAYER_CHANGED);
+                        app.emit(EVENT_LIBRARY_CHANGED);
+                        tracing::info!(media_id = next.id, "自动播放下一集");
+                        continue;
                     }
                 }
                 let _ = conn.command(json!(["quit"]));

@@ -5,7 +5,7 @@ description = "AniNest 番栖 — 一键追番，自在观看。"
 authors = ["AniNest Contributors"]
 license = "GPL-3.0-only"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.94"
 default-run = "aninest"
 
 [lib]
@@ -59,7 +59,7 @@ tauri-plugin-updater = { version = "2", optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
-tower-http = { version = "0.6", features = ["fs"], optional = true }
+tower-http = { version = "0.6", features = ["fs", "limit"], optional = true }
 futures-util = { version = "0.3", default-features = false, optional = true }
 encoding_rs = { version = "0.8", optional = true }
 # 播放页：解压 MKV 里 zlib 压缩的字幕轨（见 src/mkv.rs）

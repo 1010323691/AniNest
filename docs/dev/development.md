@@ -2,7 +2,7 @@
 
 ## 环境
 
-- [Node.js](https://nodejs.org/) 20+、[Rust](https://rustup.rs/) 1.85+
+- [Node.js](https://nodejs.org/) 20.19 及以上的 20.x 或 22.12+、[Rust](https://rustup.rs/) 1.94+
 - [Tauri 2 前置依赖](https://v2.tauri.app/start/prerequisites/)（Windows 另见 [Windows 构建](build-windows.md#1-一次性准备)）
 - 播放调试需要 mpv（macOS：`brew install --cask mpv`）
 

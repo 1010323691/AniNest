@@ -99,10 +99,10 @@ where
     tokio::spawn(async move {
         let mut lines = BufReader::new(read).lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            if let Some(ev) = parse_event(&line) {
-                if events.send(ev).is_err() {
-                    break;
-                }
+            if let Some(ev) = parse_event(&line)
+                && events.send(ev).is_err()
+            {
+                break;
             }
         }
     });

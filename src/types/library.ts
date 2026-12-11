@@ -88,6 +88,7 @@ export interface LibraryEntry {
   episodes: number;
   watched: number;
   totalSize: number;
+  trashPending?: boolean;
   lastAdded: string;
   lastPlayed: string | null;
   /** 还没看完的集（文件仍在） */
@@ -109,6 +110,7 @@ export interface MediaFile {
   size: number;
   source: "download" | "import" | "scan";
   missing: boolean;
+  trashPending?: boolean;
   addedAt: string;
   position: number | null;
   duration: number | null;

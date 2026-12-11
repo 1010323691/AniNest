@@ -43,7 +43,10 @@ pub fn annotate(state: &Host, view: &mut SubscriptionView, now: chrono::DateTime
 /// 一键追番：建立订阅后在后台立即刷新一次资源。
 /// `range` 是追番弹窗里选的下载范围（长番必选），在首次刷新之前写入；已追番时忽略
 pub async fn subscribe(state: &Host, anime_id: i64, range: Option<EpisodeRange>) -> AppResult<SubscriptionView> {
-    let view = SubscriptionService { db: &state.db }.subscribe(&state.bangumi, anime_id, range).await?;
+    let view = {
+        let _guard = state.refresh_lock.lock().await;
+        SubscriptionService { db: &state.db }.subscribe(&state.bangumi, anime_id, range).await?
+    };
     let id = view.subscription.id;
     let host = state.clone();
     Host::spawn(async move {
@@ -121,16 +124,9 @@ pub async fn confirm_subscribe(
     range: Option<EpisodeRange>,
 ) -> AppResult<SubscriptionView> {
     let version = parse_version(&group, version)?;
-    if let Some(range) = range {
-        range.validate()?;
-    }
     let svc = SubscriptionService { db: &state.db };
     let _guard = state.refresh_lock.lock().await;
-    let was_draft = svc.get(draft_id).await?.draft;
-    svc.confirm_draft(draft_id, group.as_deref(), version.as_ref()).await?;
-    if let Some(range) = range.filter(|_| was_draft) {
-        svc.set_episode_range(draft_id, range).await?;
-    }
+    svc.confirm_draft(draft_id, group.as_deref(), version.as_ref(), range).await?;
     let settings = state.settings.read().await.clone();
     if svc.reevaluate(draft_id, &settings).await? > 0 {
         state.download_notify.notify_one();
@@ -221,13 +217,17 @@ pub async fn switch_group(state: &Host, id: i64, group: Option<String>, version:
     Ok(view)
 }
 
-/// 取消追番：移除这部番的下载任务并删除已下载的文件，媒体库里的番剧目录直接删除，最后删除订阅。
+/// 取消追番：移除这部番的下载任务并删除已下载的文件，清理媒体库已登记的该番视频及外挂字幕，最后删除订阅。
 /// 任一下载任务删不掉（例如下载内核未运行）时整体中止，订阅保留，可以稍后重试。
 pub async fn unsubscribe(state: &Host, id: i64) -> AppResult<()> {
     // 先等正在进行的入库结束，避免等大文件复制时占用刷新锁
     let _downloads_guard = state.download_cleanup_lock.lock().await;
     // 持刷新锁：清理期间不会有刷新为这部番再选出新资源
     let _guard = state.refresh_lock.lock().await;
+    unsubscribe_locked(state, id).await
+}
+
+pub(super) async fn unsubscribe_locked(state: &Host, id: i64) -> AppResult<()> {
     let svc = SubscriptionService { db: &state.db };
     let anime_id = svc.get(id).await?.anime_id;
     let tasks: Vec<(i64, bool)> =
@@ -439,8 +439,13 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
             report.skipped += 1;
             continue;
         }
-        let view = match svc.subscribe(&state.bangumi, item.anime_id, None).await {
-            Ok(v) => v,
+        let _guard = state.refresh_lock.lock().await;
+        let id = match svc.subscribe_draft(&state.bangumi, item.anime_id).await {
+            Ok((id, true)) => id,
+            Ok((_, false)) => {
+                report.skipped += 1;
+                continue;
+            }
             Err(e) => {
                 report.failed.push(format!("{label}：{e}"));
                 continue;
@@ -465,15 +470,22 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
         };
         let pin = item.pinned_version.as_deref().and_then(VersionPin::parse);
         let group = item.group_name.clone();
-        let result = match svc.update_with_delta(view.subscription.id, patch).await {
-            Ok(_) if pin.is_some() => svc.pin_version(view.subscription.id, group.as_deref(), pin.as_ref()).await,
-            other => other.map(|_| ()),
-        };
+        let result = async {
+            svc.update_with_delta(id, patch).await?;
+            if pin.is_some() {
+                svc.pin_version(id, group.as_deref(), pin.as_ref()).await?;
+            }
+            sqlx::query("UPDATE subscription SET draft = 0, created_at = CURRENT_TIMESTAMP WHERE id = ?")
+                .bind(id)
+                .execute(&state.db)
+                .await?;
+            AppResult::Ok(())
+        }
+        .await;
         match result {
             Ok(()) => report.added += 1,
             Err(e) => {
-                // 设置无效时不留下半套设置的订阅
-                svc.unsubscribe(view.subscription.id).await?;
+                svc.discard_draft(id).await?;
                 report.failed.push(format!("{label}：{e}"));
             }
         }
@@ -486,7 +498,7 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -501,7 +513,7 @@ pub(super) mod tests {
         fn emit(&self, _: &'static str) {}
     }
 
-    pub(in crate::commands) async fn host(dir: &std::path::Path) -> Host {
+    pub(crate) async fn host(dir: &std::path::Path) -> Host {
         let paths = crate::core::paths::AppPaths::from_root(dir);
         let db = crate::database::connect(&dir.join("test.db")).await.expect("db");
         let mut settings = crate::config::Settings::default();

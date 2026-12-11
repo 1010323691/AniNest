@@ -27,7 +27,7 @@ Set the `ANINEST_DATA_DIR` environment variable to use another directory (portab
 
 ## Backup and migration
 
-**Export / import** (recommended): "Settings → Advanced → Data & diagnostics → Backup & migration" exports your settings, follow list (including any pinned fansub group) and watch progress, which you can import on another device; the desktop and NAS editions are interchangeable. Shows you already follow are skipped on import.
+**Export / import** (recommended): "Settings → Advanced → Data & diagnostics → Backup & migration" exports your settings, follow list (including any pinned fansub group) and watch progress, which you can import on another device; the desktop and NAS editions are interchangeable. Shows you already follow are skipped on import. Saved watch progress is restored when the matching videos are added to the library.
 
 **Copying the whole directory**: quit AniNest completely, then copy the entire data directory; on a new computer, put it back in the same location (or point `ANINEST_DATA_DIR` to it). If the media folder path differs on the new computer, change the library location in Settings, then open the library once to sync it automatically. Proxy passwords and notification channel credentials in the system credential store do not move with it and must be entered again.
 

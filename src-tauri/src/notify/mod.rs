@@ -21,8 +21,6 @@ use crate::core::{AppError, AppResult};
 
 /// 磁盘空间不足的提醒间隔：派发每轮都会检查空间，不能每次都推送
 const DISK_LOW_COOLDOWN: Duration = Duration::from_secs(6 * 3600);
-/// 已提醒过的新版本号（存在 `app_settings`），每个版本只提醒一次
-const UPDATE_NOTIFIED_KEY: &str = "notify.updateVersion";
 /// 服务端版后台检查新版本的间隔（桌面版由界面检查）
 #[cfg(feature = "server")]
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(12 * 3600);
@@ -212,11 +210,6 @@ pub fn spawn(host: Host) {
             if !dedupe.admit(&event, Instant::now()) {
                 continue;
             }
-            if let Event::UpdateAvailable { version } = &event {
-                if !first_time_for_version(&h, version).await {
-                    continue;
-                }
-            }
             deliver(&h, &event).await;
         }
     });
@@ -247,25 +240,28 @@ fn spawn_update_checker(host: Host) {
     });
 }
 
-/// 每个版本只提醒一次（跨重启）
-async fn first_time_for_version(host: &Host, version: &str) -> bool {
-    let seen: Option<(String,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = ?")
-        .bind(UPDATE_NOTIFIED_KEY)
+fn update_version_key(channel: Channel) -> String {
+    format!("notify.updateVersion.{}", field_name(channel))
+}
+
+async fn update_already_delivered(host: &Host, channel: Channel, version: &str) -> bool {
+    sqlx::query_scalar::<_, String>("SELECT value FROM app_settings WHERE key = ?")
+        .bind(update_version_key(channel))
         .fetch_optional(&host.db)
         .await
-        .ok()
-        .flatten();
-    if seen.is_some_and(|(v,)| v == version) {
-        return false;
+        .is_ok_and(|value| value.as_deref() == Some(version))
+}
+
+async fn mark_update_delivered(host: &Host, channel: Channel, version: &str) {
+    if let Err(e) =
+        sqlx::query("INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP")
+            .bind(update_version_key(channel))
+            .bind(version)
+            .execute(&host.db)
+            .await
+    {
+        tracing::warn!(error = %e, ?channel, "无法记录更新通知的投递结果");
     }
-    let _ = sqlx::query(
-        "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
-    )
-    .bind(UPDATE_NOTIFIED_KEY)
-    .bind(version)
-    .execute(&host.db)
-    .await;
-    true
 }
 
 /// 按设置推送到全部启用的渠道；各渠道互不影响
@@ -283,14 +279,28 @@ async fn deliver(host: &Host, event: &Event) {
         return;
     }
     // 各渠道同时发送，慢的渠道不拖住其他渠道
+    let version = match event {
+        Event::UpdateAvailable { version } => Some(version.as_str()),
+        _ => None,
+    };
     let mut set = tokio::task::JoinSet::new();
     for channel in targets {
+        if let Some(version) = version
+            && update_already_delivered(host, channel, version).await
+        {
+            continue;
+        }
         let (host, n, msg) = (host.clone(), n.clone(), msg.clone());
         set.spawn(async move { (channel, channels::send(&host, &n, channel, &msg).await) });
     }
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok((channel, Ok(()))) => tracing::debug!(?channel, kind = msg.kind, "通知已推送"),
+            Ok((channel, Ok(()))) => {
+                if let Some(version) = version {
+                    mark_update_delivered(host, channel, version).await;
+                }
+                tracing::debug!(?channel, kind = msg.kind, "通知已推送");
+            }
             Ok((channel, Err(e))) => tracing::warn!(?channel, kind = msg.kind, error = %e, "推送通知失败"),
             Err(e) => tracing::warn!(error = %e, "推送通知任务异常结束"),
         }
@@ -404,6 +414,67 @@ mod tests {
         assert!(!d.admit(&disk, now + Duration::from_secs(60)));
         assert!(d.admit(&disk, now + DISK_LOW_COOLDOWN + Duration::from_secs(1)));
         assert!(d.admit(&Event::Test, now));
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn update_notification_retries_a_failed_channel_without_resending_success() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(tmp.path()).await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bark = Arc::new(AtomicUsize::new(0));
+        let telegram = Arc::new(AtomicUsize::new(0));
+        let endpoints = axum::Router::new()
+            .route(
+                "/push",
+                axum::routing::post({
+                    let bark = bark.clone();
+                    move || async move {
+                        let code = if bark.fetch_add(1, Ordering::Relaxed) == 0 { 500 } else { 200 };
+                        axum::Json(serde_json::json!({ "code": code }))
+                    }
+                }),
+            )
+            .route(
+                "/botfixture/sendMessage",
+                axum::routing::post({
+                    let telegram = telegram.clone();
+                    move || async move {
+                        telegram.fetch_add(1, Ordering::Relaxed);
+                        axum::Json(serde_json::json!({ "ok": true }))
+                    }
+                }),
+            );
+        let stub = tokio::spawn(async move { axum::serve(listener, endpoints).await.unwrap() });
+        let event = Event::UpdateAvailable { version: "99.0.1".into() };
+
+        deliver(&host, &event).await;
+        assert!(!update_already_delivered(&host, Channel::Bark, "99.0.1").await);
+        {
+            let mut settings = host.settings.write().await;
+            let notification = &mut settings.notification;
+            notification.system.enabled = false;
+            notification.bark.enabled = true;
+            notification.bark.device_key = "fixture".into();
+            notification.bark.server_url = format!("http://{addr}");
+            notification.telegram.enabled = true;
+            notification.telegram.bot_token = "fixture".into();
+            notification.telegram.chat_id = "1".into();
+            notification.telegram.api_url = format!("http://{addr}");
+        }
+        deliver(&host, &event).await;
+        assert!(update_already_delivered(&host, Channel::Telegram, "99.0.1").await);
+        assert!(!update_already_delivered(&host, Channel::Bark, "99.0.1").await);
+        deliver(&host, &event).await;
+        assert!(update_already_delivered(&host, Channel::Bark, "99.0.1").await);
+        deliver(&host, &event).await;
+        assert_eq!(telegram.load(Ordering::Relaxed), 1);
+        assert_eq!(bark.load(Ordering::Relaxed), 2);
+        stub.abort();
     }
 
     #[test]

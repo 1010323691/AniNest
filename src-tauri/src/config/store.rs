@@ -90,14 +90,22 @@ pub async fn save_settings(db: &SqlitePool, settings: &Settings) -> AppResult<()
     upsert(db, SETTINGS_KEY, &serde_json::to_string(&stored)?).await
 }
 
+/// 备份导入沿用本机凭据。把设置快照与其他导入数据放进同一事务。
+pub async fn save_imported_settings(tx: &mut sqlx::SqliteConnection, settings: &Settings) -> AppResult<()> {
+    let mut stored = settings.clone();
+    stored.network.proxy_url = secret::split_password(&stored.network.proxy_url).0;
+    secret::take_notification_secrets(&mut stored);
+    upsert(tx, SETTINGS_KEY, &serde_json::to_string(&stored)?).await
+}
+
 /// 原始设置文本里出现的代理地址去掉密码（诊断副本用）
 fn strip_proxy_passwords(raw: &str) -> String {
     match serde_json::from_str::<Value>(raw) {
         Ok(mut v) => {
-            if let Some(url) = v.pointer_mut("/network/proxyUrl") {
-                if let Some(s) = url.as_str() {
-                    *url = Value::String(secret::split_password(s).0);
-                }
+            if let Some(url) = v.pointer_mut("/network/proxyUrl")
+                && let Some(s) = url.as_str()
+            {
+                *url = Value::String(secret::split_password(s).0);
             }
             v.to_string()
         }
@@ -105,7 +113,7 @@ fn strip_proxy_passwords(raw: &str) -> String {
     }
 }
 
-async fn upsert(db: &SqlitePool, key: &str, value: &str) -> AppResult<()> {
+async fn upsert<'a>(db: impl sqlx::Executor<'a, Database = sqlx::Sqlite>, key: &str, value: &str) -> AppResult<()> {
     sqlx::query("INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP")
         .bind(key)
         .bind(value)

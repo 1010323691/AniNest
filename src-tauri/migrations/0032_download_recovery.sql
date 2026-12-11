@@ -1,0 +1,2 @@
+ALTER TABLE download_task ADD COLUMN seed_cleanup_pending INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE download_task ADD COLUMN dispatching INTEGER NOT NULL DEFAULT 0;

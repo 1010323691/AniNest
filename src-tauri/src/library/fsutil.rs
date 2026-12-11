@@ -157,10 +157,9 @@ pub fn stale_siblings(video: &Path) -> Vec<PathBuf> {
 /// [`subtitle_lang`] 可能给出的语言标签
 const SUBTITLE_TAGS: &[&str] = &["zh-Hans", "zh-Hant", "zh", "ja", "en"];
 
-/// 两个文件内容是否相同：同一个文件（硬链接）直接认定；否则大小相同且首、中、尾各 64KB 抽样一致。
-/// 只比大小会把恰好等长的修正版、不同的特别篇误当成同一个文件。
+/// 当文件大小相同、且不是同一硬链接时，逐块比较完整内容。
 pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::Read;
     let (ma, mb) = (std::fs::metadata(long_path(a))?, std::fs::metadata(long_path(b))?);
     if ma.len() != mb.len() {
         return Ok(false);
@@ -172,19 +171,18 @@ pub fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
             return Ok(true);
         }
     }
-    const CHUNK: u64 = 64 * 1024;
-    let len = ma.len();
+    const CHUNK: usize = 64 * 1024;
     let (mut fa, mut fb) = (std::fs::File::open(long_path(a))?, std::fs::File::open(long_path(b))?);
-    for offset in [0, (len / 2).saturating_sub(CHUNK / 2), len.saturating_sub(CHUNK)] {
-        let n = CHUNK.min(len - offset) as usize;
-        let (mut ba, mut bb) = (vec![0u8; n], vec![0u8; n]);
-        fa.seek(SeekFrom::Start(offset))?;
-        fb.seek(SeekFrom::Start(offset))?;
-        fa.read_exact(&mut ba)?;
-        fb.read_exact(&mut bb)?;
-        if ba != bb {
+    let (mut ba, mut bb) = (vec![0; CHUNK], vec![0; CHUNK]);
+    let mut remaining = ma.len();
+    while remaining > 0 {
+        let n = remaining.min(CHUNK as u64) as usize;
+        fa.read_exact(&mut ba[..n])?;
+        fb.read_exact(&mut bb[..n])?;
+        if ba[..n] != bb[..n] {
             return Ok(false);
         }
+        remaining -= n as u64;
     }
     Ok(true)
 }
@@ -309,8 +307,8 @@ pub fn place(src: &Path, dst: &Path, mode: OrganizeMode, library: &Path) -> AppR
             let _ = std::fs::remove_file(&tmp);
             return Err(e.into());
         }
-        if let Err(e) = discard(&backup, library) {
-            tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录");
+        if let Err(e) = discard_backup(&backup, library) {
+            tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录，下次启动时重试");
         }
         return Ok(Placed::Replaced);
     }
@@ -323,8 +321,8 @@ pub fn place(src: &Path, dst: &Path, mode: OrganizeMode, library: &Path) -> AppR
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
-    if let Err(e) = discard(&backup, library) {
-        tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录");
+    if let Err(e) = discard_backup(&backup, library) {
+        tracing::warn!(file = %backup.display(), error = %e, "旧版本未能移走，已保留在原目录，下次启动时重试");
     }
     Ok(Placed::Replaced)
 }
@@ -335,16 +333,69 @@ pub const FALLBACK_TRASH: &str = ".aninest-trash";
 /// 回收目录里的文件保留的天数，过期由 [`purge_fallback_trash`] 清除
 pub const FALLBACK_TRASH_DAYS: i64 = 30;
 const TRASH_STAMP: &str = "%Y%m%d-%H%M%S";
+const TRASH_COPY_PREFIX: &str = "-copy-";
+const TRASH_BATCH_SUFFIX_LEN: usize = 12;
+const TRASH_PENDING_PREFIX: &str = ".aninest-trash-pending-";
 
 /// 丢弃媒体库中的旧文件：桌面版优先移入系统回收站；网络盘等没有回收站时，移到媒体库根目录下的
 /// `.aninest-trash/<时间>/`，用户可自行恢复，[`FALLBACK_TRASH_DAYS`] 天后自动清除。
 /// 服务端版（Docker、NAS）不用系统回收站：容器里会移进挂载点下没人清空的 `.Trash-<uid>`，空间永不释放。
 /// 测试中直接删除，避免污染系统回收站。
 pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
-    if cfg!(test) {
-        return std::fs::remove_file(long_path(path));
+    discard_impl(path, library, DiscardMode::Existing)
+}
+
+/// 用于已登记的媒体：原路径确实没有文件时可继续移除登记，有待回收副本时先完成回收。
+pub fn discard_registered(path: &Path, library: &Path, was_pending: bool) -> io::Result<()> {
+    let mode = if was_pending { DiscardMode::Resume } else { DiscardMode::IfPresent };
+    discard_impl(path, library, mode)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiscardMode {
+    Existing,
+    IfPresent,
+    Resume,
+}
+
+/// 检查源卷上与原路径对应的暂存，既用于重试，也用于更新媒体库状态。
+pub(super) fn staged_trash_file(path: &Path) -> io::Result<Option<PathBuf>> {
+    let pending = pending_trash_source(&long_path(path))?;
+    match std::fs::symlink_metadata(pending.parent().expect("staging path has a directory")) {
+        Ok(dir) if dir.is_dir() => match std::fs::symlink_metadata(&pending) {
+            Ok(m) if m.is_file() => Ok(Some(pending)),
+            Ok(_) => Err(io::Error::other("回收暂存路径不是普通文件")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        },
+        Ok(_) => Err(io::Error::other("回收暂存路径不是普通目录")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
-    let trashed = if cfg!(feature = "desktop") {
+}
+
+fn discard_impl(path: &Path, library: &Path, mode: DiscardMode) -> io::Result<()> {
+    let source = long_path(path);
+    let staged = staged_trash_file(&source)?;
+    if staged.is_none() {
+        if mode == DiscardMode::Resume {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "暂时找不到待回收文件，请检查源磁盘后重试"));
+        }
+        if cfg!(test) {
+            return match std::fs::remove_file(&source) {
+                Err(e) if mode == DiscardMode::IfPresent && e.kind() == io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            };
+        }
+        match std::fs::symlink_metadata(&source) {
+            Err(e) if mode == DiscardMode::IfPresent && e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
+    }
+    let trashed = if staged.is_some() {
+        Err("续做上一次未完成的跨卷回收".to_owned())
+    } else if cfg!(feature = "desktop") {
         trash::delete(path).map_err(|e| e.to_string())
     } else {
         Err("服务端版不使用系统回收站".to_owned())
@@ -353,19 +404,233 @@ pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
         Ok(()) => Ok(()),
         Err(e) => {
             tracing::debug!(error = %e, "回收站不可用，移到媒体库内的回收目录");
-            let dir = library.join(FALLBACK_TRASH).join(chrono::Local::now().format(TRASH_STAMP).to_string());
-            std::fs::create_dir_all(long_path(&dir))?;
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-            let name = name.trim_end_matches(".aninest-old").to_owned();
-            let mut target = dir.join(&name);
-            let mut n = 2;
-            while target.exists() {
-                target = dir.join(format!("{n}-{name}"));
-                n += 1;
+            let (target, durable_parent) = fallback_trash_target(path, library)?;
+            if let Some(pending) = staged {
+                let dir = pending.parent().expect("staging path has a directory");
+                finish_trash_copy(&source, &target, recoverable_trash_path(&pending)?, dir, &durable_parent)?;
+                return check_replaced_trash_source(&source);
             }
-            std::fs::rename(long_path(path), long_path(&target))
+            match std::fs::rename(&source, &target) {
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                    copy_into_trash(&source, &target, &durable_parent)?;
+                    check_replaced_trash_source(&source)
+                }
+                result => result,
+            }
         }
     }
+}
+
+/// 在媒体库回收目录里为 `path` 选一个空闲的目标名，返回目标路径和需要同步到的最上层已存在目录。
+fn fallback_trash_target(path: &Path, library: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let library = std::path::absolute(library)?;
+    let dir = long_path(&library.join(FALLBACK_TRASH).join(chrono::Local::now().format(TRASH_STAMP).to_string()));
+    let durable_parent = dir
+        .ancestors()
+        .skip(2)
+        .find(|path| path.is_dir())
+        .ok_or_else(|| io::Error::other("没有可用的回收目录上级路径"))?
+        .to_path_buf();
+    std::fs::create_dir_all(&dir)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let name = name.trim_end_matches(".aninest-old").to_owned();
+    let mut target = dir.join(&name);
+    let mut n = 2;
+    while target.exists() {
+        target = dir.join(format!("{n}-{name}"));
+        n += 1;
+    }
+    Ok((long_path(&target), durable_parent))
+}
+
+/// 丢弃换版留下的旧版本（`*.aninest-old`）。这个文件只由 AniNest 自己创建和使用，
+/// 所以不经源卷上的隐藏暂存：跨卷时直接复制到回收目录，确认持久化后再删除备份。
+/// 任何一步失败，备份都原样留在原目录，由启动时的 [`super::service::Library::recover_replacements`] 重试。
+pub fn discard_backup(backup: &Path, library: &Path) -> io::Result<()> {
+    let source = long_path(backup);
+    if cfg!(test) {
+        return std::fs::remove_file(&source);
+    }
+    #[cfg(feature = "desktop")]
+    match trash::delete(&source) {
+        Ok(()) => return Ok(()),
+        Err(e) => tracing::debug!(error = %e, "回收站不可用，移到媒体库内的回收目录"),
+    }
+    move_backup_to_fallback_trash(&source, library)
+}
+
+fn move_backup_to_fallback_trash(backup: &Path, library: &Path) -> io::Result<()> {
+    let (target, durable_parent) = fallback_trash_target(backup, library)?;
+    match std::fs::rename(backup, &target) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_backup_into_trash(backup, &target, &durable_parent),
+        result => result,
+    }
+}
+
+fn copy_backup_into_trash(backup: &Path, target: &Path, durable_parent: &Path) -> io::Result<()> {
+    publish_trash_copy(backup, target, durable_parent)?;
+    std::fs::remove_file(backup)
+}
+
+fn copy_into_trash(source: &Path, target: &Path, durable_parent: &Path) -> io::Result<()> {
+    let (staged, dir) = stage_trash_source(source)?;
+    finish_trash_copy(source, target, staged, &dir, durable_parent)
+}
+
+fn pending_trash_source(source: &Path) -> io::Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let source_dir = source.parent().ok_or_else(|| io::Error::other("无效的源目录"))?;
+    let name = source.file_name().ok_or_else(|| io::Error::other("无效的源文件名"))?;
+    let key: String = Sha256::digest(name.as_encoded_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(long_path(&source_dir.join(format!("{TRASH_PENDING_PREFIX}{key}")).join(name)))
+}
+
+fn recoverable_trash_path(path: &Path) -> io::Result<tempfile::TempPath> {
+    let mut recoverable = tempfile::TempPath::try_from_path(path)?;
+    recoverable.disable_cleanup(true);
+    Ok(recoverable)
+}
+
+fn check_replaced_trash_source(source: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(source) {
+        Ok(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists, "原文件已回收，原路径出现了新文件并已保留")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn stage_trash_source(source: &Path) -> io::Result<(tempfile::TempPath, PathBuf)> {
+    if !std::fs::symlink_metadata(source)?.is_file() {
+        return Err(io::Error::other("只能将普通文件复制到回收目录"));
+    }
+    let staged = pending_trash_source(source)?;
+    let dir = staged.parent().expect("staging path has a directory").to_path_buf();
+    // Windows 沿用父目录 ACL；Unix 上的媒体暂存在应用专用目录。
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)
+    };
+    #[cfg(not(unix))]
+    let created = std::fs::create_dir(&dir);
+    match created {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(&dir)?.is_dir() => {}
+        Err(e) => return Err(e),
+    }
+    match std::fs::symlink_metadata(&staged) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+        Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists, "回收暂存已经存在")),
+    }
+    #[cfg(unix)]
+    std::fs::File::open(dir.parent().expect("staging directory has a parent"))?.sync_all()?;
+    let recoverable = recoverable_trash_path(&staged)?;
+    std::fs::rename(source, &staged)?;
+    // 源路径与暂存路径固定对应，重启后也可续做。
+    Ok((recoverable, dir))
+}
+
+fn finish_trash_copy(source: &Path, target: &Path, staged: tempfile::TempPath, dir: &Path, durable_parent: &Path) -> io::Result<()> {
+    let result = publish_trash_copy(&staged, target, durable_parent);
+    if let Err(error) = result {
+        if let Err(restore) = staged.persist_noclobber(source) {
+            return Err(io::Error::other(format!(
+                "回收失败（{error}），无法恢复到原路径（{}）；文件保存在 {}",
+                restore.error,
+                restore.path.display()
+            )));
+        }
+        let _ = std::fs::remove_dir(dir);
+        return Err(error);
+    }
+    std::fs::remove_file(&staged).map_err(|e| io::Error::other(format!("回收副本已保存，暂存文件 {} 清理失败：{e}", staged.display())))?;
+    let _ = std::fs::remove_dir(dir);
+    Ok(())
+}
+
+fn publish_trash_copy(staged: &Path, target: &Path, durable_parent: &Path) -> io::Result<()> {
+    let dir = target.parent().ok_or_else(|| io::Error::other("无效的回收目录"))?;
+    if !std::fs::symlink_metadata(staged)?.is_file() {
+        return Err(io::Error::other("只能将普通文件复制到回收目录"));
+    }
+    let mut input = std::fs::File::open(staged)?;
+    let metadata = input.metadata()?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    let size = io::copy(&mut input, temporary.as_file_mut())?;
+    if size != metadata.len() || input.metadata()?.modified()? != metadata.modified()? {
+        return Err(io::Error::other("复制期间源文件已改动"));
+    }
+    temporary.as_file().sync_all()?;
+    commit_trash_copy(temporary, target, dir, durable_parent)
+}
+
+#[cfg(unix)]
+fn commit_trash_copy(temporary: tempfile::NamedTempFile, target: &Path, dir: &Path, durable_parent: &Path) -> io::Result<()> {
+    match temporary.persist_noclobber(target) {
+        Ok(file) => sync_trash_copy(&file, dir, durable_parent),
+        Err(e) if no_clobber_unsupported(&e.error) => {
+            // exFAT 等卷不支持用于独占发布的硬链接或重命名标志。独占批次目录保证目标名为空。
+            let trash = dir.parent().ok_or(e.error)?;
+            let name = target.file_name().ok_or_else(|| io::Error::other("无效的回收文件名"))?;
+            let stamp = chrono::Local::now().format(TRASH_STAMP);
+            let batch = tempfile::Builder::new()
+                .prefix(&format!("{stamp}{TRASH_COPY_PREFIX}"))
+                .rand_bytes(TRASH_BATCH_SUFFIX_LEN)
+                .tempdir_in(trash)?;
+            std::fs::rename(e.file.path(), batch.path().join(name))?;
+            sync_trash_copy(e.file.as_file(), batch.path(), durable_parent)?;
+            let _ = batch.keep();
+            Ok(())
+        }
+        Err(e) => Err(e.error),
+    }
+}
+
+#[cfg(unix)]
+fn no_clobber_unsupported(error: &io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    if error.raw_os_error() == Some(libc::ENOTSUP) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
+}
+
+#[cfg(unix)]
+fn sync_trash_copy(file: &std::fs::File, dir: &Path, durable_parent: &Path) -> io::Result<()> {
+    // 从批次目录向上写入目录项，确认目的位置持久化后才能删除源卷暂存。
+    for parent in dir.ancestors() {
+        std::fs::File::open(parent)?.sync_all()?;
+        if parent == durable_parent {
+            break;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: file still owns the open descriptor and F_FULLFSYNC takes no extra argument.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = file;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn commit_trash_copy(temporary: tempfile::NamedTempFile, target: &Path, _dir: &Path, _durable_parent: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+
+    let temporary = temporary.into_temp_path();
+    let from: Vec<_> = temporary.as_os_str().encode_wide().chain([0]).collect();
+    let to: Vec<_> = target.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: both paths are live, NUL-terminated UTF-16 buffers. Existing targets are kept.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// 清除回收目录里超过 `max_days` 天的批次（按目录名里的时间），返回清除的批次数
@@ -380,10 +645,15 @@ fn purge_trash_before(library: &Path, cutoff: chrono::NaiveDateTime) -> usize {
     let mut purged = 0;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Ok(at) = chrono::NaiveDateTime::parse_from_str(&name, TRASH_STAMP) else {
+        let (stamp, suffix) = name.split_at_checked(15).unwrap_or(("", ""));
+        let recognized_suffix = suffix.is_empty()
+            || suffix
+                .strip_prefix(TRASH_COPY_PREFIX)
+                .is_some_and(|s| s.len() == TRASH_BATCH_SUFFIX_LEN && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let Ok(at) = chrono::NaiveDateTime::parse_from_str(stamp, TRASH_STAMP) else {
             continue;
         };
-        if at < cutoff && e.path().is_dir() {
+        if recognized_suffix && at < cutoff && e.path().is_dir() {
             match std::fs::remove_dir_all(e.path()) {
                 Ok(()) => purged += 1,
                 Err(err) => tracing::warn!(dir = %e.path().display(), error = %err, "清除过期的回收目录失败"),
@@ -410,15 +680,88 @@ mod tests {
     fn purges_only_expired_trash_batches() {
         let tmp = tempfile::tempdir().expect("tmp");
         let trash = tmp.path().join(FALLBACK_TRASH);
-        for d in ["20260101-000000", "20261201-120000", "not-a-stamp"] {
+        for d in [
+            "20260101-000000",
+            "20260101-000000-copy-aAbBcC001122",
+            "20261201-120000",
+            "20260101-000000-personal",
+        ] {
             std::fs::create_dir_all(trash.join(d)).expect("mkdir");
             std::fs::write(trash.join(d).join("a.mkv"), b"x").expect("write");
         }
         let cutoff = chrono::NaiveDateTime::parse_from_str("20261101-000000", TRASH_STAMP).expect("cutoff");
-        assert_eq!(purge_trash_before(tmp.path(), cutoff), 1);
+        assert_eq!(purge_trash_before(tmp.path(), cutoff), 2);
         assert!(!trash.join("20260101-000000").exists());
+        assert!(!trash.join("20260101-000000-copy-aAbBcC001122").exists());
         assert!(trash.join("20261201-120000").exists());
-        assert!(trash.join("not-a-stamp").exists(), "用户自己放进去的目录不动");
+        assert!(trash.join("20260101-000000-personal").exists(), "用户自己放进去的目录不动");
+    }
+
+    #[test]
+    fn equal_length_versions_are_compared_beyond_the_sampled_ranges() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("download.mkv");
+        let dst = tmp.path().join("library.mkv");
+        let original = vec![0; 1024 * 1024];
+        let mut corrected = original.clone();
+        corrected[256 * 1024] = 1;
+        std::fs::write(&src, &corrected).unwrap();
+        std::fs::write(&dst, &original).unwrap();
+        assert_eq!(place(&src, &dst, OrganizeMode::Copy, tmp.path()).unwrap(), Placed::Replaced);
+        assert_eq!(std::fs::read(dst).unwrap(), corrected);
+    }
+
+    #[test]
+    fn copied_trash_entry_commits_before_removing_original() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source.mkv");
+        let target = tmp.path().join("trash.mkv");
+        std::fs::write(&source, b"source").unwrap();
+        std::fs::write(&target, b"existing").unwrap();
+        assert!(copy_into_trash(&source, &target, tmp.path()).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"source");
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing");
+        std::fs::remove_file(&target).unwrap();
+        copy_into_trash(&source, &target, tmp.path()).unwrap();
+        assert!(!source.exists());
+        assert_eq!(std::fs::read(target).unwrap(), b"source");
+    }
+
+    #[test]
+    fn failed_backup_copy_keeps_the_backup_in_place_for_a_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let backup = tmp.path().join("ep.mkv.aninest-old");
+        let target = tmp.path().join("trash.mkv");
+        std::fs::write(&backup, b"old").unwrap();
+        std::fs::write(&target, b"occupied").unwrap();
+        assert!(copy_backup_into_trash(&backup, &target, tmp.path()).is_err());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"old", "失败后备份留在原目录");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 2, "不留下隐藏暂存");
+        std::fs::remove_file(&target).unwrap();
+        copy_backup_into_trash(&backup, &target, tmp.path()).unwrap();
+        assert!(!backup.exists());
+        assert_eq!(std::fs::read(target).unwrap(), b"old");
+    }
+
+    #[test]
+    fn copied_trash_entry_preserves_a_file_recreated_at_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source.mkv");
+        let target = tmp.path().join("trash.mkv");
+        std::fs::write(&source, b"before").unwrap();
+        let (staged, dir) = stage_trash_source(&source).unwrap();
+        std::fs::write(&source, b"replacement").unwrap();
+        finish_trash_copy(&source, &target, staged, &dir, tmp.path()).unwrap();
+        assert_eq!(std::fs::read(&source).unwrap(), b"replacement");
+        assert_eq!(std::fs::read(&target).unwrap(), b"before");
+
+        let (staged, dir) = stage_trash_source(&source).unwrap();
+        let retained = staged.to_path_buf();
+        std::fs::write(&source, b"second replacement").unwrap();
+        assert!(finish_trash_copy(&source, &target, staged, &dir, tmp.path()).is_err());
+        assert_eq!(std::fs::read(source).unwrap(), b"second replacement");
+        assert_eq!(std::fs::read(target).unwrap(), b"before");
+        assert_eq!(std::fs::read(retained).unwrap(), b"replacement");
     }
 
     #[test]
