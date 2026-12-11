@@ -59,7 +59,7 @@ impl Output {
     pub fn for_source(sample_rate: f64, channels: u64) -> Self {
         let rate = sample_rate.round() as u64;
         Output {
-            sample_rate: if rate > 0 && rate % 11_025 == 0 { 44_100 } else { 48_000 },
+            sample_rate: if rate > 0 && rate.is_multiple_of(11_025) { 44_100 } else { 48_000 },
             channels: match channels {
                 1 => 1,
                 c if c >= 6 => 6,

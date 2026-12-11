@@ -71,10 +71,10 @@ pub async fn get_anime(state: &Host, id: i64) -> AppResult<AnimeDetailView> {
         crate::commands::subscription::annotate(state, view, chrono::Utc::now());
     }
     // 已追的番顺带记下别名，供刷新时确认资源（早于别名功能追的番靠这里补上）
-    if subscription.is_some() {
-        if let Err(e) = svc.save_aliases(id, &detail.aliases).await {
-            tracing::warn!(id, error = %e, "保存别名失败");
-        }
+    if subscription.is_some()
+        && let Err(e) = svc.save_aliases(id, &detail.aliases).await
+    {
+        tracing::warn!(id, error = %e, "保存别名失败");
     }
     Ok(AnimeDetailView { detail, subscription })
 }

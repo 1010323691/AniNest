@@ -72,11 +72,20 @@ export const externalMediaOrigin = () =>
 
 type Handler = () => void;
 const handlers = new Map<string, Set<Handler>>();
+export const SERVER_RECONNECTED_EVENT = "aninest:server-reconnected";
 let source: EventSource | null = null;
 
 /** 网页版后台事件（SSE）：所有组件共用一条连接，断线由浏览器自动重连 */
 export function onServerEvent(event: string, handler: Handler): () => void {
-  if (!source) source = new EventSource("/api/events");
+  if (!source) {
+    source = new EventSource("/api/events");
+    let needsRefresh = false;
+    source.addEventListener("error", () => { needsRefresh = true; });
+    source.addEventListener("open", () => {
+      if (needsRefresh) window.dispatchEvent(new Event(SERVER_RECONNECTED_EVENT));
+      needsRefresh = true;
+    });
+  }
   let set = handlers.get(event);
   if (!set) {
     const fresh = new Set<Handler>();

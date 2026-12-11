@@ -169,10 +169,10 @@ pub async fn resolve(db: &SqlitePool, bangumi: &Bangumi, anime_id: i64) -> AppRe
         .into_iter()
         .find_map(season_number)
         .filter(|n| regular && *n > 1);
-    if marked.is_some() {
-        if let Some(first) = known_first_season(db, &root.name_cn, &root.name, anime_id).await? {
-            root = first;
-        }
+    if marked.is_some()
+        && let Some(first) = known_first_season(db, &root.name_cn, &root.name, anime_id).await?
+    {
+        root = first;
     }
     // 这一季的这一段已归给了别的番（关系或番名有歧义）：两部番同季同偏移会互相覆盖同名集，改为独立目录。
     // 只看按当前规则解析的记录：旧记录稍后也会重新解析，不能挡住新的归属
@@ -349,17 +349,48 @@ pub async fn resolve_pending(db: &SqlitePool, bangumi: &Bangumi) -> AppResult<us
 
 /// 扫描到 `<系列目录>/Season NN/` 下的文件时，按季数与这一季里的集号找到对应的那部番，返回（番剧，本部集号）。
 /// 一季分几部分时，集号落在哪一部的范围就是哪一部；没有集号时取这一季的第一部
-pub async fn season_of_series(db: &SqlitePool, root_id: i64, season: i64, episode: Option<i64>) -> AppResult<Option<(i64, Option<i64>)>> {
+pub async fn season_of_series(
+    db: &SqlitePool,
+    anime_id: i64,
+    season: i64,
+    episode: Option<i64>,
+    directory_title: &str,
+) -> AppResult<Option<(i64, Option<i64>)>> {
+    // 目录直接用了续作的番名时，其集号属于这部番。系列根目录才使用跨分段的整季编号。
+    let member: Option<(i64, i64)> = sqlx::query_as("SELECT root_id, season FROM anime_series WHERE anime_id = ?")
+        .bind(anime_id)
+        .fetch_optional(db)
+        .await?;
+    if let Some((root, member_season)) = member
+        && root != anime_id
+    {
+        return Ok((member_season == season).then_some((anime_id, episode)));
+    }
     let row: Option<(i64, i64)> = sqlx::query_as(
         "SELECT anime_id, episode_offset FROM anime_series WHERE root_id = ? AND season = ? AND episode_offset < ?
          ORDER BY episode_offset DESC, anime_id LIMIT 1",
     )
-    .bind(root_id)
+    .bind(anime_id)
     .bind(season)
     .bind(episode.unwrap_or(1))
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|(id, offset)| (id, episode.map(|e| e - offset))))
+    if let Some((id, offset)) = row {
+        return Ok(Some((id, episode.map(|e| e - offset))));
+    }
+    // 备份不含系列缓存；仅在目录与条目本名吻合且明确写出季数时采用本部集号。
+    let title = super::service::split_year(directory_title).0;
+    if member.is_some() || season <= 1 || season_number(title).map(i64::from) != Some(season) {
+        return Ok(None);
+    }
+    let names: Option<(String, String)> = sqlx::query_as("SELECT name, name_cn FROM anime WHERE id = ?")
+        .bind(anime_id)
+        .fetch_optional(db)
+        .await?;
+    let key = super::service::normalize(title);
+    Ok(names
+        .is_some_and(|(name, cn)| [name, cn].iter().any(|name| super::service::normalize(&sanitize_component(name)) == key))
+        .then_some((anime_id, episode)))
 }
 
 #[cfg(test)]
@@ -430,7 +461,9 @@ mod tests {
         assert_eq!(folder(&db, 2).await.unwrap().unwrap().season, 2);
         let r = root(&db, 3).await.unwrap().unwrap();
         assert_eq!((r.id, r.display_name(), r.air_date.as_deref()), (1, "进击的巨人", Some("2013-04-06")));
-        assert_eq!(season_of_series(&db, 1, 2, Some(5)).await.unwrap(), Some((2, Some(5))));
+        assert_eq!(season_of_series(&db, 1, 2, Some(5), "进击的巨人").await.unwrap(), Some((2, Some(5))));
+        assert_eq!(season_of_series(&db, 2, 2, Some(5), "进击的巨人 第二季").await.unwrap(), Some((2, Some(5))));
+        assert_eq!(season_of_series(&db, 2, 3, Some(5), "进击的巨人 第二季").await.unwrap(), None);
         // 一季分两部分：集号落在第二部分的范围里就是第二部分，集号换回本部编号
         named(&db, 20, "進撃の巨人 Season 3 Part.2", "进击的巨人 第三季 Part.2", "2019-04-29").await;
         sqlx::query("INSERT INTO anime_series (anime_id, root_id, root_name, season, episode_offset, version) VALUES (20, 1, 'x', 3, 12, ?)")
@@ -438,8 +471,8 @@ mod tests {
             .execute(&db)
             .await
             .unwrap();
-        assert_eq!(season_of_series(&db, 1, 3, Some(12)).await.unwrap(), Some((3, Some(12))));
-        assert_eq!(season_of_series(&db, 1, 3, Some(13)).await.unwrap(), Some((20, Some(1))));
+        assert_eq!(season_of_series(&db, 1, 3, Some(12), "进击的巨人").await.unwrap(), Some((3, Some(12))));
+        assert_eq!(season_of_series(&db, 1, 3, Some(13), "进击的巨人").await.unwrap(), Some((20, Some(1))));
         sqlx::query("DELETE FROM anime_series WHERE anime_id = 20").execute(&db).await.unwrap();
 
         // 关系缺失、但番名写了季数：季数以番名为准，并入已解析的同名第一季目录，目录名不带季数

@@ -170,12 +170,13 @@ pub fn check_storage(settings: &Settings) -> StorageStatus {
     if !s.dirs_confirmed {
         issues.push(StorageIssue::Unconfirmed);
     } else {
-        if let Some(root) = media_root() {
-            if (s.download_dir.starts_with(&root) || s.library_dir.starts_with(&root)) && !is_mount_point(&root) {
-                issues.push(StorageIssue::NotMounted {
-                    path: root.display().to_string(),
-                });
-            }
+        if let Some(root) = media_root()
+            && (s.download_dir.starts_with(&root) || s.library_dir.starts_with(&root))
+            && !is_mount_point(&root)
+        {
+            issues.push(StorageIssue::NotMounted {
+                path: root.display().to_string(),
+            });
         }
         if issues.is_empty() {
             for (field, dir) in [("storage.libraryDir", &s.library_dir), ("storage.downloadDir", &s.download_dir)] {
@@ -198,10 +199,11 @@ pub fn check_storage(settings: &Settings) -> StorageStatus {
 /// 已派发任务登记的保存目录是否仍然可用（换了保存位置后旧任务按原路径验证，不自动改指新目录）
 pub fn save_path_available(save_path: &Path) -> bool {
     let Some(parent) = save_path.parent() else { return false };
-    if let Some(root) = media_root() {
-        if save_path.starts_with(&root) && !is_mount_point(&root) {
-            return false;
-        }
+    if let Some(root) = media_root()
+        && save_path.starts_with(&root)
+        && !is_mount_point(&root)
+    {
+        return false;
     }
     parent.is_dir() && probe_writable(parent).is_ok()
 }

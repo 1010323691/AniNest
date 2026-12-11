@@ -1,7 +1,9 @@
+import { useEffect } from "react";
 import { useIsOnlineMode } from "@/hooks/useWatchMode";
 import { type QueryClient, type QueryKey, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { ipc } from "@/services/ipc";
+import { isWeb, SERVER_RECONNECTED_EVENT } from "@/services/runtime";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
@@ -37,6 +39,17 @@ export function refetchFresh(qc: QueryClient, queryKey: QueryKey) {
 /** 后端刷新订阅后自动更新相关数据。挂在应用根部一次即可。 */
 export function useSubscriptionEvents() {
   const qc = useQueryClient();
+  useEffect(() => {
+    if (!isWeb) return;
+    const refresh = () => {
+      for (const key of [
+        queryKeys.subscriptions, queryKeys.library, queryKeys.downloads, queryKeys.settings, queryKeys.sourceStatus,
+        ["anime"], ["library-files"], ["releases"], ["release-groups"], ["draft-status"], ["downgrade-offer"],
+      ]) refetchFresh(qc, key);
+    };
+    window.addEventListener(SERVER_RECONNECTED_EVENT, refresh);
+    return () => window.removeEventListener(SERVER_RECONNECTED_EVENT, refresh);
+  }, [qc]);
   useTauriEvent("subscriptions-changed", () => {
     refetchFresh(qc, queryKeys.subscriptions);
     refetchFresh(qc, ["anime"]);

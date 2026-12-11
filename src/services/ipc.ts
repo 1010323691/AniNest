@@ -227,9 +227,9 @@ export const ipc = {
   importFolder: (path: string) => call<ScanReport>("import_folder", { path }),
   savePlayback: (id: number, position: number, duration: number | null, finished: boolean) =>
     call<void>("save_playback", { id, position, duration, finished }),
-  deleteMediaFile: (id: number) => call<void>("delete_media_file", { id }),
+  deleteMediaFile: (id: number, resumeOnly?: boolean) => call<void>("delete_media_file", { id, resumeOnly }),
   /** 手动标记已看 / 未看（未看会清除播放进度） */
-  setWatched: (ids: number[], watched: boolean) => call<void>("set_watched", { ids, watched }),
+  setWatched: (ids: number[], watched: boolean, allVersions?: boolean) => call<void>("set_watched", { ids, watched, allVersions }),
   /** 同一部番的上一集 / 下一集 */
   adjacentMedia: (id: number, forward: boolean) => call<MediaFile | null>("adjacent_media", { id, forward }),
   /** 把未识别的本地番剧匹配到 Bangumi 条目（只改归属，不移动文件） */

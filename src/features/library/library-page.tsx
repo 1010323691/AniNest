@@ -501,7 +501,9 @@ function ShelfCard({ item }: { item: ShelfItem }) {
   const played = !!local?.lastPlayed;
   const done = !!local && local.unwatched === 0 && local.watched > 0;
   // 状态行：看过的写看到哪一集，没看过的写追番状态，都没有写「未开始」
-  const status = played && local ? watchLabel(local, t) : sub && !(idle && local) ? subscriptionMeta(sub, t, online) : local ? t("library.notStarted") : "";
+  const status = local?.trashPending
+    ? t("library.trashPending")
+    : played && local ? watchLabel(local, t) : sub && !(idle && local) ? subscriptionMeta(sub, t, online) : local ? t("library.notStarted") : "";
   const progress = local && local.episodes > 0 ? Math.min(1, local.watched / local.episodes) : 0;
 
   if (mobile) {

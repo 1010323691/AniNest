@@ -44,6 +44,12 @@ pub struct Http {
     generation: AtomicU64,
 }
 
+pub struct HttpConfiguration {
+    client: Client,
+    public: Client,
+    mirror: Option<MirrorHosts>,
+}
+
 /// 一个缓存键上的请求排队：同一时刻只有一个请求在发
 #[derive(Default)]
 struct Flight {
@@ -65,31 +71,24 @@ impl Http {
         })
     }
 
-    /// 只校验网络设置能否构建客户端，不替换正在使用的客户端
-    pub fn validate(network: &NetworkSettings) -> AppResult<()> {
-        build_client(network, false).map(|_| ())
+    pub fn prepare(network: &NetworkSettings) -> AppResult<HttpConfiguration> {
+        Ok(HttpConfiguration {
+            client: build_client(network, false)?,
+            public: build_client(network, true)?,
+            mirror: network.mirror_hosts(),
+        })
     }
 
-    /// 代理设置变更后重建客户端。
-    pub fn reconfigure(&self, network: &NetworkSettings) -> AppResult<()> {
-        let client = build_client(network, false)?;
-        let public = build_client(network, true)?;
-        if let Ok(mut guard) = self.client.write() {
-            *guard = client;
-        }
-        if let Ok(mut guard) = self.public_client.write() {
-            *guard = public;
-        }
-        if let Ok(mut guard) = self.bangumi_mirror.write() {
-            *guard = network.mirror_hosts();
-        }
-        // 旧设置下还在跑的请求不再让新请求排队等它、沿用它的失败：新请求各自重新发
+    /// 应用已校验的网络配置，并释放等待旧配置请求的调用。
+    pub fn install(&self, config: HttpConfiguration) {
+        *self.client.write().unwrap_or_else(|e| e.into_inner()) = config.client;
+        *self.public_client.write().unwrap_or_else(|e| e.into_inner()) = config.public;
+        *self.bangumi_mirror.write().unwrap_or_else(|e| e.into_inner()) = config.mirror;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.inflight.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        Ok(())
     }
 
-    /// 当前网络设置版本（见 [`Self::reconfigure`]）
+    /// 当前网络设置版本（见 [`Self::install`]）
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
@@ -278,10 +277,10 @@ impl Http {
                 return Ok(hit);
             }
             // 等待期间别人刚请求失败：直接沿用
-            if flight.finished.load(Ordering::SeqCst) != joined {
-                if let Some(e) = failed.as_ref() {
-                    return row.ok_or_else(|| e.replicate());
-                }
+            if flight.finished.load(Ordering::SeqCst) != joined
+                && let Some(e) = failed.as_ref()
+            {
+                return row.ok_or_else(|| e.replicate());
             }
             let outcome = fetch().await;
             *failed = outcome.as_ref().err().map(AppError::replicate);
@@ -390,10 +389,10 @@ async fn ensure_public(url: &str) -> AppResult<()> {
         return Err(blocked());
     }
     let port = parsed.port_or_known_default().unwrap_or(80);
-    if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
-        if addrs.into_iter().any(|a| is_private_ip(a.ip())) {
-            return Err(blocked());
-        }
+    if let Ok(addrs) = tokio::net::lookup_host((host, port)).await
+        && addrs.into_iter().any(|a| is_private_ip(a.ip()))
+    {
+        return Err(blocked());
     }
     Ok(())
 }
@@ -572,7 +571,7 @@ mod tests {
         let before = http.generation();
         let (old, new) = tokio::join!(http.cached_entry("k", ttl, false, stuck), async {
             started.notified().await;
-            http.reconfigure(&Default::default()).unwrap();
+            http.install(Http::prepare(&Default::default()).unwrap());
             let new = tokio::time::timeout(Duration::from_secs(1), http.cached_entry("k", ttl, false, fresh)).await;
             // 新请求结束后旧请求才失败，且不能把新请求的排队记录删掉
             let _late = http.join_flight("k");

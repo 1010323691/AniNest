@@ -233,7 +233,9 @@
       "save": "Save",
       "changed": "Password changed",
       "logout": "Sign out",
-      "logoutHint": "Sign out of this browser"
+      "logoutHint": "Sign out of this browser",
+      "logoutDesktopHint": "Sign out of this client",
+      "logoutFailed": "Sign-out could not fully complete"
     },
     "notification": {
       "test": "Test",
@@ -374,7 +376,7 @@
     "refreshedNew": "Found {{count}} new episodes",
     "refreshedNone": "No new episodes",
     "refreshFailed": "Check failed",
-    "unfollowDeleteDesc": "Stops following and deletes its download tasks, downloaded files and its library folder. This cannot be undone.",
+    "unfollowDeleteDesc": "Stops following and deletes its download tasks, downloaded files, and its registered library videos and subtitles. This cannot be undone.",
     "archive": "Archive",
     "unarchive": "Unarchive",
     "archived": "Archived",
@@ -692,6 +694,8 @@
     "episodes": "{{count}} episodes",
     "viewAnime": "Anime details",
     "fileMissing": "File missing",
+    "trashPending": "Pending recycle",
+    "retryTrash": "Retry recycling",
     "delete": "Delete",
     "deleteTitle": "Delete this episode?",
     "deleteDesc": "The file is moved to the Recycle Bin. Where there is none (web version, network drives), it goes to the library's .aninest-trash folder and is kept for 30 days, so you can still restore it. Watch history is kept. Deleting all of a show's files (with no episodes still downloading) also unfollows it and cleans up its copies in the download folder.",
@@ -920,6 +924,7 @@
     "serverUpdatingHint": "The server is pulling v{{version}} and recreating the container. The client will reconnect automatically."
   },
   "errors": {
+    "episodeRangeRequired": "Choose a download range for this long series first",
     "remoteUrlInvalid": "Invalid server URL. Enter a full http:// or https:// address",
     "remoteUrlScheme": "Only http:// and https:// URLs are supported",
     "remoteUrlNoCredentials": "Server URL cannot contain embedded credentials",
@@ -969,6 +974,9 @@
     "noSites": "No sources yet: paste a source site link in Settings to add one",
     "noEnabledSites": "All sources are disabled: enable at least one in Settings",
     "confirmEpisode": "Please confirm this release's episode number first",
+    "rescanFilmGroups": "Rescan the library, then match each film separately",
+    "rescanSeasonGroups": "Rescan the library, then match each season separately",
+    "remoteLogoutUnconfirmed": "Signed out of this client. Could not verify session revocation on the server",
     "episodeUnknown": "Couldn't detect the episode of this release, so it can't be used as a replacement",
     "resetOnlySingle": "Only single-episode subscription downloads can be reset",
     "engineDownRemove": "The download engine isn't running, so this task can't be removed right now",

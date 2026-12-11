@@ -382,7 +382,7 @@ struct BitWriter {
 impl BitWriter {
     fn put(&mut self, n: usize, v: u32) {
         for i in (0..n).rev() {
-            if self.used % 8 == 0 {
+            if self.used.is_multiple_of(8) {
                 self.out.push(0);
             }
             if let Some(last) = self.out.last_mut() {

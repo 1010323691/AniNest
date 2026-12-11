@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::config::{Settings, apply_patch, save_settings, secret};
 use crate::core::host::Host;
 use crate::core::{AppError, AppResult};
+use crate::providers::http::{Http, HttpConfiguration};
 
 /// 宿主设置变化（业务模式等）：连接同一宿主的其他客户端据此重新读取
 pub const EVENT_SETTINGS_CHANGED: &str = "settings-changed";
@@ -54,48 +55,50 @@ fn ensure_writable(field: &str, dir: &Path) -> AppResult<()> {
         .map_err(|e| AppError::validation_t(field, "dirNotWritable", &[("detail", e.to_string())], format!("目录无法写入：{e}")))
 }
 
-/// 顺序：先做不产生副作用的校验，再落库，最后应用运行时变更。
-/// 开机启动这类外部副作用失败时回滚已保存的设置，保证返回失败时系统、内存与数据库一致。
-pub(crate) async fn apply(state: &Host, guard: &mut Settings, mut next: Settings) -> AppResult<Settings> {
-    // 显式保存目录即确认；只确认建议路径（不改路径）时同样要能写入
-    let dirs_changed = guard.storage.download_dir != next.storage.download_dir || guard.storage.library_dir != next.storage.library_dir;
-    if dirs_changed {
+/// 显式保存目录即确认保存位置（在线追番模式下可以先不配置目录）
+fn normalize_storage(guard: &Settings, next: &mut Settings) {
+    if guard.storage.download_dir != next.storage.download_dir || guard.storage.library_dir != next.storage.library_dir {
         next.storage.dirs_confirmed = true;
     }
-    if next.storage.dirs_confirmed && !guard.storage.dirs_confirmed && !dirs_changed {
-        #[cfg(feature = "desktop")]
-        {
-            crate::core::path_guard::validate_local_business_path("storage.downloadDir", &next.storage.download_dir, &state.paths.root)?;
-            crate::core::path_guard::validate_local_business_path("storage.libraryDir", &next.storage.library_dir, &state.paths.root)?;
-        }
-        ensure_writable("storage.libraryDir", &next.storage.library_dir)?;
-        ensure_writable("storage.downloadDir", &next.storage.download_dir)?;
-    }
-    let mode_changed = guard.general.watch_mode != next.general.watch_mode;
-    if mode_changed {
-        // 切换开始先关闭新派发入口：持久化与目录检查完成后再按结果打开
-        state.gate.close_for_switch(crate::core::policy::decide(next.general.watch_mode, false));
-    }
+}
+
+pub(super) fn prepare(_state: &Host, guard: &Settings, next: &Settings) -> AppResult<Option<HttpConfiguration>> {
     if guard.storage.download_dir != next.storage.download_dir {
         #[cfg(feature = "desktop")]
-        crate::core::path_guard::validate_local_business_path("storage.downloadDir", &next.storage.download_dir, &state.paths.root)?;
+        crate::core::path_guard::validate_local_business_path("storage.downloadDir", &next.storage.download_dir, &_state.paths.root)?;
         super::app::ensure_browsable("storage.downloadDir", &next.storage.download_dir)?;
         ensure_writable("storage.downloadDir", &next.storage.download_dir)?;
     }
     if guard.storage.library_dir != next.storage.library_dir {
         #[cfg(feature = "desktop")]
-        crate::core::path_guard::validate_local_business_path("storage.libraryDir", &next.storage.library_dir, &state.paths.root)?;
+        crate::core::path_guard::validate_local_business_path("storage.libraryDir", &next.storage.library_dir, &_state.paths.root)?;
         super::app::ensure_browsable("storage.libraryDir", &next.storage.library_dir)?;
         ensure_writable("storage.libraryDir", &next.storage.library_dir)?;
     }
-    if guard.network != next.network {
-        crate::providers::http::Http::validate(&next.network)?;
+    // 只确认建议路径（不改路径）时同样要能写入
+    let dirs_changed = guard.storage.download_dir != next.storage.download_dir || guard.storage.library_dir != next.storage.library_dir;
+    if next.storage.dirs_confirmed && !guard.storage.dirs_confirmed && !dirs_changed {
+        #[cfg(feature = "desktop")]
+        {
+            crate::core::path_guard::validate_local_business_path("storage.downloadDir", &next.storage.download_dir, &_state.paths.root)?;
+            crate::core::path_guard::validate_local_business_path("storage.libraryDir", &next.storage.library_dir, &_state.paths.root)?;
+        }
+        ensure_writable("storage.libraryDir", &next.storage.library_dir)?;
+        ensure_writable("storage.downloadDir", &next.storage.download_dir)?;
     }
-    // 代理也作用于 BT 流量：网络设置变化同样要同步给下载内核
-    let download_changed =
-        guard.download != next.download || guard.storage.download_dir != next.storage.download_dir || guard.network.proxy_url != next.network.proxy_url;
-    // 换了资源来源或增删了资源站：立即按新来源刷新全部订阅
-    let source_changed = guard.subscription.source != next.subscription.source || guard.subscription.sites != next.subscription.sites;
+    (guard.network != next.network).then(|| Http::prepare(&next.network)).transpose()
+}
+
+/// 顺序：先做不产生副作用的校验，再落库，最后应用运行时变更。
+/// 开机启动这类外部副作用失败时回滚已保存的设置，保证返回失败时系统、内存与数据库一致。
+async fn apply(state: &Host, guard: &mut Settings, mut next: Settings) -> AppResult<Settings> {
+    normalize_storage(guard, &mut next);
+    let network = prepare(state, guard, &next)?;
+    let mode_changed = guard.general.watch_mode != next.general.watch_mode;
+    if mode_changed {
+        // 切换开始先关闭新派发入口：持久化与目录检查完成后再按结果打开
+        state.gate.close_for_switch(crate::core::policy::decide(next.general.watch_mode, false));
+    }
     if let Err(e) = save_settings(&state.db, &next).await {
         if mode_changed {
             // 保存失败回到旧的有效状态
@@ -103,24 +106,36 @@ pub(crate) async fn apply(state: &Host, guard: &mut Settings, mut next: Settings
         }
         return Err(e);
     }
-    if guard.general.launch_at_login != next.general.launch_at_login {
-        if let Err(e) = state.platform().set_launch_at_login(next.general.launch_at_login) {
-            if let Err(re) = save_settings(&state.db, guard).await {
-                tracing::error!(error = %re, "回滚设置失败");
-            }
-            return Err(e);
+    if guard.general.launch_at_login != next.general.launch_at_login
+        && let Err(e) = state.platform().set_launch_at_login(next.general.launch_at_login)
+    {
+        if let Err(re) = save_settings(&state.db, guard).await {
+            tracing::error!(error = %re, "回滚设置失败");
         }
+        if mode_changed {
+            crate::downloader::runner::refresh_gate(state, guard).await;
+        }
+        return Err(e);
     }
-    if guard.network != next.network {
-        state.http.reconfigure(&next.network)?;
+    Ok(publish(state, guard, next, network).await)
+}
+
+pub(super) async fn publish(state: &Host, guard: &mut Settings, next: Settings, network: Option<HttpConfiguration>) -> Settings {
+    let download_changed =
+        guard.download != next.download || guard.storage.download_dir != next.storage.download_dir || guard.network.proxy_url != next.network.proxy_url;
+    let source_changed = guard.subscription.source != next.subscription.source || guard.subscription.sites != next.subscription.sites;
+    let mode_changed = guard.general.watch_mode != next.general.watch_mode;
+    let dirs_changed = guard.storage.download_dir != next.storage.download_dir || guard.storage.library_dir != next.storage.library_dir;
+    if let Some(network) = network {
+        state.http.install(network);
     }
     if guard.network.proxy_url != next.network.proxy_url {
         state.bangumi.set_official_reachable(true);
     }
-    if guard.diagnostics.log_level != next.diagnostics.log_level {
-        if let Err(e) = state.log.set_level(next.diagnostics.log_level) {
-            tracing::warn!(error = %e, "切换日志级别失败");
-        }
+    if guard.diagnostics.log_level != next.diagnostics.log_level
+        && let Err(e) = state.log.set_level(next.diagnostics.log_level)
+    {
+        tracing::warn!(error = %e, "切换日志级别失败");
     }
     if guard.general.language != next.general.language {
         state.platform().set_language(next.general.language);
@@ -130,10 +145,8 @@ pub(crate) async fn apply(state: &Host, guard: &mut Settings, mut next: Settings
     state.minimize_to_tray.store(next.general.minimize_to_tray, Ordering::Relaxed);
     tracing::info!("设置已更新");
 
-    if download_changed {
-        if let Err(e) = state.engine.apply_settings(&next).await {
-            tracing::warn!(error = %e, "同步下载设置失败");
-        }
+    if download_changed && let Err(e) = state.engine.apply_settings(&next).await {
+        tracing::warn!(error = %e, "同步下载设置失败");
     }
     if mode_changed || dirs_changed || next.storage.dirs_confirmed != guard_storage_confirmed {
         let (prev, now) = crate::downloader::runner::refresh_gate(state, &next).await;
@@ -151,7 +164,7 @@ pub(crate) async fn apply(state: &Host, guard: &mut Settings, mut next: Settings
     if source_changed {
         state.trigger_refresh();
     }
-    Ok(next)
+    next
 }
 
 /// 业务模式与自动下载状态：界面据此显示模式、保存位置是否就绪与需要配置的项。

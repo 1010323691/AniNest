@@ -209,10 +209,10 @@ fn resume_target(episodes: &[PlayEpisode]) -> Option<String> {
         if !p.finished && p.position > 0.0 {
             return Some(e.key.clone());
         }
-        if let Some(i) = episodes.iter().position(|x| x.key == e.key) {
-            if let Some(next) = episodes[i + 1..].iter().find(|x| x.kind == e.kind && x.aired) {
-                return Some(next.key.clone());
-            }
+        if let Some(i) = episodes.iter().position(|x| x.key == e.key)
+            && let Some(next) = episodes[i + 1..].iter().find(|x| x.kind == e.kind && x.aired)
+        {
+            return Some(next.key.clone());
         }
     }
     episodes

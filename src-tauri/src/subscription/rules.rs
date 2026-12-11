@@ -315,10 +315,10 @@ fn passes_filters(p: &Prefs, c: &Candidate) -> bool {
     if resolution_tier(p, c).is_err() {
         return false;
     }
-    if let Some(group) = p.group.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
-        if !c.group.as_deref().is_some_and(|g| g.trim().eq_ignore_ascii_case(group)) {
-            return false;
-        }
+    if let Some(group) = p.group.as_deref().map(str::trim).filter(|g| !g.is_empty())
+        && !c.group.as_deref().is_some_and(|g| g.trim().eq_ignore_ascii_case(group))
+    {
+        return false;
     }
     p.version.as_ref().is_none_or(|v| v.matches(c))
 }
@@ -433,31 +433,31 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
     let mut out = Vec::new();
 
     // 已完结：合集
-    if p.completed {
-        if let Some(total) = p.total_eps.filter(|t| *t > 0) {
-            let missing: Vec<u32> = (1..=total).filter(|e| !covered.contains(e)).collect();
-            if !missing.is_empty() {
-                let best = candidates
-                    .iter()
-                    .filter(|c| c.is_batch && passes_filters(p, c) && subtitle_ok(p, c))
-                    // 合集只选首选档位的：降级档位的合集会挡掉同集的首选单集
-                    .filter(|c| !degraded(p, c))
-                    // 合集要覆盖全部缺集，且不能包含手动锁定的集：下载整个合集会在整理时替换掉用户选的版本
-                    .filter(|c| {
-                        matches!((c.episode, c.ep_to), (Some(a), Some(b))
+    if p.completed
+        && let Some(total) = p.total_eps.filter(|t| *t > 0)
+    {
+        let missing: Vec<u32> = (1..=total).filter(|e| !covered.contains(e)).collect();
+        if !missing.is_empty() {
+            let best = candidates
+                .iter()
+                .filter(|c| c.is_batch && passes_filters(p, c) && subtitle_ok(p, c))
+                // 合集只选首选档位的：降级档位的合集会挡掉同集的首选单集
+                .filter(|c| !degraded(p, c))
+                // 合集要覆盖全部缺集，且不能包含手动锁定的集：下载整个合集会在整理时替换掉用户选的版本
+                .filter(|c| {
+                    matches!((c.episode, c.ep_to), (Some(a), Some(b))
                             if missing.iter().all(|e| (a..=b).contains(e)) && !locked.iter().any(|e| (a..=b).contains(e)))
-                    })
-                    .map(|c| (c, score(p, c, continuity)))
-                    .max_by(|(a, (sa, _)), (b, (sb, _))| pick_order((a, *sa), (b, *sb)));
-                if let Some((c, (_, why))) = best {
-                    covered.extend(c.episode.unwrap_or(1)..=c.ep_to.unwrap_or(total));
-                    let mut reason = vec!["合集".to_owned()];
-                    reason.extend(why);
-                    out.push(Selection {
-                        id: c.id,
-                        reason: reason.join(" · "),
-                    });
-                }
+                })
+                .map(|c| (c, score(p, c, continuity)))
+                .max_by(|(a, (sa, _)), (b, (sb, _))| pick_order((a, *sa), (b, *sb)));
+            if let Some((c, (_, why))) = best {
+                covered.extend(c.episode.unwrap_or(1)..=c.ep_to.unwrap_or(total));
+                let mut reason = vec!["合集".to_owned()];
+                reason.extend(why);
+                out.push(Selection {
+                    id: c.id,
+                    reason: reason.join(" · "),
+                });
             }
         }
     }

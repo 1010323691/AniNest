@@ -20,7 +20,12 @@ pub async fn match_imported(db: &SqlitePool, bangumi: &Bangumi, web: bool, root:
     let mut matched = 0;
     let mut ids = Vec::new();
     for (title, path) in titles.iter().take(MAX_LOOKUPS) {
-        let page = match bangumi.search(title, 0, web).await {
+        let film = super::service::film_key(Path::new(path));
+        let name = film
+            .as_ref()
+            .map_or_else(|| super::service::title_without_season_group(title), |(_, leaf)| leaf.as_str());
+        let (name, named_year) = super::service::split_year(name);
+        let page = match bangumi.search(name, 0, web).await {
             Ok(page) => page,
             // 连不上 Bangumi：不再逐个等超时，剩下的都留给手动匹配
             Err(e @ AppError::Network(_)) => {
@@ -32,7 +37,7 @@ pub async fn match_imported(db: &SqlitePool, bangumi: &Bangumi, web: bool, root:
                 continue;
             }
         };
-        let Some(hit) = pick(title, year_in(path), &page.items) else {
+        let Some(hit) = pick(name, named_year.or_else(|| year_in(path)), &page.items) else {
             tracing::info!(title, candidates = page.items.len(), "自动匹配没有明确结果，留待手动匹配");
             continue;
         };
@@ -81,7 +86,13 @@ fn pick<'a>(title: &str, year: Option<&str>, items: &'a [AnimeSummary]) -> Optio
                 .collect(),
             None => Vec::new(),
         };
-        let group = if by_year.is_empty() { group } else { by_year };
+        let group = if year.is_none() {
+            group
+        } else if by_year.is_empty() {
+            group.into_iter().filter(|a| a.air_date.is_none()).collect()
+        } else {
+            by_year
+        };
         match group.as_slice() {
             [one] => return Some(one),
             [] => continue,

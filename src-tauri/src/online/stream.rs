@@ -259,10 +259,10 @@ impl Manager {
             return Err(AppError::conflict_t("onlineClosed", "服务正在退出"));
         }
         let settings = host.settings.read().await.clone();
-        if let Some(id) = self.state.lock().await.idem.get(&(owner.to_owned(), idem.to_owned())).cloned() {
-            if let Ok(v) = self.view(&id, owner).await {
-                return Ok(v);
-            }
+        if let Some(id) = self.state.lock().await.idem.get(&(owner.to_owned(), idem.to_owned())).cloned()
+            && let Ok(v) = self.view(&id, owner).await
+        {
+            return Ok(v);
         }
         {
             let st = self.state.lock().await;
@@ -747,10 +747,8 @@ impl Manager {
             *last = Some(sig);
             changed
         };
-        if changed {
-            if let Err(e) = host.engine.apply_settings(&library).await {
-                tracing::debug!(error = %e, "调整资源库内核速率失败");
-            }
+        if changed && let Err(e) = host.engine.apply_settings(&library).await {
+            tracing::debug!(error = %e, "调整资源库内核速率失败");
         }
     }
 
@@ -760,10 +758,10 @@ impl Manager {
         let dir = self.cache_dir.clone();
         let need = need.unwrap_or(0);
         let res = tokio::task::spawn_blocking(move || clean_dir(&dir, &in_use, need)).await;
-        if let Ok(Some(n)) = res.map_err(|_| ()) {
-            if n > 0 {
-                tracing::info!(n, "已回收在线播放缓存");
-            }
+        if let Ok(Some(n)) = res.map_err(|_| ())
+            && n > 0
+        {
+            tracing::info!(n, "已回收在线播放缓存");
         }
     }
 

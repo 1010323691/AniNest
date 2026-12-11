@@ -46,7 +46,7 @@ export function usePlay() {
         await ipc.stopPlayer().catch(() => {});
         if (playing) file = (await ipc.listLibraryFiles(f.animeId, f.title).catch(() => [])).find((x) => x.id === f.id) ?? f;
       }
-      useWebPlayer.setState({ file });
+      useWebPlayer.getState().setFile(file);
     },
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["player"] }),
     onError: (e) => toast.error(t("player.failed"), e.message),

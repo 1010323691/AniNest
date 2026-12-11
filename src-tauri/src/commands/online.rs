@@ -108,10 +108,10 @@ pub async fn create_stream(
     if idem_key.is_empty() || idem_key.len() > 80 {
         return Err(AppError::validation("idemKey", "请求标识无效"));
     }
-    if fallback.is_none() {
-        if let Some(media_id) = catalog::local_media(state, anime_id, &key).await? {
-            return Ok(StreamStart::Local { media_id });
-        }
+    if fallback.is_none()
+        && let Some(media_id) = catalog::local_media(state, anime_id, &key).await?
+    {
+        return Ok(StreamStart::Local { media_id });
     }
     if state.settings.read().await.general.watch_mode != crate::config::WatchMode::Online {
         return Err(AppError::conflict_t("onlineModeOnly", "只有在线追番模式可以在线播放"));

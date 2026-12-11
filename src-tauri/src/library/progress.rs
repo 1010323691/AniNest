@@ -175,10 +175,10 @@ pub async fn save(db: &SqlitePool, anime_id: i64, key: &EpisodeKey, position: f6
     .bind(seq)
     .execute(db)
     .await?;
-    if res.rows_affected() > 0 {
-        if let Some(ep) = key.main_episode() {
-            mirror_to_media(db, anime_id, ep, position, duration, finished).await?;
-        }
+    if res.rows_affected() > 0
+        && let Some(ep) = key.main_episode()
+    {
+        mirror_to_media(db, anime_id, ep, position, duration, finished).await?;
     }
     Ok(res.rows_affected() > 0)
 }
