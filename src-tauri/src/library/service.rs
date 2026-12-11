@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use sqlx::{FromRow, SqlitePool};
 
-use super::fsutil::{discard_if_present, inside_library, is_subtitle, is_video, long_path, sanitize_component, special_path, subtitle_lang, subtitle_path};
+use super::fsutil::{
+    discard_registered, inside_library, is_subtitle, is_video, long_path, sanitize_component, special_path, staged_trash_file, subtitle_lang, subtitle_path,
+};
 use super::series::Folder;
 use crate::core::{AppError, AppResult};
 use crate::providers::release_parser::parse_title;
@@ -22,6 +24,7 @@ pub struct MediaFile {
     pub size: i64,
     pub source: String,
     pub missing: bool,
+    pub trash_pending: bool,
     pub added_at: String,
     pub position: Option<f64>,
     pub duration: Option<f64>,
@@ -40,6 +43,7 @@ pub struct LibraryEntry {
     pub episodes: i64,
     pub watched: i64,
     pub total_size: i64,
+    pub trash_pending: bool,
     pub last_added: String,
     pub last_played: Option<String>,
     /// 还没看完的集（文件仍在）
@@ -77,9 +81,42 @@ fn dir_prefix(root: &Path) -> String {
     prefix
 }
 
-const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path, m.size, m.source, m.missing, m.added_at,
+const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path, m.size, m.source, m.missing, m.trash_pending, m.added_at,
     h.position, h.duration, h.finished, h.updated_at AS played_at
     FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id AND h.reset = 0";
+
+struct FileObservation {
+    size: Option<i64>,
+    trash_pending: bool,
+}
+
+impl FileObservation {
+    fn read(path: &Path, was_pending: bool) -> Self {
+        let size = std::fs::symlink_metadata(long_path(path))
+            .ok()
+            .filter(|metadata| metadata.is_file() && metadata.len() > 0)
+            .map(|metadata| i64::try_from(metadata.len()).unwrap_or(i64::MAX));
+        let trash_pending = match staged_trash_file(path) {
+            Ok(Some(_)) => true,
+            // 磁盘暂时离线时不能把已知暂存当成已回收。原路径上的文件已恢复后可清除标记。
+            Ok(None) => was_pending && size.is_none(),
+            Err(_) => was_pending,
+        };
+        Self { size, trash_pending }
+    }
+
+    async fn save(&self, tx: &mut sqlx::SqliteConnection, id: i64, path: &str) -> AppResult<()> {
+        sqlx::query("UPDATE media_file SET missing = ?, size = COALESCE(?, size), trash_pending = ? WHERE id = ? AND path = ? AND deleted = 0")
+            .bind(self.size.is_none())
+            .bind(self.size)
+            .bind(self.trash_pending)
+            .bind(id)
+            .bind(path)
+            .execute(&mut *tx)
+            .await?;
+        Ok(())
+    }
+}
 
 /// (媒体文件 ID, 来源, 路径, 集数, 目录名, 年份, 季数, 系列第一季 ID, 位置已由系列整理确认)
 type MigrateRow = (
@@ -221,18 +258,19 @@ impl Library<'_> {
             "WITH f AS (
                 SELECT m.*, h.finished, h.updated_at AS played, COALESCE(CAST(m.anime_id AS TEXT), 't:' || m.title) AS k
                 FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id AND h.reset = 0
-                WHERE m.missing = 0 OR (m.deleted = 1 AND h.finished = 1)
+                WHERE m.missing = 0 OR m.trash_pending = 1 OR (m.deleted = 1 AND h.finished = 1)
              ), lp AS (SELECT k, MAX(played) AS last_played FROM f GROUP BY k)
              SELECT f.anime_id, COALESCE(NULLIF(a.name_cn, ''), a.name, f.title) AS title, a.cover,
                     COUNT(*) AS episodes, SUM(CASE WHEN f.finished = 1 THEN 1 ELSE 0 END) AS watched,
-                    SUM(CASE WHEN f.missing = 0 THEN f.size ELSE 0 END) AS total_size, MAX(f.added_at) AS last_added, lp.last_played,
+                    SUM(CASE WHEN f.missing = 0 THEN f.size ELSE 0 END) AS total_size, MAX(f.trash_pending) AS trash_pending,
+                    MAX(f.added_at) AS last_added, lp.last_played,
                     SUM(CASE WHEN f.missing = 0 AND COALESCE(f.finished, 0) = 0 THEN 1 ELSE 0 END) AS unwatched,
                     SUM(CASE WHEN f.missing = 0 AND f.played IS NULL AND lp.last_played IS NOT NULL AND f.added_at > lp.last_played THEN 1 ELSE 0 END) AS new_episodes,
                     MAX(CASE WHEN f.played = lp.last_played THEN f.episode END) AS last_episode,
                     MAX(CASE WHEN f.played = lp.last_played THEN COALESCE(f.finished, 0) END) AS last_finished
              FROM f JOIN lp ON lp.k = f.k LEFT JOIN anime a ON a.id = f.anime_id
              GROUP BY f.k
-             HAVING SUM(CASE WHEN f.missing = 0 THEN 1 ELSE 0 END) > 0
+             HAVING SUM(CASE WHEN f.missing = 0 OR f.trash_pending = 1 THEN 1 ELSE 0 END) > 0
              ORDER BY lp.last_played IS NULL, lp.last_played DESC, MAX(f.added_at) DESC",
         )
         .fetch_all(self.db)
@@ -342,47 +380,48 @@ impl Library<'_> {
     /// 把未识别的本地番剧（按标题分组）归到一个番剧条目下；条目须已在 `anime` 表中。返回改动的文件数
     pub async fn match_title(&self, title: &str, anime_id: i64) -> AppResult<u64> {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let files: Vec<(i64, String)> = sqlx::query_as("SELECT id, path FROM media_file WHERE anime_id IS NULL AND title = ?")
+        let files: Vec<(i64, String, bool, bool)> = sqlx::query_as("SELECT id, path, deleted, missing FROM media_file WHERE anime_id IS NULL AND title = ?")
             .bind(title)
             .fetch_all(&mut *tx)
             .await?;
-        let films: HashSet<_> = files.iter().filter_map(|(_, path)| film_key(Path::new(path))).collect();
-        if films.len() > 1 || (!films.is_empty() && files.iter().any(|(_, path)| !is_film_layout(Path::new(path)))) {
-            return Err(AppError::validation_t(
-                "title",
-                "rescanFilmGroups",
-                &[],
-                "请先重新扫描媒体库，再分别匹配每部剧场版",
-            ));
+        // 当前卡片由仍在库中的文件划分。旧记录只有能确认属同一季或同一部电影时才一起匹配。
+        let has_present = files.iter().any(|(_, _, deleted, missing)| !deleted && !missing);
+        let mut anchors = files.iter().filter(|(_, _, deleted, missing)| !deleted && (!has_present || !missing));
+        let Some((_, path, _, _)) = anchors.next() else { return Ok(0) };
+        let group = match_group(Path::new(path));
+        for (_, other, _, _) in anchors {
+            let other = match_group(Path::new(other));
+            if other == group {
+                continue;
+            }
+            return Err(if matches!((&group, other), (MatchGroup::Season(_), MatchGroup::Season(_))) {
+                AppError::validation_t("title", "rescanSeasonGroups", &[], "请先重新扫描媒体库，再分别匹配每一季")
+            } else {
+                AppError::validation_t("title", "rescanFilmGroups", &[], "请先重新扫描媒体库，再分别匹配每部剧场版")
+            });
         }
-        let seasons: HashSet<_> = files
-            .iter()
-            .filter(|(_, path)| !is_film_layout(Path::new(path)))
-            .map(|(_, path)| season_of(Path::new(path)))
-            .collect();
-        if seasons.len() > 1 {
-            return Err(AppError::validation_t(
-                "title",
-                "rescanSeasonGroups",
-                &[],
-                "请先重新扫描媒体库，再分别匹配每一季",
-            ));
-        }
-        for (id, path) in &files {
-            let (episode, deleted): (Option<i64>, bool) =
-                sqlx::query_as("UPDATE media_file SET anime_id = ?, episode = CASE WHEN ? THEN 1 ELSE episode END WHERE id = ? RETURNING episode, deleted")
+        let mut matched = 0;
+        for (id, path, deleted, _) in &files {
+            if match_group(Path::new(path)) != group {
+                continue;
+            }
+            let episode: Option<i64> =
+                sqlx::query_scalar("UPDATE media_file SET anime_id = ?, episode = CASE WHEN ? THEN 1 ELSE episode END WHERE id = ? RETURNING episode")
                     .bind(anime_id)
-                    .bind(is_film_layout(Path::new(path)))
+                    .bind(matches!(group, MatchGroup::Film(..)))
                     .bind(id)
                     .fetch_one(&mut *tx)
                     .await?;
-            if let (Some(episode), false) = (episode, deleted) {
-                Self::inherit_history(&mut tx, *id, Some(anime_id), title, episode, false).await?;
+            if !deleted {
+                matched += 1;
+                if let Some(episode) = episode {
+                    Self::inherit_history(&mut tx, *id, Some(anime_id), title, episode, false).await?;
+                }
             }
         }
         Self::restore_pending(&mut tx, None).await?;
         tx.commit().await?;
-        Ok(files.len() as u64)
+        Ok(matched)
     }
 
     /// 某个目录下仍未识别的番名，每个番名附一条文件路径（用来取目录里的年份）
@@ -467,18 +506,25 @@ impl Library<'_> {
 
     /// 文件已从磁盘移走后移除登记：有观看记录的保留为「已删除」，同一集重新入库时接上记录（见 [`Self::register`]）
     pub async fn forget(&self, id: i64) -> AppResult<()> {
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        sqlx::query("DELETE FROM media_move WHERE media_file_id = ? OR video_move_id IN (SELECT id FROM media_move WHERE media_file_id = ?)")
+            .bind(id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
         let watched: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM playback_history WHERE media_file_id = ?")
             .bind(id)
-            .fetch_optional(self.db)
+            .fetch_optional(&mut *tx)
             .await?;
         if watched.is_some() {
-            sqlx::query("UPDATE media_file SET deleted = 1, missing = 1 WHERE id = ?")
+            sqlx::query("UPDATE media_file SET deleted = 1, missing = 1, trash_pending = 0 WHERE id = ?")
                 .bind(id)
-                .execute(self.db)
+                .execute(&mut *tx)
                 .await?;
         } else {
-            sqlx::query("DELETE FROM media_file WHERE id = ?").bind(id).execute(self.db).await?;
+            sqlx::query("DELETE FROM media_file WHERE id = ?").bind(id).execute(&mut *tx).await?;
         }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -587,32 +633,27 @@ impl Library<'_> {
 
     /// 标记已不存在或大小为 0 的文件，返回这次新发现缺失的文件数（一直缺失的不重复计数，免得每次打开都提示）。
     pub async fn check_integrity(&self) -> AppResult<usize> {
-        let rows: Vec<(i64, String, bool, i64)> = sqlx::query_as("SELECT id, path, missing, size FROM media_file WHERE deleted = 0")
+        let rows: Vec<(i64, String, bool, i64, bool)> = sqlx::query_as("SELECT id, path, missing, size, trash_pending FROM media_file WHERE deleted = 0")
             .fetch_all(self.db)
             .await?;
         let probed = tokio::task::spawn_blocking(move || {
             rows.into_iter()
-                .filter_map(|(id, path, missing, size)| {
-                    let current = std::fs::symlink_metadata(long_path(Path::new(&path)))
-                        .ok()
-                        .filter(|m| m.is_file() && m.len() > 0)
-                        .map(|m| i64::try_from(m.len()).unwrap_or(i64::MAX));
-                    (current.is_none() != missing || current.is_some_and(|bytes| bytes != size)).then_some((id, path, current, missing))
+                .filter_map(|(id, path, missing, size, pending)| {
+                    let current = FileObservation::read(Path::new(&path), pending);
+                    (current.size.is_none() != missing || current.size.is_some_and(|bytes| bytes != size) || current.trash_pending != pending)
+                        .then_some((id, path, current, missing))
                 })
                 .collect::<Vec<_>>()
         })
         .await
         .map_err(|e| AppError::Platform(e.to_string()))?;
-        let missing = probed.iter().filter(|(_, _, now, was)| now.is_none() && !*was).count();
+        let missing = probed
+            .iter()
+            .filter(|(_, _, now, was)| now.size.is_none() && !now.trash_pending && !*was)
+            .count();
         let mut tx = self.db.begin().await?;
-        for (id, path, size, _) in probed {
-            sqlx::query("UPDATE media_file SET missing = ?, size = COALESCE(?, size) WHERE id = ? AND path = ? AND deleted = 0")
-                .bind(size.is_none())
-                .bind(size)
-                .bind(id)
-                .bind(path)
-                .execute(&mut *tx)
-                .await?;
+        for (id, path, observation, _) in probed {
+            observation.save(&mut tx, id, &path).await?;
         }
         Self::restore_pending(&mut tx, None).await?;
         tx.commit().await?;
@@ -620,20 +661,27 @@ impl Library<'_> {
     }
 
     /// 删除媒体文件，先回收或完成此前未完成的跨卷操作，再移除登记。
-    pub async fn delete_file(&self, id: i64, library_dir: &Path) -> AppResult<()> {
+    pub async fn delete_file(&self, id: i64, library_dir: &Path, resume_only: bool) -> AppResult<()> {
         let f = self.file(id).await?;
         let path = PathBuf::from(&f.path);
         let lib = library_dir.to_path_buf();
-        tokio::task::spawn_blocking(move || discard_if_present(&path, &lib))
-            .await
-            .map_err(|e| AppError::Platform(e.to_string()))?
-            .map_err(|e| AppError::Platform(format!("无法删除文件：{e}")))?;
+        let pending = f.trash_pending;
+        let result = tokio::task::spawn_blocking(move || {
+            discard_registered(&path, &lib, pending || resume_only).map_err(|err| (err, FileObservation::read(&path, pending)))
+        })
+        .await
+        .map_err(|e| AppError::Platform(e.to_string()))?;
+        if let Err((error, observation)) = result {
+            let mut db = self.db.acquire().await?;
+            observation.save(&mut db, id, &f.path).await?;
+            return Err(AppError::Platform(format!("无法删除文件：{error}")));
+        }
         self.forget(id).await
     }
 
     /// 取消追番时清理已登记的库内文件与直属字幕。库外文件只移除登记。
     pub async fn delete_anime(&self, anime_id: i64, library_dir: &Path) -> AppResult<usize> {
-        let own: Vec<(String,)> = sqlx::query_as("SELECT path FROM media_file WHERE anime_id = ? AND deleted = 0")
+        let own: Vec<(i64, String, bool)> = sqlx::query_as("SELECT id, path, trash_pending FROM media_file WHERE anime_id = ? AND deleted = 0")
             .bind(anime_id)
             .fetch_all(self.db)
             .await?;
@@ -642,16 +690,26 @@ impl Library<'_> {
             .fetch_all(self.db)
             .await?;
         let root = library_dir.to_path_buf();
-        let removed = tokio::task::spawn_blocking(move || -> std::io::Result<usize> {
+        let (removed, observations) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             let root = match std::fs::canonicalize(long_path(&root)) {
-                Ok(root) => root,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+                Ok(root) => Some(root),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e),
             };
             let protected: HashSet<_> = others.iter().filter_map(|(p,)| std::fs::canonicalize(long_path(Path::new(p))).ok()).collect();
             let mut removed = 0;
-            for (path,) in own {
-                let path = long_path(Path::new(&path));
+            let mut observations = Vec::new();
+            for (id, original, was_pending) in own {
+                let observation = FileObservation::read(Path::new(&original), was_pending);
+                let pending = observation.trash_pending;
+                if pending || was_pending {
+                    observations.push((id, original.clone(), observation));
+                }
+                if pending {
+                    continue;
+                }
+                let Some(root) = &root else { continue };
+                let path = long_path(Path::new(&original));
                 // 目录符号链接可以指向库外；登记路径变成符号链接或目录时也不删除其目标。
                 match std::fs::symlink_metadata(&path) {
                     Ok(m) if m.is_file() => {}
@@ -660,17 +718,25 @@ impl Library<'_> {
                     Err(e) => return Err(e),
                 }
                 let file = std::fs::canonicalize(&path)?;
-                if file.starts_with(&root) && !protected.contains(&file) {
+                if file.starts_with(root) && !protected.contains(&file) {
                     remove_with_subtitles(&file)?;
                     removed += 1;
-                    prune_empty_dirs(file.parent(), &root);
+                    prune_empty_dirs(file.parent(), root);
                 }
             }
-            Ok(removed)
+            Ok((removed, observations))
         })
         .await
         .map_err(|e| AppError::Platform(e.to_string()))??;
-        sqlx::query("DELETE FROM media_file WHERE anime_id = ?").bind(anime_id).execute(self.db).await?;
+        let mut tx = self.db.begin().await?;
+        for (id, path, observation) in observations {
+            observation.save(&mut tx, id, &path).await?;
+        }
+        sqlx::query("DELETE FROM media_file WHERE anime_id = ? AND trash_pending = 0")
+            .bind(anime_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(removed)
     }
 
@@ -695,7 +761,7 @@ impl Library<'_> {
         let mut moved = self.finish_moves(library_dir).await?;
         let rows: Vec<MigrateRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT m.id, m.source, m.path, m.episode, {}, sr.root_id, m.series_managed FROM media_file m JOIN anime a ON a.id = m.anime_id
-             LEFT JOIN anime_series sr ON sr.anime_id = a.id WHERE m.missing = 0
+             LEFT JOIN anime_series sr ON sr.anime_id = a.id WHERE m.missing = 0 AND m.trash_pending = 0
                AND (m.source = 'download' OR sr.season IS NOT NULL)
                AND NOT EXISTS (SELECT 1 FROM media_move mm WHERE mm.media_file_id = m.id)",
             super::series::FOLDER_COLUMNS
@@ -788,9 +854,12 @@ impl Library<'_> {
 
     /// 执行 `media_move` 中记录的改名（含上次未完成的），更新媒体文件路径。返回完成的视频数。
     async fn finish_moves(&self, library_dir: &Path) -> AppResult<usize> {
-        let rows: Vec<PendingMove> = sqlx::query_as("SELECT id, media_file_id, old_path, new_path, video_move_id FROM media_move ORDER BY id")
-            .fetch_all(self.db)
-            .await?;
+        let rows: Vec<PendingMove> = sqlx::query_as(
+            "SELECT mm.id, mm.media_file_id, mm.old_path, mm.new_path, mm.video_move_id, COALESCE(m.trash_pending, 0) AS trash_pending
+             FROM media_move mm LEFT JOIN media_file m ON m.id = mm.media_file_id ORDER BY mm.id",
+        )
+        .fetch_all(self.db)
+        .await?;
         let mut moved = 0;
         let mut old_dirs = Vec::new();
         let mut skipped = HashSet::new();
@@ -800,6 +869,7 @@ impl Library<'_> {
             old_path: old,
             new_path: new,
             video_move_id,
+            trash_pending,
         } in rows
         {
             if video_move_id.is_some_and(|id| skipped.contains(&id)) {
@@ -826,6 +896,9 @@ impl Library<'_> {
             let done = tokio::task::spawn_blocking(move || -> std::io::Result<MoveResult> {
                 if !inside_library(&lib, &from) || !inside_library(&lib, &to) {
                     return Ok(MoveResult::Rejected);
+                }
+                if media.is_some() && (trash_pending || staged_trash_file(&from)?.is_some()) {
+                    return Ok(MoveResult::TrashPending);
                 }
                 let (from, to) = (long_path(&from), long_path(&to));
                 Ok(match (from.exists(), to.exists()) {
@@ -867,6 +940,10 @@ impl Library<'_> {
                 Ok(MoveResult::Conflict) => tracing::warn!("改名目标已被其他文件占用，放弃本次改名：{old} → {new}"),
                 Ok(MoveResult::Rejected) => tracing::warn!("改名路径经符号链接指向媒体库之外，已拒绝：{old} → {new}"),
                 Ok(MoveResult::Missing) => tracing::warn!("改名的源文件已不存在：{old}"),
+                Ok(MoveResult::TrashPending) => {
+                    skipped.insert(row);
+                    continue;
+                }
                 Err(e) => {
                     tracing::warn!("改名失败 {old}: {e}");
                     skipped.insert(row);
@@ -1025,12 +1102,14 @@ struct PendingMove {
     old_path: String,
     new_path: String,
     video_move_id: Option<i64>,
+    trash_pending: bool,
 }
 
 enum MoveResult {
     Moved,
     Conflict,
     Missing,
+    TrashPending,
     Rejected,
 }
 
@@ -1106,6 +1185,19 @@ fn is_standard_layout(path: &Path) -> bool {
 /// 剧场版的标准结构：`<剧名> 剧场版/<片名> (<年份>)/<片名> (<年份>).mkv`（视频与所在目录同名）
 fn is_film_layout(path: &Path) -> bool {
     film_key(path).is_some()
+}
+
+#[derive(PartialEq, Eq)]
+enum MatchGroup {
+    Film(String, String),
+    Season(u32),
+}
+
+fn match_group(path: &Path) -> MatchGroup {
+    match film_key(path) {
+        Some((series, film)) => MatchGroup::Film(series, film),
+        None => MatchGroup::Season(season_of(path)),
+    }
 }
 
 pub(super) fn film_key(path: &Path) -> Option<(String, String)> {
@@ -1440,12 +1532,12 @@ mod tests {
         assert_eq!((e.episodes, e.watched, e.unwatched), (3, 2, 1));
 
         // 删掉看完的第 1 集：集数与已看数不倒退，列表里不再出现
-        l.delete_file(ids[0], &lib_dir).await.expect("delete");
+        l.delete_file(ids[0], &lib_dir, false).await.expect("delete");
         let e = &l.entries().await.expect("entries")[0];
         assert_eq!((e.episodes, e.watched, e.unwatched), (3, 2, 1));
         assert_eq!(l.files_of(Some(1), "").await.expect("files").len(), 2);
         // 没看过的直接删除记录
-        l.delete_file(ids[2], &lib_dir).await.expect("delete");
+        l.delete_file(ids[2], &lib_dir, false).await.expect("delete");
         assert_eq!(l.entries().await.expect("entries")[0].episodes, 2);
 
         // 同一集换个路径重新入库：接上「已看」
@@ -1961,6 +2053,75 @@ mod tests {
         library.scan(tmp.path(), "scan").await.unwrap();
         let versions = library.files_of(Some(2), "").await.unwrap();
         assert!(versions.iter().all(|file| !file.missing && file.position == Some(89.0)));
+    }
+
+    #[tokio::test]
+    async fn manual_matching_uses_current_season_and_leaves_other_archived_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = database::connect(&tmp.path().join("t.db")).await.unwrap();
+        let library = Library { db: &db };
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, name_cn) VALUES (1, 'Matched', '');
+             INSERT INTO media_file (id, title, episode, path, size, source, missing, deleted) VALUES
+               (1, 'Show', 1, '/Show/Season 01/Show - S01E01.mkv', 4, 'scan', 0, 0),
+               (2, 'Show', 2, '/Show/Season 01/Show - S01E02.mkv', 4, 'scan', 1, 1),
+               (3, 'Show', 1, '/Show/Season 02/Show - S02E01.mkv', 4, 'scan', 1, 1);
+             INSERT INTO playback_history (media_file_id, finished) VALUES (2, 1), (3, 1);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        assert_eq!(library.match_title("Show", 1).await.unwrap(), 1);
+        assert_eq!(library.file(1).await.unwrap().anime_id, Some(1));
+        assert_eq!(library.file(2).await.unwrap().anime_id, Some(1));
+        let old = library.file(3).await.unwrap();
+        assert_eq!((old.anime_id, old.finished), (None, Some(true)));
+    }
+
+    #[tokio::test]
+    async fn pending_trash_survives_an_offline_source_and_unsubscribe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = database::connect(&tmp.path().join("t.db")).await.unwrap();
+        let library = Library { db: &db };
+        let original = tmp.path().join("off-line").join("original.mkv");
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (1, 'Test', '')")
+            .execute(&db)
+            .await
+            .unwrap();
+        library.register(Some(1), "Test", Some(1), &original, 3, "scan", None).await.unwrap();
+        let id = library.files_of(Some(1), "").await.unwrap()[0].id;
+        sqlx::query("UPDATE media_file SET trash_pending = 1 WHERE id = ?")
+            .bind(id)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(library.check_integrity().await.unwrap(), 0);
+        assert!(library.entries().await.unwrap()[0].trash_pending);
+        let destination = tmp.path().join("planned.mkv");
+        std::fs::write(&destination, b"unrelated file").unwrap();
+        sqlx::query("INSERT INTO media_move (media_file_id, old_path, new_path) VALUES (?, ?, ?)")
+            .bind(id)
+            .bind(original.to_string_lossy().as_ref())
+            .bind(destination.to_string_lossy().as_ref())
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(library.migrate_layout(tmp.path()).await.unwrap(), 0);
+        assert_eq!(library.file(id).await.unwrap().path, original.to_string_lossy());
+        assert_eq!(library.delete_anime(1, tmp.path()).await.unwrap(), 0);
+        assert!(library.delete_file(id, tmp.path(), true).await.is_err());
+        assert!(library.file(id).await.unwrap().trash_pending);
+
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, b"replacement").unwrap();
+        library.check_integrity().await.unwrap();
+        assert!(!library.file(id).await.unwrap().trash_pending);
+        assert!(library.delete_file(id, tmp.path(), true).await.is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), b"replacement");
+        library.delete_file(id, tmp.path(), false).await.unwrap();
+        let moves: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_move").fetch_one(&db).await.unwrap();
+        assert_eq!(moves, 0);
+        assert_eq!(std::fs::read(&destination).unwrap(), b"unrelated file");
     }
 
     #[tokio::test]

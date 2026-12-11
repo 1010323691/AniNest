@@ -88,7 +88,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "list_library_files" => library::list_library_files, anime_id: Option<i64>, title: String;
         "scan_library" => library::scan_library;
         "import_folder" => library::import_folder, path: std::path::PathBuf;
-        "delete_media_file" => library::delete_media_file, id: i64;
+        "delete_media_file" => library::delete_media_file, id: i64, resume_only: Option<bool>;
         "save_playback" => library::save_playback, id: i64, position: f64, duration: Option<f64>, finished: bool;
         "set_watched" => library::set_watched, ids: Vec<i64>, watched: bool, all_versions: Option<bool>;
         "adjacent_media" => library::adjacent_media, id: i64, forward: bool;

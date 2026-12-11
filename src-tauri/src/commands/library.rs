@@ -99,15 +99,16 @@ pub async fn save_playback(state: &Host, id: i64, position: f64, duration: Optio
 /// 删除媒体文件（移入系统回收站或媒体库的回收目录，可恢复）。
 /// 追番等于有文件：删掉这部番的最后一个文件、且没有还在下载的集时一并取消追番。
 /// 只有主动删除才这样做；暂时找不到的文件（比如网络盘没挂上）仍算有文件
-pub async fn delete_media_file(state: &Host, id: i64) -> AppResult<()> {
+pub async fn delete_media_file(state: &Host, id: i64, resume_only: Option<bool>) -> AppResult<()> {
     let library_dir = state.settings.read().await.storage.library_dir.clone();
     let library = Library { db: &state.db };
     let anime_id = library.file(id).await?.anime_id;
-    {
+    let result = {
         let _guard = state.download_cleanup_lock.lock().await;
-        library.delete_file(id, &library_dir).await?;
-    }
+        library.delete_file(id, &library_dir, resume_only.unwrap_or(false)).await
+    };
     state.emit(EVENT_LIBRARY_CHANGED);
+    result?;
     if let Some(anime_id) = anime_id {
         // 文件已经删掉了：取消追番失败（例如下载内核没在运行）只记日志，不把删除报成失败
         if let Err(e) = unfollow_if_empty(state, anime_id).await {
@@ -197,13 +198,13 @@ mod tests {
                 .await
                 .expect("media");
         }
-        delete_media_file(&host, 1).await.expect("delete");
+        delete_media_file(&host, 1, None).await.expect("delete");
         assert_eq!(count(&host, "SELECT COUNT(*) FROM subscription").await, 1, "还剩文件时保留追番");
         sqlx::raw_sql("INSERT INTO download_task (id, subscription_id, anime_id, episode, title, torrent_url, tag, save_path) VALUES (1, 1, 1, 3, 't', 'u', 'tag', '/tmp')")
             .execute(&host.db)
             .await
             .expect("task");
-        delete_media_file(&host, 2).await.expect("delete");
+        delete_media_file(&host, 2, None).await.expect("delete");
         assert_eq!(count(&host, "SELECT COUNT(*) FROM subscription").await, 1, "还有在下载的集时保留追番");
         sqlx::raw_sql("UPDATE download_task SET organized = 1")
             .execute(&host.db)

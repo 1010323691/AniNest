@@ -342,37 +342,53 @@ const TRASH_PENDING_PREFIX: &str = ".aninest-trash-pending-";
 /// 服务端版（Docker、NAS）不用系统回收站：容器里会移进挂载点下没人清空的 `.Trash-<uid>`，空间永不释放。
 /// 测试中直接删除，避免污染系统回收站。
 pub fn discard(path: &Path, library: &Path) -> io::Result<()> {
-    discard_impl(path, library, false)
+    discard_impl(path, library, DiscardMode::Existing)
 }
 
 /// 用于已登记的媒体：原路径确实没有文件时可继续移除登记，有待回收副本时先完成回收。
-pub fn discard_if_present(path: &Path, library: &Path) -> io::Result<()> {
-    discard_impl(path, library, true)
+pub fn discard_registered(path: &Path, library: &Path, was_pending: bool) -> io::Result<()> {
+    let mode = if was_pending { DiscardMode::Resume } else { DiscardMode::IfPresent };
+    discard_impl(path, library, mode)
 }
 
-fn discard_impl(path: &Path, library: &Path, allow_missing: bool) -> io::Result<()> {
-    if cfg!(test) {
-        return match std::fs::remove_file(long_path(path)) {
-            Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => result,
-        };
-    }
-    let source = long_path(path);
-    let pending = pending_trash_source(&source)?;
-    let staged = match std::fs::symlink_metadata(pending.parent().expect("staging path has a directory")) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DiscardMode {
+    Existing,
+    IfPresent,
+    Resume,
+}
+
+/// 检查源卷上与原路径对应的暂存，既用于重试，也用于更新媒体库状态。
+pub(super) fn staged_trash_file(path: &Path) -> io::Result<Option<PathBuf>> {
+    let pending = pending_trash_source(&long_path(path))?;
+    match std::fs::symlink_metadata(pending.parent().expect("staging path has a directory")) {
         Ok(dir) if dir.is_dir() => match std::fs::symlink_metadata(&pending) {
-            Ok(m) if m.is_file() => Some(pending),
-            Ok(_) => return Err(io::Error::other("回收暂存路径不是普通文件")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
+            Ok(m) if m.is_file() => Ok(Some(pending)),
+            Ok(_) => Err(io::Error::other("回收暂存路径不是普通文件")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
         },
-        Ok(_) => return Err(io::Error::other("回收暂存路径不是普通目录")),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e),
-    };
+        Ok(_) => Err(io::Error::other("回收暂存路径不是普通目录")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn discard_impl(path: &Path, library: &Path, mode: DiscardMode) -> io::Result<()> {
+    let source = long_path(path);
+    let staged = staged_trash_file(&source)?;
     if staged.is_none() {
+        if mode == DiscardMode::Resume {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "暂时找不到待回收文件，请检查源磁盘后重试"));
+        }
+        if cfg!(test) {
+            return match std::fs::remove_file(&source) {
+                Err(e) if mode == DiscardMode::IfPresent && e.kind() == io::ErrorKind::NotFound => Ok(()),
+                result => result,
+            };
+        }
         match std::fs::symlink_metadata(&source) {
-            Err(e) if allow_missing && e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if mode == DiscardMode::IfPresent && e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e),
             Ok(_) => {}
         }

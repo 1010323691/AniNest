@@ -148,6 +148,7 @@ export function PlayerNotice({ pb }: { pb: LibraryPlayback }) {
 
 /** 本地文件的说明：文件名 · 大小 · 观看进度 */
 export function fileDetail(f: MediaFile, t: TFunction) {
+  if (f.trashPending) return fileLabel(f, t);
   if (f.missing) return t("library.fileMissing");
   const pct = f.duration && f.position && !f.finished ? f.position / f.duration : 0;
   return [
@@ -157,6 +158,11 @@ export function fileDetail(f: MediaFile, t: TFunction) {
   ]
     .filter(Boolean)
     .join(" · ");
+}
+
+function fileLabel(file: MediaFile, t: TFunction) {
+  if (file.trashPending) return `${fileName(file)} · ${t("library.trashPending")}`;
+  return file.missing ? t("library.fileMissing") : fileName(file);
 }
 
 /** 文件的大小 · 观看进度（不含文件名） */
@@ -354,13 +360,13 @@ export function FileList({ files, action }: { files: MediaFile[]; action?: React
 export function useDeleteMediaFile() {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  return useMutation<void, AppError, number>({
-    mutationFn: (id) => ipc.deleteMediaFile(id),
-    onSuccess: () => {
+  return useMutation<void, AppError, { id: number; resumeOnly?: boolean }>({
+    mutationFn: ({ id, resumeOnly }) => ipc.deleteMediaFile(id, resumeOnly),
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["library-files"] });
       void qc.invalidateQueries({ queryKey: queryKeys.library });
-      toast.info(t("library.deleted"));
     },
+    onSuccess: () => toast.info(t("library.deleted")),
     onError: (e) => toast.error(t("common.errorTitle"), e.message),
   });
 }
@@ -403,6 +409,7 @@ function FileRow({ file: f }: { file: MediaFile }) {
   const mark = useSetWatched();
   const remove = useDeleteMediaFile();
   const [confirming, setConfirming] = useState(false);
+  const retry = () => remove.mutate({ id: f.id, resumeOnly: true });
 
   if (mobile) {
     // 手机：两行（文件名、大小 · 状态），行尾「···」收起标记已看与删除
@@ -411,7 +418,7 @@ function FileRow({ file: f }: { file: MediaFile }) {
         <span className="w-12 shrink-0 text-sm font-medium tabular-nums">{f.episode != null ? t("anime.episodeN", { n: f.episode }) : "—"}</span>
         <div className="min-w-0 flex-1">
           <p data-selectable className="line-clamp-2 text-sm break-all text-fg">
-            {f.missing ? t("library.fileMissing") : fileName(f)}
+            {fileLabel(f, t)}
           </p>
           <p className="mt-0.5 text-xs text-fg-muted tabular-nums">
             {[formatBytes(f.size), f.finished ? t("player.watched") : null].filter(Boolean).join(" · ")}
@@ -431,12 +438,12 @@ function FileRow({ file: f }: { file: MediaFile }) {
               {f.finished ? t("library.markUnwatched") : t("library.markWatched")}
             </MenuItem>
           )}
-          <MenuItem danger onSelect={() => setConfirming(true)}>
+          <MenuItem danger disabled={remove.isPending} onSelect={f.trashPending ? retry : () => setConfirming(true)}>
             <Trash2 />
-            {t("library.delete")}…
+            {f.trashPending ? t("library.retryTrash") : `${t("library.delete")}…`}
           </MenuItem>
         </Menu>
-        <DeleteFileSheet open={confirming} onOpenChange={setConfirming} onConfirm={() => remove.mutate(f.id)} />
+        <DeleteFileSheet open={confirming} onOpenChange={setConfirming} onConfirm={() => remove.mutate({ id: f.id })} />
       </li>
     );
   }
@@ -445,7 +452,7 @@ function FileRow({ file: f }: { file: MediaFile }) {
     <li className={cn("flex items-center gap-4 px-4 py-2.5 transition-colors hover:bg-surface-3/50", f.missing && "opacity-50")}>
       <span className="w-16 shrink-0 text-[13px] font-medium tabular-nums">{f.episode != null ? t("anime.episodeN", { n: f.episode }) : "—"}</span>
       <p data-selectable className="min-w-0 flex-1 truncate text-[13px] text-fg-muted" title={f.path}>
-        {f.missing ? t("library.fileMissing") : fileName(f)}
+        {fileLabel(f, t)}
       </p>
       <span className="shrink-0 text-xs text-fg-subtle tabular-nums">{formatBytes(f.size)}</span>
       {!f.missing && (
@@ -463,12 +470,16 @@ function FileRow({ file: f }: { file: MediaFile }) {
           </Button>
         </Tooltip>
       )}
-      <ConfirmDialog
+      {f.trashPending ? (
+        <Button size="sm" variant="outline" disabled={remove.isPending} onClick={retry}>
+          {t("library.retryTrash")}
+        </Button>
+      ) : <ConfirmDialog
         danger
         title={t("library.deleteTitle")}
         description={t("library.deleteDesc")}
         confirmLabel={t("library.delete")}
-        onConfirm={() => remove.mutate(f.id)}
+        onConfirm={() => remove.mutate({ id: f.id })}
         trigger={
           <span>
             <Tooltip content={t("library.delete")} side="top">
@@ -478,7 +489,7 @@ function FileRow({ file: f }: { file: MediaFile }) {
             </Tooltip>
           </span>
         }
-      />
+      />}
     </li>
   );
 }
@@ -527,7 +538,7 @@ export function EpisodeSheet({
           {file ? (
             <div className="rounded-xl bg-surface-3/70 px-3.5 py-3">
               <p data-selectable className="text-sm break-all">
-                {file.missing ? t("library.fileMissing") : fileName(file)}
+                {fileLabel(file, t)}
               </p>
               {!file.missing && <p className="mt-1 text-xs text-fg-muted tabular-nums">{fileMeta(file, t)}</p>}
             </div>
@@ -557,9 +568,16 @@ export function EpisodeSheet({
                   {file.finished ? t("library.markUnwatched") : t("library.markWatched")}
                 </SheetItem>
               )}
-              <SheetItem danger onSelect={() => setConfirming(true)}>
+              <SheetItem
+                danger
+                disabled={remove.isPending}
+                onSelect={() => {
+                  if (file.trashPending) remove.mutate({ id: file.id, resumeOnly: true });
+                  else setConfirming(true);
+                }}
+              >
                 <Trash2 />
-                {t("library.delete")}…
+                {file.trashPending ? t("library.retryTrash") : `${t("library.delete")}…`}
               </SheetItem>
             </div>
           )}
@@ -571,7 +589,7 @@ export function EpisodeSheet({
           onOpenChange={setConfirming}
           onConfirm={() => {
             onOpenChange(false);
-            remove.mutate(file.id);
+            remove.mutate({ id: file.id });
           }}
         />
       )}
