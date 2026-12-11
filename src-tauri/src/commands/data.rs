@@ -73,7 +73,29 @@ pub struct PlaybackRow {
     pub duration: Option<f64>,
     pub finished: bool,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked_at: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
 }
+
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesRow {
+    pub anime_id: i64,
+    pub root_id: i64,
+    pub root_name: Option<String>,
+    pub root_name_cn: Option<String>,
+    pub root_air_date: Option<String>,
+    pub season: u32,
+    pub episode_offset: u32,
+    pub version: u32,
+    pub film_title: Option<String>,
+}
+
+const BACKED_UP_ANIME: &str = "SELECT anime_id FROM subscription WHERE draft = 0
+    UNION SELECT anime_id FROM media_file WHERE anime_id IS NOT NULL
+    UNION SELECT anime_id FROM pending_playback";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +106,8 @@ pub struct ExportData {
     pub exported_at: String,
     pub settings: Value,
     pub anime: Vec<AnimeRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub series: Vec<SeriesRow>,
     pub subscriptions: Vec<SubscriptionRow>,
     pub playback: Vec<PlaybackRow>,
 }
@@ -110,12 +134,20 @@ fn export_settings(s: &Settings) -> Value {
 
 pub async fn export_data(state: &Host) -> AppResult<ExportData> {
     let settings = export_settings(&*state.settings.read().await);
-    let anime = sqlx::query_as::<_, AnimeRow>(
+    let anime = sqlx::query_as::<_, AnimeRow>(sqlx::AssertSqlSafe(format!(
         "SELECT a.id, a.name, a.name_cn, a.cover, a.air_date, a.air_weekday, a.eps, a.score, a.platform, a.aliases
-         FROM anime a WHERE a.id IN (SELECT anime_id FROM subscription WHERE draft = 0) OR a.id IN (SELECT anime_id FROM media_file WHERE anime_id IS NOT NULL)
-            OR a.id IN (SELECT anime_id FROM pending_playback)
+         FROM anime a WHERE a.id IN ({BACKED_UP_ANIME})
+            OR a.id IN (SELECT root_id FROM anime_series WHERE anime_id IN ({BACKED_UP_ANIME}))
          ORDER BY a.id",
-    )
+    )))
+    .fetch_all(&state.db)
+    .await?;
+    let series = sqlx::query_as::<_, SeriesRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT anime_id, root_id, root_name, root_name_cn, root_air_date, season, episode_offset, version, film_title
+         FROM anime_series WHERE anime_id IN ({BACKED_UP_ANIME})
+            OR anime_id IN (SELECT root_id FROM anime_series WHERE anime_id IN ({BACKED_UP_ANIME}))
+         ORDER BY anime_id",
+    )))
     .fetch_all(&state.db)
     .await?;
     let subscriptions = sqlx::query_as::<_, SubscriptionRow>(
@@ -132,6 +164,7 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
         exported_at: chrono::Utc::now().to_rfc3339(),
         settings,
         anime,
+        series,
         subscriptions,
         playback,
     })
@@ -140,15 +173,16 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
 async fn export_playback(db: &sqlx::SqlitePool) -> AppResult<Vec<PlaybackRow>> {
     Ok(sqlx::query_as::<_, PlaybackRow>(
         "WITH candidates AS (
-           SELECT m.anime_id, m.episode, p.position, p.duration, p.finished, COALESCE(p.marked_at, p.updated_at) AS updated_at, m.id
+           SELECT m.anime_id, m.episode, p.position, p.duration, p.finished, p.updated_at, p.marked_at, p.reset, m.id
            FROM playback_history p JOIN media_file m ON m.id = p.media_file_id
            WHERE m.anime_id IS NOT NULL AND m.episode IS NOT NULL
            UNION ALL
-           SELECT anime_id, episode, position, duration, finished, updated_at, 0 FROM pending_playback
+           SELECT anime_id, episode, position, duration, finished, updated_at, marked_at, reset, 0 FROM pending_playback
          ), ranked AS (
-           SELECT *, ROW_NUMBER() OVER (PARTITION BY anime_id, episode ORDER BY updated_at DESC, id DESC) AS rank FROM candidates
+           SELECT *, ROW_NUMBER() OVER (PARTITION BY anime_id, episode
+              ORDER BY COALESCE(marked_at, updated_at) DESC, reset DESC, id DESC) AS rank FROM candidates
          )
-         SELECT anime_id, episode, position, duration, finished, updated_at FROM ranked WHERE rank = 1 ORDER BY anime_id, episode",
+         SELECT anime_id, episode, position, duration, finished, updated_at, marked_at, reset FROM ranked WHERE rank = 1 ORDER BY anime_id, episode",
     )
     .fetch_all(db)
     .await?)
@@ -213,6 +247,24 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
         .execute(&mut *tx)
         .await?;
     }
+    for row in &data.series {
+        sqlx::query(
+            "INSERT INTO anime_series (anime_id, root_id, root_name, root_name_cn, root_air_date, season, episode_offset, version, film_title)
+             SELECT id, ?, ?, ?, ?, ?, ?, ?, ? FROM anime WHERE id = ?
+             ON CONFLICT(anime_id) DO NOTHING",
+        )
+        .bind(row.root_id)
+        .bind(&row.root_name)
+        .bind(&row.root_name_cn)
+        .bind(&row.root_air_date)
+        .bind(row.season)
+        .bind(row.episode_offset)
+        .bind(i64::from(row.version).min(crate::library::series::RESOLVER_VERSION))
+        .bind(&row.film_title)
+        .bind(row.anime_id)
+        .execute(&mut *tx)
+        .await?;
+    }
     for s in &data.subscriptions {
         let known: Option<(i64,)> = sqlx::query_as("SELECT id FROM anime WHERE id = ?")
             .bind(s.anime_id)
@@ -258,18 +310,20 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
     }
     for p in &data.playback {
         sqlx::query(
-            "INSERT INTO pending_playback (anime_id, episode, position, duration, finished, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?)
+            "INSERT INTO pending_playback (anime_id, episode, position, duration, finished, updated_at, marked_at, reset)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(anime_id, episode) DO UPDATE SET position = excluded.position, duration = excluded.duration,
-                finished = excluded.finished, updated_at = excluded.updated_at
-             WHERE pending_playback.updated_at < excluded.updated_at",
+                finished = excluded.finished, updated_at = excluded.updated_at, marked_at = excluded.marked_at, reset = excluded.reset
+             WHERE COALESCE(pending_playback.marked_at, pending_playback.updated_at) < COALESCE(excluded.marked_at, excluded.updated_at)",
         )
         .bind(p.anime_id)
         .bind(p.episode)
-        .bind(p.position)
-        .bind(p.duration)
-        .bind(p.finished)
+        .bind(if p.reset { 0.0 } else { p.position })
+        .bind(if p.reset { None } else { p.duration })
+        .bind(!p.reset && p.finished)
         .bind(&p.updated_at)
+        .bind(&p.marked_at)
+        .bind(p.reset)
         .execute(&mut *tx)
         .await?;
     }
@@ -533,9 +587,17 @@ mod tests {
         assert!((playback[0].position - 42.5).abs() < f64::EPSILON);
 
         let library = crate::library::service::Library { db: &db };
-        library.set_watched(&[10], true).await.unwrap();
+        library.set_watched(&[10], true, false).await.unwrap();
         assert_eq!(library.file(10).await.unwrap().played_at.as_deref(), Some("2025-12-31 00:00:00"));
         let playback = export_playback(&db).await.unwrap();
         assert_eq!((playback[0].position, playback[0].duration, playback[0].finished), (0.0, Some(1200.0), true));
+        assert_eq!(playback[0].updated_at, "2025-12-31 00:00:00");
+        assert!(playback[0].marked_at.is_some());
+
+        sqlx::query("UPDATE media_file SET missing = 1 WHERE id = 11").execute(&db).await.unwrap();
+        library.set_watched(&[10], false, true).await.unwrap();
+        let cleared = export_playback(&db).await.unwrap();
+        assert!(cleared[0].reset && !cleared[0].finished);
+        assert_eq!(library.file(11).await.unwrap().position, None);
     }
 }

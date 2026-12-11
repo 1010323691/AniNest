@@ -968,6 +968,7 @@
     "noEnabledSites": "资源站都已停用：请到设置里启用至少一个资源站",
     "confirmEpisode": "请先确认该资源的本季集号",
     "rescanFilmGroups": "请先重新扫描媒体库，再分别匹配每部剧场版",
+    "rescanSeasonGroups": "请先重新扫描媒体库，再分别匹配每一季",
     "remoteLogoutUnconfirmed": "已退出此客户端，未能确认远程服务器已撤销会话",
     "episodeUnknown": "无法识别该资源的集数，不能用于替换",
     "resetOnlySingle": "只有订阅下载的单集任务可以重置",

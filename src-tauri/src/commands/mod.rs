@@ -90,7 +90,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "import_folder" => library::import_folder, path: std::path::PathBuf;
         "delete_media_file" => library::delete_media_file, id: i64;
         "save_playback" => library::save_playback, id: i64, position: f64, duration: Option<f64>, finished: bool;
-        "set_watched" => library::set_watched, ids: Vec<i64>, watched: bool;
+        "set_watched" => library::set_watched, ids: Vec<i64>, watched: bool, all_versions: Option<bool>;
         "adjacent_media" => library::adjacent_media, id: i64, forward: bool;
         "match_library_title" => library::match_library_title, title: String, anime_id: i64;
         "play_media" => player::play_media, id: i64;

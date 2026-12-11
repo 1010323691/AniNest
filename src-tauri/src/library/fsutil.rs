@@ -333,6 +333,8 @@ pub const FALLBACK_TRASH: &str = ".aninest-trash";
 /// 回收目录里的文件保留的天数，过期由 [`purge_fallback_trash`] 清除
 pub const FALLBACK_TRASH_DAYS: i64 = 30;
 const TRASH_STAMP: &str = "%Y%m%d-%H%M%S";
+const TRASH_COPY_PREFIX: &str = "-copy-";
+const TRASH_BATCH_SUFFIX_LEN: usize = 12;
 
 /// 丢弃媒体库中的旧文件：桌面版优先移入系统回收站；网络盘等没有回收站时，移到媒体库根目录下的
 /// `.aninest-trash/<时间>/`，用户可自行恢复，[`FALLBACK_TRASH_DAYS`] 天后自动清除。
@@ -435,7 +437,37 @@ fn publish_trash_copy(staged: &Path, target: &Path, durable_parent: &Path) -> io
 
 #[cfg(unix)]
 fn commit_trash_copy(temporary: tempfile::NamedTempFile, target: &Path, dir: &Path, durable_parent: &Path) -> io::Result<()> {
-    let file = temporary.persist_noclobber(target).map_err(|e| e.error)?;
+    match temporary.persist_noclobber(target) {
+        Ok(file) => sync_trash_copy(&file, dir, durable_parent),
+        Err(e) if no_clobber_unsupported(&e.error) => {
+            // exFAT 等卷不支持用于独占发布的硬链接或重命名标志。独占批次目录保证目标名为空。
+            let trash = dir.parent().ok_or(e.error)?;
+            let name = target.file_name().ok_or_else(|| io::Error::other("无效的回收文件名"))?;
+            let stamp = chrono::Local::now().format(TRASH_STAMP);
+            let batch = tempfile::Builder::new()
+                .prefix(&format!("{stamp}{TRASH_COPY_PREFIX}"))
+                .rand_bytes(TRASH_BATCH_SUFFIX_LEN)
+                .tempdir_in(trash)?;
+            std::fs::rename(e.file.path(), batch.path().join(name))?;
+            sync_trash_copy(e.file.as_file(), batch.path(), durable_parent)?;
+            let _ = batch.keep();
+            Ok(())
+        }
+        Err(e) => Err(e.error),
+    }
+}
+
+#[cfg(unix)]
+fn no_clobber_unsupported(error: &io::Error) -> bool {
+    #[cfg(target_os = "macos")]
+    if error.raw_os_error() == Some(libc::ENOTSUP) {
+        return true;
+    }
+    error.kind() == io::ErrorKind::Unsupported
+}
+
+#[cfg(unix)]
+fn sync_trash_copy(file: &std::fs::File, dir: &Path, durable_parent: &Path) -> io::Result<()> {
     // 从批次目录向上写入目录项，确认目的位置持久化后才能删除源卷暂存。
     for parent in dir.ancestors() {
         std::fs::File::open(parent)?.sync_all()?;
@@ -451,7 +483,8 @@ fn commit_trash_copy(temporary: tempfile::NamedTempFile, target: &Path, dir: &Pa
             return Err(io::Error::last_os_error());
         }
     }
-    drop(file);
+    #[cfg(not(target_os = "macos"))]
+    let _ = file;
     Ok(())
 }
 
@@ -482,10 +515,15 @@ fn purge_trash_before(library: &Path, cutoff: chrono::NaiveDateTime) -> usize {
     let mut purged = 0;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Ok(at) = chrono::NaiveDateTime::parse_from_str(&name, TRASH_STAMP) else {
+        let (stamp, suffix) = name.split_at_checked(15).unwrap_or(("", ""));
+        let recognized_suffix = suffix.is_empty()
+            || suffix
+                .strip_prefix(TRASH_COPY_PREFIX)
+                .is_some_and(|s| s.len() == TRASH_BATCH_SUFFIX_LEN && s.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let Ok(at) = chrono::NaiveDateTime::parse_from_str(stamp, TRASH_STAMP) else {
             continue;
         };
-        if at < cutoff && e.path().is_dir() {
+        if recognized_suffix && at < cutoff && e.path().is_dir() {
             match std::fs::remove_dir_all(e.path()) {
                 Ok(()) => purged += 1,
                 Err(err) => tracing::warn!(dir = %e.path().display(), error = %err, "清除过期的回收目录失败"),
@@ -512,15 +550,21 @@ mod tests {
     fn purges_only_expired_trash_batches() {
         let tmp = tempfile::tempdir().expect("tmp");
         let trash = tmp.path().join(FALLBACK_TRASH);
-        for d in ["20260101-000000", "20261201-120000", "not-a-stamp"] {
+        for d in [
+            "20260101-000000",
+            "20260101-000000-copy-aAbBcC001122",
+            "20261201-120000",
+            "20260101-000000-personal",
+        ] {
             std::fs::create_dir_all(trash.join(d)).expect("mkdir");
             std::fs::write(trash.join(d).join("a.mkv"), b"x").expect("write");
         }
         let cutoff = chrono::NaiveDateTime::parse_from_str("20261101-000000", TRASH_STAMP).expect("cutoff");
-        assert_eq!(purge_trash_before(tmp.path(), cutoff), 1);
+        assert_eq!(purge_trash_before(tmp.path(), cutoff), 2);
         assert!(!trash.join("20260101-000000").exists());
+        assert!(!trash.join("20260101-000000-copy-aAbBcC001122").exists());
         assert!(trash.join("20261201-120000").exists());
-        assert!(trash.join("not-a-stamp").exists(), "用户自己放进去的目录不动");
+        assert!(trash.join("20260101-000000-personal").exists(), "用户自己放进去的目录不动");
     }
 
     #[test]

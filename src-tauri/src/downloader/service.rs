@@ -532,22 +532,22 @@ impl Downloads<'_> {
         let mut placed = 0;
         let mut replaced = 0;
         let mut errors = Vec::new();
-        let (parsed, mapped, single) = map_episodes(&t, &title, &videos);
+        let (mapped, single) = map_episodes(&t, &title, &videos);
         let film = !single && is_single_episode_release(&t);
         let mut seen = std::collections::HashSet::new();
-        let duplicates: std::collections::HashSet<_> = mapped.iter().flatten().filter(|ep| !seen.insert(**ep)).copied().collect();
-        if film && !videos.iter().zip(&mapped).any(|(file, ep)| *ep == Some(1) && file.progress >= 1.0) {
+        let duplicates: std::collections::HashSet<_> = mapped.iter().filter_map(|video| video.episode).filter(|ep| !seen.insert(*ep)).collect();
+        if film && !videos.iter().zip(&mapped).any(|(file, video)| video.episode == Some(1) && file.progress >= 1.0) {
             errors.push("未找到已下载的剧场版正片".to_owned());
         }
-        for ((f, p), episode) in videos.iter().zip(&parsed).zip(mapped) {
+        for (f, video) in videos.iter().zip(mapped) {
             if f.progress < 1.0 {
                 continue;
             }
-            if !single && !film && !is_extra_video(&f.path) && p.numbered_range().is_some() && episode.is_none_or(|ep| duplicates.contains(&ep)) {
+            if !single && !film && !video.extra && video.numbered && video.episode.is_none_or(|ep| duplicates.contains(&ep)) {
                 errors.push(format!("{}：无法唯一确定本季集号", f.path));
                 continue;
             }
-            let episode = episode.and_then(|n| u32::try_from(n).ok());
+            let episode = video.episode.and_then(|n| u32::try_from(n).ok());
             // 合集里媒体库已有的集（导入或扫描进来的旧文件）保留原文件，不替换：合集只用来补缺集
             if !single && self.kept_in_library(t.anime_id, episode).await? {
                 continue;
@@ -1319,14 +1319,15 @@ impl Downloads<'_> {
             return Ok(Vec::new());
         }
         let title = t.anime_title.clone().unwrap_or_else(|| t.title.clone());
-        let (_, mapped, _) = map_episodes(t, &title, &videos);
+        let (mapped, single) = map_episodes(t, &title, &videos);
         let mut extras = Vec::new();
         let mut owned = Vec::new();
-        for (f, ep) in videos.iter().zip(&mapped) {
-            if is_extra_video(&f.path) {
+        for (f, video) in videos.iter().zip(&mapped) {
+            if video.extra {
                 extras.push(*f);
-            } else if let Some(ep) = ep
-                && self.in_library(t.anime_id, *ep).await?
+            } else if !single
+                && let Some(ep) = video.episode
+                && self.in_library(t.anime_id, ep).await?
             {
                 owned.push(*f);
             }
@@ -1441,23 +1442,52 @@ impl Downloads<'_> {
 }
 
 /// 无字幕片头片尾、广告、预告、菜单等附带视频（按路径里被分隔符隔开的独立标记判断）
-pub fn is_extra_video(path: &str) -> bool {
+fn is_extra_video(path: &str) -> bool {
     static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)(?:^|[\s\[\(_./\\-])(?:NC[ _.-]?(?:OP|ED)\d*[a-z]?|creditless|CM\d*|PV\d*|Menu\d*|Preview\d*|Trailer\d*|Teaser\d*|SPOT\d*|Advertisement)(?:$|[\s\]\)_./\\-])",
+            r"(?i)(?:^|[\s\[\(_./\\-])(?:NC[ _.-]?(?:OP|ED)\d*[a-z]?|creditless|CM\d*|PV\d*|Menu\d*|Preview\d*|Trailer\d*|Teaser\d*|SPOT\d*|Advertisement|映像特典|特典映像|花絮)(?:$|[\s\]\)_./\\-])",
         )
         .expect("extra video regex")
     });
     RE.is_match(path)
 }
 
+fn is_torrent_extra(path: &str, parsed: &crate::providers::release_parser::ParsedRelease, names: &[String]) -> bool {
+    let mut components = path.rsplit(['/', '\\']);
+    let basename = components.next().unwrap_or_default();
+    if components.any(|part| {
+        let name = crate::subscription::matching::normalize(part);
+        !names.contains(&name)
+            && (matches!(name.as_str(), "extra" | "extras" | "bonus" | "specials" | "featurettes")
+                || (is_extra_video(part) && !part.contains(char::is_whitespace)))
+    }) {
+        return true;
+    }
+    if !is_extra_video(basename) {
+        return false;
+    }
+    // “Menu” 等独立标记也可能是番名的一部分。只从文件名中排除本番已确认的名称。
+    if let Some(title) = &parsed.title
+        && parsed.episode.is_some()
+        && is_extra_video(title)
+        && names.contains(&crate::subscription::matching::normalize(title))
+    {
+        return basename
+            .split_once(title)
+            .is_some_and(|(before, after)| is_extra_video(before) || is_extra_video(after));
+    }
+    true
+}
+
+struct MappedVideo {
+    episode: Option<i64>,
+    numbered: bool,
+    extra: bool,
+}
+
 /// 多文件任务里每个视频对应本季的哪一集（整理与选择要下载的文件共用）。
 /// 单文件任务沿用资源已判定的集号；合集的编号整段只采用同一种解释，且落在资源判定的范围内
-fn map_episodes(
-    t: &DownloadTask,
-    title: &str,
-    videos: &[&super::engine::TorrentFile],
-) -> (Vec<crate::providers::release_parser::ParsedRelease>, Vec<Option<i64>>, bool) {
+fn map_episodes(t: &DownloadTask, title: &str, videos: &[&super::engine::TorrentFile]) -> (Vec<MappedVideo>, bool) {
     let parsed: Vec<_> = videos
         .iter()
         .map(|f| parse_title(&Path::new(&f.path).file_stem().unwrap_or_default().to_string_lossy()))
@@ -1472,7 +1502,19 @@ fn map_episodes(
     let selected = t.release_episode.or(t.episode);
     // 合集：各文件的编号整段只采用同一种解释（都按本季编号或都按系列编号），且落在资源判定的范围内
     let pack = t.release_end.zip(selected).map(|(last, first)| EpisodeRange { first, last });
-    let extras: Vec<_> = videos.iter().map(|f| videos.len() > 1 && is_extra_video(&f.path)).collect();
+    let release = parse_title(&t.title);
+    let keys: Vec<_> = names
+        .iter()
+        .copied()
+        .chain(release.title.as_deref())
+        .map(crate::subscription::matching::normalize)
+        .filter(|key| !key.is_empty())
+        .collect();
+    let extras: Vec<_> = videos
+        .iter()
+        .zip(&parsed)
+        .map(|(f, p)| videos.len() > 1 && is_torrent_extra(&f.path, p, &keys))
+        .collect();
     let single = videos.len() == 1 || (pack.is_none() && extras.iter().filter(|&&extra| !extra).count() == 1);
     let interpretations: Vec<_> = parsed
         .iter()
@@ -1530,7 +1572,19 @@ fn map_episodes(
             mapped[i] = Some(1);
         }
     }
-    (parsed, mapped, single)
+    (
+        parsed
+            .into_iter()
+            .zip(mapped)
+            .zip(extras)
+            .map(|((parsed, episode), extra)| MappedVideo {
+                episode,
+                numbered: parsed.numbered_range().is_some(),
+                extra,
+            })
+            .collect(),
+        single,
+    )
 }
 
 fn is_single_episode_release(task: &DownloadTask) -> bool {
@@ -2486,6 +2540,22 @@ mod tests {
         ] {
             assert!(!is_extra_video(p), "{p}");
         }
+        let names = vec!["menushow".to_owned()];
+        for p in [
+            "Menu Show [01-02]/[G] Menu Show - 01 [1080p].mkv",
+            "Menu Show [01-02]/[G] Menu Show - 02 [1080p].mkv",
+        ] {
+            let parsed = parse_title(&Path::new(p).file_stem().unwrap().to_string_lossy());
+            assert!(!is_torrent_extra(p, &parsed, &names), "{p}");
+        }
+        for p in [
+            "Preview/[G] Menu Show - 01 [1080p].mkv",
+            "[G] Menu Show - 01 [Preview].mkv",
+            "Menu Show/映像特典 - 01.mkv",
+        ] {
+            let parsed = parse_title(&Path::new(p).file_stem().unwrap().to_string_lossy());
+            assert!(is_torrent_extra(p, &parsed, &names), "{p}");
+        }
     }
 
     #[tokio::test]
@@ -2495,8 +2565,9 @@ mod tests {
         let downloads = Downloads { db: &db };
         downloads.enqueue_selected(&tmp.path().join("dl")).await.unwrap();
         sqlx::raw_sql(
-            "UPDATE release SET episode=1, ep_to=3, is_batch=1, title='[G] Show [01-03]' WHERE id=1;
-            UPDATE download_task SET title='[G] Show [01-03]', episode=NULL, info_hash='abc', attempts=1, state='downloading' WHERE id=1;
+            "UPDATE anime SET name='Menu Show', name_cn='' WHERE id=1;
+            UPDATE release SET episode=1, ep_to=3, is_batch=1, title='[G] Menu Show [01-03]' WHERE id=1;
+            UPDATE download_task SET title='[G] Menu Show [01-03]', episode=NULL, info_hash='abc', attempts=1, state='downloading' WHERE id=1;
             INSERT INTO media_file (anime_id, title, episode, path, size, source)
                 SELECT anime_id, 't', 1, '/old/1.mkv', 3, 'download' FROM download_task WHERE id=1",
         )
@@ -2508,12 +2579,12 @@ mod tests {
             ..TorrentFile::new(p, 5, 0.0)
         };
         let files = vec![
-            file(0, "[G] Show [01].mkv"),
-            file(1, "[G] Show [01].sc.ass"),
-            file(2, "[G] Show [02].mkv"),
-            file(3, "[G] Show [03].mkv"),
-            file(4, "[G] Show [NCOP].mkv"),
-            file(5, "[G] Show [CM01].mkv"),
+            file(0, "Menu Show/[G] Menu Show [01].mkv"),
+            file(1, "Menu Show/[G] Menu Show [01].sc.ass"),
+            file(2, "Menu Show/[G] Menu Show [02].mkv"),
+            file(3, "Menu Show/[G] Menu Show [03].mkv"),
+            file(4, "Menu Show/[G] Menu Show [NCOP].mkv"),
+            file(5, "Menu Show/[G] Menu Show [CM01].mkv"),
         ];
         let tasks = downloads.unplanned().await.unwrap();
         assert_eq!(tasks.len(), 1);

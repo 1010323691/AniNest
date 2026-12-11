@@ -142,8 +142,8 @@ async fn unfollow_if_empty(state: &Host, anime_id: i64) -> AppResult<()> {
 }
 
 /// 手动标记一组文件已看 / 未看
-pub async fn set_watched(state: &Host, ids: Vec<i64>, watched: bool) -> AppResult<()> {
-    Library { db: &state.db }.set_watched(&ids, watched).await?;
+pub async fn set_watched(state: &Host, ids: Vec<i64>, watched: bool, all_versions: Option<bool>) -> AppResult<()> {
+    Library { db: &state.db }.set_watched(&ids, watched, all_versions.unwrap_or(false)).await?;
     state.emit(EVENT_LIBRARY_CHANGED);
     Ok(())
 }

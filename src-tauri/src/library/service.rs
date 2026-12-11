@@ -78,7 +78,8 @@ fn dir_prefix(root: &Path) -> String {
 }
 
 const MEDIA_SELECT: &str = "SELECT m.id, m.anime_id, m.title, m.episode, m.path, m.size, m.source, m.missing, m.added_at,
-    h.position, h.duration, h.finished, h.updated_at AS played_at FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id";
+    h.position, h.duration, h.finished, h.updated_at AS played_at
+    FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id AND h.reset = 0";
 
 /// (媒体文件 ID, 来源, 路径, 集数, 目录名, 年份, 季数, 系列第一季 ID, 位置已由系列整理确认)
 type MigrateRow = (
@@ -149,8 +150,8 @@ impl Library<'_> {
     ) -> AppResult<()> {
         // 同集的新增版本可从已有文件继承进度；已播放的版本仍保留自己的进度。
         sqlx::query(
-            "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at, marked_at)
-             SELECT ?, h.position, h.duration, h.finished, h.updated_at, h.marked_at
+            "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at, marked_at, reset)
+             SELECT ?, h.position, h.duration, h.finished, h.updated_at, h.marked_at, h.reset
              FROM media_file m JOIN playback_history h ON h.media_file_id = m.id
              WHERE m.id <> ? AND m.episode = ? AND m.anime_id IS ?
                AND (m.anime_id IS NOT NULL OR m.title = ?)
@@ -161,7 +162,7 @@ impl Library<'_> {
              ORDER BY COALESCE(h.marked_at, h.updated_at) DESC, m.id DESC LIMIT 1
              ON CONFLICT(media_file_id) DO UPDATE SET
                  position = excluded.position, duration = excluded.duration,
-                 finished = excluded.finished, updated_at = excluded.updated_at, marked_at = excluded.marked_at
+                 finished = excluded.finished, updated_at = excluded.updated_at, marked_at = excluded.marked_at, reset = excluded.reset
              WHERE COALESCE(playback_history.marked_at, playback_history.updated_at) < COALESCE(excluded.marked_at, excluded.updated_at)",
         )
         .bind(id)
@@ -188,13 +189,13 @@ impl Library<'_> {
     /// 为已登记的各版本恢复进度（包括暂时离线的文件），尚未登记的集暂存到入库或匹配。
     pub async fn restore_pending(tx: &mut sqlx::SqliteConnection, media_id: Option<i64>) -> AppResult<u64> {
         let updated = sqlx::query(
-            "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at)
-             SELECT m.id, p.position, p.duration, p.finished, p.updated_at
+            "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at, marked_at, reset)
+             SELECT m.id, p.position, p.duration, p.finished, p.updated_at, p.marked_at, p.reset
              FROM pending_playback p JOIN media_file m ON m.anime_id = p.anime_id AND m.episode = p.episode
              WHERE m.deleted = 0 AND (? IS NULL OR m.id = ?)
              ON CONFLICT(media_file_id) DO UPDATE SET position = excluded.position, duration = excluded.duration,
-                 finished = excluded.finished, updated_at = excluded.updated_at, marked_at = NULL
-             WHERE COALESCE(playback_history.marked_at, playback_history.updated_at) < excluded.updated_at",
+                 finished = excluded.finished, updated_at = excluded.updated_at, marked_at = excluded.marked_at, reset = excluded.reset
+             WHERE COALESCE(playback_history.marked_at, playback_history.updated_at) < COALESCE(excluded.marked_at, excluded.updated_at)",
         )
         .bind(media_id)
         .bind(media_id)
@@ -219,7 +220,7 @@ impl Library<'_> {
             // 已删除但看过的集（deleted）仍计入集数与已看数，删掉看完的集后进度不倒退
             "WITH f AS (
                 SELECT m.*, h.finished, h.updated_at AS played, COALESCE(CAST(m.anime_id AS TEXT), 't:' || m.title) AS k
-                FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id
+                FROM media_file m LEFT JOIN playback_history h ON h.media_file_id = m.id AND h.reset = 0
                 WHERE m.missing = 0 OR (m.deleted = 1 AND h.finished = 1)
              ), lp AS (SELECT k, MAX(played) AS last_played FROM f GROUP BY k)
              SELECT f.anime_id, COALESCE(NULLIF(a.name_cn, ''), a.name, f.title) AS title, a.cover,
@@ -266,7 +267,7 @@ impl Library<'_> {
         sqlx::query(
             "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at) VALUES (?, ?, ?, ?, ?)
              ON CONFLICT(media_file_id) DO UPDATE SET position = excluded.position, duration = COALESCE(excluded.duration, playback_history.duration),
-             finished = MAX(playback_history.finished, excluded.finished), updated_at = excluded.updated_at, marked_at = NULL",
+             finished = MAX(playback_history.finished, excluded.finished), updated_at = excluded.updated_at, marked_at = NULL, reset = 0",
         )
         .bind(media_id)
         .bind(position)
@@ -278,15 +279,17 @@ impl Library<'_> {
         Ok(())
     }
 
-    /// 手动标记已看 / 未看。标记未看清除这一集的播放记录（含进度）；标记已看保留原来的播放时间
-    pub async fn set_watched(&self, ids: &[i64], watched: bool) -> AppResult<()> {
+    /// 手动标记已看 / 未看。批量清除进度时可同时清除同集的离线版本。
+    pub async fn set_watched(&self, ids: &[i64], watched: bool, all_versions: bool) -> AppResult<()> {
         let mut tx = self.db.begin().await?;
         let marked_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.9f").to_string();
         for id in ids {
             if watched {
                 sqlx::query(
                     "INSERT INTO playback_history (media_file_id, position, finished, updated_at, marked_at) VALUES (?, 0, 1, ?, ?)
-                     ON CONFLICT(media_file_id) DO UPDATE SET position = 0, finished = 1, marked_at = excluded.marked_at",
+                     ON CONFLICT(media_file_id) DO UPDATE SET position = 0, finished = 1,
+                         updated_at = CASE WHEN playback_history.reset = 1 THEN excluded.updated_at ELSE playback_history.updated_at END,
+                         marked_at = excluded.marked_at, reset = 0",
                 )
                 .bind(id)
                 .bind(&marked_at)
@@ -294,10 +297,20 @@ impl Library<'_> {
                 .execute(&mut *tx)
                 .await?;
             } else {
-                sqlx::query("DELETE FROM playback_history WHERE media_file_id = ?")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await?;
+                sqlx::query(
+                    "INSERT INTO playback_history (media_file_id, position, finished, updated_at, marked_at, reset)
+                     SELECT m.id, 0, 0, ?, ?, 1 FROM media_file selected JOIN media_file m
+                       ON m.id = selected.id OR (? AND m.anime_id = selected.anime_id AND m.episode = selected.episode)
+                     WHERE selected.id = ?
+                     ON CONFLICT(media_file_id) DO UPDATE SET position = 0, duration = NULL, finished = 0,
+                         marked_at = excluded.marked_at, reset = 1",
+                )
+                .bind(&marked_at)
+                .bind(&marked_at)
+                .bind(all_versions)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
             }
         }
         tx.commit().await?;
@@ -340,6 +353,19 @@ impl Library<'_> {
                 "rescanFilmGroups",
                 &[],
                 "请先重新扫描媒体库，再分别匹配每部剧场版",
+            ));
+        }
+        let seasons: HashSet<_> = files
+            .iter()
+            .filter(|(_, path)| !is_film_layout(Path::new(path)))
+            .map(|(_, path)| season_of(Path::new(path)))
+            .collect();
+        if seasons.len() > 1 {
+            return Err(AppError::validation_t(
+                "title",
+                "rescanSeasonGroups",
+                &[],
+                "请先重新扫描媒体库，再分别匹配每一季",
             ));
         }
         for (id, path) in &files {
@@ -393,7 +419,7 @@ impl Library<'_> {
             let target = if let Some(key) = film_key(path) {
                 (film.as_ref() == Some(&key)).then_some((anime_id, Some(1)))
             } else if season > 1 || is_standard_layout(path) {
-                match super::series::season_of_series(self.db, anime_id, i64::from(season), episode, title).await? {
+                match super::series::season_of_series(self.db, anime_id, i64::from(season), episode, title_without_season_group(title)).await? {
                     Some(hit) => Some(hit),
                     None if season <= 1 => Some((anime_id, episode)),
                     None => None,
@@ -471,6 +497,7 @@ impl Library<'_> {
     /// 扫描目录并登记新文件；同时检查已登记文件是否仍存在。
     pub async fn scan(&self, root: &Path, source: &str) -> AppResult<ScanReport> {
         let names = self.anime_names().await?;
+        let series_names = self.series_names().await?;
         let films = self.film_names().await?;
         let root = root.to_path_buf();
         let root_name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -501,15 +528,19 @@ impl Library<'_> {
             } else {
                 split_year(dir).1
             };
-            let mut anime_id = names.get(&normalize(&title)).and_then(|candidates| pick_local_title(candidates, year));
+            let key = normalize(&title);
             let season = season_of(&path);
+            let mut anime_id = names.get(&key).and_then(|candidates| pick_local_title(candidates, year));
+            let series_root = (season > 1)
+                .then(|| series_names.get(&key).and_then(|candidates| pick_local_title(candidates, year)))
+                .flatten();
             if let Some(key) = &film {
                 anime_id = match films.get(key).map(Vec::as_slice) {
                     Some([id]) => Some(*id),
                     _ => None,
                 };
                 episode = Some(1);
-            } else if let (Some(root), true) = (anime_id, season > 1 || is_standard_layout(&path)) {
+            } else if let (Some(root), true) = (anime_id.or(series_root), season > 1 || is_standard_layout(&path)) {
                 match super::series::season_of_series(self.db, root, i64::from(season), episode, &title).await? {
                     Some((id, ep)) => {
                         anime_id = Some(id);
@@ -522,8 +553,13 @@ impl Library<'_> {
             if anime_id.is_none() {
                 if let Some((series, leaf)) = &film {
                     title = format!("{series} / {leaf}");
-                } else if let Some(year) = year {
-                    title = format!("{title} ({year})");
+                } else {
+                    if let Some(year) = year {
+                        title = format!("{title} ({year})");
+                    }
+                    if season > 1 {
+                        title = format!("{title} / Season {season:02}");
+                    }
                 }
                 if known.is_some() {
                     let film_episode = film.as_ref().map(|_| 1);
@@ -931,6 +967,25 @@ impl Library<'_> {
         Ok(map)
     }
 
+    /// 剧集从软件生成的系列目录恢复时，第一季的条目可能未收藏过。
+    async fn series_names(&self) -> AppResult<HashMap<String, Vec<LocalTitle>>> {
+        let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT DISTINCT root_id, COALESCE(NULLIF(root_name_cn, ''), root_name), substr(root_air_date, 1, 4)
+             FROM anime_series WHERE season > 1 AND COALESCE(NULLIF(root_name_cn, ''), NULLIF(root_name, '')) IS NOT NULL",
+        )
+        .fetch_all(self.db)
+        .await?;
+        let mut map: HashMap<String, Vec<LocalTitle>> = HashMap::new();
+        for (id, name, year) in rows {
+            let key = normalize(&sanitize_component(&super::series::series_title(&name)));
+            let candidates = map.entry(key).or_default();
+            if !candidates.iter().any(|candidate| candidate.id == id && candidate.year == year) {
+                candidates.push(LocalTitle { id, year });
+            }
+        }
+        Ok(map)
+    }
+
     async fn film_names(&self) -> AppResult<HashMap<(String, String), Vec<i64>>> {
         let rows: Vec<(i64, String, String)> = sqlx::query_as(
             "SELECT a.id, COALESCE(NULLIF(sr.root_name_cn, ''), NULLIF(sr.root_name, ''), NULLIF(a.name_cn, ''), a.name), sr.film_title
@@ -1148,6 +1203,13 @@ pub(super) fn split_year(name: &str) -> (&str, Option<&str>) {
         return (title.trim_end(), Some(year));
     }
     (name, None)
+}
+
+pub(super) fn title_without_season_group(title: &str) -> &str {
+    match title.rsplit_once(" / Season ") {
+        Some((name, season)) if season.parse::<u32>().is_ok_and(|n| n > 1) => name,
+        _ => title,
+    }
 }
 
 /// 递归查找视频文件，跳过未完成下载与临时文件。返回 (绝对路径, 大小, 相对路径)。
@@ -1371,7 +1433,7 @@ mod tests {
             l.register(Some(1), "番", Some(ep), &p, 1, "download", None).await.expect("reg");
             ids.push(l.files_of(Some(1), "").await.expect("files").last().expect("f").id);
         }
-        l.set_watched(&ids[..2], true).await.expect("mark");
+        l.set_watched(&ids[..2], true, false).await.expect("mark");
         let e = &l.entries().await.expect("entries")[0];
         assert_eq!((e.episodes, e.watched, e.unwatched), (3, 2, 1));
 
@@ -1398,7 +1460,7 @@ mod tests {
         assert_eq!(rows, 0, "接上记录后旧的已删除记录清掉");
 
         // 标记未看清除记录
-        l.set_watched(&[ep1.id], false).await.expect("unmark");
+        l.set_watched(&[ep1.id], false, false).await.expect("unmark");
         assert_eq!(l.file(ep1.id).await.expect("file").finished, None);
     }
 
@@ -1528,7 +1590,7 @@ mod tests {
         library.register(Some(1), "Audit", Some(1), &old, 10, "download", None).await.unwrap();
         library.register(Some(1), "Audit", Some(2), &target, 10, "download", None).await.unwrap();
         let target_record: i64 = sqlx::query_scalar("SELECT id FROM media_file WHERE episode=2").fetch_one(&db).await.unwrap();
-        library.set_watched(&[target_record], true).await.unwrap();
+        library.set_watched(&[target_record], true, false).await.unwrap();
         library.forget(target_record).await.unwrap();
         assert_eq!(library.migrate_layout(&lib).await.unwrap(), 1);
         assert!(!old.exists());
@@ -1885,10 +1947,12 @@ mod tests {
         std::fs::remove_file(&new).unwrap();
         library.check_integrity().await.unwrap();
         let mut tx = db.begin().await.unwrap();
-        sqlx::query("INSERT INTO pending_playback VALUES (2, 1, 89, 150, 0, '2026-11-02 00:00:00')")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO pending_playback (anime_id, episode, position, duration, finished, updated_at) VALUES (2, 1, 89, 150, 0, '2026-11-02 00:00:00')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
         assert_eq!(Library::restore_pending(&mut tx, None).await.unwrap(), 2);
         tx.commit().await.unwrap();
         std::fs::write(&new, b"another version").unwrap();

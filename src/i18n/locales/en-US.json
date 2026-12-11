@@ -968,6 +968,7 @@
     "noEnabledSites": "All sources are disabled: enable at least one in Settings",
     "confirmEpisode": "Please confirm this release's episode number first",
     "rescanFilmGroups": "Rescan the library, then match each film separately",
+    "rescanSeasonGroups": "Rescan the library, then match each season separately",
     "remoteLogoutUnconfirmed": "Signed out of this client. Could not verify session revocation on the server",
     "episodeUnknown": "Couldn't detect the episode of this release, so it can't be used as a replacement",
     "resetOnlySingle": "Only single-episode subscription downloads can be reset",

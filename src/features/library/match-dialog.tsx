@@ -27,7 +27,7 @@ export function MatchDialog({ title, trigger, stay }: { title: string; trigger?:
   const [open, setOpen] = useState(false);
   const [keyword, setKeyword] = useState(() => {
     const movie = title.split(" 剧场版 / ")[1];
-    return movie?.replace(/ \(\d{4}\)$/, "") ?? title;
+    return movie?.replace(/ \(\d{4}\)$/, "") ?? title.replace(/ \/ Season \d+$/, "");
   });
   const k = keyword.trim();
   const results = useQuery<Page<AnimeSummary>, AppError>({

@@ -21,7 +21,9 @@ pub async fn match_imported(db: &SqlitePool, bangumi: &Bangumi, web: bool, root:
     let mut ids = Vec::new();
     for (title, path) in titles.iter().take(MAX_LOOKUPS) {
         let film = super::service::film_key(Path::new(path));
-        let name = film.as_ref().map_or(title.as_str(), |(_, leaf)| leaf.as_str());
+        let name = film
+            .as_ref()
+            .map_or_else(|| super::service::title_without_season_group(title), |(_, leaf)| leaf.as_str());
         let (name, named_year) = super::service::split_year(name);
         let page = match bangumi.search(name, 0, web).await {
             Ok(page) => page,

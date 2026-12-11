@@ -309,8 +309,8 @@ export function OtherFiles({ title, files, pb, action }: { title: string; files:
 export function useSetWatched() {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  return useMutation<void, AppError, { ids: number[]; watched: boolean }>({
-    mutationFn: ({ ids, watched }) => ipc.setWatched(ids, watched),
+  return useMutation<void, AppError, { ids: number[]; watched: boolean; allVersions?: boolean }>({
+    mutationFn: ({ ids, watched, allVersions }) => ipc.setWatched(ids, watched, allVersions),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["library-files"] });
       void qc.invalidateQueries({ queryKey: queryKeys.library });
@@ -332,7 +332,7 @@ export function FileList({ files, action }: { files: MediaFile[]; action?: React
         action={
           <>
             {present.length > 0 && (
-              <Button variant="ghost" size="sm" disabled={mark.isPending} onClick={() => mark.mutate({ ids: present.map((f) => f.id), watched: !allWatched })}>
+              <Button variant="ghost" size="sm" disabled={mark.isPending} onClick={() => mark.mutate({ ids: present.map((f) => f.id), watched: !allWatched, allVersions: allWatched })}>
                 {allWatched ? <RotateCcw /> : <CheckCheck />}
                 {allWatched ? t("library.markAllUnwatched") : t("library.markAllWatched")}
               </Button>
