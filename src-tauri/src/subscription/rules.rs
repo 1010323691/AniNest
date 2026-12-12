@@ -485,6 +485,25 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
     select_with(p, candidates, chosen, now, |_| Some(Speeds::new()))
 }
 
+// Both initial selection and each background batch must respect the
+// currently missing range, including newly locked or skipped episodes.
+pub(super) fn eligible_batches<'a>(p: &Prefs, candidates: &'a [Candidate], chosen: &[Chosen]) -> Vec<&'a Candidate> {
+    let Some(total) = p.total_eps.filter(|&t| p.completed && t > 0) else {
+        return Vec::new();
+    };
+    let mut missing = (1..=total).filter(|e| !chosen.iter().any(|c| (c.from..=c.to).contains(e)));
+    let Some(first) = missing.next() else { return Vec::new() };
+    let last = missing.next_back().unwrap_or(first);
+    candidates
+        .iter()
+        .filter(|c| c.is_batch && acceptable(p, c) && !degraded(p, c))
+        .filter(|c| {
+            matches!((c.episode,c.ep_to),(Some(a),Some(b)) if a<=first && last<=b &&
+             !chosen.iter().any(|ch| ch.locked && ch.to>=a && ch.from<=b))
+        })
+        .collect()
+}
+
 pub fn select_with(
     p: &Prefs,
     candidates: &[Candidate],
@@ -493,7 +512,6 @@ pub fn select_with(
     mut measure: impl FnMut(&[&Candidate]) -> Option<Speeds>,
 ) -> Vec<Selection> {
     let mut covered: BTreeSet<u32> = chosen.iter().flat_map(|c| c.from..=c.to).collect();
-    let locked: BTreeSet<u32> = chosen.iter().filter(|c| c.locked).flat_map(|c| c.from..=c.to).collect();
     let mut group_count: HashMap<String, usize> = HashMap::new();
     for g in chosen.iter().filter_map(|c| c.group.clone()) {
         *group_count.entry(g).or_default() += 1;
@@ -508,19 +526,8 @@ pub fn select_with(
     if p.completed
         && let Some(total) = p.total_eps.filter(|t| *t > 0)
     {
-        let missing: Vec<u32> = (1..=total).filter(|e| !covered.contains(e)).collect();
-        if !missing.is_empty() {
-            let eligible: Vec<_> = candidates
-                .iter()
-                .filter(|c| c.is_batch && passes_filters(p, c) && subtitle_ok(p, c))
-                // 合集只选首选档位的：降级档位的合集会挡掉同集的首选单集
-                .filter(|c| !degraded(p, c))
-                // 合集要覆盖全部缺集，且不能包含手动锁定的集：下载整个合集会在整理时替换掉用户选的版本
-                .filter(|c| {
-                    matches!((c.episode, c.ep_to), (Some(a), Some(b))
-                            if missing.iter().all(|e| (a..=b).contains(e)) && !locked.iter().any(|e| (a..=b).contains(e)))
-                })
-                .collect();
+        let eligible = eligible_batches(p, candidates, chosen);
+        if !eligible.is_empty() {
             let Some(speeds) = measure(&eligible) else { return out };
             if let Some((c, why)) = best(p, &eligible, continuity, &speeds, false) {
                 covered.extend(c.episode.unwrap_or(1)..=c.ep_to.unwrap_or(total));

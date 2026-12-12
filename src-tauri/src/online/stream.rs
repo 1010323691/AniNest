@@ -218,6 +218,20 @@ impl Manager {
             .map_err(|e| AppError::Platform(format!("在线播放内核调用失败：{e}")))?
     }
 
+    // A picker may select an untested candidate while its other samples still
+    // reserve the space. Add metadata only. The file is admitted by refresh
+    // after release_alternatives, with all other viewers still accounted for.
+    async fn initial_estimate(&self, owner: &str, probe: Option<&str>, anime: i64, key: &EpisodeKey, size: u64) -> u64 {
+        if size <= CACHE_QUOTA
+            && let Some(id) = probe
+            && self.probes.matches_picker(owner, id, anime, key).await
+        {
+            0
+        } else {
+            size
+        }
+    }
+
     // Called under creating. Reject foreign directories and roll back empty
     // staging directories on invalid input or engine startup failure.
     async fn add_source(&self, settings: &Settings, source: StreamSourceOwned, estimate: u64) -> AppResult<(String, PathBuf)> {
@@ -312,6 +326,7 @@ impl Manager {
             release.size.unwrap_or(0).max(0) as u64
         };
         self.ensure_driver(host);
+        let estimate = self.initial_estimate(owner, probe_id, anime_id, key, estimate).await;
         let (hash, save_path) = self.add_source(&settings, torrent, estimate).await?;
         let mut st = self.state.lock().await;
         if !st.torrents.contains_key(&hash) && st.torrents.len() >= MAX_TORRENTS {

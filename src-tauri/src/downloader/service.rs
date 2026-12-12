@@ -1521,8 +1521,8 @@ impl Downloads<'_> {
         self.skipped_files(&FilePlan::from(t), files).await
     }
 
-    pub(crate) async fn plan_probe(&self, release: i64, files: &[super::engine::TorrentFile]) -> AppResult<Vec<i32>> {
-        if files.len() <= 1 {
+    pub(crate) async fn plan_probe(&self, release: i64, files: &[super::engine::TorrentFile], skip_unneeded: bool) -> AppResult<Vec<i32>> {
+        if !skip_unneeded || files.len() <= 1 {
             return Ok(Vec::new());
         }
         let plan: FilePlan = sqlx::query_as(
@@ -3009,7 +3009,8 @@ mod tests {
         assert_eq!(tasks.len(), 1);
         let mut skip = downloads.plan_skipped_files(&tasks[0], &files).await.unwrap();
         skip.sort_unstable();
-        let mut probe = downloads.plan_probe(1, &files).await.unwrap();
+        assert!(downloads.plan_probe(1, &files, false).await.unwrap().is_empty());
+        let mut probe = downloads.plan_probe(1, &files, true).await.unwrap();
         probe.sort_unstable();
         assert_eq!(probe, skip);
         assert_eq!(skip, [0, 1, 4, 5], "媒体库已有第 1 集（含字幕）与附带视频不下载");

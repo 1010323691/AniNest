@@ -614,7 +614,7 @@ pub struct RefreshOutcome {
 
 /// 资源记录 → 选择规则的候选
 /// 自动选集视同已有的集：已选的版本、媒体库里已有的集（`have`）、用户不追的集
-fn chosen_ranges(sub: &Subscription, rows: &[ReleaseView], have: &[(i64,)]) -> Vec<Chosen> {
+pub(super) fn chosen_ranges(sub: &Subscription, rows: &[ReleaseView], have: &[(i64,)]) -> Vec<Chosen> {
     let ep = |e: Option<i64>| e.and_then(|e| u32::try_from(e).ok());
     let mut chosen: Vec<Chosen> = rows
         .iter()

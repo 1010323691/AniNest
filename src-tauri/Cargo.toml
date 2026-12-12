@@ -87,6 +87,7 @@ tokio-util = "0.7"
 # 音频转码的输出暂存在匿名临时文件里（见 src/audio_transcode.rs）
 tempfile = "3"
 fs4 = "1"
+same-file = "1"
 trash = "5"
 cxx = "1"
 percent-encoding = "2"

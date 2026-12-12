@@ -210,6 +210,7 @@ struct Eligible {
     anime: i64,
     sources: Vec<(i64, String)>,
     skipped: Vec<(i64, i64)>,
+    skip_unneeded: bool,
 }
 async fn eligible_sources(host: &Host, req: &Request) -> AppResult<Option<Eligible>> {
     let svc = SubscriptionService::live(host);
@@ -237,9 +238,33 @@ async fn eligible_sources(host: &Host, req: &Request) -> AppResult<Option<Eligib
     .bind(req.episode)
     .fetch_all(&host.db)
     .await?;
+    let eligible = if req.batch {
+        let selected: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {RELEASE_COLUMNS} FROM release WHERE subscription_id=? AND episode_pending=0 AND status='selected'"
+        )))
+        .bind(req.sub)
+        .fetch_all(&host.db)
+        .await?;
+        let have = sqlx::query_as("SELECT DISTINCT episode FROM media_file WHERE anime_id=? AND missing=0 AND episode IS NOT NULL")
+            .bind(sub.anime_id)
+            .fetch_all(&host.db)
+            .await?;
+        let chosen = super::service::chosen_ranges(&sub, &selected, &have);
+        let packs = rows.iter().map(|r| candidate(&r.release)).collect::<Vec<_>>();
+        let ids = super::rules::eligible_batches(&prefs, &packs, &chosen)
+            .into_iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>();
+        if !req.ids.iter().any(|id| ids.contains(id)) {
+            return Ok(None);
+        }
+        ids
+    } else {
+        req.ids.clone()
+    };
     let mut sources: Vec<_> = rows
         .into_iter()
-        .filter(|r| req.ids.binary_search(&r.release.id).is_ok())
+        .filter(|r| eligible.contains(&r.release.id) && req.ids.binary_search(&r.release.id).is_ok())
         .filter_map(|r| {
             let c = candidate(&r.release);
             super::rules::acceptable(&prefs, &c).then_some((c.id, r.torrent_url))
@@ -250,6 +275,7 @@ async fn eligible_sources(host: &Host, req: &Request) -> AppResult<Option<Eligib
         anime: sub.anime_id,
         sources,
         skipped: sub.skipped_ranges(),
+        skip_unneeded: settings.download.skip_unneeded_files,
     }))
 }
 
@@ -394,6 +420,38 @@ mod tests {
             .await
             .unwrap();
         assert!(eligible_sources(&h, &req).await.unwrap().unwrap().sources.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_new_lock_or_skip_inside_the_pack_cancels_comparison() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = crate::commands::subscription::tests::host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime(id,name,eps,air_date) VALUES(1,'Show',12,'2020-01-01');
+        INSERT INTO subscription(id,anime_id,keyword,status,range_confirmed) VALUES(1,1,'Show','active',1);
+        INSERT INTO release(id,subscription_id,guid,title,torrent_url,episode,ep_to,is_batch,resolution,subtitle,status,trusted)
+        VALUES(1,1,'a','Show 01-12','pack',1,12,1,'1080p','zh-Hans','available',1),
+              (2,1,'b','Show 04','four',4,NULL,0,'1080p','zh-Hans','available',1);",
+        )
+        .execute(&h.db)
+        .await
+        .unwrap();
+        let req = Request {
+            sub: 1,
+            epoch: h.gate.epoch(),
+            kind: Kind::New,
+            batch: true,
+            episode: 1,
+            ids: vec![1],
+        };
+        assert_eq!(eligible_sources(&h, &req).await.unwrap().unwrap().sources.len(), 1);
+        sqlx::query("UPDATE subscription SET skipped_episodes='4'").execute(&h.db).await.unwrap();
+        assert!(eligible_sources(&h, &req).await.unwrap().is_none());
+        sqlx::raw_sql("UPDATE subscription SET skipped_episodes=''; UPDATE release SET status='selected',locked=1 WHERE id=2;")
+            .execute(&h.db)
+            .await
+            .unwrap();
+        assert!(eligible_sources(&h, &req).await.unwrap().is_none());
     }
 
     fn candidate(id: i64) -> Candidate {

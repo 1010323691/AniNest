@@ -83,6 +83,7 @@ dependencies = [
  "quick-xml",
  "regex",
  "reqwest",
+ "same-file",
  "serde",
  "serde_json",
  "sha1",

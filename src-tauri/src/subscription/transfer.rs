@@ -86,18 +86,80 @@ async fn unmark(runtime: &Path, path: &Path, id: i64) {
 // A selected release can be dispatched into a different directory after
 // a settings change. Only protect the actual task or its pending destination.
 async fn owns_path(host: &Host, id: i64, path: &Path) -> AppResult<bool> {
-    let pending = host.settings.read().await.storage.download_dir.join(format!("aninest-{id}")) == path;
-    Ok(sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM download_task WHERE save_path=?) OR
-         (? AND EXISTS(SELECT 1 FROM release WHERE id=? AND status='selected')
-            AND NOT EXISTS(SELECT 1 FROM download_task WHERE release_id=?))",
-    )
-    .bind(path.to_string_lossy().as_ref())
-    .bind(pending)
-    .bind(id)
-    .bind(id)
-    .fetch_one(&host.db)
-    .await?)
+    let target = host.settings.read().await.storage.download_dir.join(format!("aninest-{id}"));
+    let registered: Vec<String> = sqlx::query_scalar("SELECT save_path FROM download_task WHERE release_id=? OR save_path=? OR save_path LIKE ?")
+        .bind(id)
+        .bind(path.to_string_lossy().as_ref())
+        .bind(format!("%aninest-{id}"))
+        .fetch_all(&host.db)
+        .await?;
+    let selected = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM release WHERE id=? AND status='selected')")
+        .bind(id)
+        .fetch_one(&host.db)
+        .await?;
+    let path = path.to_owned();
+    Ok(tokio::task::spawn_blocking(move || {
+        // Comparing strings misses case aliases, bind mounts and linked parents.
+        // If an existing task cannot be identified safely, keep its files.
+        let matches = |other: &Path| path == other || same_file::is_same_file(&path, other).unwrap_or(true);
+        if registered.is_empty() {
+            // A pending task's directory may not have been created yet.
+            selected
+                && (path == target
+                    || match (path.parent(), target.parent()) {
+                        (Some(a), Some(b)) if !target.exists() => same_file::is_same_file(a, b).unwrap_or(true),
+                        _ => matches(&target),
+                    })
+        } else {
+            registered.iter().any(|p| matches(Path::new(p)))
+        }
+    })
+    .await
+    .unwrap_or(true))
+}
+
+// The nonce proves directory ownership only. Before enabling payload requests,
+// save the exact relative paths in the private runtime directory.
+async fn record_files(runtime: &Path, id: i64, files: &[crate::downloader::engine::TorrentFile], skip: &[i32], hash: &str) -> std::io::Result<()> {
+    let file = receipt(runtime, id);
+    let nonce = tokio::fs::read_to_string(&file).await?;
+    if nonce.parse::<u64>().is_err() {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let mut names = files.iter().filter(|f| !skip.contains(&f.index)).map(|f| f.path.as_str()).collect::<Vec<_>>();
+    let parts = format!(".{hash}.parts");
+    names.push(&parts);
+    tokio::fs::write(file, format!("{nonce}\n{}", serde_json::to_string(&names)?)).await
+}
+
+fn remove_recorded(root: &Path, files: &[String]) -> std::io::Result<()> {
+    for name in files {
+        let rel = Path::new(name);
+        if rel.as_os_str().is_empty() || !rel.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+            continue;
+        }
+        let path = root.join(rel);
+        // Never follow a replaced subdirectory or a torrent symlink.
+        if !path
+            .ancestors()
+            .skip(1)
+            .take_while(|p| *p != root)
+            .all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+        {
+            continue;
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() => std::fs::remove_file(&path)?,
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        for parent in path.ancestors().skip(1).take_while(|p| *p != root) {
+            if std::fs::remove_dir(parent).is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn recover(host: &Host) -> AppResult<()> {
@@ -121,15 +183,24 @@ pub(super) async fn recover(host: &Host) -> AppResult<()> {
         if !tokio::fs::symlink_metadata(&path).await.is_ok_and(|m| m.is_dir()) {
             continue;
         }
-        let Ok(token) = tokio::fs::read_to_string(entry.path()).await else { continue };
-        if token.parse::<u64>().is_err() || tokio::fs::read_to_string(path.join(MARKER)).await.ok().as_ref() != Some(&token) {
+        let Ok(contents) = tokio::fs::read_to_string(entry.path()).await else {
+            continue;
+        };
+        let (token, list) = contents.split_once('\n').unwrap_or((&contents, "[]"));
+        if token.parse::<u64>().is_err() || tokio::fs::read_to_string(path.join(MARKER)).await.ok().as_deref() != Some(token) {
             continue;
         }
         let owned = owns_path(host, id, &path).await?;
-        if owned {
-            unmark(runtime, &path, id).await;
-        } else if tokio::fs::remove_dir_all(&path).await.is_ok() {
-            let _ = tokio::fs::remove_file(entry.path()).await;
+        if !owned {
+            let Ok(files) = serde_json::from_str::<Vec<String>>(list) else { continue };
+            let root = path.clone();
+            if !matches!(tokio::task::spawn_blocking(move || remove_recorded(&root, &files)).await, Ok(Ok(()))) {
+                continue;
+            }
+        }
+        unmark(runtime, &path, id).await;
+        if !owned {
+            let _ = tokio::fs::remove_dir(&path).await;
         }
     }
     Ok(())
@@ -162,10 +233,15 @@ async fn measure(host: &Host, id: i64, path: &str, start: Instant, cancel: &Canc
                 continue;
             }
             let downloads = crate::downloader::service::Downloads { db: &host.db };
-            let Ok(skip) = downloads.plan_probe(id, &files).await else {
+            let skip_unneeded = host.settings.read().await.download.skip_unneeded_files;
+            let Ok(skip) = downloads.plan_probe(id, &files, skip_unneeded).await else {
                 return Speed::default();
             };
-            if cancel.is_cancelled() || !has_space(Path::new(path)).await || host.engine.probe_plan(path, skip).await.is_err() {
+            if record_files(&host.paths.runtime, id, &files, &skip, &s.hash).await.is_err()
+                || cancel.is_cancelled()
+                || !has_space(Path::new(path)).await
+                || host.engine.probe_plan(path, skip).await.is_err()
+            {
                 return Speed::default();
             }
             planned = true;
@@ -312,7 +388,9 @@ mod tests {
         .execute(&host.db)
         .await
         .unwrap();
+        std::fs::create_dir(&old).unwrap();
         assert!(!owns_path(&host, 1, &old).await.unwrap());
+        std::fs::create_dir(&new).unwrap();
         assert!(owns_path(&host, 1, &new).await.unwrap());
         sqlx::query("INSERT INTO download_task(title,torrent_url,tag,save_path,release_id) VALUES('Show','test','test',?,1)")
             .bind(old.to_str())
@@ -321,6 +399,25 @@ mod tests {
             .unwrap();
         assert!(owns_path(&host, 1, &old).await.unwrap());
         assert!(!owns_path(&host, 1, &new).await.unwrap());
+        #[cfg(unix)]
+        {
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(old.parent().unwrap(), &alias).unwrap();
+            assert!(owns_path(&host, 1, &alias.join("aninest-1")).await.unwrap());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_ignores_linked_directories_and_parent_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("probe");
+        std::fs::create_dir(&root).unwrap();
+        let keep = dir.path().join("user.ass");
+        std::fs::write(&keep, "keep").unwrap();
+        std::os::unix::fs::symlink(dir.path(), root.join("link")).unwrap();
+        remove_recorded(&root, &["link/user.ass".into(), "../user.ass".into(), keep.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(std::fs::read_to_string(keep).unwrap(), "keep");
     }
 
     #[tokio::test]
@@ -329,12 +426,19 @@ mod tests {
         let host = crate::commands::subscription::tests::host(dir.path()).await;
         host.paths.ensure().unwrap();
         let root = host.settings.read().await.storage.download_dir.clone();
-        for id in 1..=4 {
+        for id in 1..=6 {
             let path = root.join(format!("aninest-{id}"));
             tokio::fs::create_dir(&path).await.unwrap();
             tokio::fs::write(path.join("payload"), b"synthetic").await.unwrap();
             if id != 4 {
                 mark(&host.paths.runtime, &path, id).await.unwrap();
+                if id != 6 {
+                    let file = crate::downloader::engine::TorrentFile::new("payload", 9, 0.);
+                    record_files(&host.paths.runtime, id, &[file], &[], "abc").await.unwrap();
+                }
+                if id == 5 {
+                    tokio::fs::write(path.join("user.ass"), b"keep").await.unwrap();
+                }
             }
             if id == 3 {
                 tokio::fs::write(path.join(MARKER), b"different").await.unwrap();
@@ -347,6 +451,9 @@ mod tests {
             .unwrap();
         recover(&host).await.unwrap();
         assert!(!root.join("aninest-1").exists());
+        assert!(!root.join("aninest-5/payload").exists());
+        assert_eq!(std::fs::read(root.join("aninest-5/user.ass")).unwrap(), b"keep");
+        assert!(root.join("aninest-6/payload").exists());
         assert!(!root.join("aninest-2").join(MARKER).exists());
         for id in 2..=4 {
             assert_eq!(std::fs::read(root.join(format!("aninest-{id}/payload"))).unwrap(), b"synthetic");

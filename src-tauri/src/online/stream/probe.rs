@@ -141,6 +141,12 @@ pub(super) struct Pool {
     handles: Mutex<HashMap<String, Handle>>,
 }
 impl Pool {
+    pub(super) async fn matches_picker(&self, owner: &str, id: &str, anime: i64, key: &EpisodeKey) -> bool {
+        let Some(job) = self.jobs.lock().await.get(owner).cloned() else {
+            return false;
+        };
+        job.anime == anime && job.key == *key && !job.cancel.is_cancelled() && job.snapshot.lock().await.probe_id == id
+    }
     pub(super) async fn paths(&self) -> Vec<PathBuf> {
         self.handles.lock().await.values().map(|h| h.path.clone()).collect()
     }
@@ -948,6 +954,9 @@ mod tests {
         m.probes.handles.lock().await.get_mut(&loser).unwrap().sampling = Some((tmp.path().join("large"), CACHE_QUOTA));
         assert!(!m.cache_fits(None, Some((tmp.path().join("selected"), 100))).await);
         m.probes.jobs.lock().await.insert("a".into(), a.clone());
+        assert_eq!(m.initial_estimate("a", Some("job"), 1, &a.key, 100).await, 0);
+        assert_eq!(m.initial_estimate("b", Some("job"), 1, &a.key, 100).await, 100);
+        assert_eq!(m.initial_estimate("a", Some("stale"), 1, &a.key, 100).await, 100);
         m.release_alternatives(&settings, "a", "job", 1, &a.key, &winner).await;
         assert!(m.cache_fits(None, Some((tmp.path().join("selected"), 100))).await);
         assert!(!m.probes.contains(&loser).await && m.probes.contains(&winner).await);
