@@ -4,10 +4,7 @@
 
 ## 提交前自测（macOS）
 
-```bash
-npm run typecheck
-cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-```
+按[开发指南的提交前自测](development.md#提交前自测)执行类型检查、Rust 格式检查、Clippy 和测试。涉及 Android 时按[设备回归清单](android.md#回归清单)核验。
 
 仓库只放源码，安装包与许可证清单都在打包时生成，不入库。桌面端打包时必须带上 `--config src-tauri/tauri.release.conf.json`：它会先生成 `THIRD_PARTY_LICENSES.txt`（`npm run licenses`），再把它与 `LICENSE` 放进安装包。Docker 镜像构建时同样会生成并放到 `/usr/share/doc/aninest/`。
 
@@ -29,25 +26,11 @@ npx tauri build --bundles app,dmg --config src-tauri/tauri.release.conf.json --c
 
 ## Windows 安装包（建议在一台 Windows 电脑上构建）
 
-逐步说明（winget 安装命令、mpv 版本与校验值怎么取、安装后验证清单、常见报错）见 [Windows 构建](build-windows.md)，这里只列要点。
+在 Windows 电脑上按[一次性准备](build-windows.md#1-一次性准备)配置环境，再从仓库根目录运行 `npm run build:win`。脚本默认读取 `%USERPROFILE%\.tauri\aninest.key` 并提示输入密码，也可在当前终端设置 `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。
 
-libtorrent 是 C++ 代码，需要 MSVC 编译；在 Mac 上交叉编译（cargo-xwin + clang-cl）理论可行，但链接 C++ 运行库与 Windows SDK 的坑多、且无法在本机验证安装包，不推荐。
+打包参数、依赖检查和产物路径见[一键打包](build-windows.md#2-一键打包)。上传前完成[实机检查](build-windows.md#5-发布前实机检查)，按[发版步骤](#发版步骤)合并桌面更新清单。
 
-环境装好后（一次性准备见 [Windows 构建](build-windows.md#1-一次性准备)），在仓库目录的 PowerShell 中：
-
-```powershell
-npm run build:win
-```
-
-签名私钥默认取 `%USERPROFILE%\.tauri\aninest.key`，脚本开头会提示输入私钥密码（不回显，只在本次打包进程里有效）；也可以事先设好 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（当前终端或用户级环境变量都行）跳过默认值与提示。密码存成用户级环境变量较方便，但本机任何程序都能读到，介意的话打包完删掉。见下文「自动更新签名」。
-
-`scripts/build-windows.ps1` 会依次获取前端依赖、下载内核源码、按 `scripts/mpv-windows.json` 固定的版本准备随包 mpv（含 Vulkan 加载器与许可证全文）、跑自测（typecheck / fmt / clippy / test）、构建 NSIS 安装包，最后检查产物并生成 `.sha256`。已就绪的步骤自动跳过。`-SkipChecks` 跳过自测，`-NoMpv` 不附带 mpv。
-
-产物：`src-tauri/target/release/bundle/nsis/AniNest_<版本>_x64-setup.exe` 与同名 `.sha256`、`.sig`，以及自动更新清单 `latest.json`。升级随包 mpv 只改 `scripts/mpv-windows.json`。
-
-安装包要能在没装过任何运行库的电脑上直接运行：仓库根目录的 `.cargo/config.toml` 让 MSVC 构建静态链接 C/C++ 运行库，一键打包会检查 `AniNest.exe` 不依赖 `MSVCP140.dll` / `VCRUNTIME140.dll`，发现依赖即报错。发布前再按 [Windows 构建](build-windows.md#5-发布前实机检查) 实装检查一遍。
-
-### 插帧组件（不进安装包）
+## 插帧组件（不进安装包）
 
 设置里的「2× 插帧」要一套运行环境，用户开启时从本仓库 GitHub Releases 下载。只有升级组件时才需要重新发布，平时发版不用管。Windows 版约 44 MiB（Python embeddable + VapourSynth R82 + RIFE ncnn Vulkan 插件与模型）：
 
@@ -77,9 +60,9 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
 
 ### 发版步骤
 
-客户端启动 15 秒后、之后每 6 小时检查一次更新（左侧导航栏底部的「检查更新」也能手动检查），读的是 `https://github.com/1010323691/AniNest/releases/latest/download/latest.json`，即标为 Latest 的 Release 里的 `latest.json`。发现新版本会弹窗，用户点「立即更新」后下载、校验签名、安装并自动重启；Windows 安装前会先保存播放断点、关闭下载内核与数据库。
+桌面客户端启动 15 秒后、之后每 6 小时检查一次更新（左侧导航栏底部的「检查更新」也能手动检查），读的是 `https://github.com/1010323691/AniNest/releases/latest/download/latest.json`，即标为 Latest 的 Release 里的 `latest.json`。发现新版本会弹窗，用户点「立即更新」后下载、校验签名、安装并自动重启；Windows 安装前会先保存播放断点、关闭下载内核与数据库。
 
-1. 改 `src-tauri/Cargo.toml` 的 `version`。更新说明不写在代码里，见第 4 步。版本号只写 Cargo.toml 这一处：`tauri.conf.json` 不写版本，Tauri 自动取 Cargo.toml 的，界面显示、更新比较、安装包文件名都用它；`package.json` 可一并改，不影响打包。
+1. 同步递增 `src-tauri/Cargo.toml`、`package.json` 版本并更新锁文件。桌面打包读取 Cargo 版本，Android APK 文件名读取 npm 版本。发布 Android 时按上文构建、验签并验证覆盖安装。
 2. Windows：`npm run build:win`。结束时自动生成 `bundle/nsis/latest.json`（签名、下载地址都已填好），产物共四个：`AniNest_<版本>_x64-setup.exe` 及其 `.sha256`、`.sig`，和 `latest.json`。
 3. macOS（要同时发 Mac 版时）：把 Windows 生成的 `latest.json` 拷到 Mac 的 `src-tauri/target/release/bundle/macos/`，按上文构建后合并进去：
 
@@ -90,7 +73,7 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
    脚本会在同目录复制出带版本与架构的 `AniNest_<版本>_aarch64.app.tar.gz` 及其 `.sig`（Tauri 生成的 `AniNest.app.tar.gz` 不分架构，Apple 芯片与 Intel 同名会在 Release 里互相覆盖），上传的是这两个文件。Mac 版只提供 Apple 芯片（aarch64），不出 Intel 版。
 
    先在 Mac 上打包也行，顺序反过来：把 Mac 的 `latest.json` 拷到 Windows 的 `bundle/nsis/` 再跑一键打包，同版本会自动合并。
-4. 新建 Release（标签 `v<版本>`），上传安装包、`.sha256`、`.sig`（Mac 另传 `AniNest_<版本>_aarch64.app.tar.gz`、其 `.sig` 与 `.dmg`）和 `latest.json`，发布为 **Latest**。草稿或预发布不会被客户端看到。
+4. 新建 Release（标签 `v<版本>`），上传 Windows 安装包、`.sha256`、`.sig`（Mac 另传 `AniNest_<版本>_aarch64.app.tar.gz`、其 `.sig` 与 `.dmg`）和 `latest.json`。发布 Android 时另附同版本签名 APK，保留原文件名。发布为 **Latest**。草稿或预发布不会被客户端看到。
 
    **更新说明写在 Release 正文里**，客户端「发现新版本」与升级后的「更新内容」弹窗都读它（GitHub API `releases?per_page=30`），发版不用改代码。格式：二级标题 `## 更新内容` 下的列表条目，每条一句话，面向用户写「能做什么了」；同时写 `## What's New` 英文版（必写；界面按语言自动选择，漏写时英文界面回退显示中文）。其他段落（下载、安装提示等）不会进弹窗。
 
@@ -140,3 +123,10 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
 4. 打开第 2 步拷出的旧版，15 秒后弹出更新，点「立即更新」，应用重启后应弹出新版本的「更新内容」。测试版与正式版共用数据目录，跑完后「更新内容」已记为看过。
 
 0.1.0 还没有自动更新功能：装了 0.1.0 的用户要手动下载安装一次新版本，之后的版本才会自动推送。
+
+## 文档同步检查清单
+
+- [ ] 对照本次变更和实际界面，更新双语首页、文档索引、使用指南、FAQ 和开发路线，区分正式版与主分支。
+- [ ] 按桌面本地、远程、网页、Android 核对引导步骤、模式限制、网络、缓存与默认配置。检查截图、插画、流程图及替代文字。
+- [ ] 核对命令、构建环境、签名与版本，检查中英文导航、相对路径、锚点和手机排版。
+- [ ] 发布后用 `gh release view --json tagName,assets` 核对下载文件，再更新双语发布提示。确认镜像标签可用后再调整 Docker 指引。

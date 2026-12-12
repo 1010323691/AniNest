@@ -1,12 +1,30 @@
 # FAQ
 
-[简体中文](faq.md) · **English**
+[简体中文](faq.md) · **English** · [All guides](../README.en.md)
 
-## Discover, Schedule and show details won't load
+[Setup and access](#setup-and-access) · [Following and downloads](#following-and-downloads) · [Sources and playback](#sources-and-playback)
 
-AniNest needs access to Bangumi, which cannot be reached directly from mainland China. Enter a proxy under "Settings → Advanced → Network", or choose a "Fallback data source"; see [Network and Fallback Data Sources](network.en.md). If a third-party fallback stops working, switch to another one.
+## Setup and access
 
-## No releases are ever found after following a show
+### Why is Online mode or the APK missing?
+
+Stable releases do not yet include Online mode or the APK. A desktop build from `main` also needs a compatible server in Remote Mode. [Standalone Android](android.en.md) is always online-only.
+
+### macOS says the app can't be opened (developer cannot be verified)
+
+The app is ad-hoc signed without a Developer ID certificate. In "Applications", right-click AniNest and choose "Open".
+
+### Forgot the web edition's access password
+
+See [NAS / Docker Deployment → Web Edition vs. Desktop Edition](deploy.en.md#web-edition-vs-desktop-edition).
+
+### Discover, Schedule and show details won't load
+
+Run the [network check](sources.en.md#network-check). Covers and show details depend on metadata access. Adding a release site only helps find episodes.
+
+## Following and downloads
+
+### No releases are ever found after following a show
 
 1. Make sure there is at least one enabled source site under "Settings → Sources"; see [Source Sites](sources.en.md).
 2. Check whether the source site itself is reachable (e.g. Mikan Project usually can't be reached directly from mainland China), and configure a proxy if needed.
@@ -16,49 +34,51 @@ AniNest needs access to Bangumi, which cannot be reached directly from mainland 
 
 Entries marked "Title unconfirmed" in the release list are never downloaded automatically; once you've checked one is correct, you can choose "Use this" manually.
 
-## "Missing N episodes" is shown
+### "Missing N episodes" is shown
 
 These are episodes that aired more than two days ago and still have no release that meets your requirements. You can relax the resolution / subtitle fallback order, switch to another fansub group, or add other source sites; see [Following and Release Selection](subscription.en.md).
 
-## Episode numbers don't match, or the previous season was downloaded
+### Episode numbers don't match, or the previous season was downloaded
 
 When a sequel is released with continuous episode numbering, AniNest converts the numbers automatically; when it can't work them out, the release is marked "Episode number pending" and you just pick it manually. You can also set an "Episode offset" in the subscription settings.
 
-## Downloads are slow or have no speed at all
+### Why are downloads paused after switching?
+
+Online mode preserves download progress. Switch back to Library, confirm writable folders and check Docker’s `/data` mount. Confirm the download range for shows over 25 episodes.
+
+### Downloads are slow or have no speed at all
 
 - Forward the BT listening port (default 6881) on your router to this device; the Downloads page shows whether the port is reachable from the internet. The Docker edition cannot map the port automatically, so forward `BT_PORT` manually.
 - When the Windows Firewall prompt appears, allow "Private networks".
-- Tasks with no speed for a long time show "Waiting for peers" and give up their slot to the tasks behind them; when a download stalls, other releases are automatically added and downloaded in parallel. Rare releases may take longer.
+- Tasks with no speed for a long time show "Waiting for peers" and give up their slot to the tasks behind them; [switching rules](subscription.en.md#upgrades-and-source-switching) determine whether an alternative joins a stalled task. Rare releases may take longer.
 
-## Disk usage doubled after organizing into the library
+### Disk usage doubled after organizing into the library
 
-The download folder and the library are not on the same partition / mount point, so hard links aren't available and copying is used instead. Put both on the same drive (for the Docker edition, under the same `MEDIA_DIR`).
+Check whether copying was selected. If hard links are preferred, confirm both folders share a filesystem and, in Docker, a single mount. See [hard links and copying](library.en.md#hard-links-and-copying).
 
-## Clicking play says the player was not found
+## Sources and playback
+
+### Why are there no sources or why does playback stall?
+
+Check that the episode has aired, a [site](sources.en.md) is enabled and any custom RSS feed matches the season. Loaded covers only confirm metadata access. If no pieces arrive, try a release with recent activity. On Android check metered permissions and cache space. See [Online mode](online.en.md).
+
+### Clicking play says the player was not found
 
 - **Windows**: the installer bundles mpv. If you're using a build without mpv, install mpv and set `ANINEST_MPV_BIN` as described in [Windows Desktop Edition → Player](windows.en.md#player-mpv), then **fully quit from the tray** and reopen.
 - **macOS**: the app bundles mpv, which requires macOS 15 or later. On older versions, download mpv.app from the [mpv website](https://mpv.io/) and drag it into "Applications", or run `brew install --cask mpv`, then click "Check again".
 
-## Black screen, artifacts or stuttering during playback
+### Black screen, artifacts or stuttering during playback
 
-Turn off hardware decoding in "Settings → Advanced → Playback" and try again.
+For streaming try an H.264/AAC MP4. On local desktop, disable enhancements first. If artifacts persist, turn off hardware decoding in Settings → Advanced → Playback. See [sound and subtitles](online.en.md#missing-sound-or-subtitles).
 
-## The web edition can't play a video
+### The web edition can't play a video
 
-Browsers don't support some codecs (commonly HEVC). Click "Copy link" and open it in VLC, mpv or Infuse; the link is valid for 7 days and needs no password.
+For library files, open the signed link in an external player and keep it private. For streams, choose a [browser-compatible source](online.en.md#platform-limits).
 
-## The skip intro/outro button doesn't appear
+### The skip intro/outro button doesn't appear
 
 Intro and outro times come from the community database AniSkip. Less popular shows and newly aired episodes usually have no data yet; in that case no button is shown, and playback is unaffected.
 
-## macOS says the app can't be opened (developer cannot be verified)
-
-The installer is unsigned. In "Applications", right-click AniNest and choose "Open".
-
-## Forgot the web edition's access password
-
-See [NAS / Docker Deployment → Web Edition vs. Desktop Edition](deploy.en.md#web-edition-vs-desktop-edition).
-
 ## How do I report a problem
 
-Click "Export diagnostics" (redacted) in "Settings → Advanced → Data & diagnostics" and attach it to [GitHub Issues](https://github.com/1010323691/AniNest/issues).
+On Android, include the device model, OS version, steps to reproduce and screenshots with private details removed. On desktop or web, click "Export diagnostics" (redacted) in "Settings → Advanced → Data & diagnostics" and attach it to [GitHub Issues](https://github.com/1010323691/AniNest/issues).

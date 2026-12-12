@@ -1,8 +1,10 @@
 # Data and backup
 
-[简体中文](data.md) · **English**
+[简体中文](data.md) · **English** · [All guides](../README.en.md)
 
-All settings (including source sites, the fallback data source and the proxy address), followed shows, download tasks, watch progress and network caches are stored in the **data directory** on this machine and are never uploaded anywhere. Video files are not stored here but in the download folder and library location set under "Settings → Storage".
+Local desktop stores settings, follows and progress on this computer. Browser and remote desktop sessions use server data. Switching hosts keeps records separate. Check the active host before backing up and copy media and downloads separately. The `online-stream` cache can be rebuilt.
+
+[Standalone Android](android.en.md) uses private app storage. Uninstalling or clearing app data removes local records. Clearing unused cache only frees cache space. The paths and export steps below apply to desktop and server hosts.
 
 ## Where the data directory is
 
