@@ -1,0 +1,152 @@
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { ipc } from "@/services/ipc";
+import type { Candidate, LeaseView, PlayCatalog } from "@/types/online";
+import { browserCanPlay } from "./online-media";
+import { clientId, newIdemKey, type EpisodeRef, type OnlineSession } from "./online-store";
+
+const group = (c: Candidate) => c.group?.trim().toLowerCase();
+function sameRelease(current: Candidate, rows: Candidate[]) {
+  const score = (c: Candidate) =>
+    Number(c.subtitle === current.subtitle) * 8 + Number(c.subFormat === current.subFormat) * 4
+    + Number(c.resolution === current.resolution) * 2 + Number(c.codec === current.codec);
+  return rows.filter(c => c.trusted && c.matchState !== "needsReview" && group(c) === group(current)
+    && (c.matchState === "single" || c.id === current.id))
+    .sort((a, b) => score(b) - score(a))[0];
+}
+
+function ahead(video: HTMLVideoElement) {
+  const ranges = video.buffered;
+  for (let i = 0; i < ranges.length; i++) {
+    if (ranges.start(i) <= video.currentTime && video.currentTime <= ranges.end(i)) return ranges.end(i) - video.currentTime;
+  }
+  return 0;
+}
+
+const playable = (l: LeaseView) => (l.phase === "ready" || l.phase === "complete") && !!l.file && browserCanPlay(l.file.path);
+// The foreground player can finish metadata lookup and buffering on the same lease.
+const transferable = (l: LeaseView) => playable(l) ||
+  ((l.phase === "metadata" || l.phase === "buffering") && !l.reason && (!l.file || browserCanPlay(l.file.path)));
+const release = (l: LeaseView) => void ipc.releaseStream(l.playbackId, clientId).catch(() => {});
+
+/** Only the current video can start a preload. A preloaded lease never mounts a player or writes progress. */
+export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatalog | undefined,
+  video: RefObject<HTMLVideoElement | null>, enabled: boolean) {
+  const takeNext = useRef<((ref: EpisodeRef, active: () => boolean) => Promise<OnlineSession | undefined>) | null>(null);
+  const [status, setStatus] = useState<"nextBuffering" | "nextReady" | null>(null);
+  const current = catalog?.episodes.find(e => e.key === session?.ref.episodeKey);
+  const next = current?.kind === "ep" && catalog?.episodes.find(e => e.kind === "ep" && e.aired && e.number > current.number);
+  const key = next && !next.localMediaId && next.number === current.number + 1 ? next.key : null;
+
+  useEffect(() => {
+    setStatus(null);
+    const candidate = session?.candidate;
+    if (!enabled || !key || !session || !candidate || !group(candidate)) return;
+    const { animeId, animeTitle } = session.ref;
+    let live = true;
+    let pending: OnlineSession | null = null;
+    let creating: Promise<void> | undefined;
+    let taking: (() => boolean) | undefined;
+    let timer: number;
+    let attempts = 0;
+    const schedule = (ms: number) => {
+      if (live) timer = window.setTimeout(() => void poll().catch(discard), ms);
+    };
+    const discard = () => {
+      if (!live || !pending) return;
+      release(pending.lease);
+      pending = null;
+      setStatus(null);
+    };
+    const watch = (lease: LeaseView) => {
+      if (!transferable(lease)) return discard();
+      setStatus(playable(lease) ? "nextReady" : "nextBuffering");
+      schedule(playable(lease) ? 10000 : 1500);
+    };
+
+    // Both the timer and an early Next click join this one lookup and create request.
+    const start = async () => {
+      window.clearTimeout(timer);
+      attempts++;
+      const target = await ipc.getEpisodeTarget(animeId, key);
+      if (!live || target.kind !== "candidates") return;
+      const chosen = sameRelease(candidate, target.candidates);
+      if (!chosen) return;
+      const result = await ipc.createStream(animeId, key, chosen.id, clientId, newIdemKey());
+      if (result.kind !== "stream") return;
+      if (!live) return release(result.lease);
+      pending = { ref: { animeId, animeTitle, episodeKey: key }, candidate: chosen, candidateId: chosen.id, lease: result.lease };
+      watch(result.lease);
+    };
+    const ensure = () => creating ??= start();
+    const poll = async () => {
+      if (!live) return;
+      const v = video.current;
+      const held = pending;
+      if (!held) {
+        if (!v || v.paused || v.ended || v.seeking || v.currentTime < 2 || !Number.isFinite(v.duration) || ahead(v) + 0.5 < Math.min(12, v.duration - v.currentTime)) {
+          schedule(1000);
+          return;
+        }
+        return ensure();
+      }
+      // Never drop a lease that the user is actively transferring to the foreground.
+      if (taking?.()) return schedule(1500);
+      if (v && !v.paused && !v.ended && !v.seeking && ahead(v) < 2 && v.duration - v.currentTime > 4 && held.lease.phase !== "complete") {
+        discard();
+        creating = undefined;
+        if (attempts < 2) schedule(5000);
+        return;
+      }
+      const lease = await ipc.streamHeartbeat(held.lease.playbackId, clientId);
+      if (!live || pending !== held) return;
+      held.lease = lease;
+      watch(lease);
+    };
+
+    takeNext.current = async (ref, active) => {
+      if (!live || ref.animeId !== animeId || ref.episodeKey !== key || !active()) return;
+      taking = active;
+      try {
+        if (!pending) {
+          setStatus("nextBuffering");
+          await ensure();
+        }
+        const held = pending;
+        if (!held || !live || !active()) return;
+        // Check for a newly added local file without repeating the source search.
+        const [files, lease] = await Promise.all([
+          ipc.listLibraryFiles(animeId, ""),
+          ipc.streamHeartbeat(held.lease.playbackId, clientId),
+        ]);
+        if (!live || !active() || pending !== held || !transferable(lease)) return;
+        if (files.some(f => `ep:${f.episode}` === key)) return;
+        window.clearTimeout(timer);
+        pending = null;
+        return { ...held, ref, lease };
+      } catch {
+        return;
+      } finally {
+        if (taking === active) {
+          taking = undefined;
+          if (live && !pending) setStatus(null);
+        }
+      }
+    };
+    const stop = () => {
+      if (!live) return;
+      takeNext.current = null;
+      window.clearTimeout(timer);
+      discard();
+      live = false;
+    };
+    schedule(1000);
+    window.addEventListener("pagehide", stop);
+    return () => {
+      window.removeEventListener("pagehide", stop);
+      stop();
+    };
+  }, [session, key, video, enabled]);
+
+  const take = (ref: EpisodeRef, active: () => boolean) => takeNext.current?.(ref, active);
+  return { take, status };
+}

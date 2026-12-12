@@ -22,6 +22,7 @@ episodes = [dict(key=f"ep:{n}", number=n, kind="ep", title=f"Fixture EP{n}", air
 leases = {}
 released = []
 saves = []
+probes = {}
 scenario = "ok"
 counter = 0
 
@@ -29,7 +30,7 @@ counter = 0
 def command(cmd, arg):
     global counter
     if cmd == "get_settings":
-        return dict(general=dict(watchMode="online", language="en-US", theme="light"),
+        return dict(general=dict(watchMode="online", autoProbe=True, prefetchNext=True, language="en-US", theme="light"),
                     player=dict(resumePlayback=True, autoPlayNext=True), subscription=dict(sites=[]),
                     network={}, storage=dict(dirsConfirmed=True), download={}, notification={}, diagnostics={})
     if cmd == "get_app_info":
@@ -45,21 +46,43 @@ def command(cmd, arg):
             time.sleep(0.8)
         if arg["episodeKey"] == "ep:1":
             return dict(kind="local", mediaId=11)
-        return dict(kind="candidates", status="ok", fetchedAt=int(time.time()), sources=[dict(ok=True)],
-                    candidates=[dict(id="candidate", title="Fixture.mp4", group="Fixture Source", alsoOn=[],
-                                     trusted=True, version=1, resolution="1080p", matchState="single")])
+        candidate = dict(id="candidate", title="Fixture.mp4", group="Fixture Source", alsoOn=[],
+                         trusted=True, version=1, resolution="1080p", matchState="single")
+        rows = [candidate]
+        if arg["episodeKey"] == "ep:3":
+            rows = [dict(candidate, id="other", group="Other Source"),
+                    dict(candidate, id="review", matchState="needsReview"), candidate]
+        return dict(kind="candidates", status="ok", fetchedAt=int(time.time()), sources=[dict(ok=True)], candidates=rows)
+    if cmd == "start_source_probe":
+        probes[arg["requestId"]] = (arg["episodeKey"], 0)
+        return dict(probeId=arg["requestId"], done=False, batch=0, items=[])
+    if cmd == "get_source_probe":
+        key = arg["probeId"]
+        episode, previous = probes.get(key, ("", 0))
+        current = min(3, previous + 1)
+        if key in probes:
+            probes[key] = (episode, current)
+        ids = ["candidate"]
+        if episode == "ep:3":
+            ids = ["candidate", "other"] if current == 1 else ["other", "candidate"]
+        items = [dict(candidateId=cid, state="measured" if current == 3 else "testing", rate=2000000-i*500000, margin=2-i,
+                      peers=2, seeds=1, ready=True, recommended=i == 0) for i, cid in enumerate(ids)]
+        return dict(probeId=key, done=current == 3, batch=1, batches=1, elapsedSecs=current * 8, items=items)
+    if cmd == "cancel_source_probe":
+        probes.pop(arg["probeId"], None)
+        return None
     if cmd == "create_stream":
         counter += 1
         key = str(counter)
-        lease = dict(playbackId=key, token="fixture", animeId=7, episodeKey=arg["episodeKey"],
+        lease = dict(playbackId=key, candidateId=arg["candidateId"], token="fixture", animeId=7, episodeKey=arg["episodeKey"],
                      phase="ready", file=dict(path="fixture.mp4"), options=[], subtitles=[], hostTimeUs=time.time_ns()//1000,
-                     bufferedAhead=1000000, downloadRate=100000, peers=1, seeds=1)
+                     bufferedAhead=1000000, verifiedBytes=1500000, downloadRate=100000, peers=1, seeds=1)
         if scenario == "late":
             time.sleep(1)
         leases[key] = lease
-        return dict(kind="stream", lease=lease)
+        return dict(kind="stream", lease=lease_view(lease))
     if cmd == "stream_heartbeat":
-        return dict(leases[arg["playbackId"]], hostTimeUs=time.time_ns()//1000)
+        return lease_view(leases[arg["playbackId"]])
     if cmd == "release_stream":
         released.append(arg["playbackId"])
     if cmd in ("save_episode_progress", "save_playback"):
@@ -74,6 +97,11 @@ def command(cmd, arg):
     if cmd == "get_watch_status":
         return dict(watchMode="online", gate="online", onlineSupported=True)
     return []
+
+
+def lease_view(lease):
+    phase = "buffering" if scenario == "bufferingNext" and lease["episodeKey"] == "ep:3" else lease["phase"]
+    return dict(lease, phase=phase, hostTimeUs=time.time_ns()//1000)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -119,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/events":
             return self.send(b": fixture\n\n", "text/event-stream")
         if route == "/fixture/state":
-            return self.reply(dict(released=released, saves=saves))
+            return self.reply(dict(released=released, saves=saves, leases=leases))
         if route.startswith(("/api/stream/", "/api/media/")):
             if scenario == "bad" and route.startswith("/api/stream/"):
                 return self.send(b"invalid media", "video/mp4")

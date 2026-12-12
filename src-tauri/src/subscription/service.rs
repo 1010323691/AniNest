@@ -123,7 +123,7 @@ impl Subscription {
     }
 
     /// 不追的集，按范围给出（连续的合并，单集 from == to），用于自动选集时视同已有
-    fn skipped_ranges(&self) -> Vec<(i64, i64)> {
+    pub(super) fn skipped_ranges(&self) -> Vec<(i64, i64)> {
         let mut out: Vec<(i64, i64)> = self.start_episode.filter(|s| *s > 1).map(|s| (1, s - 1)).into_iter().collect();
         let mut runs: Vec<(i64, i64)> = Vec::new();
         for e in episode_set(&self.skipped_episodes).unwrap_or_default() {
@@ -319,9 +319,13 @@ pub struct ReleaseView {
     /// 还没有下载任务为空。只有资源列表查询会填
     #[sqlx(default)]
     pub download_state: Option<String>,
+    #[sqlx(skip)]
+    pub probe_state: Option<&'static str>,
+    #[sqlx(skip)]
+    pub probe_rate: Option<i64>,
 }
 
-const RELEASE_COLUMNS: &str = "id, title, group_name, episode, resolution, subtitle, size, published_at, status, is_batch, ep_to, sub_format, codec, source, version, locked, select_reason, trusted, site, alternate_episode, alternate_ep_to, episode_pending";
+pub(super) const RELEASE_COLUMNS: &str = "id, title, group_name, episode, resolution, subtitle, size, published_at, status, is_batch, ep_to, sub_format, codec, source, version, locked, select_reason, trusted, site, alternate_episode, alternate_ep_to, episode_pending";
 
 /// 单个站点搜索的时限：全部来源时，个别站点卡住不拖累整次刷新
 const SITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -649,7 +653,7 @@ fn chosen_ranges(sub: &Subscription, rows: &[ReleaseView], have: &[(i64,)]) -> V
     chosen
 }
 
-fn candidate(r: &ReleaseView) -> Candidate {
+pub(super) fn candidate(r: &ReleaseView) -> Candidate {
     let ep = |e: Option<i64>| e.and_then(|e| u32::try_from(e).ok());
     Candidate {
         id: r.id,
@@ -686,6 +690,8 @@ pub enum Switch {
     To { release: i64, reason: String },
     /// 放弃当前版本，按正常规则重新选（没有进度的合集）
     Reselect,
+    /// 正在后台比较同集候选，保留原任务和监测窗口。
+    Testing,
     /// 没有可换的版本，继续下载
     Keep,
 }
@@ -991,9 +997,31 @@ impl From<AnimeRow> for AnimeSummary {
 
 pub struct SubscriptionService<'a> {
     pub db: &'a SqlitePool,
+    state: Option<&'a crate::core::state::AppState>,
 }
 
-impl SubscriptionService<'_> {
+impl<'svc> SubscriptionService<'svc> {
+    pub fn new(db: &'svc SqlitePool) -> Self {
+        Self { db, state: None }
+    }
+
+    pub fn live(state: &'svc crate::core::state::AppState) -> Self {
+        Self {
+            db: &state.db,
+            state: Some(state),
+        }
+    }
+
+    fn speeds(&self, sub: &Subscription, settings: &Settings, kind: super::speed::Kind, eligible: &[&Candidate]) -> Option<rules::Speeds> {
+        let Some(state) = self.state.filter(|_| cfg!(aninest_lt) && settings.subscription.speed_selection) else {
+            return Some(rules::Speeds::new());
+        };
+        if !state.gate.open() || sub.status != "active" || sub.draft {
+            return None;
+        }
+        state.library_probes.request(sub.id, state.gate.epoch(), kind, eligible)
+    }
+
     /// 下载范围未确认的长番（或总集数未知的在线新增番）不自动下载
     pub async fn range_allows_auto(&self, id: i64) -> AppResult<bool> {
         let row: Option<(bool, Option<i64>)> =
@@ -1522,7 +1550,7 @@ impl SubscriptionService<'_> {
     }
 
     pub async fn releases(&self, subscription_id: i64) -> AppResult<Vec<ReleaseView>> {
-        Ok(sqlx::query_as::<_, ReleaseView>(sqlx::AssertSqlSafe(format!(
+        let mut rows = sqlx::query_as::<_, ReleaseView>(sqlx::AssertSqlSafe(format!(
             "SELECT {RELEASE_COLUMNS},
                (SELECT CASE WHEN t.completed_at IS NOT NULL THEN 'downloaded' WHEN t.state = 'error' THEN 'failed' ELSE 'downloading' END
                 FROM download_task t WHERE t.release_id = release.id AND t.superseded = 0
@@ -1531,7 +1559,14 @@ impl SubscriptionService<'_> {
         )))
         .bind(subscription_id)
         .fetch_all(self.db)
-        .await?)
+        .await?;
+        if let Some(state) = self.state
+            && state.gate.open()
+            && state.settings.read().await.subscription.speed_selection
+        {
+            state.library_probes.annotate(subscription_id, state.gate.epoch(), &mut rows);
+        }
+        Ok(rows)
     }
 
     /// 刷新单个订阅：拉取 RSS → 入库新资源 → 为缺失的集数自动选择最佳资源。
@@ -2572,6 +2607,11 @@ impl SubscriptionService<'_> {
 
     /// 为缺失的集数自动选择资源（不受资源列表的展示上限影响）。
     pub async fn auto_select(&self, sub: &Subscription, settings: &Settings) -> AppResult<usize> {
+        self.select_missing(sub, settings, None).await
+    }
+
+    // A completed comparison must not requeue older failed episodes in a long series.
+    pub(super) async fn select_missing(&self, sub: &Subscription, settings: &Settings, episode: Option<i64>) -> AppResult<usize> {
         // 草稿只供用户挑选字幕组，确认前不下载；在线追番模式不自动选版（已有选择保留）
         if sub.draft || settings.general.watch_mode == crate::config::WatchMode::Online || !self.range_allows_auto(sub.id).await? {
             return Ok(0);
@@ -2590,8 +2630,14 @@ impl SubscriptionService<'_> {
             .fetch_all(&mut *tx)
             .await?;
         let chosen = chosen_ranges(sub, &rows, &have);
-        let candidates: Vec<Candidate> = rows.iter().filter(|r| r.status == "available" && r.trusted).map(candidate).collect();
-        let picks = rules::select(&prefs, &candidates, &chosen, Utc::now());
+        let candidates: Vec<Candidate> = rows
+            .iter()
+            .filter(|r| r.status == "available" && r.trusted && (episode.is_none() || r.episode == episode && !r.is_batch))
+            .map(candidate)
+            .collect();
+        let picks = rules::select_with(&prefs, &candidates, &chosen, Utc::now(), |group| {
+            self.speeds(sub, settings, super::speed::Kind::New, group)
+        });
         for pick in &picks {
             sqlx::query("UPDATE release SET status = 'selected', select_reason = ? WHERE id = ? AND status = 'available'")
                 .bind(&pick.reason)
@@ -2686,7 +2732,7 @@ impl SubscriptionService<'_> {
         Ok(())
     }
 
-    /// 下载停滞或种子坏了的版本该换成什么：单集按 [`rules::fallback`] 挑同一集符合要求的替代版本，
+    /// 下载停滞或种子坏了的版本该换成什么：单集按 [`rules::replacement`] 挑同一集符合要求的替代版本，
     /// 找不到就返回 `Keep`，继续下载原版本。合集已有进度时不换，没有进度时放弃后按正常规则重选。
     ///
     /// 下载停滞（[`SwitchMode::Stalled`]）每集只换一次：这一集已有换源选上的版本就不再换。
@@ -2699,10 +2745,21 @@ impl SubscriptionService<'_> {
         else {
             return Ok(Switch::Keep);
         };
+        if stuck.episode_pending
+            || stuck.locked && mode != SwitchMode::BadTorrent
+            || sub.draft
+            || sub.status != "active"
+            || !self.range_allows_auto(sub.id).await?
+        {
+            return Ok(Switch::Keep);
+        }
         let episode = stuck.episode.and_then(|e| u32::try_from(e).ok());
         let (true, Some(episode)) = (!stuck.is_batch, episode) else {
             return Ok(if downloaded == 0 { Switch::Reselect } else { Switch::Keep });
         };
+        if stuck.status != "selected" {
+            return Ok(Switch::Keep);
+        }
         if mode == SwitchMode::Stalled {
             // 旧版本的换源理由为「降级换源」，一并计入
             let (switched,): (i64,) = sqlx::query_as(
@@ -2735,7 +2792,20 @@ impl SubscriptionService<'_> {
         let continuity = groups.into_iter().max_by_key(|(g, n)| (*n, std::cmp::Reverse(*g))).map(|(g, _)| g);
         let candidates: Vec<Candidate> = rows.iter().filter(|r| r.status == "available").map(candidate).collect();
         let prefs = self.prefs(sub, settings).await?;
-        Ok(match rules::fallback(&prefs, &candidate(&stuck), &candidates, continuity) {
+        let eligible = rules::alternatives(&prefs, &candidate(&stuck), &candidates);
+        let Some(speeds) = self.speeds(sub, settings, super::speed::Kind::Switch(release_id, mode == SwitchMode::BadTorrent), &eligible) else {
+            return Ok(Switch::Testing);
+        };
+        let current_speed = if mode == SwitchMode::Stalled && !speeds.is_empty() {
+            sqlx::query_scalar::<_, i64>("SELECT COALESCE(MAX(dl_speed),0) FROM download_task WHERE release_id = ? AND state = 'downloading'")
+                .bind(release_id)
+                .fetch_one(self.db)
+                .await?
+        } else {
+            0
+        };
+        Ok(match rules::replacement(&prefs, &eligible, continuity, &speeds) {
+            Some(pick) if speeds.get(&pick.id).is_some_and(|s| s.rate <= current_speed) => Switch::Keep,
             Some(pick) => Switch::To {
                 release: pick.id,
                 reason: match mode {
@@ -2752,6 +2822,10 @@ impl SubscriptionService<'_> {
     /// 每集最多洗版一次（从降级档位洗回不计）。返回被替换且未完成的下载任务 ID，由调用方立即移除；
     /// 已完成的旧任务标记 `replaced_by`，新版本整理入库（旧文件移入回收站）后再移除。
     pub async fn upgrade(&self, sub: &Subscription, settings: &Settings) -> AppResult<(usize, Vec<i64>)> {
+        self.upgrade_selected(sub, settings, None).await
+    }
+
+    pub(super) async fn upgrade_selected(&self, sub: &Subscription, settings: &Settings, release: Option<i64>) -> AppResult<(usize, Vec<i64>)> {
         if settings.general.watch_mode == crate::config::WatchMode::Online || !self.range_allows_auto(sub.id).await? {
             return Ok((0, Vec::new()));
         }
@@ -2759,6 +2833,7 @@ impl SubscriptionService<'_> {
         let current: Vec<ReleaseView> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {RELEASE_COLUMNS} FROM release r WHERE r.subscription_id = ? AND r.status = 'selected' AND r.locked = 0
              AND r.episode_pending = 0 AND r.episode_confirmed = 0 AND r.is_batch = 0 AND r.episode IS NOT NULL AND r.published_at >= ?
+             AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.racing=1 AND t.replaced_by=r.id AND t.completed_at IS NULL)
              AND NOT EXISTS (SELECT 1 FROM media_file m JOIN playback_history h ON h.media_file_id = m.id
                              WHERE m.anime_id = ? AND m.episode = r.episode AND (h.finished = 1 OR h.position > 5))"
         )))
@@ -2782,7 +2857,7 @@ impl SubscriptionService<'_> {
         let prefs = self.prefs(sub, settings).await?;
         let mut count = 0;
         let mut tasks = Vec::new();
-        for r in &current {
+        for r in current.iter().filter(|r| release.is_none_or(|id| id == r.id)) {
             let (washed,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM release WHERE subscription_id = ? AND episode = ? AND select_reason LIKE '洗版%'")
                 .bind(sub.id)
                 .bind(r.episode)
@@ -2790,7 +2865,9 @@ impl SubscriptionService<'_> {
                 .await?;
             // 降级选用的版本可以一直洗回更靠前的档位（档位只会前进，不会来回洗）
             let cur = candidate(r);
-            let Some(pick) = rules::upgrade(&prefs, &cur, &pool, washed == 0 || rules::degraded(&prefs, &cur)) else {
+            let Some(pick) = rules::upgrade_with(&prefs, &cur, &pool, washed == 0 || rules::degraded(&prefs, &cur), |group| {
+                self.speeds(sub, settings, super::speed::Kind::Upgrade(r.id), group)
+            }) else {
                 continue;
             };
             let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -3396,7 +3473,7 @@ mod tests {
     async fn setup() -> (tempfile::TempDir, SqlitePool, i64) {
         let tmp = tempfile::tempdir().expect("tmp");
         let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         svc.upsert_anime(&anime(1)).await.expect("anime");
         sqlx::query("INSERT INTO subscription (anime_id, keyword) VALUES (1, '学生会也有洞！')")
             .execute(&db)
@@ -3415,7 +3492,7 @@ mod tests {
             .execute(db)
             .await
             .expect("insert");
-        let svc = SubscriptionService { db };
+        let svc = SubscriptionService::new(db);
         let s = svc.get(sub).await.expect("sub");
         svc.reparse(&s).await.expect("reparse");
     }
@@ -3520,7 +3597,7 @@ mod tests {
     #[tokio::test]
     async fn start_episode_and_skips_are_not_downloaded() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         let at = "2026-11-20T00:00:00+00:00";
         for ep in 1..=5 {
             insert(
@@ -3567,7 +3644,7 @@ mod tests {
     #[tokio::test]
     async fn global_exclude_words_and_regex_filter_releases() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         let at = "2026-11-20T00:00:00+00:00";
         insert(&db, id, "a", "[LoliHouse] 学生会也有洞！ - 01 [WebRip 1080p HEVC-10bit][简繁内封]", at).await;
         insert(&db, id, "b", "[LoliHouse] 学生会也有洞！ - 02 [WebRip 1080p HEVC-10bit][简繁内封]", at).await;
@@ -3581,7 +3658,7 @@ mod tests {
     #[tokio::test]
     async fn archive_pauses_and_resume_clears_it() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         let v = svc
             .update(
                 id,
@@ -3633,7 +3710,7 @@ mod tests {
     #[tokio::test]
     async fn ambiguous_release_never_autoselects_or_upgrades_and_confirmation_survives_reparse() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         sqlx::query("UPDATE anime SET eps=13; UPDATE subscription SET auto_offset=12, offset_source='chain'")
             .execute(&db)
             .await
@@ -3674,7 +3751,7 @@ mod tests {
     #[tokio::test]
     async fn series_numbered_group_adopts_absolute_numbers_for_singles_and_batches() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         sqlx::query("UPDATE anime SET eps=24; UPDATE subscription SET auto_offset=12, offset_source='direct'")
             .execute(&db)
             .await
@@ -3704,7 +3781,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_sequel_release_can_be_confirmed() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         sqlx::query("UPDATE subscription SET offset_unresolved=1").execute(&db).await.unwrap();
         insert(&db, id, "a", "[G] 学生会也有洞！ [05][1080p][简体]", &Utc::now().to_rfc3339()).await;
         let r = svc.releases(id).await.unwrap().pop().unwrap();
@@ -3776,7 +3853,7 @@ mod tests {
     #[tokio::test]
     async fn picks_exactly_one_best_version_per_episode() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         let at = "2026-11-20T00:00:00+00:00";
         for (g, t) in [
             ("a", "[桜都字幕组] FX战士久留美 / FX Senshi Kurumi-chan [09][1080P][简繁内封]"),
@@ -3809,7 +3886,7 @@ mod tests {
     #[tokio::test]
     async fn releases_report_download_state() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         insert(&db, id, "a", "[A] 学生会也有洞！ [01][1080p][简体]", "2026-11-01T00:00:00+00:00").await;
         insert(&db, id, "b", "[B] 学生会也有洞！ [02][1080p][简体]", "2026-11-01T00:00:00+00:00").await;
         insert(&db, id, "c", "[C] 学生会也有洞！ [03][1080p][简体]", "2026-11-01T00:00:00+00:00").await;
@@ -3867,7 +3944,7 @@ mod tests {
     #[tokio::test]
     async fn manual_choice_locks_and_replaces() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         insert(&db, id, "a", "[A] 学生会也有洞！ [01][1080p][简体]", "2026-11-01T00:00:00+00:00").await;
         insert(&db, id, "b", "[B] 学生会也有洞！ [01][1080p][简体]", "2026-11-02T00:00:00+00:00").await;
         let sub = svc.get(id).await.expect("get");
@@ -3892,7 +3969,7 @@ mod tests {
     #[tokio::test]
     async fn upgrades_recent_unwatched_episodes_only() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         let ago = |d: i64| (Utc::now() - chrono::Duration::days(d)).to_rfc3339();
         insert(&db, id, "a1", "[A] 学生会也有洞！ [01][1080p][中文]", &ago(2)).await;
         insert(&db, id, "a2", "[A] 学生会也有洞！ [02][1080p][中文]", &ago(2)).await;
@@ -3927,7 +4004,7 @@ mod tests {
     #[tokio::test]
     async fn replacement_cleanup_follows_version_switches() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         let ago = (Utc::now() - chrono::Duration::days(1)).to_rfc3339();
         insert(&db, id, "a", "[A] 学生会也有洞！ [01][1080p][简体]", &ago).await;
         insert(&db, id, "b", "[B] 学生会也有洞！ [01][1080p][简体]", &ago).await;
@@ -3977,7 +4054,7 @@ mod tests {
     #[tokio::test]
     async fn auto_select_is_idempotent_and_respects_prefs() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         insert(&db, id, "a", "[云光字幕组] 学生会也有洞！ [08][简体双语][1080p]", "2026-12-03T05:56:00+00:00").await;
         insert(&db, id, "b", "【喵萌奶茶屋】[学生会也有洞][08][1080p][繁日双语]", "2026-11-30T14:45:00+00:00").await;
         insert(&db, id, "c", "【喵萌奶茶屋】[学生会也有洞][07][1080p][简日双语]", "2026-11-23T14:45:00+00:00").await;
@@ -4014,7 +4091,7 @@ mod tests {
     #[tokio::test]
     async fn downgrade_offer_lists_tiers_that_fill_missing_episodes() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         insert(&db, id, "a", "【喵萌奶茶屋】[学生会也有洞][07][1080p][简日双语]", "2026-11-23T14:45:00+00:00").await;
         insert(&db, id, "b", "[Doomdos] - 学生会也有洞 - 第08话 - [1080p WEB-DL]", "2026-11-30T14:45:00+00:00").await;
         insert(&db, id, "c", "【喵萌奶茶屋】[学生会也有洞][09][1080p][繁日双语]", "2026-12-07T14:45:00+00:00").await;
@@ -4062,7 +4139,7 @@ mod tests {
     #[tokio::test]
     async fn downgrade_offer_ignores_packs_that_do_not_cover_every_missing_episode() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         sqlx::query("UPDATE anime SET air_date = '2025-01-01' WHERE id = 1")
             .execute(&db)
             .await
@@ -4103,7 +4180,7 @@ mod tests {
     #[tokio::test]
     async fn episodes_already_in_library_are_not_downloaded() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         insert(&db, id, "a", "[云光字幕组] 学生会也有洞！ [08][简体双语][1080p]", "2026-12-03T05:56:00+00:00").await;
         insert(&db, id, "c", "【喵萌奶茶屋】[学生会也有洞][07][1080p][简日双语]", "2026-11-23T14:45:00+00:00").await;
         // 第 7 集是导入的旧文件；第 8 集的文件已丢失，仍要下载
@@ -4139,7 +4216,7 @@ mod tests {
     #[tokio::test]
     async fn completed_show_fills_gaps_with_a_pack_that_overlaps_the_library() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         sqlx::query("UPDATE anime SET air_date = '2025-01-01' WHERE id = 1")
             .execute(&db)
             .await
@@ -4157,7 +4234,7 @@ mod tests {
     #[tokio::test]
     async fn slow_download_switches_once_to_a_qualifying_version() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         insert(&db, id, "a", "[云光字幕组] 学生会也有洞！ [08][简体双语][1080p]", "2026-12-03T05:56:00+00:00").await;
         insert(&db, id, "d", "[LoliHouse] 学生会也有洞 [01-06][1080p][简繁]", "2026-11-10T00:00:00+00:00").await;
         let sub = svc.get(id).await.expect("get");
@@ -4259,7 +4336,7 @@ mod tests {
     #[tokio::test]
     async fn migration_reverts_unfinished_relaxed_switches() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         let at = "2025-12-26T00:00:00+00:00";
         // 第 8 集：原版本与换源选上的简体版本都已忽略，当前是降级换源的生肉，还没下完
         insert(&db, id, "a", "[LoliHouse] 学生会也有洞 - 08 [WebRip 1080p HEVC-10bit AAC][简繁内封字幕]", at).await;
@@ -4313,7 +4390,7 @@ mod tests {
     #[tokio::test]
     async fn update_validates_and_resets_locator() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         sqlx::query("UPDATE subscription SET feed_url = 'https://page.example.invalid/RSS/Bangumi?bangumiId=1' WHERE id = ?")
             .bind(id)
             .execute(&db)
@@ -4347,7 +4424,7 @@ mod tests {
     #[tokio::test]
     async fn raises_episode_count_registered_after_subscribing() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         let anime_id: i64 = sqlx::query_scalar("SELECT anime_id FROM subscription WHERE id = ?")
             .bind(id)
             .fetch_one(&db)
@@ -4412,7 +4489,7 @@ mod tests {
     async fn unsubscribe_cascades_releases() {
         let (_tmp, db, id) = setup().await;
         insert(&db, id, "a", "[A] X [01][1080p][简体]", "2026-10-01T00:00:00+00:00").await;
-        SubscriptionService { db: &db }.unsubscribe(id).await.expect("unsub");
+        SubscriptionService::new(&db).unsubscribe(id).await.expect("unsub");
         let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM release").fetch_one(&db).await.expect("count");
         assert_eq!(n, 0);
     }
@@ -4427,7 +4504,7 @@ mod tests {
         let id: i64 = std::env::var("LIVE_BGM").ok().and_then(|v| v.parse().ok()).unwrap_or(400602);
         let tmp = tempfile::tempdir().expect("tmp");
         let db = database::connect(&tmp.path().join("t.db")).await.expect("db");
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         let http = Arc::new(Http::new(&crate::config::NetworkSettings::default(), db.clone()).expect("http"));
         let bangumi = Bangumi::new(http.clone());
         let detail = bangumi.detail(id).await.expect("detail");
@@ -4499,7 +4576,7 @@ mod tests {
     #[tokio::test]
     async fn draft_is_hidden_until_confirmed_and_pins_version() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         sqlx::query("UPDATE subscription SET draft = 1").execute(&db).await.expect("draft");
         insert(&db, id, "a1", "[云光字幕组] 学生会也有洞！ [01][简体双语][1080p]", "2026-12-01T00:00:00+00:00").await;
         insert(&db, id, "a2", "[云光字幕组] 学生会也有洞！ [01][简体双语][720p]", "2026-12-01T00:00:00+00:00").await;
@@ -4541,7 +4618,7 @@ mod tests {
     #[tokio::test]
     async fn drafts_are_discarded_and_expire() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         // 正式订阅不受放弃与清理影响
         svc.discard_draft(id).await.unwrap();
         sqlx::query("UPDATE subscription SET created_at = datetime('now', '-2 hours')")
@@ -4561,7 +4638,7 @@ mod tests {
     #[tokio::test]
     async fn switching_group_keeps_finished_episodes() {
         let (_tmp, db, id) = setup().await;
-        let svc = SubscriptionService { db: &db };
+        let svc = SubscriptionService::new(&db);
         for (guid, title) in [
             ("a1", "[云光字幕组] 学生会也有洞！ [01][简体双语][1080p]"),
             ("a2", "[云光字幕组] 学生会也有洞！ [02][简体双语][1080p]"),

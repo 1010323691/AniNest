@@ -41,7 +41,7 @@ pub async fn match_imported(db: &SqlitePool, bangumi: &Bangumi, web: bool, root:
             tracing::info!(title, candidates = page.items.len(), "自动匹配没有明确结果，留待手动匹配");
             continue;
         };
-        crate::subscription::service::SubscriptionService { db }.upsert_anime(hit).await?;
+        crate::subscription::service::SubscriptionService::new(db).upsert_anime(hit).await?;
         // 先解析所属系列，`Season NN` 目录才能换算到对应的那一部；失败不影响第一季的归属
         if let Err(e) = super::series::resolve(db, bangumi, hit.id).await {
             tracing::warn!(id = hit.id, error = %e, "解析番剧所属系列失败");

@@ -55,7 +55,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
     let log = logging::init(&paths.logs, config::LogLevel::Info)?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), data_dir = %paths.root.display(), "AniNest 启动");
     let db = database::connect_with_backup(&paths.database_file(), &paths.backups).await?;
-    let subscriptions = subscription::service::SubscriptionService { db: &db };
+    let subscriptions = subscription::service::SubscriptionService::new(&db);
     let first_run = commands::data::detect_first_run(&db).await?;
     let mut settings = config::load_settings(&db).await?;
     if !settings.storage.dirs_confirmed && !first_run && legacy_default_dirs(&db).await? {
@@ -92,6 +92,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
     // 补充数据先从缓存载入，联网更新交给后台预加载
     bangumi.data.load_cached(&subscriptions.air_months().await?).await;
     let online_cache = paths.cache.join("online-stream");
+    online::stream::purge_abandoned(online_cache.clone()).await;
     Ok(AppState {
         paths,
         bangumi,
@@ -107,6 +108,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
         refresh_lock: Mutex::new(()),
         download_cleanup_lock: Mutex::new(()),
         engine,
+        library_probes: Default::default(),
         download_notify: Notify::new(),
         player: player::session::Player::default(),
         online: Arc::new(online::stream::Manager::new(online_cache)),
@@ -116,7 +118,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
 
 /// 用旧解析器入库的资源按当前解析器重新解析
 pub(crate) async fn reparse_outdated(db: &sqlx::SqlitePool) -> AppResult<()> {
-    let subscriptions = subscription::service::SubscriptionService { db };
+    let subscriptions = subscription::service::SubscriptionService::new(db);
     for (id,) in sqlx::query_as::<_, (i64,)>("SELECT DISTINCT subscription_id FROM release WHERE parser_version < ?")
         .bind(providers::release_parser::PARSER_VERSION)
         .fetch_all(db)
@@ -144,5 +146,6 @@ pub(crate) fn start_background(host: &Host) {
     scheduler::spawn(host.clone());
     scheduler::spawn_list_warmer(host.clone());
     downloader::runner::spawn(host.clone());
+    subscription::speed::spawn(host.clone());
     core::maintenance::spawn(host.clone());
 }

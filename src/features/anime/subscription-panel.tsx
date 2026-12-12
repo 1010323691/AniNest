@@ -18,7 +18,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { useUpdateSubscription } from "@/hooks/useSubscriptions";
 import { formatEpisodes, pinLabel, subtitleLabel } from "@/components/anime/group-version-list";
 import { SwitchGroupDialog } from "@/components/anime/pick-group-dialog";
-import { formatBytes, formatRelative } from "@/lib/format";
+import { formatBytes, formatRelative, formatSpeed } from "@/lib/format";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import type { AppError } from "@/types/app";
@@ -45,6 +45,13 @@ export function SubscriptionPanel({
   const releases = useQuery<Release[], AppError>({ queryKey: queryKeys.releases(sub.id), queryFn: () => ipc.listReleases(sub.id) });
   const touch = useIsTouch();
   const statusText = sub.lastError ?? sub.lastNotice;
+  const rows = releases.data ?? [];
+  const testing = rows.filter(r => r.probeState === "testing").length;
+  const waiting = rows.filter(r => r.probeState === "pending").length;
+  const missing = sub.missingEpisodes.filter(ep => !rows.some(r => r.episode === ep && r.probeState));
+  const timedOut = [...new Set(rows.filter(r => r.probeState === "timeout" && r.episode != null
+    && !rows.some(other => other.episode === r.episode && (other.status === "selected" || (other.probeState && other.probeState !== "timeout"))))
+    .map(r => r.episode!))].sort((a, b) => a - b);
   const badge = (
     <span
       role={sub.lastError ? "alert" : "status"}
@@ -84,10 +91,16 @@ export function SubscriptionPanel({
         )}
       </div>
 
-      {sub.missingEpisodes.length > 0 && (
+      {(testing + waiting > 0 || timedOut.length > 0) && (
+        <div role="status" className="-mt-2 space-y-1 text-xs leading-relaxed text-fg-muted mobile:text-[13px]">
+          {testing + waiting > 0 && <p>{t("subscription.comparing", { testing, waiting })}</p>}
+          {timedOut.length > 0 && <p>{t("subscription.noTransfer", { episodes: formatEpisodes(timedOut) })}</p>}
+        </div>
+      )}
+      {missing.length > 0 && (
         <div role="status" className="-mt-2 flex items-start gap-2 rounded-lg bg-surface-3 px-3 py-2 text-xs text-warning mobile:mt-0 mobile:text-[13px]">
           <SearchX className="mt-px size-3.5 shrink-0" />
-          <span>{t("subscription.missingDesc", { episodes: formatEpisodes(sub.missingEpisodes) })}</span>
+          <span>{t("subscription.missingDesc", { episodes: formatEpisodes(missing) })}</span>
         </div>
       )}
       {/* 列表区最少保留三行的高度：加载骨架换成结果（哪怕只有一行）时，下方的订阅设置不移动 */}
@@ -191,6 +204,8 @@ function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pendi
   const tags = [
     r.episodePending ? t("subscription.episodePending") : null,
     !r.episodePending && r.isBatch && r.episode != null ? t("subscription.batch", { from: r.episode, to: r.epTo ?? "?" }) : null,
+    r.probeState === "measured" ? t("probe.average") : r.probeState ? t(`probe.${r.probeState}`) : null,
+    r.probeRate ? formatSpeed(r.probeRate) : null,
     r.groupName,
     // 旧版内置来源的短 ID（不含点）已无对应站点，不显示；已移除站点的 host 仍原样显示
     r.site ? (siteNames.get(r.site) ?? (/[.:]|^localhost$/.test(r.site) ? r.site : null)) : null,

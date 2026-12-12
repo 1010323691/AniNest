@@ -56,6 +56,7 @@ export interface Settings {
     /** 旧版服务端没有这个字段（视为资源库模式） */
     watchMode?: WatchMode;
     autoProbe?: boolean;
+    prefetchNext?: boolean;
     probeConcurrency?: number;
   };
   storage: {
@@ -101,6 +102,7 @@ export interface Settings {
     /** 一个监测周期内至少应增加的进度（百分点），不足时追加其他版本并行下载 */
     switchMinProgress: number;
     /** 自动洗版：一周内且尚未观看的集出现明显更好的版本时自动替换（同组修正版不换） */
+    speedSelection: boolean;
     autoUpgrade: boolean;
     /** 全局排除词：对所有订阅生效（逗号或空格分隔，/…/ 为正则） */
     excludeWords: string;

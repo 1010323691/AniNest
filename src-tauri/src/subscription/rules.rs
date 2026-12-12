@@ -2,6 +2,7 @@
 //!
 //! 硬条件：字幕语言与清晰度在首选或用户开启的降级档位内、字幕组与关键字过滤、单集/合集规则。
 //! 比较：字幕语言（首选 > 降级档位，按顺序）> 清晰度（同上，体积异常小扣分）；
+//! 测速开启时先排除无响应、优先持续下载的版本，再按属性与均速加权。
 //! 同分时同组连贯 > 修正版 > 体积小 > 先发布。口碑、字幕形式、来源只写进理由；修正版只用于同分比较，不计分。
 //! 降级是立即的：没有首选版本就选得分最高的降级档位；之后出现首选版本时由洗版换回。
 
@@ -276,7 +277,7 @@ pub fn degraded(p: &Prefs, c: &Candidate) -> bool {
     tiers(p, c) != (0, 0)
 }
 
-fn subtitle_ok(p: &Prefs, c: &Candidate) -> bool {
+pub(super) fn subtitle_ok(p: &Prefs, c: &Candidate) -> bool {
     // 指定了版本：字幕由版本精确限定（含未标注），不按偏好分档
     p.version.is_some() || subtitle_tier(p, c).is_ok()
 }
@@ -299,7 +300,7 @@ fn subtitle_rank(c: &Candidate) -> i64 {
 }
 
 /// 硬性条件（不含字幕语言与单集/合集规则，由调用方组合）：字幕组、关键字与清晰度档位。
-fn passes_filters(p: &Prefs, c: &Candidate) -> bool {
+pub(super) fn passes_filters(p: &Prefs, c: &Candidate) -> bool {
     let title = c.title.to_lowercase();
     if p.exclude.iter().any(|w| w.matches(&title)) {
         return false;
@@ -414,12 +415,83 @@ fn score(p: &Prefs, c: &Candidate, continuity: Option<&str>) -> (Score, Vec<Stri
     (Score { core: s, same_group }, why)
 }
 
+/// A zero sample means no verified data in the test window. Never confuse
+/// that with a disabled probe (an empty map) or a test still in flight (None).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Speed {
+    pub rate: i64,
+    pub quiet: bool,
+}
+
+pub type Speeds = HashMap<i64, Speed>;
+
+impl Speed {
+    fn label(self) -> String {
+        let suffix = if self.quiet { "，近期无新增" } else { "" };
+        if self.rate >= 1 << 20 {
+            format!("实测均速 {:.1} MB/s{suffix}", self.rate as f64 / 1048576.)
+        } else {
+            format!("实测均速 {:.1} KB/s{suffix}", self.rate as f64 / 1024.)
+        }
+    }
+}
+
+fn best<'a>(p: &Prefs, candidates: &[&'a Candidate], continuity: Option<&str>, speeds: &Speeds, switching: bool) -> Option<(&'a Candidate, Vec<String>)> {
+    // When several versions can transfer, give a useful sustained download
+    // priority over a trickle. On slow connections the floor scales down.
+    let fastest = speeds.values().filter(|s| !s.quiet).map(|s| s.rate).max().unwrap_or(0);
+    let floor = (fastest / 4).min(256 * 1024);
+    candidates
+        .iter()
+        .copied()
+        .filter_map(|c| {
+            let (mut points, mut why) = score(p, c, continuity);
+            let mut availability = 0;
+            let mut rate = 0;
+            if !speeds.is_empty() {
+                let speed = *speeds.get(&c.id)?;
+                if speed.rate <= 0 || switching && speed.quiet {
+                    return None;
+                }
+                availability = if speed.quiet {
+                    0
+                } else if speed.rate < floor {
+                    1
+                } else {
+                    2
+                };
+                // A doubling adds 12 points. The cap keeps a fast transfer from
+                // overriding language preferences or an explicit fallback order.
+                points.core += (12. * (speed.rate as f64 / 32768.).log2().clamp(0., 6.)).round() as i64;
+                rate = speed.rate;
+                why.push(speed.label());
+            }
+            Some((c, points, why, availability, rate))
+        })
+        .max_by(|a, b| {
+            a.3.cmp(&b.3)
+                .then_with(|| if switching { a.4.cmp(&b.4) } else { std::cmp::Ordering::Equal })
+                .then_with(|| pick_order((a.0, a.1), (b.0, b.1)))
+        })
+        .map(|(c, _, why, ..)| (c, why))
+}
+
 /// 为尚未选定的集数挑选资源。
 ///
 /// - `chosen`：已选定的集数范围与字幕组，用于跳过已有集数并计算同组连贯；
 /// - 新集在等待窗口内暂不选择，除非最佳候选来自口碑字幕组或正在追的同一字幕组；
 /// - 已完结番剧优先选覆盖全部缺集的合集，其余集按单集补齐。
 pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateTime<Utc>) -> Vec<Selection> {
+    select_with(p, candidates, chosen, now, |_| Some(Speeds::new()))
+}
+
+pub fn select_with(
+    p: &Prefs,
+    candidates: &[Candidate],
+    chosen: &[Chosen],
+    now: DateTime<Utc>,
+    mut measure: impl FnMut(&[&Candidate]) -> Option<Speeds>,
+) -> Vec<Selection> {
     let mut covered: BTreeSet<u32> = chosen.iter().flat_map(|c| c.from..=c.to).collect();
     let locked: BTreeSet<u32> = chosen.iter().filter(|c| c.locked).flat_map(|c| c.from..=c.to).collect();
     let mut group_count: HashMap<String, usize> = HashMap::new();
@@ -438,7 +510,7 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
     {
         let missing: Vec<u32> = (1..=total).filter(|e| !covered.contains(e)).collect();
         if !missing.is_empty() {
-            let best = candidates
+            let eligible: Vec<_> = candidates
                 .iter()
                 .filter(|c| c.is_batch && passes_filters(p, c) && subtitle_ok(p, c))
                 // 合集只选首选档位的：降级档位的合集会挡掉同集的首选单集
@@ -448,9 +520,9 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
                     matches!((c.episode, c.ep_to), (Some(a), Some(b))
                             if missing.iter().all(|e| (a..=b).contains(e)) && !locked.iter().any(|e| (a..=b).contains(e)))
                 })
-                .map(|c| (c, score(p, c, continuity)))
-                .max_by(|(a, (sa, _)), (b, (sb, _))| pick_order((a, *sa), (b, *sb)));
-            if let Some((c, (_, why))) = best {
+                .collect();
+            let Some(speeds) = measure(&eligible) else { return out };
+            if let Some((c, why)) = best(p, &eligible, continuity, &speeds, false) {
                 covered.extend(c.episode.unwrap_or(1)..=c.ep_to.unwrap_or(total));
                 let mut reason = vec!["合集".to_owned()];
                 reason.extend(why);
@@ -474,22 +546,23 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
     for list in by_ep.values() {
         let first_seen = list.iter().filter_map(|c| parse_time(&c.published_at)).min();
         let age = first_seen.map(|t| now - t);
-        // 不在开启档位内的不选；降级档位得分低，有首选时不会被选中
-        let best = list
-            .iter()
-            .filter(|c| passes_filters(p, c) && subtitle_ok(p, c))
-            .map(|c| (*c, score(p, c, continuity)))
-            .max_by(|(a, (sa, _)), (b, (sb, _))| pick_order((a, *sa), (b, *sb)));
-        let Some((c, (_, why))) = best else { continue };
-
-        // 等待窗口：口碑字幕组或同组的版本到了就不必再等
-        let trusted = c
-            .group
-            .as_deref()
-            .is_some_and(|g| groups::tier(g) == groups::Tier::A || continuity.is_some_and(|x| x.eq_ignore_ascii_case(g)));
-        if !trusted && age.is_none_or(|a| a < p.wait) && p.wait > Duration::zero() {
-            continue;
+        let mut eligible: Vec<_> = list.iter().copied().filter(|c| passes_filters(p, c) && subtitle_ok(p, c)).collect();
+        if age.is_none_or(|a| a < p.wait) && p.wait > Duration::zero() {
+            let trusted = |c: &Candidate| {
+                c.group
+                    .as_deref()
+                    .is_some_and(|g| groups::tier(g) == groups::Tier::A || continuity.is_some_and(|x| x.eq_ignore_ascii_case(g)))
+            };
+            // Speed must not bypass the subscription's waiting window.
+            if !best(p, &eligible, continuity, &Speeds::new(), false).is_some_and(|(c, _)| trusted(c)) {
+                continue;
+            }
+            eligible.retain(|c| trusted(c));
         }
+        let Some(speeds) = measure(&eligible) else { continue };
+        let Some((c, why)) = best(p, &eligible, continuity, &speeds, false) else {
+            continue;
+        };
         out.push(Selection {
             id: c.id,
             reason: why.join(" · "),
@@ -502,14 +575,21 @@ pub fn select(p: &Prefs, candidates: &[Candidate], chosen: &[Chosen], now: DateT
 ///
 /// 只在符合用户要求的版本里挑（字幕语言、清晰度及用户开启的降级档位、字幕组、关键字），不等待窗口；
 /// 没有就不换，不为换源放宽要求。同组的其他修正版（v1 ↔ v2）不算替代版本：内容相同，换了没有意义。
-pub fn fallback(p: &Prefs, current: &Candidate, candidates: &[Candidate], continuity: Option<&str>) -> Option<Selection> {
-    let episode = current.episode?;
-    let (c, (_, why)) = candidates
+pub fn alternatives<'a>(p: &Prefs, current: &Candidate, candidates: &'a [Candidate]) -> Vec<&'a Candidate> {
+    candidates
         .iter()
-        .filter(|c| !c.is_batch && c.episode == Some(episode) && !revision(p, c, current))
+        .filter(|c| c.id != current.id && !c.is_batch && current.episode.is_some() && c.episode == current.episode && !revision(p, c, current))
         .filter(|c| passes_filters(p, c) && subtitle_ok(p, c))
-        .map(|c| (c, score(p, c, continuity)))
-        .max_by(|(a, (sa, _)), (b, (sb, _))| pick_order((a, *sa), (b, *sb)))?;
+        .collect()
+}
+
+#[cfg(test)]
+fn fallback(p: &Prefs, current: &Candidate, candidates: &[Candidate], continuity: Option<&str>) -> Option<Selection> {
+    replacement(p, &alternatives(p, current, candidates), continuity, &Speeds::new())
+}
+
+pub fn replacement(p: &Prefs, candidates: &[&Candidate], continuity: Option<&str>, speeds: &Speeds) -> Option<Selection> {
+    let (c, why) = best(p, candidates, continuity, speeds, true)?;
     Some(Selection {
         id: c.id,
         reason: format!("换源 · {}", why.join(" · ")),
@@ -531,23 +611,39 @@ pub const WASH_MARGIN: i64 = 20;
 
 /// 洗版：已选单集出现明显更好的版本时返回替换项：得分高出 [`WASH_MARGIN`] 才替换，理由以「洗版」开头。
 /// 同组的修正版（v1 → v2，字幕语言与清晰度不变）不洗：内容基本相同，重新下载没有意义。`allow_better` 为假（这一集已洗过）时不洗。
-pub fn upgrade(p: &Prefs, current: &Candidate, candidates: &[Candidate], allow_better: bool) -> Option<Selection> {
-    let ep = current.episode?;
+#[cfg(test)]
+fn upgrade(p: &Prefs, current: &Candidate, candidates: &[Candidate], allow_better: bool) -> Option<Selection> {
+    upgrade_with(p, current, candidates, allow_better, |_| Some(Speeds::new()))
+}
+
+pub fn upgrade_with(
+    p: &Prefs,
+    current: &Candidate,
+    candidates: &[Candidate],
+    allow_better: bool,
+    measure: impl FnOnce(&[&Candidate]) -> Option<Speeds>,
+) -> Option<Selection> {
     if !allow_better {
         return None;
     }
-    // 与自动挑选同一把尺子：口碑、字幕形式等细项不触发洗版，避免刚选的小体积版本又被换成大的
     let base = score(p, current, None).0.core;
-    candidates
-        .iter()
-        .filter(|c| c.id != current.id && !c.is_batch && c.episode == Some(ep) && !revision(p, c, current))
-        .filter(|c| passes_filters(p, c) && subtitle_ok(p, c))
-        .filter_map(|c| {
-            let (s, why) = score(p, c, None);
-            (s.core - base >= WASH_MARGIN).then(|| (c, s.core, format!("洗版 · {}", why.join(" · "))))
-        })
-        .max_by(|(a, sa, _), (b, sb, _)| sa.cmp(sb).then_with(|| later_first(a, b)))
-        .map(|(c, _, reason)| Selection { id: c.id, reason })
+    let eligible: Vec<_> = alternatives(p, current, candidates)
+        .into_iter()
+        .filter(|c| score(p, c, None).0.core - base >= WASH_MARGIN)
+        .collect();
+    let speeds = measure(&eligible)?;
+    // Only a quality improvement can trigger a wash. Do not immediately undo
+    // a speed-based choice by washing it back to a stalled or much slower one.
+    let previous = speeds.get(&current.id).filter(|s| !s.quiet).map_or(0, |s| s.rate);
+    let eligible: Vec<_> = eligible
+        .into_iter()
+        .filter(|c| speeds.is_empty() || speeds.get(&c.id).is_some_and(|s| !s.quiet && s.rate > 0 && s.rate >= previous / 2))
+        .collect();
+    let (c, why) = best(p, &eligible, None, &speeds, false)?;
+    Some(Selection {
+        id: c.id,
+        reason: format!("洗版 · {}", why.join(" · ")),
+    })
 }
 
 /// `max_by` 的次序：同分时先发布的更优（返回 Greater 表示 a 更优）
@@ -601,6 +697,80 @@ mod tests {
 
     fn ids(v: Vec<Selection>) -> Vec<i64> {
         v.into_iter().map(|s| s.id).collect()
+    }
+
+    fn rates(samples: &[(i64, i64, bool)]) -> Speeds {
+        samples.iter().map(|&(id, kib, quiet)| (id, Speed { rate: kib * 1024, quiet })).collect()
+    }
+
+    #[test]
+    fn measuring_never_relaxes_pins_or_confuses_pending_with_disabled() {
+        let mut p = prefs();
+        p.group = Some("A".into());
+        let list = vec![
+            c(1, "A", 1, "1080p", "zh-Hans", "2026-10-01"),
+            c(2, "B", 1, "1080p", "zh-Hans", "2026-10-02"),
+            c(3, "A", 1, "720p", "zh-Hans", "2026-10-03"),
+        ];
+        assert!(
+            select_with(&p, &list, &[], now(), |group| {
+                assert_eq!(group.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1]);
+                None
+            })
+            .is_empty()
+        );
+        assert_eq!(ids(select(&p, &list, &[], now())), vec![1]);
+        assert!(select_with(&p, &list, &[], now(), |_| Some(rates(&[(1, 0, false), (2, 8192, false)]))).is_empty());
+    }
+
+    #[test]
+    fn speed_outweighs_revision_and_stale_burst_but_preserves_quality_at_similar_rates() {
+        let mut p = prefs();
+        p.resolution_fallback.push("720p");
+        let mut a = c(1, "A", 1, "1080p", "zh-Hans", "2026-10-01");
+        a.version = 2;
+        let list = vec![a, c(2, "B", 1, "1080p", "zh-Hans", "2026-10-02"), c(3, "C", 1, "720p", "zh-Hans", "2026-10-03")];
+        let pick = |s: Speeds| ids(select_with(&p, &list, &[], now(), |_| Some(s.clone())));
+        assert_eq!(pick(rates(&[(1, 512, false), (2, 1500, false), (3, 2100, false)])), vec![2]);
+        assert_eq!(pick(rates(&[(1, 512, false), (2, 512, false), (3, 700, false)])), vec![1]);
+        assert_eq!(pick(rates(&[(1, 0, false), (2, 2500, true), (3, 900, false)])), vec![3]);
+        assert_eq!(pick(rates(&[(1, 1, false), (2, 0, false), (3, 900, false)])), vec![3]);
+        assert!(pick(rates(&[(1, 0, false), (2, 0, false), (3, 0, false)])).is_empty());
+    }
+
+    #[test]
+    fn switch_uses_fastest_active_eligible_alternative_only() {
+        let p = prefs();
+        let cur = c(1, "A", 1, "1080p", "zh-Hans", "2026-10-01");
+        let mut v2 = cur.clone();
+        v2.id = 2;
+        v2.version = 2;
+        let pool = vec![
+            v2,
+            c(3, "B", 1, "1080p", "zh-Hans", "2026-10-02"),
+            c(4, "C", 1, "1080p", "zh-Hans", "2026-10-03"),
+            c(5, "D", 1, "720p", "zh-Hans", "2026-10-03"),
+        ];
+        let group = alternatives(&p, &cur, &pool);
+        assert_eq!(group.iter().map(|c| c.id).collect::<Vec<_>>(), vec![3, 4]);
+        let result = replacement(&p, &group, Some("B"), &rates(&[(3, 2300, false), (4, 2700, false)])).unwrap();
+        assert_eq!(result.id, 4);
+        assert!(result.reason.starts_with("换源") && result.reason.contains("实测均速"));
+        assert!(replacement(&p, &group, None, &rates(&[(3, 0, false), (4, 2700, true)])).is_none());
+    }
+
+    #[test]
+    fn wash_needs_transfer_evidence_in_addition_to_quality() {
+        let mut p = prefs();
+        p.resolution_fallback.push("720p");
+        let cur = c(1, "A", 1, "720p", "zh-Hans", "2026-10-01");
+        let pool = [c(2, "B", 1, "1080p", "zh-Hans", "2026-10-02")];
+        for (rate, quiet, ok) in [(0, false, false), (200, false, false), (2000, true, false), (1400, false, true)] {
+            assert_eq!(
+                upgrade_with(&p, &cur, &pool, true, |_| Some(rates(&[(1, 1500, false), (2, rate, quiet)]))).is_some(),
+                ok
+            );
+        }
     }
 
     #[test]

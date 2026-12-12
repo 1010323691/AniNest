@@ -140,6 +140,11 @@ pub async fn create_stream(
         return Err(AppError::conflict_t("onlineClosed", "在线播放暂不可用，请稍后再试"));
     }
     let lease = state.online.create(state, &owner, &idem_key, anime_id, &key, &release, source).await?;
+    // The selected lease now owns its files. Do not depend on the client receiving
+    // this response to release the rest, or cancel the picker on a failed create.
+    if let Some(id) = probe_id {
+        state.online.cancel_probe(&owner, &id).await;
+    }
     Ok(StreamStart::Stream { lease: Box::new(lease) })
 }
 
@@ -198,11 +203,15 @@ pub(crate) async fn load_source(
     anime_id: i64,
     release: &crate::subscription::service::FoundRelease,
 ) -> AppResult<crate::online::stream::StreamSourceOwned> {
-    let source = if release.torrent_url.starts_with("magnet:") {
-        crate::online::stream::StreamSourceOwned::Magnet(release.torrent_url.clone())
+    load_source_url(state, anime_id, &release.torrent_url).await
+}
+
+pub(crate) async fn load_source_url(state: &Host, anime_id: i64, url: &str) -> AppResult<crate::online::stream::StreamSourceOwned> {
+    let source = if url.starts_with("magnet:") {
+        crate::online::stream::StreamSourceOwned::Magnet(url.to_owned())
     } else {
-        let allow_private = trusted_torrent_host(state, anime_id, &release.torrent_url).await;
-        let bytes = state.http.get_bytes(&release.torrent_url, allow_private).await?;
+        let allow_private = trusted_torrent_host(state, anime_id, url).await;
+        let bytes = state.http.get_bytes(url, allow_private).await?;
         crate::downloader::engine::validate_torrent_bytes(&bytes)?;
         crate::online::stream::StreamSourceOwned::File(bytes)
     };

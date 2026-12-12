@@ -24,6 +24,14 @@ pub mod bridge {
         port_mapping: bool,
     }
 
+    struct LtProbe {
+        hash: String,
+        verified: i64,
+        total: i64,
+        finished: bool,
+        failed: bool,
+    }
+
     struct LtTorrent {
         hash: String,
         /// 种子同时有 v2 hash 时的 v2 值（小写十六进制），否则为空。
@@ -102,6 +110,7 @@ pub mod bridge {
     /// 在线播放种子的元数据与运行状态
     struct LtStreamInfo {
         has_metadata: bool,
+        has_web_seeds: bool,
         name: String,
         piece_length: i32,
         num_pieces: i32,
@@ -144,6 +153,10 @@ pub mod bridge {
         fn add_magnet(self: &Session, uri: &str, save_path: &str) -> Result<String>;
         /// 从断点数据恢复任务（同步添加，返回后即可在任务列表中查到）；paused 为 true 时以暂停、非自动管理状态登记
         fn add_resume_data(self: &Session, data: &[u8], paused: bool) -> Result<String>;
+        fn probe_begin(self: &Session, data: &[u8], magnet: &str, path: &str) -> Result<()>;
+        fn probe_status(self: &Session, path: &str) -> Result<LtProbe>;
+        fn probe_hold(self: &Session, path: &str) -> Result<()>;
+        fn probe_end(self: &Session, path: &str, promote: bool, discard: bool) -> Result<String>;
         fn torrents(self: &Session) -> Result<Vec<LtTorrent>>;
         fn files(self: &Session, hash: &str) -> Result<Vec<LtFile>>;
         /// 设置文件优先级：`indices[i]` 号文件设为 `priorities[i]`，其余不变
@@ -172,6 +185,7 @@ pub mod bridge {
         fn stream_info(self: &Session, hash: &str) -> Result<LtStreamInfo>;
         /// [first, last] 分片是否已下载并通过校验（1 是 0 否）
         fn stream_have(self: &Session, hash: &str, first: i32, last: i32) -> Result<Vec<u8>>;
+        fn stream_upload_only(self: &Session, hash: &str, enabled: bool) -> Result<()>;
         /// 只下载这些文件，其余文件优先级设为 0
         fn stream_files(self: &Session, hash: &str, wanted: &[i32]) -> Result<()>;
         /// 清除旧的紧急分片后，为这些分片设置截止时间（毫秒）

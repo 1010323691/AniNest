@@ -50,7 +50,7 @@ pub fn spawn_list_warmer(host: Host) {
         loop {
             let (year, season) = crate::providers::bangumi::current_season();
             // 补充数据（放送时刻、完结、别名）：当季半天、往季一周才更新
-            match (SubscriptionService { db: &host.db }).air_months().await {
+            match SubscriptionService::live(&host).air_months().await {
                 Ok(extra) => host.bangumi.data.refresh(&extra).await,
                 Err(e) => tracing::warn!(error = %e, "读取已追番剧失败"),
             }
@@ -101,7 +101,7 @@ pub async fn refresh_one(app: &Host, id: i64) -> crate::core::AppResult<crate::s
     let _guard = state.refresh_lock.lock().await;
     let epoch = state.gate.epoch();
     let settings = state.settings.read().await.clone();
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let outcome = match tokio::time::timeout(
         PER_SUBSCRIPTION_TIMEOUT,
         svc.refresh(&state.custom_rss, &state.sites, &state.bangumi, &settings, id, (&state.gate, epoch)),
@@ -132,12 +132,12 @@ pub async fn refresh_one(app: &Host, id: i64) -> crate::core::AppResult<crate::s
 async fn run_once(app: &Host, all: bool) {
     let state = app;
     // 放置过久的追番草稿（选组弹窗被直接关掉、应用中途退出）
-    match (SubscriptionService { db: &state.db }).cleanup_drafts().await {
+    match SubscriptionService::live(state).cleanup_drafts().await {
         Ok(n) if n > 0 => tracing::info!(count = n, "已清理过期的追番草稿"),
         Ok(_) => {}
         Err(e) => tracing::warn!(error = %e, "清理追番草稿失败"),
     }
-    let infos = match (SubscriptionService { db: &state.db }).poll_infos().await {
+    let infos = match SubscriptionService::live(state).poll_infos().await {
         Ok(infos) => infos,
         Err(e) => {
             tracing::error!(error = %e, "读取订阅失败");
@@ -154,7 +154,7 @@ async fn run_once(app: &Host, all: bool) {
     let mut any_selected = false;
     let mut replaced = Vec::new();
     {
-        let svc = SubscriptionService { db: &state.db };
+        let svc = SubscriptionService::live(state);
         for id in ids {
             // 逐个订阅持锁：手动刷新可以插在两个订阅之间，不必等整批跑完
             let _guard = state.refresh_lock.lock().await;
@@ -210,7 +210,7 @@ async fn check_missing(app: &Host) {
 const MISSING_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 /// 洗版后移除旧版本的下载任务与下载目录中的数据（媒体库里的旧文件等新版本入库时再替换）
-async fn drop_replaced(state: &AppState, tasks: &[i64]) {
+pub(crate) async fn drop_replaced(state: &AppState, tasks: &[i64]) {
     let _effects = state.gate.effects.read().await;
     if tasks.is_empty() || !state.gate.open() {
         return;

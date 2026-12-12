@@ -337,7 +337,9 @@ export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPla
                   <Loader2 className="size-6 animate-spin text-white/80" />
                   <p>{waiting && ready ? t("online.rebuffering") : status}</p>
                   <p className="text-xs text-white/60 tabular-nums">
-                    {t("online.bufferInfo", { ahead: formatBytes(lease.bufferedAhead), speed: formatSpeed(lease.downloadRate), peers: lease.peers })}
+                    {lease.phase === "buffering"
+                      ? t("online.verifiedInfo", { size: formatBytes(lease.verifiedBytes), speed: formatSpeed(lease.downloadRate), peers: lease.peers })
+                      : t("online.bufferInfo", { ahead: formatBytes(lease.bufferedAhead), speed: formatSpeed(lease.downloadRate), peers: lease.peers })}
                   </p>
                   {lease.reason && (
                     <Button size="sm" variant="secondary" className="mt-1" onClick={changeSource}>

@@ -21,7 +21,7 @@ fn scrape_request(magnet: &str, hex: &str) -> Option<(String, [u8; 20])> {
     }
     let mut hash = [0; 20];
     let mut encoded = String::with_capacity(60);
-    for (byte, pair) in hash.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+    for (byte, pair) in hash.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
         let pair = std::str::from_utf8(pair).ok()?;
         *byte = u8::from_str_radix(pair, 16).ok()?;
         encoded.push('%');

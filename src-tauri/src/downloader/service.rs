@@ -291,8 +291,8 @@ impl Downloads<'_> {
         self.dispatch_guarded(engine, http, site_hosts, None).await
     }
 
-    async fn has_dispatch_space(&self, t: &DownloadTask) -> AppResult<bool> {
-        let need = t.size.unwrap_or(0).max(0) as u64 + (512 << 20);
+    async fn has_dispatch_space(&self, t: &DownloadTask, verified: i64) -> AppResult<bool> {
+        let need = t.size.unwrap_or(0).saturating_sub(verified).max(0) as u64 + (512 << 20);
         std::fs::create_dir_all(&t.save_path).ok();
         if let Ok(free) = fs4::available_space(&t.save_path)
             && free < need
@@ -350,10 +350,11 @@ impl Downloads<'_> {
                 break;
             }
             // 空间不足时留在队列，不要每轮都向资源站请求同一个种子。
-            if !self.has_dispatch_space(&t).await? {
+            let probe = engine.probe_status(&t.save_path).await?;
+            if !self.has_dispatch_space(&t, probe.as_ref().map_or(0, |p| p.verified)).await? {
                 continue;
             }
-            let bytes: AppResult<Option<Vec<u8>>> = if t.torrent_url.starts_with("magnet:") {
+            let bytes: AppResult<Option<Vec<u8>>> = if probe.is_some() || t.torrent_url.starts_with("magnet:") {
                 Ok(None)
             } else {
                 // 网络期间允许切换模式，认领前复核策略与剩余空间。
@@ -365,7 +366,7 @@ impl Downloads<'_> {
                         break;
                     }
                 }
-                if !self.has_dispatch_space(&t).await? {
+                if !self.has_dispatch_space(&t, 0).await? {
                     continue;
                 }
                 fetched.and_then(|bytes| {
@@ -378,9 +379,10 @@ impl Downloads<'_> {
             if crate::online::any_in_use()
                 && let Ok(data) = &bytes
             {
-                let hash = match data {
-                    Some(b) => super::lt::source_hash(b, ""),
-                    None => super::lt::source_hash(&[], &t.torrent_url),
+                let hash = match (&probe, data) {
+                    (Some(p), _) => Ok(p.hash.clone()),
+                    (_, Some(b)) => super::lt::source_hash(b, ""),
+                    (_, None) => super::lt::source_hash(&[], &t.torrent_url),
                 };
                 if hash.is_ok_and(|h| crate::online::hash_in_use(&h)) {
                     continue;
@@ -404,10 +406,29 @@ impl Downloads<'_> {
             if claimed.rows_affected() == 0 {
                 continue;
             }
-            let added = match bytes {
-                Ok(Some(data)) => engine.add(TorrentSource::File(&data), Path::new(&t.save_path), &t.tag).await,
-                Ok(None) => engine.add(TorrentSource::Magnet(&t.torrent_url), Path::new(&t.save_path), &t.tag).await,
-                Err(e) => Err(e),
+            // Adopt only after normal ownership, disk, pause and policy checks.
+            // The tag, queue accounting and resume data now belong to this task.
+            let added = if let Some(p) = probe {
+                match engine.probe_end(&t.save_path, super::engine::ProbeAction::Adopt(&t.tag)).await {
+                    Ok(Some(hash)) => {
+                        tracing::info!(id=t.id,release=?t.release_id,verified=p.verified,"正式下载接管测速连接");
+                        Ok(hash)
+                    }
+                    Ok(None) => {
+                        sqlx::query("UPDATE download_task SET dispatching=0, attempts=attempts-1 WHERE id=? AND state='queued' AND dispatching=1")
+                            .bind(t.id)
+                            .execute(self.db)
+                            .await?;
+                        continue;
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                match bytes {
+                    Ok(Some(data)) => engine.add(TorrentSource::File(&data), Path::new(&t.save_path), &t.tag).await,
+                    Ok(None) => engine.add(TorrentSource::Magnet(&t.torrent_url), Path::new(&t.save_path), &t.tag).await,
+                    Err(e) => Err(e),
+                }
             };
             match added {
                 Ok(hash) => {
@@ -2464,7 +2485,7 @@ mod tests {
         // 下载循环取到待整理任务后，取消追番先完成清理。保留源文件来验证旧任务不会重新入库。
         downloads.remove(1).await.expect("remove");
         assert_eq!(library.delete_anime(1, &settings.storage.library_dir).await.expect("delete anime"), 1);
-        crate::subscription::service::SubscriptionService { db: &db }
+        crate::subscription::service::SubscriptionService::new(&db)
             .unsubscribe(1)
             .await
             .expect("unsubscribe");
@@ -3123,7 +3144,7 @@ mod tests {
         for id in tasks {
             d.remove(id).await.expect("remove");
         }
-        let svc = crate::subscription::service::SubscriptionService { db: &db };
+        let svc = crate::subscription::service::SubscriptionService::new(&db);
         assert_eq!(svc.reset_episode(1, 1).await.expect("reset"), 2);
         let rows: Vec<(i64, String, Option<String>, bool)> = sqlx::query_as("SELECT id, status, select_reason, locked FROM release ORDER BY id")
             .fetch_all(&db)

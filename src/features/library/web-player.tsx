@@ -7,7 +7,8 @@ import { beginSelection, useWebPlayer } from "./player-state";
 import { catalogItem, type PlayerItem } from "./player-catalog";
 import { OnlineMedia, type StreamActions } from "../online/online-media";
 import { selectEpisodeSource } from "../online/episode-source";
-import { useSourcePicker } from "../online/online-store";
+import { useNextEpisode } from "../online/next-episode";
+import { useSourcePicker, type EpisodeRef } from "../online/online-store";
 import type { SubtitleTrack } from "@/types/library";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -130,8 +131,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const qc = useQueryClient();
   const source = useWebPlayer((s) => s.source);
   useEffect(() => {
-    const onHide = (event: PageTransitionEvent) => {
-      if (!event.persisted) useWebPlayer.getState().open(null);
+    const onHide = () => {
+      useWebPlayer.getState().open(null);
     };
     window.addEventListener("pagehide", onHide);
     return () => window.removeEventListener("pagehide", onHide);
@@ -159,6 +160,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     enabled: catalogEnabled, staleTime: 30_000,
   }).data;
   const file = useMemo(() => library ?? (session ? catalogItem(session.ref, catalog?.episodes.find(e => e.key === session.ref.episodeKey)) : null), [library, session, catalog]);
+  const preload = useNextEpisode(session, catalog, video,
+    !!settings?.general.prefetchNext && settings.general.watchMode === "online" && !picker);
   const mediaKey = session?.lease.playbackId ?? library?.id;
   useEffect(() => { setSelected(SUB_OFF); }, [mediaKey]);
   useEffect(() => { if (tracks[0]) setSelected(tracks[0].id); }, [tracks[0]?.id, mediaKey]);
@@ -549,6 +552,15 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const active = () => useWebPlayer.getState().generation === generation;
   const currentSwitch = (request: number) => active() && switchRequest.current === request;
 
+  const selectOnline = async (ref: EpisodeRef, request: number) => {
+    const valid = beginSelection();
+    const active = () => valid() && currentSwitch(request);
+    const prepared = await preload.take(ref, active);
+    if (!active()) return;
+    if (prepared) useWebPlayer.getState().open({ kind: "online", session: prepared });
+    else selectEpisodeSource(ref);
+  };
+
   /** 换到同一部番的上一集 / 下一集；等待期间可离开播放器或发起另一次选集。 */
   const go = async (forward: boolean, request: number): Promise<boolean> => {
     if (!currentSwitch(request)) return false;
@@ -560,7 +572,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
         const items = catalog.episodes.filter(e => e.kind === current.kind && (e.aired || e.key === key));
         const next = items[items.indexOf(current) + (forward ? 1 : -1)];
         if (!next) return false;
-        selectEpisodeSource({ animeId, episodeKey: next.key, animeTitle: file.title, episodeTitle: next.title });
+        await selectOnline({ animeId, episodeKey: next.key, animeTitle: file.title, episodeTitle: next.title }, request);
         return true;
       }
     }
@@ -585,14 +597,15 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   };
   const switchTo = (forward: boolean) => selectManually((request) => go(forward, request));
   /** 从选集面板换集：先保存当前进度 */
-  const playFile = (target: PlayerItem) => selectManually((request) => {
-    if (!currentSwitch(request)) return;
-    if ("episodeRef" in target) selectEpisodeSource(target.episodeRef);
+  const playFile = (target: PlayerItem) => selectManually(async (request) => {
+    if (!currentSwitch(request)) return false;
+    if ("episodeRef" in target) await selectOnline(target.episodeRef, request);
     else {
       const canonical = catalogEnabled && catalog?.episodes.find(e => e.localMediaId === target.id);
       if (canonical && animeId) selectEpisodeSource({ animeId, episodeKey: canonical.key, animeTitle: file.title, episodeTitle: canonical.title });
       else open(target);
     }
+    return true;
   });
   const ended = () => {
     const request = autoPlayNext && !hasManualSwitch() ? ++switchRequest.current : null;
@@ -857,6 +870,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               onActivity={touchControls.show}
               onClose={closeFromUi}
               onPrev={file.episode != null ? () => switchTo(false) : undefined}
+              nextStatus={preload.status}
               onNext={file.episode != null ? () => switchTo(true) : undefined}
               subtitles={subtitleOptions}
               subtitle={subs.selected}
@@ -896,6 +910,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
             title={[file.episode != null ? t("anime.episodeN", { n: file.episode }) : null, current?.name || file.title].filter(Boolean).join(" ")}
             compact={mini}
             onPrev={file.episode != null ? () => switchTo(false) : undefined}
+            nextStatus={preload.status}
             onNext={file.episode != null ? () => switchTo(true) : undefined}
             subtitles={subtitleOptions}
             subtitle={subs.selected}

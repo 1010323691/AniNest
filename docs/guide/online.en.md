@@ -12,12 +12,12 @@ AniNest has two modes, switched in Settings → Current mode. Every client (desk
 
 ## Streaming
 
-On an anime page, click an aired episode that isn't downloaded (tap the episode card on phones). AniNest lists every release on your enabled sites and this anime's custom RSS feed that matches the episode — group, resolution, subtitles, size and source — with the recommended one first. Nothing is fetched until you pick one.
+On an anime page, click an aired episode that isn't downloaded (tap the episode card on phones). AniNest lists every release on your enabled sites and this anime's custom RSS feed that matches the episode — group, resolution, subtitles, size and source — with the recommended one first. Trusted matches are tested continuously for 24 seconds. The order updates about once a second. Speeds average newly verified bytes over the elapsed test time. After five seconds without another piece, the previous data still counts toward the average. A concurrency limit splits testing into 24-second batches. Select a row anytime to play, or select the speed to see details.
 
 - **Local first**: if the episode is already in your library it plays the local file without querying sites or starting a torrent, including when it arrives while you are choosing.
 - **Batches**: the episode's file is found by name; when no single file matches, the files are listed for you to choose.
 - **Buffering**: torrent info first, then the beginning and index of the file; playback starts once it can play. Short gaps wait and reconnect in place; long stalls offer retry or another source.
-- **Change source / next episode**: the position is kept when switching source; the next episode is checked locally first and otherwise opens the source picker.
+- **Change source / next episode**: the position is kept when switching source; by default, stable playback starts buffering one next episode from the same group. Next plays a local copy first, then reuses the preload, and opens the picker if no match is available.
 - **Progress**: local playback, streaming and mpv share one progress per episode. Follows with only online progress appear under Continue watching. Watching without following never creates a follow.
 
 ## When switching modes
@@ -37,4 +37,4 @@ On an anime page, click an aired episode that isn't downloaded (tap the episode 
 
 ## Cache
 
-The stream cache is under `online-stream` in the app cache folder, capped at 20 GB while keeping at least 2 GB free on disk. Caches idle for 24 hours are removed; anything playing is kept. Streaming shares the speed limits in Settings and gets priority while active.
+The stream cache is under `online-stream` in the app cache folder, capped at 20 GB while keeping at least 2 GB free on disk. The picker keeps every sample and continues buffering up to two recommendations after testing. Other candidates switch to upload only. Online transfers share verified pieces by default and seed completed torrents while cached, subject to peer demand and upload limits. Choosing a source releases the others. Closing the picker or player releases its cache once the last user leaves. A heartbeat timeout handles disconnects and startup clears abandoned data. Streaming shares the speed limits in Settings and gets priority while active.

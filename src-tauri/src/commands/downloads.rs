@@ -148,7 +148,7 @@ async fn keep_source(state: &AppState, id: i64) -> AppResult<()> {
     let Some(release) = downloads.get(id).await?.release_id else {
         return Ok(());
     };
-    let mut others = (SubscriptionService { db: &state.db }).choose_release(release, None).await?;
+    let mut others = SubscriptionService::live(state).choose_release(release, None).await?;
     others.extend(group.iter().map(|t| t.id));
     others.sort_unstable();
     others.dedup();
@@ -212,7 +212,7 @@ pub async fn reset_download_episode(state: &Host, id: i64) -> AppResult<()> {
     for t in ids {
         remove_task(state, t, true).await?;
     }
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     svc.reset_episode(sub_id, episode).await?;
     let sub = svc.get(sub_id).await?;
     if sub.status == "active" {

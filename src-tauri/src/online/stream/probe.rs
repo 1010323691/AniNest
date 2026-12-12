@@ -1,4 +1,4 @@
-//! Short-lived, piece-only probes. Manager::creating serializes add, promotion
+//! Continuous sampling with live ranking. Keep all samples until selection or dismissal. Manager::creating serializes add, promotion
 //! and last-reader removal against normal playback and cache collection.
 use super::*;
 use crate::commands::online::load_source;
@@ -9,9 +9,9 @@ use crate::online::{
 };
 use tokio::task::JoinSet;
 
+const WARM_LIMIT: usize = 2;
 const TTL: Duration = Duration::from_secs(15);
-const META: Duration = Duration::from_secs(12);
-const WINDOW: Duration = Duration::from_secs(8);
+pub(crate) const WINDOW: Duration = Duration::from_secs(24);
 const SAMPLE_BYTES: i64 = HEAD_BYTES + TAIL_BYTES;
 
 #[derive(Clone, Serialize, Default)]
@@ -24,18 +24,27 @@ pub struct Item {
     seeds: i32,
     margin: Option<f64>,
     ready: bool,
+    complete: bool,
+    no_progress: bool,
+    upload_rate: i64,
     first_ms: Option<u64>,
+    unsupported: bool,
     recommended: bool,
+    warming: bool,
     age_secs: Option<u64>,
 }
 impl Item {
-    fn good(&self) -> bool {
-        self.ready && self.margin.is_some_and(|m| m >= 3.) && self.first_ms.is_some_and(|ms| ms <= 4000)
+    // A quiet interval dilutes the measured average, it never erases earlier pieces.
+    fn update_rate(&mut self, downloaded: i64, elapsed: Duration, size: i64, seconds: Option<f64>) {
+        self.rate = (downloaded.max(0) as f64 / elapsed.as_secs_f64().max(0.25)) as i64;
+        self.margin = seconds.map(|s| self.rate as f64 * s / size.max(1) as f64);
     }
+
     fn score(&self) -> (u8, u8, bool, i64) {
         let evidence = match self.state {
-            "measured" if self.ready => 5,
-            "measured" => 4,
+            "measured" | "testing" if self.complete => 6,
+            "measured" | "testing" if self.ready => 5,
+            "measured" | "testing" if self.rate > 0 => 4,
             "history" => 3,
             "timeout" => 0,
             _ => 1,
@@ -50,34 +59,37 @@ impl Item {
         } else {
             0
         };
-        (
-            evidence,
-            tier,
-            self.first_ms.is_some_and(|ms| ms <= 4000),
-            if tier == 3 { 0 } else { self.rate },
-        )
+        (evidence, tier, self.first_ms.is_some_and(|ms| ms <= 4000), self.rate)
     }
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     probe_id: String,
     done: bool,
+    batch: usize,
+    batches: usize,
+    elapsed_secs: u64,
+    #[serde(skip)]
+    started: Option<Instant>,
     items: Vec<Item>,
 }
 impl Snapshot {
-    fn finish(&mut self) {
-        self.done = true;
+    fn rank(&mut self, done: bool) {
+        self.done = done;
+        if let Some(start) = self.started {
+            self.elapsed_secs = start.elapsed().min(WINDOW).as_secs();
+        }
         for item in &mut self.items {
             item.recommended = false;
-            if matches!(item.state, "pending" | "testing") {
+            if done && matches!(item.state, "pending" | "connecting" | "testing") {
                 item.state = "skipped";
             }
         }
-        self.items.sort_by_key(|item| std::cmp::Reverse(item.score()));
-        if let Some(top) = self.items.first_mut() {
+        self.items.sort_by_key(|item| (item.unsupported, std::cmp::Reverse(item.score())));
+        if let Some(top) = self.items.first_mut().filter(|item| !item.unsupported) {
             top.recommended = match top.state {
-                "measured" => top.ready || top.rate > 0,
+                "measured" | "testing" => top.ready || top.rate > 0,
                 "history" => top.ready,
                 _ => false,
             };
@@ -95,10 +107,16 @@ struct Job {
     snapshot: Mutex<Snapshot>,
     heartbeat: Mutex<Instant>,
     cancel: CancellationToken,
-    sources: Mutex<HashMap<String, (String, StreamSourceOwned)>>,
-    // Keep only the best completed transfer alive for selection.
-    warm: Mutex<Option<(Item, String)>>,
+    sources: Mutex<HashMap<String, Held>>,
 }
+
+struct Held {
+    url: String,
+    source: StreamSourceOwned,
+    hash: String,
+    index: Option<i32>,
+}
+
 impl Job {
     async fn update(&self, item: Item) {
         let mut s = self.snapshot.lock().await;
@@ -110,7 +128,9 @@ impl Job {
 struct Handle {
     path: PathBuf,
     refs: usize,
-    ready: bool,
+    reserved: Option<(i32, PathBuf, u64)>,
+    promoted: bool,
+    sampling: Option<(PathBuf, u64)>,
     episode: (i64, String),
 }
 #[derive(Default)]
@@ -122,10 +142,23 @@ impl Pool {
     pub(super) async fn paths(&self) -> Vec<PathBuf> {
         self.handles.lock().await.values().map(|h| h.path.clone()).collect()
     }
-    pub(super) async fn promote(&self, hash: &str) -> Option<PathBuf> {
-        let handle = self.handles.lock().await.remove(hash)?;
-        crate::online::mark_in_use(hash, false);
-        Some(handle.path)
+    pub(super) async fn reservations(&self) -> HashMap<PathBuf, u64> {
+        self.handles
+            .lock()
+            .await
+            .values()
+            .filter(|h| !h.promoted)
+            .filter_map(|h| h.reserved.as_ref().map(|(_, path, size)| (path.clone(), *size)).or_else(|| h.sampling.clone()))
+            .collect()
+    }
+    pub(super) async fn contains(&self, hash: &str) -> bool {
+        self.handles.lock().await.contains_key(hash)
+    }
+    pub(super) async fn promote(&self, hash: &str) -> Option<(PathBuf, Vec<i32>)> {
+        let mut handles = self.handles.lock().await;
+        let handle = handles.get_mut(hash).filter(|h| !h.promoted)?;
+        handle.promoted = true;
+        Some((handle.path.clone(), handle.reserved.as_ref().map(|(index, ..)| *index).into_iter().collect()))
     }
     pub(super) async fn revoke(&self, prefix: &str) {
         self.jobs.lock().await.retain(|_, j| {
@@ -151,10 +184,15 @@ impl Manager {
         let mut jobs = self.probes.jobs.lock().await;
         #[cfg(feature = "server")]
         crate::server::check_stream_session().await?;
+        let mut sources = HashMap::new();
         if let Some(prev) = jobs.get(&owner) {
             let snap = prev.snapshot.lock().await;
             if snap.probe_id == id {
                 return Ok(snap.clone());
+            }
+            // A manual re-test takes ownership of the existing samples.
+            if snap.done && prev.anime == anime && prev.key == key {
+                sources = std::mem::take(&mut *prev.sources.lock().await);
             }
             prev.cancel.cancel();
         }
@@ -163,8 +201,7 @@ impl Manager {
         }
         let snapshot = Snapshot {
             probe_id: id,
-            items: vec![],
-            done: false,
+            ..Default::default()
         };
         let j = Arc::new(Job {
             owner: owner.clone(),
@@ -176,8 +213,7 @@ impl Manager {
             snapshot: Mutex::new(snapshot.clone()),
             heartbeat: Mutex::new(Instant::now()),
             cancel: CancellationToken::new(),
-            sources: Default::default(),
-            warm: Default::default(),
+            sources: Mutex::new(sources),
         });
         jobs.insert(owner, j.clone());
         drop(jobs);
@@ -193,7 +229,24 @@ impl Manager {
                         if let Err(e) = res {
                             tracing::debug!(error = %e, "测速停止");
                         }
-                        j.snapshot.lock().await.finish();
+                        let settings = h.settings.read().await.clone();
+                        let mut result = j.snapshot.lock().await.clone();
+                        result.rank(true);
+                        let mut warm = 0;
+                        for item in &mut result.items {
+                            if j.cancel.is_cancelled() { break; }
+                            let held = j.sources.lock().await.get(&item.candidate_id).map(|src| (src.hash.clone(), src.index));
+                            let Some((hash, index)) = held else { continue };
+                            if warm < WARM_LIMIT && item.state == "measured" && !item.unsupported
+                                && let Some(index) = index
+                                && h.online.warm_transfer(&settings, &hash, index, item.ready).await.is_ok() {
+                                item.warming = true;
+                                warm += 1;
+                            } else {
+                                h.online.stop_sampling(&settings, hash).await;
+                            }
+                        }
+                        *j.snapshot.lock().await = result;
                     }
                     _=j.cancel.cancelled()=>break,
                     _=h.cancel_token().cancelled()=>break,
@@ -213,21 +266,30 @@ impl Manager {
             if !finished {
                 let _ = task.await;
             }
-            if let Some((_, hash)) = j.warm.lock().await.take() {
-                let settings = h.settings.read().await.clone();
-                h.online.detach_probe(&settings, hash).await;
+            let settings = h.settings.read().await.clone();
+            let sources = std::mem::take(&mut *j.sources.lock().await);
+            let _guard = h.online.creating.lock().await;
+            for held in sources.into_values() {
+                h.online.detach_probe(&settings, held.hash).await;
             }
+            h.online.cache_fits(None, None).await;
+            drop(_guard);
             h.online.probes.jobs.lock().await.retain(|_, active| !Arc::ptr_eq(active, &j));
         });
         Ok(snapshot)
     }
     pub async fn snapshot(&self, owner: &str, id: &str) -> AppResult<Snapshot> {
         let job = self.probes.jobs.lock().await.get(owner).cloned().ok_or_else(expired)?;
-        let snap = job.snapshot.lock().await;
+        let mut snap = job.snapshot.lock().await;
         if snap.probe_id != id {
             return Err(expired());
         }
         *job.heartbeat.lock().await = Instant::now();
+        // Re-rank a consistent set of samples on each poll. Stable ties retain
+        // the previous display order. Never finalize an in-flight item here.
+        if !snap.done {
+            snap.rank(false);
+        }
         Ok(snap.clone())
     }
     pub async fn cancel_probe(&self, owner: &str, id: &str) {
@@ -245,7 +307,12 @@ impl Manager {
         if job.anime != anime || job.key != *key || job.snapshot.lock().await.probe_id != id {
             return None;
         }
-        job.sources.lock().await.get(candidate).filter(|(u, _)| u == url).map(|(_, s)| s.clone())
+        job.sources
+            .lock()
+            .await
+            .get(candidate)
+            .filter(|held| held.url == url)
+            .map(|held| held.source.clone())
     }
     pub async fn quality(&self, host: &Host, owner: &str, id: &str, waits: u32, wait_ms: u64, played_ms: u64) -> AppResult<()> {
         let st = self.state.lock().await;
@@ -350,7 +417,7 @@ impl Manager {
                 let h = host.clone();
                 let release = r.clone();
                 let pos = queue.len();
-                if release.seeds.is_some() || release.torrent_url.starts_with("magnet:") {
+                if configured != 0 && (release.seeds.is_some() || release.torrent_url.starts_with("magnet:")) {
                     heat_tasks.spawn(async move { (pos, heat::seeds(&h, &release).await.unwrap_or_default()) });
                 }
                 queue.push((score, 0u32, c.id, r));
@@ -364,61 +431,63 @@ impl Manager {
         }
         queue.sort_by_key(|(score, seeds, ..)| std::cmp::Reverse((*score, *seeds)));
         let cap = concurrency(configured, queue.len());
-        let mut work = queue.into_iter();
-        let mut tasks = JoinSet::new();
-        let stop = j.cancel.child_token();
-        loop {
-            while tasks.len() < cap && !stop.is_cancelled() {
-                let Some((_, _, id, r)) = work.next() else { break };
+        let batched = cap < queue.len();
+        let batches = queue.chunks(cap.max(1));
+        let count = batches.len();
+        for (pos, batch) in batches.enumerate() {
+            let start = Instant::now();
+            let deadline = start + WINDOW;
+            {
+                let mut snapshot = j.snapshot.lock().await;
+                snapshot.batch = pos + 1;
+                snapshot.batches = count;
+                snapshot.started = Some(start);
+            }
+            let mut tasks = JoinSet::new();
+            for (_, _, id, r) in batch {
                 let h = host.clone();
                 let job = j.clone();
-                let token = stop.clone();
+                let r = r.clone();
+                let mut item = Item {
+                    candidate_id: id.clone(),
+                    state: "connecting",
+                    ..Default::default()
+                };
                 tasks.spawn(async move {
-                    let mut item = Item {
-                        candidate_id: id,
-                        state: "testing",
-                        ..Default::default()
-                    };
                     job.update(item.clone()).await;
-                    let result = h.online.measure(&h, &job, &token, &r, &mut item, seconds, cap).await;
-                    if item.state == "testing" {
-                        item.state = if token.is_cancelled() { "skipped" } else { "timeout" };
+                    let result = h.online.measure(&h, &job, &r, &mut item, seconds, deadline).await;
+                    if matches!(item.state, "connecting" | "testing") {
+                        item.state = if item.rate > 0 || item.ready { "measured" } else { "timeout" };
                     }
                     if let Err(e) = result {
                         tracing::debug!(error=%e,"候选测速结束");
                     }
-                    if !job.all && item.good() {
-                        token.cancel();
-                    }
                     job.update(item).await;
                 });
             }
-            if tasks.join_next().await.is_none() {
-                break;
+            while tasks.join_next().await.is_some() {}
+            if j.cancel.is_cancelled() {
+                return Ok(());
+            }
+            if batched && pos + 1 < count {
+                let settings = host.settings.read().await.clone();
+                for (_, _, id, _) in batch {
+                    let hash = j.sources.lock().await.get(id).map(|s| s.hash.clone());
+                    if let Some(hash) = hash {
+                        self.stop_sampling(&settings, hash).await;
+                    }
+                }
             }
         }
         Ok(())
     }
 
-    async fn attach_probe(&self, settings: &Settings, job: &Job, source: StreamSourceOwned, cap: usize) -> AppResult<Option<String>> {
+    async fn attach_probe(&self, settings: &Settings, job: &Job, source: StreamSourceOwned) -> AppResult<Option<String>> {
         let _guard = self.creating.lock().await;
         if job.cancel.is_cancelled() || self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(expired());
         }
-        let path = self.cache_dir.join(source_dir(&source));
-        tokio::fs::create_dir_all(&self.cache_dir).await?;
-        if !self.cache_fits(None, Some((path.clone(), SAMPLE_BYTES as u64))).await {
-            return Err(AppError::conflict_t("cacheFull", "缓存空间不足"));
-        }
-        tokio::fs::create_dir_all(&path).await?;
-        tokio::fs::write(path.join(MARKER), b"").await?;
-        let save = path.clone();
-        let hash = self
-            .call(settings, move |b| match &source {
-                StreamSourceOwned::File(bytes) => b.add(StreamSource::File(bytes), &save),
-                StreamSourceOwned::Magnet(m) => b.add(StreamSource::Magnet(m), &save),
-            })
-            .await?;
+        let (hash, path) = self.add_source(settings, source, SAMPLE_BYTES as u64).await?;
         let st = self.state.lock().await;
         if st.torrents.contains_key(&hash) {
             return Ok(None);
@@ -431,18 +500,18 @@ impl Manager {
                 return Ok(None);
             }
             existing.refs += 1;
+            drop(handles);
+            let h = hash.clone();
+            let _ = self.call(settings, move |b| b.set_upload_only(&h, false)).await;
         } else {
-            if settings.general.probe_concurrency != 0 && handles.values().filter(|v| !v.ready).count() >= cap {
-                drop(handles);
-                self.call(settings, move |b| b.remove(&hash, false)).await?;
-                return Ok(None);
-            }
             handles.insert(
                 hash.clone(),
                 Handle {
                     path,
                     refs: 1,
-                    ready: false,
+                    reserved: None,
+                    promoted: false,
+                    sampling: None,
                     episode,
                 },
             );
@@ -450,45 +519,117 @@ impl Manager {
         }
         Ok(Some(hash))
     }
-    async fn detach_probe(&self, settings: &Settings, hash: String) {
+    // Reserve the remaining space before enabling a file, including during a probe.
+    async fn warm_transfer(&self, settings: &Settings, hash: &str, index: i32, ready: bool) -> AppResult<()> {
         let _guard = self.creating.lock().await;
+        let h = hash.to_owned();
+        let meta = self.call(settings, move |b| b.meta(&h)).await?;
+        let file = meta.files.iter().find(|f| f.index == index).ok_or_else(expired)?;
+        let reserved = {
+            let mut handles = self.probes.handles.lock().await;
+            let handle = handles.get_mut(hash).filter(|h| !h.promoted).ok_or_else(expired)?;
+            if let Some((existing, ..)) = handle.reserved {
+                if existing != index {
+                    return Err(expired());
+                }
+                true
+            } else {
+                let path = safe_join(&handle.path, &file.path).ok_or_else(expired)?;
+                handle.reserved = Some((index, path, file.size.max(0) as u64));
+                false
+            }
+        };
+        let result = if reserved || self.cache_fits(None, None).await {
+            let hash = hash.to_owned();
+            let (pieces, deadlines) = transfer_plan(&meta, file, ready);
+            self.call(settings, move |b| {
+                b.set_upload_only(&hash, false)?;
+                if !reserved {
+                    b.set_files(&hash, &[index])?;
+                }
+                if let Err(error) = b.set_deadlines(&hash, &pieces, &deadlines) {
+                    tracing::debug!(%error, "预缓冲将按默认顺序继续");
+                }
+                Ok(())
+            })
+            .await
+        } else {
+            Err(AppError::conflict_t("cacheFull", "缓存空间不足"))
+        };
+        if !reserved
+            && result.is_err()
+            && let Some(handle) = self.probes.handles.lock().await.get_mut(hash).filter(|h| !h.promoted)
+        {
+            handle.reserved = None;
+        }
+        result
+    }
+
+    async fn stop_sampling(&self, settings: &Settings, hash: String) {
+        let _guard = self.creating.lock().await;
+        let mut handles = self.probes.handles.lock().await;
+        let Some(handle) = handles.get_mut(&hash).filter(|h| !h.promoted && h.refs == 1) else {
+            return;
+        };
+        handle.sampling = None;
+        drop(handles);
+        let _ = self.call(settings, move |b| b.set_upload_only(&hash, true)).await;
+    }
+
+    // Caller holds creating for the entire batch, including the final disk sweep.
+    async fn detach_probe(&self, settings: &Settings, hash: String) {
         let mut handles = self.probes.handles.lock().await;
         let Some(entry) = handles.get_mut(&hash) else { return };
         entry.refs -= 1;
         if entry.refs == 0 {
+            let promoted = entry.promoted;
             handles.remove(&hash);
             drop(handles);
             crate::online::mark_in_use(&hash, false);
-            let _ = self.call(settings, move |b| b.remove(&hash, false)).await;
+            if !promoted {
+                let _ = self.call(settings, move |b| b.remove(&hash, false)).await;
+            }
         }
     }
-    #[allow(clippy::too_many_arguments)]
-    async fn measure(
-        &self,
-        host: &Host,
-        job: &Job,
-        stop: &CancellationToken,
-        r: &FoundRelease,
-        item: &mut Item,
-        seconds: Option<f64>,
-        cap: usize,
-    ) -> AppResult<()> {
-        let start = Instant::now();
-        let source = tokio::select! {
-            _=stop.cancelled()=>return Ok(()),
-            result=tokio::time::timeout(META,load_source(host,job.anime,r))=>result.map_err(|_|expired())??,
-        };
+
+    async fn measure(&self, host: &Host, job: &Job, r: &FoundRelease, item: &mut Item, seconds: Option<f64>, deadline: Instant) -> AppResult<()> {
         let settings = host.settings.read().await.clone();
-        if stop.is_cancelled() {
-            return Ok(());
-        }
-        let Some(hash) = self.attach_probe(&settings, job, source.clone(), cap).await? else {
-            item.state = "skipped";
-            return Ok(());
+        let cached = job.sources.lock().await.get(&item.candidate_id).map(|held| held.hash.clone());
+        let hash = if let Some(hash) = cached {
+            let _guard = self.creating.lock().await;
+            if job.cancel.is_cancelled() || self.probes.handles.lock().await.get(&hash).is_none_or(|h| h.promoted) {
+                return Err(expired());
+            }
+            let h = hash.clone();
+            self.call(&settings, move |b| b.set_upload_only(&h, false)).await?;
+            hash
+        } else {
+            let source = tokio::select! {
+                _=job.cancel.cancelled()=>return Ok(()),
+                result=tokio::time::timeout_at(deadline.into(),load_source(host,job.anime,r))=>result.map_err(|_|expired())??,
+            };
+            host.online.ensure_driver(host);
+            let Some(hash) = self.attach_probe(&settings, job, source.clone()).await? else {
+                item.state = "skipped";
+                return Ok(());
+            };
+            job.sources.lock().await.insert(
+                item.candidate_id.clone(),
+                Held {
+                    url: r.torrent_url.clone(),
+                    source,
+                    hash: hash.clone(),
+                    index: None,
+                },
+            );
+            hash
         };
-        host.online.ensure_driver(host);
-        job.sources.lock().await.insert(item.candidate_id.clone(), (r.torrent_url.clone(), source));
-        let outcome = self.observe(&settings, job, stop, &hash, item, seconds, start).await;
+        let published_episode = if candidates::match_state(r, &job.key) == Some(candidates::MatchState::Single) {
+            crate::providers::release_parser::parse_title(&r.title).episode.map(i64::from)
+        } else {
+            None
+        };
+        let outcome = self.observe(&settings, job, &hash, item, seconds, deadline, published_episode).await;
         if let Ok(index) = outcome
             && item.state == "measured"
         {
@@ -501,23 +642,44 @@ impl Manager {
             };
             history::record(host, &hash, index, job.anime, &job.key.to_string(), env(), sample).await;
         }
-        let mut release = Some((item.candidate_id.clone(), hash));
-        if item.ready && outcome.is_ok() && !job.cancel.is_cancelled() {
-            let mut warm = job.warm.lock().await;
-            if warm.as_ref().is_none_or(|(current, _)| item.score() > current.score()) {
-                let (_, hash) = release.take().expect("probe owns a reference");
-                if let Some(handle) = self.probes.handles.lock().await.get_mut(&hash) {
-                    handle.ready = true;
-                }
-                release = warm.replace((item.clone(), hash)).map(|(prev, old)| (prev.candidate_id, old));
-            }
-        }
-        if let Some((id, hash)) = release {
-            job.sources.lock().await.remove(&id);
-            self.detach_probe(&settings, hash).await;
-        }
         outcome.map(|_| ())
     }
+}
+
+fn probe_file(meta: &StreamMeta, episode: Option<i64>, published_episode: Option<i64>) -> Option<i32> {
+    let (choice, options) = choose_file(meta, episode);
+    let index = choice?;
+    let file_episode = options.iter().find(|o| o.index == index)?.episode;
+    // A trusted single release may use series numbering in its title and its only video.
+    let published_match = options.len() == 1 && file_episode == published_episode;
+    (file_episode.is_none() || file_episode == episode || published_match).then_some(index)
+}
+
+// Keep the seek index and initial playback range first, then extend the contiguous prefix.
+fn transfer_plan(meta: &StreamMeta, file: &StreamFile, ready: bool) -> (Vec<i32>, Vec<i32>) {
+    if !ready {
+        let startup = probe_pieces(meta, file);
+        let deadlines = vec![300; startup.len()];
+        return (startup, deadlines);
+    }
+    let pieces = warm_pieces(meta, file);
+    let deadlines = (0..pieces.len()).map(|n| 300 + 60 * n as i32).collect();
+    (pieces, deadlines)
+}
+
+fn warm_pieces(meta: &StreamMeta, file: &StreamFile) -> Vec<i32> {
+    let mut pieces = probe_pieces(meta, file);
+    if let Some((first, last)) = meta.pieces_for(file, HEAD_BYTES, WINDOW_BYTES.min(file.size)) {
+        for p in first..=last {
+            if pieces.len() >= MAX_DEADLINE_PIECES {
+                break;
+            }
+            if !pieces.contains(&p) {
+                pieces.push(p);
+            }
+        }
+    }
+    pieces
 }
 
 fn probe_pieces(meta: &StreamMeta, file: &StreamFile) -> Vec<i32> {
@@ -536,40 +698,37 @@ impl Manager {
         &self,
         settings: &Settings,
         job: &Job,
-        stop: &CancellationToken,
         hash: &str,
         item: &mut Item,
         seconds: Option<f64>,
-        start: Instant,
+        deadline: Instant,
+        published_episode: Option<i64>,
     ) -> AppResult<i32> {
         let backend = self.backend(settings).await?;
         let mut target = None;
         let mut baseline = 0;
-        let mut payload_start = 0;
-        let mut began = Instant::now();
+        let mut last_bytes = 0;
+        let mut last_progress = Instant::now();
+        let start = deadline - WINDOW;
+        let mut reading_ahead = false;
         loop {
-            tokio::select! {_=stop.cancelled()=>return Err(expired()),_=tokio::time::sleep(Duration::from_millis(250))=>{}}
-            {
-                let state = self.state.lock().await;
-                if state
-                    .leases
-                    .values()
-                    .any(|l| l.phase == Phase::Buffering || (l.phase == Phase::Ready && l.buffered_ahead < HEAD_BYTES))
-                {
-                    item.state = "skipped";
-                    return Err(expired());
-                }
+            tokio::select! {
+                _ = job.cancel.cancelled() => return Err(expired()),
+                _ = tokio::time::sleep_until((Instant::now() + Duration::from_millis(250)).min(deadline).into()) => {}
             }
+            // A buffering lease may belong to another tab or a next-episode
+            // preload. Only the owning picker can end this measurement.
             let h = hash.to_owned();
             let b = backend.clone();
             let meta = tokio::task::spawn_blocking(move || b.meta(&h)).await.map_err(|_| expired())??;
             item.peers = meta.peers;
+            item.upload_rate = meta.upload_rate;
             item.seeds = meta.seeds;
             if meta.error.is_some() {
                 return Err(expired());
             }
             if !meta.has_metadata || meta.piece_length <= 0 {
-                if start.elapsed() >= META {
+                if Instant::now() >= deadline {
                     return Err(expired());
                 }
                 job.update(item.clone()).await;
@@ -577,23 +736,13 @@ impl Manager {
             }
             let initializing = target.is_none();
             if initializing {
-                let (choice, options) = choose_file(&meta, job.key.main_episode());
-                let Some(index) = choice else {
+                let index = probe_file(&meta, job.key.main_episode(), published_episode);
+                let Some(index) = index else {
                     item.state = "skipped";
                     return Err(expired());
                 };
-                if options
-                    .iter()
-                    .any(|o| o.index == index && o.episode.is_some() && o.episode != job.key.main_episode())
-                {
-                    item.state = "skipped";
-                    return Err(expired());
-                }
                 let file = meta.files.iter().find(|f| f.index == index).ok_or_else(expired)?;
-                if !job.allow_mkv && file.path.to_ascii_lowercase().ends_with(".mkv") {
-                    item.state = "skipped";
-                    return Err(expired());
-                }
+                item.unsupported = !job.allow_mkv && file.path.to_ascii_lowercase().ends_with(".mkv");
                 let pieces = probe_pieces(&meta, file);
                 if pieces.is_empty() {
                     item.state = "skipped";
@@ -601,50 +750,78 @@ impl Manager {
                 }
                 target = Some((file.clone(), pieces));
             }
-            let (file, pieces) = target.as_ref().ok_or_else(expired)?;
+            let (file, startup) = target.as_ref().ok_or_else(expired)?;
             let h = hash.to_owned();
             let b = backend.clone();
-            let first = pieces[0];
-            let last = pieces[pieces.len() - 1];
+            let first = startup[0];
+            let last = startup[startup.len() - 1];
             let have = tokio::task::spawn_blocking(move || b.have(&h, first, last)).await.map_err(|_| expired())??;
-            let mut bytes = 0;
-            item.ready = true;
-            for &p in pieces {
-                if have.get((p - first) as usize) == Some(&true) {
+            let verified = |p: i32| have.get((p - first) as usize) == Some(&true);
+            let bytes: i64 = (first..=last)
+                .filter(|&p| verified(p))
+                .map(|p| {
                     let (a, b) = meta.piece_range_in_file(file, p);
-                    bytes += b - a;
-                } else {
-                    item.ready = false;
-                }
-            }
+                    b - a
+                })
+                .sum();
+            item.ready = startup.iter().all(|&p| verified(p));
             if initializing {
                 baseline = bytes;
-                payload_start = meta.payload;
-                began = Instant::now();
-                let _guard = self.creating.lock().await;
-                if !self.probes.handles.lock().await.contains_key(hash) || stop.is_cancelled() {
-                    return Err(expired());
+                last_bytes = bytes;
+                if let Some(held) = job.sources.lock().await.get_mut(&item.candidate_id) {
+                    held.index = Some(file.index);
                 }
-                let h = hash.to_owned();
-                let wanted = pieces.clone();
-                self.call(settings, move |b| b.set_deadlines(&h, &wanted, &vec![300; wanted.len()])).await?;
+                item.state = "testing";
             }
-            if bytes > baseline {
+            if bytes > last_bytes {
                 item.first_ms.get_or_insert(start.elapsed().as_millis() as u64);
-                item.rate = ((bytes - baseline) as f64 / began.elapsed().as_secs_f64().max(0.25)) as i64;
-                item.margin = seconds.map(|s| item.rate as f64 * s / file.size.max(1) as f64);
+                last_progress = Instant::now();
+                last_bytes = bytes;
             }
-            let payload = (meta.payload - payload_start).max(0);
-            if item.ready || began.elapsed() >= WINDOW {
+            item.complete = bytes >= file.size;
+            item.no_progress = !item.complete && bytes > baseline && last_progress.elapsed() >= Duration::from_secs(5);
+            item.update_rate(bytes - baseline, start.elapsed(), file.size, seconds);
+            if item.complete || Instant::now() >= deadline {
+                item.state = if bytes > 0 { "measured" } else { "timeout" };
                 tracing::info!(
-                    payload,
+                    candidate = %item.candidate_id,
+                    rate = item.rate,
+                    upload = item.upload_rate,
                     verified = bytes - baseline,
-                    elapsed_ms = began.elapsed().as_millis() as u64,
+                    elapsed_ms = start.elapsed().as_millis() as u64,
                     ready = item.ready,
                     "在线测速完成"
                 );
-                item.state = if item.ready || item.rate > 0 { "measured" } else { "timeout" };
                 return Ok(file.index);
+            }
+            // A BT seed disconnects as soon as all wanted pieces are present.
+            // Keep the file wanted from the start, with the head and tail urgent.
+            // HTTP web seeds read sequentially, so restrict their first ranges
+            // to the head and tail or the index can wait behind the whole video.
+            if item.ready && !reading_ahead {
+                if self.warm_transfer(settings, hash, file.index, true).await.is_err() {
+                    item.state = "measured";
+                    return Ok(file.index);
+                }
+                reading_ahead = true;
+            } else if initializing && (meta.has_web_seeds || self.warm_transfer(settings, hash, file.index, false).await.is_err()) {
+                let _guard = self.creating.lock().await;
+                if job.cancel.is_cancelled() {
+                    return Err(expired());
+                }
+                {
+                    let mut handles = self.probes.handles.lock().await;
+                    let handle = handles.get_mut(hash).filter(|h| !h.promoted).ok_or_else(expired)?;
+                    let path = safe_join(&handle.path, &file.path).ok_or_else(expired)?;
+                    handle.sampling = Some((path, SAMPLE_BYTES.min(file.size) as u64));
+                }
+                if !self.cache_fits(None, None).await {
+                    item.state = "skipped";
+                    return Err(expired());
+                }
+                let h = hash.to_owned();
+                let wanted = startup.clone();
+                self.call(settings, move |b| b.set_deadlines(&h, &wanted, &vec![300; wanted.len()])).await?;
             }
             job.update(item.clone()).await;
         }
@@ -655,10 +832,53 @@ impl Manager {
 mod tests {
     use super::*;
     #[test]
+    fn live_ranking_keeps_testing_and_counts_earlier_progress_during_stalls() {
+        let mut snap = Snapshot {
+            probe_id: "x".into(),
+            batch: 1,
+            batches: 1,
+            started: None,
+            elapsed_secs: 0,
+            done: false,
+            items: ["a", "b", "c"]
+                .map(|id| Item {
+                    candidate_id: id.into(),
+                    state: "testing",
+                    ready: true,
+                    ..Default::default()
+                })
+                .to_vec(),
+        };
+        for (item, bytes) in snap.items.iter_mut().zip([6_000, 24_000, 18_000]) {
+            item.update_rate(bytes, Duration::from_secs(12), 48_000, Some(240.));
+        }
+        snap.rank(false);
+        assert!(!snap.done && snap.items[0].recommended);
+        assert_eq!(snap.items[0].candidate_id, "b");
+        assert!(snap.items.iter().all(|i| i.state == "testing"));
+        for (item, bytes) in snap.items.iter_mut().zip([24_000, 18_000, 12_000]) {
+            item.update_rate(bytes, WINDOW, 48_000, Some(240.));
+        }
+        snap.rank(false);
+        assert_eq!(snap.items.iter().map(|i| i.rate).collect::<Vec<_>>(), [1000, 750, 500]);
+        assert_eq!(snap.items[0].margin, Some(5.));
+        snap.items[2].update_rate(30_000, WINDOW, 48_000, Some(240.));
+        for item in &mut snap.items {
+            item.state = "measured";
+        }
+        snap.rank(true);
+        assert_eq!(snap.items[0].candidate_id, "a");
+        assert_eq!(snap.items.iter().filter(|item| item.recommended).count(), 1);
+    }
+    #[test]
     fn finish_selects_a_single_verified_winner_and_preserves_fallback_order() {
         let mut snap = Snapshot {
             probe_id: "request".into(),
             done: false,
+            batch: 0,
+            batches: 0,
+            elapsed_secs: 0,
+            started: None,
             items: vec![
                 Item {
                     candidate_id: "old".into(),
@@ -681,17 +901,60 @@ mod tests {
                 },
                 Item {
                     candidate_id: "pending".into(),
-                    state: "testing",
+                    state: "connecting",
+                    ..Default::default()
+                },
+                Item {
+                    candidate_id: "unsupported".into(),
+                    state: "measured",
+                    rate: 200,
+                    ready: true,
+                    unsupported: true,
                     ..Default::default()
                 },
             ],
         };
-        snap.finish();
+        snap.rank(true);
         assert!(snap.done);
         assert_eq!(snap.items[0].candidate_id, "fast");
         assert_eq!(snap.items.iter().filter(|item| item.recommended).count(), 1);
-        assert_eq!(snap.items.last().unwrap().state, "skipped");
+        assert_eq!(snap.items.iter().find(|item| item.candidate_id == "pending").unwrap().state, "skipped");
+        assert_eq!(snap.items.last().unwrap().candidate_id, "unsupported");
     }
+    #[test]
+    fn trusted_single_can_use_the_published_episode_in_its_filename() {
+        let mut meta = super::super::tests::meta(&[("Kusuriya no Hitorigoto - 49.mkv", 20 << 20)]);
+        assert_eq!(probe_file(&meta, Some(1), Some(49)), Some(0));
+        assert_eq!(probe_file(&meta, Some(1), None), None);
+        assert_eq!(probe_file(&meta, Some(1), Some(48)), None);
+
+        meta.files[0].path = "Kusuriya no Hitorigoto - 01.mkv".into();
+        assert_eq!(probe_file(&meta, Some(1), Some(49)), Some(0));
+
+        let meta = super::super::tests::meta(&[("Kusuriya - 49.mkv", 20 << 20), ("Kusuriya - 50.mkv", 20 << 20)]);
+        assert_eq!(probe_file(&meta, Some(1), Some(49)), None);
+    }
+    #[test]
+    fn startup_priorities_do_not_compete_with_read_ahead() {
+        let meta = super::super::tests::meta(&[("video.mp4", 64 << 20)]);
+        let file = &meta.files[0];
+        let (urgent, deadlines) = transfer_plan(&meta, file, false);
+        assert_eq!(urgent, [0, 1, 2, 3, 60, 61, 62, 63]);
+        assert_eq!(deadlines, [300; 8]);
+        let (next, times) = transfer_plan(&meta, file, true);
+        assert!(next.starts_with(&urgent));
+        assert_eq!(next[urgent.len()], 4);
+        assert_eq!(times.len(), next.len());
+    }
+
+    #[test]
+    fn warm_window_preserves_index_and_fills_from_start_without_crossing_file() {
+        let mut meta = super::super::tests::meta(&[("video.mp4", 12 << 20), ("other.mp4", 20 << 20)]);
+        meta.piece_length = 1 << 20;
+        meta.num_pieces = 32;
+        assert_eq!(warm_pieces(&meta, &meta.files[0]), vec![0, 1, 2, 3, 8, 9, 10, 11, 4, 5, 6, 7]);
+    }
+
     #[test]
     fn probe_ranges_exclude_middle_and_deduplicate_short_files() {
         let mut meta = super::super::tests::meta(&[("video.mp4", 20 << 20)]);
@@ -713,18 +976,5 @@ mod tests {
         assert_eq!(duration_seconds("24:00"), Some(1440.));
         assert_eq!(duration_seconds("00:00"), None);
         assert_eq!(duration_seconds("23:75"), None);
-    }
-    #[test]
-    fn no_early_stop_without_verified_playback() {
-        let mut item = Item {
-            first_ms: Some(1200),
-            margin: Some(4.),
-            ..Default::default()
-        };
-        assert!(!item.good());
-        item.ready = true;
-        assert!(item.good());
-        item.first_ms = Some(5000);
-        assert!(!item.good());
     }
 }

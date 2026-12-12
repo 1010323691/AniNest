@@ -117,7 +117,10 @@ void Session::apply_settings(LtSettings const& settings) const {
 
 bool Session::exists(std::string const& hash) const {
   for (auto const& h : ses_->get_torrents()) {
-    if (h.is_valid() && hash_str(h.info_hashes()) == hash) return true;
+    if (h.is_valid() && hash_str(h.info_hashes()) == hash) {
+      if (speculative(h)) throw std::runtime_error("该种子正在资源库测速");
+      return true;
+    }
   }
   return false;
 }
@@ -125,12 +128,13 @@ bool Session::exists(std::string const& hash) const {
 lt::torrent_handle Session::find(rust::Str hash) const {
   std::string const want(hash);
   for (auto const& h : ses_->get_torrents()) {
-    if (h.is_valid() && hash_str(h.info_hashes()) == want) return h;
+    if (h.is_valid() && hash_str(h.info_hashes()) == want && !speculative(h)) return h;
   }
   throw std::runtime_error("下载内核中找不到该任务：" + want);
 }
 
 void Session::request_save(lt::torrent_handle const& h) const {
+  if (!h.is_valid() || speculative(h)) return;
   outstanding_.fetch_add(1);
   h.save_resume_data(lt::torrent_handle::save_info_dict);
 }
@@ -178,7 +182,7 @@ rust::String Session::add_resume_data(rust::Slice<const std::uint8_t> data, bool
 rust::Vec<LtTorrent> Session::torrents() const {
   rust::Vec<LtTorrent> out;
   for (auto const& h : ses_->get_torrents()) {
-    if (!h.is_valid()) continue;
+    if (!h.is_valid() || speculative(h)) continue;
     lt::torrent_status const st = h.status();
     LtTorrent t;
     t.hash = lossy(hash_str(st.info_hashes));
@@ -415,6 +419,77 @@ rust::String source_hash(rust::Slice<const std::uint8_t> data, rust::Str magnet)
   return lossy(p.ti ? hash_str(p.ti->info_hashes()) : hash_str(p.info_hashes));
 }
 
+// Identity is the actual handle, even when a v2 magnet acquires a v1 hash.
+// Do not persist candidates or expose them to regular sync / queue management.
+bool Session::speculative(lt::torrent_handle const& h) const {
+  std::lock_guard<std::mutex> lock(probe_mutex_);
+  for (auto const& entry : probes_) if (*entry.second == h) return true;
+  return false;
+}
+
+void Session::probe_begin(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str path) const {
+  auto p = parse_source(data, magnet);
+  p.save_path = std::string(path);
+  p.flags |= lt::torrent_flags::duplicate_is_error;
+  p.flags &= ~lt::torrent_flags::auto_managed;
+  p.flags &= ~lt::torrent_flags::paused;
+  std::lock_guard<std::mutex> lock(probe_mutex_);
+  if (probes_.count(p.save_path)) throw std::runtime_error("测速目录已被占用");
+  auto handle = std::make_shared<lt::torrent_handle>(ses_->add_torrent(std::move(p)));
+  probes_.emplace(std::string(path), std::move(handle));
+}
+
+LtProbe Session::probe_status(rust::Str path) const {
+  LtProbe out{};
+  std::lock_guard<std::mutex> lock(probe_mutex_);
+  auto it = probes_.find(std::string(path));
+  if (it == probes_.end() || !it->second->is_valid()) return out;
+  auto const& h = *it->second;
+  auto const st = h.status();
+  out.hash = lossy(hash_str(st.info_hashes));
+  out.total = st.total_wanted;
+  out.finished = st.has_metadata && st.is_finished;
+  out.failed = bool(st.errc);
+  if (auto ti = h.torrent_file()) {
+    std::vector<std::int64_t> bytes;
+    h.file_progress(bytes, lt::torrent_handle::piece_granularity);
+    for (auto i : ti->files().file_range()) {
+      auto idx = static_cast<std::size_t>(static_cast<int>(i));
+      if (!ti->files().pad_file_at(i) && idx < bytes.size()) out.verified += bytes[idx];
+    }
+  }
+  return out;
+}
+
+void Session::probe_hold(rust::Str path) const {
+  std::lock_guard<std::mutex> lock(probe_mutex_);
+  auto it = probes_.find(std::string(path));
+  if (it != probes_.end()) it->second->set_flags(lt::torrent_flags::upload_mode);
+}
+
+rust::String Session::probe_end(rust::Str path, bool promote, bool discard) const {
+  std::unique_lock<std::mutex> lock(probe_mutex_);
+  auto it = probes_.find(std::string(path));
+  if (it == probes_.end()) return {};
+  auto h = *it->second;
+  if (!h.is_valid()) {
+    probes_.erase(it);
+    return {};
+  }
+  auto hash = hash_str(h.info_hashes());
+  if (promote) {
+    // Keep the same peers, requests, piece map and storage. Never pause or re-add.
+    h.unset_flags(lt::torrent_flags::upload_mode);
+    h.set_flags(lt::torrent_flags::auto_managed);
+  } else {
+    ses_->remove_torrent(h, discard ? lt::session::delete_files : lt::remove_flags_t{});
+  }
+  probes_.erase(it);
+  lock.unlock();
+  if (promote) request_save(h);
+  return lossy(hash);
+}
+
 rust::String Session::stream_add(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str save_path) const {
   auto p = parse_source(data, magnet);
   std::string hash = p.ti ? hash_str(p.ti->info_hashes()) : hash_str(p.info_hashes);
@@ -447,6 +522,7 @@ LtStreamInfo Session::stream_info(rust::Str hash) const {
   out.last_piece_size = 0;
   auto ti = h.torrent_file();
   if (!ti || !st.has_metadata) return out;
+  out.has_web_seeds = !ti->web_seeds().empty();
   auto const& fs = ti->files();
   out.piece_length = fs.piece_length();
   out.num_pieces = fs.num_pieces();
@@ -476,6 +552,18 @@ rust::Vec<std::uint8_t> Session::stream_have(rust::Str hash, std::int32_t first,
   if (last >= n) last = n - 1;
   for (int i = first; i <= last; ++i) out.push_back(h.have_piece(lt::piece_index_t{i}) ? 1 : 0);
   return out;
+}
+
+// Streaming handles are not auto-managed. Share verified pieces normally
+// while downloading and after completion, even for unselected samples.
+// seed_mode would incorrectly assume that the entire torrent is present.
+void Session::stream_upload_only(rust::Str hash, bool enabled) const {
+  auto h = find(hash);
+  if (enabled) {
+    h.set_flags(lt::torrent_flags::upload_mode);
+  } else {
+    h.unset_flags(lt::torrent_flags::upload_mode);
+  }
 }
 
 void Session::stream_files(rust::Str hash, rust::Slice<const std::int32_t> wanted) const {

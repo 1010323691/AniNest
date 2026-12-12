@@ -405,13 +405,13 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
     static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     {
         let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if last.is_some_and(|t| t.elapsed() < UNDISPATCHABLE_INTERVAL) {
+        if !state.library_probes.take_bad_ready() && last.is_some_and(|t| t.elapsed() < UNDISPATCHABLE_INTERVAL) {
             return Ok(0);
         }
         *last = Some(std::time::Instant::now());
     }
     let mut switched = usize::try_from(downloads.purge_bad_records().await?).unwrap_or(0);
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let mut reselect = Vec::new();
     for t in downloads.undispatchable().await? {
         let (Some(sub_id), Some(release)) = (t.subscription_id, t.release_id) else {
@@ -423,6 +423,7 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
         }
         let next = match svc.switch_target(&sub, settings, release, 0, SwitchMode::BadTorrent).await? {
             Switch::To { release, reason } => Some((release, reason)),
+            Switch::Testing => continue,
             Switch::Keep | Switch::Reselect => None,
         };
         if !downloads
@@ -462,7 +463,7 @@ async fn switch_undispatchable(state: &AppState, downloads: &Downloads<'_>, sett
 /// 直到候选版本都试过为止。正常推进的来源不受影响，也不占「每集只换一次」。
 async fn rotate_dead_sources(state: &AppState, downloads: &Downloads<'_>, settings: &Settings, elapsed: i64) -> crate::core::AppResult<usize> {
     let window = i64::from(settings.subscription.switch_window_minutes) * 60;
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let mut rotated = 0;
     for (g, dead) in downloads.dead_sources(elapsed, window).await? {
         let t = &g.primary;
@@ -476,6 +477,9 @@ async fn rotate_dead_sources(state: &AppState, downloads: &Downloads<'_>, settin
         } else {
             Switch::Keep
         };
+        if target == Switch::Testing {
+            continue;
+        }
         let Switch::To { release: next, reason } = target else {
             // 候选都试过了：保留这个来源继续下载，下个周期再看（可能出现新资源）
             downloads.restart_member(dead).await?;
@@ -510,7 +514,7 @@ async fn switch_stalled(
 ) -> crate::core::AppResult<usize> {
     let window = i64::from(settings.subscription.switch_window_minutes) * 60;
     let min_gain = f64::from(settings.subscription.switch_min_progress) / 100.0;
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let mut reselect = Vec::new();
     let mut switched = 0;
     for g in downloads.watch(elapsed, window, min_gain).await? {
@@ -526,6 +530,7 @@ async fn switch_stalled(
             Switch::Keep
         };
         match &target {
+            Switch::Testing => continue,
             Switch::Keep => {
                 // 没有可换的版本：继续下载，下个周期再看
                 downloads.restart_window(&g).await?;

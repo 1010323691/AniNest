@@ -15,6 +15,20 @@ import { freshIds, type EpisodeSlot } from "./web-player-parts";
  *   多一个「选集」，悬停在按钮上方弹出选集菜单（320px 宽，最高 465px）
  */
 
+export type NextStatus = "nextBuffering" | "nextReady" | null;
+export function NextButton({ status, className, onClick }: { status?: NextStatus; className: string; onClick: () => void }) {
+  const { t } = useTranslation();
+  const hint = status ? t(`probe.${status}`) : t("player.nextEpisode");
+  return (
+    <button aria-label={t("player.nextEpisode")} aria-description={status ? hint : undefined} title={hint} className={className} onClick={onClick}>
+      <span className="relative inline-flex">
+        <SkipForward className="fill-current" />
+        {status && <span className={cn("absolute -top-0.5 -right-1 size-1.5 rounded-full", status === "nextReady" ? "bg-emerald-300" : "bg-amber-300")} />}
+      </span>
+    </button>
+  );
+}
+
 const HIDE_AFTER = 2000;
 const RATES = [2, 1.5, 1.25, 1, 0.75, 0.5];
 
@@ -237,6 +251,7 @@ interface PlayerControlsProps {
   compact?: boolean;
   onPrev?: () => void;
   onNext?: () => void;
+  nextStatus?: NextStatus;
   subtitles: SubtitleOption[];
   subtitle: string;
   onSubtitle: (v: string) => void;
@@ -369,9 +384,7 @@ export function PlayerControls(p: PlayerControlsProps) {
               {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
             </button>
             {!p.compact && p.onNext && (
-              <button aria-label={t("player.nextEpisode")} title={t("player.nextEpisode")} className={btn} onClick={p.onNext}>
-                <SkipForward className="fill-current" />
-              </button>
+              <NextButton status={p.nextStatus} className={btn} onClick={p.onNext} />
             )}
             <span className={cn("mr-1.5 ml-0.5 whitespace-nowrap text-white/80 tabular-nums", big ? "text-sm" : "text-xs")}>
               {fmt(ratio * s.duration)}

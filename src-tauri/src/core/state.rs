@@ -35,6 +35,7 @@ pub struct AppState {
     pub engine: Arc<dyn DownloadEngine>,
     /// 唤醒下载循环（例如有新资源被选中时）
     pub download_notify: Notify,
+    pub(crate) library_probes: crate::subscription::speed::Queue,
     pub player: crate::player::session::Player,
     /// 自动下载闸门（业务模式与保存位置是否就绪）
     pub gate: super::policy::Gate,

@@ -6,7 +6,7 @@
 //! - 读取只交出经内核校验的分片里的字节：头前数据暂缺在预算内等待，超时返回可重试状态；发头后超时中止连接，
 //!   不把空洞当零、不把短读当正常结束
 //! - 优先级由播放器实际请求的字节位置决定（含容器头尾索引），多个租约的窗口取并集、轮流分配、总数有界
-//! - 租约靠心跳续约，超时回收；无租约的种子停止下载，缓存按闲置时间与总量回收
+//! - 租约靠心跳续约，超时回收；最后一个使用者离开时停止下载并回收受管缓存
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -32,10 +32,6 @@ pub const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// 租约心跳间隔（界面按这个频率续约）与回收时限
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
 pub const LEASE_TTL: Duration = Duration::from_secs(90);
-/// 没有租约的种子从内核移除前保留的时间（同源重试、切回来可直接复用）
-const TORRENT_LINGER: Duration = Duration::from_secs(5 * 60);
-/// 无租约缓存的闲置回收时间
-const CACHE_IDLE: Duration = Duration::from_secs(24 * 3600);
 /// 宿主默认的在线缓存总量与至少保留的空闲空间
 pub const CACHE_QUOTA: u64 = 20 << 30;
 pub const MIN_FREE: u64 = 2 << 30;
@@ -45,6 +41,8 @@ const MAX_LEASES: usize = 12;
 /// 起播需要的文件头与文件尾（MP4 尾置 moov、MKV 尾置 Cues）
 const HEAD_BYTES: i64 = 4 << 20;
 const TAIL_BYTES: i64 = 4 << 20;
+/// 起播分片长时间不齐时也允许整文件下载
+const STARTUP_PRIORITY: Duration = Duration::from_secs(12);
 /// 当前读取位置往后优先下载的窗口
 const WINDOW_BYTES: i64 = 48 << 20;
 /// 一个种子同时设置截止时间的分片数上限（避免多次拖动形成无界 deadline）
@@ -141,7 +139,6 @@ struct Lease {
 struct Torrent {
     save_path: PathBuf,
     meta: Option<StreamMeta>,
-    last_used: Instant,
     files_sig: Vec<i32>,
     deadline_sig: Vec<i32>,
 }
@@ -198,6 +195,9 @@ impl Manager {
 
     async fn backend(&self, settings: &Settings) -> AppResult<Arc<dyn StreamBackend>> {
         let mut guard = self.backend.lock().await;
+        if self.closed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(expired());
+        }
         if let Some(b) = guard.as_ref() {
             return Ok(b.clone());
         }
@@ -216,6 +216,28 @@ impl Manager {
         tokio::task::spawn_blocking(move || f(b.as_ref()))
             .await
             .map_err(|e| AppError::Platform(format!("在线播放内核调用失败：{e}")))?
+    }
+
+    // Called under creating. Reject foreign directories and roll back empty
+    // staging directories on invalid input or engine startup failure.
+    async fn add_source(&self, settings: &Settings, source: StreamSourceOwned, estimate: u64) -> AppResult<(String, PathBuf)> {
+        tokio::fs::create_dir_all(&self.cache_dir).await?;
+        let path = self.cache_dir.join(source_dir(&source));
+        if estimate > CACHE_QUOTA || !self.cache_fits(None, Some((path.clone(), estimate))).await {
+            return Err(AppError::conflict_t("cacheFull", "在线播放缓存空间不足"));
+        }
+        prepare_cache(&path).await?;
+        let save = path.clone();
+        let result = self
+            .call(settings, move |b| match &source {
+                StreamSourceOwned::Magnet(m) => b.add(StreamSource::Magnet(m), &save),
+                StreamSourceOwned::File(bytes) => b.add(StreamSource::File(bytes), &save),
+            })
+            .await;
+        if result.is_err() {
+            self.cache_fits(None, None).await;
+        }
+        Ok((result?, path))
     }
 
     /// 后台维护循环：按需启动一次，随宿主退出停止
@@ -240,7 +262,7 @@ impl Manager {
                 if let Err(e) = me.tick(&host, &settings).await {
                     tracing::debug!(error = %e, "在线会话维护失败");
                 }
-                if last_clean.elapsed() >= Duration::from_secs(600) {
+                if last_clean.elapsed() >= Duration::from_secs(30) {
                     last_clean = Instant::now();
                     let _guard = me.creating.lock().await;
                     me.cache_fits(None, None).await;
@@ -286,55 +308,32 @@ impl Manager {
         } else {
             release.size.unwrap_or(0).max(0) as u64
         };
-        tokio::fs::create_dir_all(&self.cache_dir).await?;
-        let save_path = self.cache_dir.join(source_dir(&torrent));
-        if estimate > CACHE_QUOTA || !self.cache_fits(None, Some((save_path.clone(), estimate))).await {
-            return Err(AppError::conflict_t("cacheFull", "在线播放缓存空间不足"));
-        }
-        tokio::fs::create_dir_all(&save_path).await?;
-        tokio::fs::write(save_path.join(MARKER), b"").await?;
-        let sp = save_path.clone();
-        let hash = self
-            .call(&settings, move |b| match &torrent {
-                StreamSourceOwned::Magnet(m) => b.add(StreamSource::Magnet(m), &sp),
-                StreamSourceOwned::File(bytes) => b.add(StreamSource::File(bytes), &sp),
-            })
-            .await?;
-        let handed_off = self.probes.promote(&hash).await;
-        let save_path = handed_off.unwrap_or(save_path);
+        self.ensure_driver(host);
+        let (hash, save_path) = self.add_source(&settings, torrent, estimate).await?;
         let mut st = self.state.lock().await;
         if !st.torrents.contains_key(&hash) && st.torrents.len() >= MAX_TORRENTS {
-            // 先回收没有租约的种子，仍然满时拒绝
-            let idle: Vec<String> = st
-                .torrents
-                .keys()
-                .filter(|h| !st.leases.values().any(|l| &l.hash == *h && l.phase != Phase::Ended))
-                .cloned()
-                .collect();
-            if idle.is_empty() {
-                drop(st);
-                let h = hash.clone();
-                let _ = self.call(&settings, move |b| b.remove(&h, false)).await;
-                return Err(AppError::conflict_t("onlineBusy", "同时在线播放的资源太多，请先关闭其他播放"));
+            // Leave a probe intact when admission fails so the user can pick again.
+            drop(st);
+            if !self.probes.contains(&hash).await {
+                let _ = self.call(&settings, move |b| b.remove(&hash, false)).await;
+                self.cache_fits(None, None).await;
             }
-            for h in idle {
-                st.torrents.remove(&h);
-                let h2 = h.clone();
-                let b = self.backend.lock().await.clone();
-                if let Some(b) = b {
-                    let _ = tokio::task::spawn_blocking(move || b.remove(&h2, false)).await;
-                }
-            }
+            return Err(AppError::conflict_t("onlineBusy", "同时在线播放的资源太多，请先关闭其他播放"));
         }
+        if self.probes.contains(&hash).await {
+            let h = hash.clone();
+            self.call(&settings, move |b| b.set_upload_only(&h, false)).await?;
+        }
+        let handed_off = self.probes.promote(&hash).await;
+        let promoted = handed_off.is_some();
+        let (save_path, files_sig) = handed_off.unwrap_or((save_path, Vec::new()));
         let now = Instant::now();
         st.torrents.entry(hash.clone()).or_insert_with(|| Torrent {
             save_path,
             meta: None,
-            last_used: now,
-            files_sig: Vec::new(),
+            files_sig,
             deadline_sig: Vec::new(),
         });
-        self.ensure_driver(host);
         // revoke 同样在 state 锁中结束租约。复核之后发生的登出必能看到新租约。
         #[cfg(feature = "server")]
         crate::server::check_stream_session().await?;
@@ -367,7 +366,14 @@ impl Manager {
         st.idem.insert((owner.to_owned(), idem.to_owned()), id.clone());
         super::mark_in_use(&hash, true);
         drop(st);
-        tracing::info!(anime_id, episode = %key, %hash, "在线播放：已加入种子，等待元数据");
+        drop(_guard);
+        if promoted {
+            // Use the same admission and verified-piece checks as the driver, without waiting
+            // for a maintenance tick followed by another client poll.
+            self.refresh(std::slice::from_ref(&hash), Some(&id), &settings).await;
+            self.reschedule(&hash, &settings).await;
+        }
+        tracing::info!(anime_id, episode = %key, %hash, promoted, "在线播放：已加入种子");
         self.view(&id, owner).await
     }
 
@@ -431,6 +437,7 @@ impl Manager {
         }
         drop(st);
         self.changed.notify_waiters();
+        self.collect_idle().await;
         Ok(())
     }
 
@@ -525,10 +532,9 @@ impl Manager {
         }
     }
 
-    /// 维护：元数据与选文件、阶段、优先级、过期回收、种子移除、速率分配
-    async fn tick(&self, host: &Host, settings: &Settings) -> AppResult<()> {
-        let hashes: Vec<String> = self.state.lock().await.torrents.keys().cloned().collect();
-        for hash in &hashes {
+    async fn refresh(&self, hashes: &[String], only: Option<&str>, settings: &Settings) {
+        let selected = |l: &Lease| only.is_none_or(|id| l.id == id);
+        for hash in hashes {
             let h = hash.clone();
             let meta = match self.call(settings, move |b| b.meta(&h)).await {
                 Ok(m) => Some(m),
@@ -543,18 +549,18 @@ impl Manager {
             }
             let State { leases, torrents, .. } = &mut *st;
             let Some(t) = torrents.get(hash) else { continue };
-            for l in leases.values_mut().filter(|l| &l.hash == hash) {
+            for l in leases.values_mut().filter(|l| selected(l) && &l.hash == hash) {
                 advance(l, t);
             }
         }
-        // 仅在选中或确认文件时检查一次。单一维护循环依次预留，未获准前不能设置分片优先级。
+        // 仅在选中或确认文件时检查一次。串行预留，未获准前不能设置分片优先级。
         let pending: Vec<String> = self
             .state
             .lock()
             .await
             .leases
             .values()
-            .filter(|l| l.phase == Phase::Buffering && !l.admitted)
+            .filter(|l| selected(l) && l.phase == Phase::Buffering && !l.admitted)
             .map(|l| l.id.clone())
             .collect();
         for id in pending {
@@ -575,7 +581,7 @@ impl Manager {
             let st = self.state.lock().await;
             st.leases
                 .values()
-                .filter(|l| l.admitted && matches!(l.phase, Phase::Buffering | Phase::Ready))
+                .filter(|l| selected(l) && l.admitted && matches!(l.phase, Phase::Buffering | Phase::Ready))
                 .filter_map(|l| l.file.map(|f| (l.id.clone(), l.hash.clone(), f, l.cursor)))
                 .collect()
         };
@@ -633,6 +639,12 @@ impl Manager {
                 }
             }
         }
+    }
+
+    /// 维护：元数据与选文件、阶段、优先级、过期回收、种子移除、速率分配
+    async fn tick(&self, host: &Host, settings: &Settings) -> AppResult<()> {
+        let hashes: Vec<String> = self.state.lock().await.torrents.keys().cloned().collect();
+        self.refresh(&hashes, None, settings).await;
         // 过期回收
         {
             let mut st = self.state.lock().await;
@@ -657,39 +669,45 @@ impl Manager {
         for hash in &hashes {
             self.reschedule(hash, settings).await;
         }
-        // 没有租约的种子：停止获取，闲置一段时间后从内核移除（缓存文件留给冷缓存清理）
-        let _guard = self.creating.lock().await;
-        let idle: Vec<String> = {
-            let mut st = self.state.lock().await;
-            let State { leases, torrents, .. } = &mut *st;
-            let now = Instant::now();
-            for (h, t) in torrents.iter_mut() {
-                if leases.values().any(|l| &l.hash == h && l.phase != Phase::Ended) {
-                    t.last_used = now;
-                }
-            }
-            torrents
-                .iter()
-                .filter(|(_, t)| t.last_used.elapsed() > TORRENT_LINGER)
-                .map(|(h, _)| h.clone())
-                .collect()
-        };
-        for hash in idle {
-            let h = hash.clone();
-            if self.call(settings, move |b| b.remove(&h, false)).await.is_ok() {
-                self.state.lock().await.torrents.remove(&hash);
-                tracing::info!(%hash, "在线种子闲置，已停止");
-            }
-        }
-        drop(_guard);
+        self.collect_idle().await;
         // 速率分配：有在线租约时在线内核优先，资源库内核让出带宽
         self.apply_rates(host, settings).await;
         self.changed.notify_waiters();
         Ok(())
     }
 
+    // Serialize removal with add and promotion. Never purge a shared torrent on the
+    // first release, or let an old cleanup race a new user of the same save path.
+    async fn collect_idle(&self) {
+        let _guard = self.creating.lock().await;
+        let idle: Vec<String> = {
+            let st = self.state.lock().await;
+            st.torrents
+                .keys()
+                .filter(|h| !st.leases.values().any(|l| &l.hash == *h && l.phase != Phase::Ended))
+                .cloned()
+                .collect()
+        };
+        if idle.is_empty() {
+            return;
+        }
+        let Some(backend) = self.backend.lock().await.clone() else { return };
+        for hash in idle {
+            if self.probes.contains(&hash).await {
+                continue;
+            }
+            let b = backend.clone();
+            let h = hash.clone();
+            if matches!(tokio::task::spawn_blocking(move || b.remove(&h, false)).await, Ok(Ok(()))) {
+                self.state.lock().await.torrents.remove(&hash);
+            }
+        }
+        self.cache_fits(None, None).await;
+    }
+
     /// 重算一个种子的文件与分片优先级：活跃租约所选文件的并集；各租约窗口轮流取分片，总数有界
     async fn reschedule(&self, hash: &str, settings: &Settings) {
+        let _guard = self.creating.lock().await;
         let (files, pieces) = {
             let st = self.state.lock().await;
             let Some(t) = st.torrents.get(hash) else { return };
@@ -697,7 +715,7 @@ impl Manager {
             let leases: Vec<&Lease> = st
                 .leases
                 .values()
-                .filter(|l| l.hash == hash && l.admitted && l.file.is_some() && matches!(l.phase, Phase::Buffering | Phase::Ready))
+                .filter(|l| l.hash == hash && l.admitted && l.file.is_some() && matches!(l.phase, Phase::Buffering | Phase::Ready | Phase::Complete))
                 .collect();
             let mut files: BTreeSet<i32> = BTreeSet::new();
             let mut queues: Vec<Vec<i32>> = Vec::new();
@@ -705,20 +723,27 @@ impl Manager {
                 let Some(file) = meta.files.iter().find(|f| Some(f.index) == l.file) else {
                     continue;
                 };
-                files.insert(file.index);
-                files.extend(paired_subtitles(meta, file));
+                // 冷启动先只请求起播分片，避免整文件随机下载挤占片头和索引。
+                // 已在下载的文件不降级；异常慢时恢复整文件优先级，避免只等少数分片。
+                if l.phase != Phase::Buffering || t.files_sig.contains(&file.index) || l.created.elapsed() >= STARTUP_PRIORITY {
+                    files.insert(file.index);
+                    files.extend(paired_subtitles(meta, file));
+                }
+                if l.phase == Phase::Complete {
+                    continue;
+                }
                 let mut q = Vec::new();
                 let mut push = |a: i64, b: i64| {
                     if let Some((p0, p1)) = meta.pieces_for(file, a.clamp(0, file.size), b.clamp(0, file.size)) {
                         q.extend(p0..=p1);
                     }
                 };
-                push(l.cursor, l.cursor + WINDOW_BYTES.min(HEAD_BYTES));
                 if l.phase == Phase::Buffering {
                     push(0, HEAD_BYTES);
                     push(file.size - TAIL_BYTES, file.size);
+                } else {
+                    push(l.cursor, l.cursor + WINDOW_BYTES);
                 }
-                push(l.cursor + HEAD_BYTES, l.cursor + WINDOW_BYTES);
                 queues.push(q);
             }
             // 轮流取各租约的下一个分片：多个观看者公平共享，最后一个客户端不会独占缓冲
@@ -759,7 +784,7 @@ impl Manager {
                 Err(e) => tracing::debug!(%hash, error = %e, "设置在线文件优先级失败"),
             }
         }
-        if pieces_changed {
+        if pieces_changed || files_changed {
             let deadlines: Vec<i32> = (0..pieces.len()).map(|i| 300 + (i as i32) * 60).collect();
             let (h, p) = (hash.to_owned(), pieces.clone());
             match self.call(settings, move |b| b.set_deadlines(&h, &p, &deadlines)).await {
@@ -803,7 +828,7 @@ impl Manager {
         }
     }
 
-    /// 回收冷缓存：只动带标记的受管目录；正在使用的种子目录保留。准入按当前租约和候选文件合计
+    /// 回收未使用的受管目录。准入按当前租约和候选文件合计。
     async fn cache_fits(&self, candidate: Option<&str>, incoming: Option<(PathBuf, u64)>) -> bool {
         let st = self.state.lock().await;
         let mut in_use: Vec<PathBuf> = st.torrents.values().map(|t| t.save_path.clone()).collect();
@@ -813,7 +838,7 @@ impl Manager {
             in_use.push(path.clone());
         }
         // 相同种子的多租约共享文件。磁盘已有部分由 dir_size 统计，只预留余量。
-        let mut files = HashMap::new();
+        let mut files = self.probes.reservations().await;
         for l in st
             .leases
             .values()
@@ -852,6 +877,7 @@ impl Manager {
         if let Some(b) = self.backend.lock().await.take() {
             let _ = tokio::time::timeout(Duration::from_secs(5), tokio::task::spawn_blocking(move || b.shutdown())).await;
         }
+        purge_abandoned(self.cache_dir.clone()).await;
     }
 }
 
@@ -1097,41 +1123,56 @@ fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
     safe_relative(rel).then(|| base.join(rel))
 }
 
-/// 清理缓存目录：只删带标记的子目录；先删闲置超过期限的，再按最近使用由旧到新删到总量与空闲空间满足要求
+// A dedicated, marked child directory is the only unit we ever delete. Do not
+// adopt existing foreign directories or follow a link in place of a marker.
+fn managed(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir()) && path.join(MARKER).symlink_metadata().is_ok_and(|m| m.is_file())
+}
+
+async fn prepare_cache(path: &Path) -> AppResult<()> {
+    match tokio::fs::create_dir(path).await {
+        Ok(()) => tokio::fs::write(path.join(MARKER), b"").await?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && managed(path) => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+/// Only called before the first job or after closing admission and stopping the engine.
+pub(crate) async fn purge_abandoned(dir: PathBuf) {
+    let _ = tokio::task::spawn_blocking(move || clean_dir(&dir, &[], 0)).await;
+}
+
 fn clean_dir(dir: &Path, in_use: &[PathBuf], need: u64) -> Option<usize> {
-    if need > CACHE_QUOTA {
+    if !dir.symlink_metadata().ok()?.is_dir() {
         return None;
     }
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut dirs: Vec<(PathBuf, std::time::SystemTime, u64)> = Vec::new();
-    for e in entries.flatten() {
-        let p = e.path();
-        if !p.is_dir() || !p.join(MARKER).exists() || in_use.iter().any(|u| u == &p) {
-            continue;
-        }
-        let modified = newest_mtime(&p).unwrap_or(std::time::UNIX_EPOCH);
-        dirs.push((p.clone(), modified, dir_size(&p)));
-    }
-    dirs.sort_by_key(|(_, m, _)| *m);
-    let mut total: u64 = dirs.iter().map(|d| d.2).sum::<u64>() + in_use.iter().map(|p| dir_size(p)).sum::<u64>();
     let mut removed = 0;
-    let free = || fs4::available_space(dir).unwrap_or(0);
-    for (p, modified, size) in dirs {
-        let stale = modified.elapsed().is_ok_and(|e| e > CACHE_IDLE);
-        let over = total + need > CACHE_QUOTA || free() < MIN_FREE + need;
-        if !stale && !over {
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if !managed(&path) {
             continue;
         }
-        match std::fs::remove_dir_all(&p) {
-            Ok(()) => {
-                removed += 1;
-                total = total.saturating_sub(size);
+        if !in_use.contains(&path) {
+            match std::fs::remove_dir_all(&path) {
+                Ok(()) => {
+                    removed += 1;
+                    continue;
+                }
+                Err(e) => {
+                    // A reader may still hold a file on Windows. Preserve ownership
+                    // if the marker was removed before the failed unlink.
+                    if path.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                        let _ = std::fs::File::create_new(path.join(MARKER));
+                    }
+                    tracing::debug!(path = %path.display(), error = %e, "回收在线缓存失败，稍后重试");
+                }
             }
-            // Windows 上文件可能仍被播放器或转码进程占用：下次再试
-            Err(e) => tracing::debug!(path = %p.display(), error = %e, "回收在线缓存失败，稍后重试"),
         }
+        total = total.saturating_add(dir_size(&path));
     }
-    (total.saturating_add(need) <= CACHE_QUOTA && free() >= MIN_FREE + need).then_some(removed)
+    (total.saturating_add(need) <= CACHE_QUOTA && fs4::available_space(dir).unwrap_or(0) >= MIN_FREE.saturating_add(need)).then_some(removed)
 }
 
 fn dir_size(p: &Path) -> u64 {
@@ -1165,18 +1206,6 @@ fn allocated(m: &std::fs::Metadata) -> u64 {
     m.len()
 }
 
-fn newest_mtime(p: &Path) -> Option<std::time::SystemTime> {
-    let mut newest = std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    if let Ok(rd) = std::fs::read_dir(p) {
-        for e in rd.flatten() {
-            if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
-                newest = Some(newest.map_or(t, |n| n.max(t)));
-            }
-        }
-    }
-    newest
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1201,6 +1230,7 @@ mod tests {
             .collect();
         StreamMeta {
             has_metadata: true,
+            has_web_seeds: false,
             name: "t".into(),
             piece_length: 1 << 20,
             num_pieces: ((offset + (1 << 20) - 1) >> 20) as i32,
@@ -1297,14 +1327,27 @@ mod tests {
         std::fs::write(marked.join(MARKER), b"").unwrap();
         std::fs::write(marked.join("x.mkv"), vec![0u8; 1024]).unwrap();
         std::fs::write(foreign.join("y.mkv"), vec![0u8; 1024]).unwrap();
-        // 不超额、不过期：保留
-        assert_eq!(clean_dir(tmp.path(), &[], 0), Some(0));
-        // 需要的空间超过总量：回收受管目录，不碰其他目录
-        assert!(clean_dir(tmp.path(), &[], CACHE_QUOTA + 1).is_none());
-        assert!(marked.exists());
         assert!(clean_dir(tmp.path(), std::slice::from_ref(&marked), CACHE_QUOTA).is_none());
         assert!(marked.exists());
-        let _ = clean_dir(tmp.path(), &[], CACHE_QUOTA);
+        assert_eq!(clean_dir(tmp.path(), &[], 0), Some(1));
         assert!(!marked.exists() && foreign.exists());
+        assert_eq!(clean_dir(tmp.path(), &[], 0), Some(0));
+    }
+
+    #[tokio::test]
+    async fn recovery_rejects_unowned_paths_and_only_purges_stream_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let foreign = tmp.path().join("foreign");
+        std::fs::create_dir(&foreign).unwrap();
+        assert!(prepare_cache(&foreign).await.is_err());
+        prepare_cache(&cache).await.unwrap();
+        prepare_cache(&cache).await.unwrap();
+        std::fs::write(cache.join("sample.parts"), b"test").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(cache.join(MARKER), foreign.join(MARKER)).unwrap();
+        assert!(!managed(&foreign));
+        purge_abandoned(tmp.path().to_owned()).await;
+        assert!(!cache.exists() && foreign.exists());
     }
 }

@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import type { PlayerItem } from "./player-catalog";
-import type { SubtitleOption } from "./web-player-controls";
+import { NextButton, type NextStatus, type SubtitleOption } from "./web-player-controls";
 import { freshIds, type EpisodeSlot } from "./web-player-parts";
 import { EpisodeCard, EpisodeCardGrid, EpisodeStrip, episodeRanges } from "@/components/mobile/episode-card";
 import { FollowButton } from "@/components/anime/follow-button";
@@ -466,6 +466,7 @@ interface TouchControlsProps {
   onClose: () => void;
   onPrev?: () => void;
   onNext?: () => void;
+  nextStatus?: NextStatus;
   subtitles: SubtitleOption[];
   subtitle: string;
   onSubtitle: (v: string) => void;
@@ -710,9 +711,7 @@ export function TouchControls(p: TouchControlsProps) {
               {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
             </button>
             {p.onNext ? (
-              <button aria-label={t("player.nextEpisode")} className={ICON_BTN} onClick={p.onNext}>
-                <SkipForward className="fill-current" />
-              </button>
+              <NextButton status={p.nextStatus} className={ICON_BTN} onClick={p.onNext} />
             ) : (
               <span className="size-11" />
             )}
@@ -732,9 +731,7 @@ export function TouchControls(p: TouchControlsProps) {
                     {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
                   </button>
                   {p.onNext && (
-                    <button aria-label={t("player.nextEpisode")} className={ICON_BTN} onClick={p.onNext}>
-                      <SkipForward className="fill-current" />
-                    </button>
+                    <NextButton status={p.nextStatus} className={ICON_BTN} onClick={p.onNext} />
                   )}
                 </div>
                 <div className="flex items-center gap-2">

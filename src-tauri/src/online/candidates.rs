@@ -125,7 +125,7 @@ async fn snapshot(host: &Host, anime_id: i64, refresh: bool) -> AppResult<(i64, 
     if let Some(s) = guard.as_ref().filter(|s| !refresh && s.at.elapsed() < CACHE_TTL) {
         return Ok((s.fetched_at, s.search.clone()));
     }
-    let svc = SubscriptionService { db: &host.db };
+    let svc = SubscriptionService::live(host);
     let search = tokio::time::timeout(
         SEARCH_TIMEOUT,
         svc.online_search(&host.custom_rss, &host.sites, &host.bangumi, &settings, anime_id),

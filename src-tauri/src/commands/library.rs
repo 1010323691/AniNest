@@ -28,7 +28,7 @@ pub async fn scan_library(state: &Host) -> AppResult<ScanReport> {
 /// 追番会按媒体库已有的集跳过，只下载缺的集（已完结的番可能用合集补齐）。返回新追的番剧数；
 /// 某部追番失败只记日志，连不上 Bangumi 时剩下的不再尝试（下次登记新文件时还会再追）
 async fn follow_matched(state: &Host, ids: &[i64]) -> usize {
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let mut seen = std::collections::BTreeSet::new();
     let mut followed = 0;
     for &id in ids {
@@ -127,7 +127,7 @@ async fn unfollow_if_empty(state: &Host, anime_id: i64) -> AppResult<()> {
     if (Library { db: &state.db }).has_files(anime_id).await? {
         return Ok(());
     }
-    let Some(sub) = (SubscriptionService { db: &state.db }).find_by_anime(anime_id).await? else {
+    let Some(sub) = SubscriptionService::live(state).find_by_anime(anime_id).await? else {
         return Ok(());
     };
     // 还有没整理进媒体库的下载（下载中、排队、刚下完）：新集马上就到，不算删光
@@ -160,7 +160,7 @@ pub async fn adjacent_media(state: &Host, id: i64, forward: bool) -> AppResult<O
 /// 把未识别的本地番剧手动匹配到 Bangumi 条目；只改归属，不移动文件。返回改动的文件数
 pub async fn match_library_title(state: &Host, title: String, anime_id: i64) -> AppResult<u64> {
     let detail = state.bangumi.detail(anime_id).await?;
-    SubscriptionService { db: &state.db }.upsert_anime(&detail.base).await?;
+    SubscriptionService::live(state).upsert_anime(&detail.base).await?;
     let n = Library { db: &state.db }.match_title(&title, anime_id).await?;
     if n > 0 {
         follow_matched(state, &[anime_id]).await;

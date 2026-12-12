@@ -69,6 +69,7 @@ impl StreamBackend for LtStream {
         let i = self.inner.session.stream_info(hash).map_err(ffi_err)?;
         Ok(StreamMeta {
             has_metadata: i.has_metadata,
+            has_web_seeds: i.has_web_seeds,
             name: i.name,
             piece_length: i64::from(i.piece_length),
             num_pieces: i.num_pieces,
@@ -112,6 +113,10 @@ impl StreamBackend for LtStream {
 
     fn set_deadlines(&self, hash: &str, pieces: &[i32], deadlines: &[i32]) -> AppResult<()> {
         self.inner.session.stream_deadlines(hash, pieces, deadlines).map_err(ffi_err)
+    }
+
+    fn set_upload_only(&self, hash: &str, upload_only: bool) -> AppResult<()> {
+        self.inner.session.stream_upload_only(hash, upload_only).map_err(ffi_err)
     }
 
     fn remove(&self, hash: &str, delete_files: bool) -> AppResult<()> {

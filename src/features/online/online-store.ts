@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import { create } from "zustand";
-import type { LeaseView } from "@/types/online";
+import type { Candidate, LeaseView } from "@/types/online";
 
 /** 一集的播放请求：番剧 ID + 规范剧集键（`ep:12`、`sp:1`） */
 export interface EpisodeRef {
@@ -23,6 +23,7 @@ export const useSourcePicker = create<{ target: EpisodeRef | null }>(() => ({ ta
 export interface OnlineSession {
   ref: EpisodeRef;
   candidateId: string;
+  candidate?: Candidate;
   lease: LeaseView;
 }
 

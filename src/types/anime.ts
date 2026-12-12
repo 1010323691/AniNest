@@ -146,6 +146,8 @@ export interface Release {
   /** 用户手动选择的版本 */
   locked: boolean;
   /** 自动选择的理由，如「口碑字幕组 · 简繁内封 · 1080p」 */
+  probeState?: "testing" | "pending" | "quiet" | "timeout" | "measured" | null;
+  probeRate?: number | null;
   selectReason: string | null;
   /** 番名未完全确认的资源不会自动下载 */
   trusted: boolean;

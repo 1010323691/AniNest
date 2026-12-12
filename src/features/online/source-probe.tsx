@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Info } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowDownToLine, Info, Loader2 } from "lucide-react";
 import { Popover } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -30,9 +30,6 @@ export function useSourceProbe(target: EpisodeRef | null, rows: Candidate[] | un
   const [running, setRunning] = useState(false);
   const [failed, setFailed] = useState(false);
   const [mode, setMode] = useState<SortMode>("smart");
-  const [order, setOrder] = useState<string[]>([]);
-  const [deferred, setDeferred] = useState(false);
-  const interacted = useRef(false);
   const current = useRef<{ id: string; timer?: number } | null>(null);
 
   function cancel() {
@@ -40,54 +37,51 @@ export function useSourceProbe(target: EpisodeRef | null, rows: Candidate[] | un
     if (!job) return;
     current.current = null;
     window.clearTimeout(job.timer);
+    setSnapshot(old => old?.items.some(i => i.warming) ? { ...old, items: old.items.map(i => ({ ...i, warming: false })) } : old);
     setRunning(false);
     void ipc.cancelSourceProbe(clientId, job.id).catch(() => {});
   }
 
   function begin(all: boolean) {
     if (!target || !rows?.length || auto == null) return;
-    cancel();
-    const candidates = rows;
+    // The host transfers the samples from a completed job to a manual re-test.
+    const previous = current.current;
+    window.clearTimeout(previous?.timer);
     const job: { id: string; timer?: number } = { id: newIdemKey() };
     current.current = job;
     setSnapshot(null);
     setFailed(false);
     setRunning(true);
-    setDeferred(false);
 
+    let completed = false;
     async function receive(request: Promise<ProbeSnapshot>) {
       try {
         const result = await request;
         if (current.current !== job) {
           // A cancellation can reach the host before its start request.
-          void ipc.cancelSourceProbe(clientId, job.id).catch(() => {});
+          if (!current.current) void ipc.cancelSourceProbe(clientId, job.id).catch(() => {});
           return;
         }
         if (result?.probeId !== job.id || !Array.isArray(result.items)) throw new Error();
         setSnapshot(result);
-        if (result.done) {
-          setRunning(false);
-          if (interacted.current) setDeferred(true);
-          else setOrder(sortedIds(candidates, result, "smart"));
-        } else {
-          job.timer = window.setTimeout(() => void receive(ipc.getSourceProbe(clientId, job.id)), 1000);
-        }
+        completed = result.done;
+        setRunning(!result.done);
+        // Even unranked samples belong to this picker until selection or dismissal.
+        job.timer = window.setTimeout(() => void receive(ipc.getSourceProbe(clientId, job.id)), result.done ? 5000 : 1000);
       } catch {
         if (current.current !== job) return;
         cancel();
-        setFailed(true);
+        if (previous) void ipc.cancelSourceProbe(clientId, previous.id).catch(() => {});
+        if (!completed) setFailed(true);
       }
     }
     void receive(ipc.startSourceProbe(target.animeId, target.episodeKey, clientId, all, job.id, isDesktopLocal() || !remuxMkv));
   }
 
   useEffect(() => {
-    interacted.current = false;
     setMode("smart");
     setSnapshot(null);
-    setDeferred(false);
     setFailed(false);
-    setOrder([]);
     if (!target || !rows?.length || auto == null) return;
     const start = auto ? window.setTimeout(() => begin(false), 0) : undefined;
     window.addEventListener("pagehide", cancel);
@@ -98,47 +92,95 @@ export function useSourceProbe(target: EpisodeRef | null, rows: Candidate[] | un
     };
   }, [target, rows, auto]);
 
-  const touch = () => { interacted.current = true; };
-  const apply = (next: SortMode) => {
-    touch();
-    setOrder(sortedIds(rows ?? [], snapshot, next));
-    setMode(next);
-    setDeferred(false);
-  };
+  const order = sortedIds(rows ?? [], snapshot, mode);
+  const { listRef, holdOrder, displayed } = useRankMotion(order, target);
   const byId = new Map(rows?.map(row => [row.id, row]));
   const items = new Map(snapshot?.items.map(item => [item.candidateId, item]));
   return {
-    items, mode, touch, apply, deferred, failed, running, snapshot,
+    items, mode, apply: setMode, failed, running, snapshot, listRef, holdOrder,
     showPreference: !snapshot?.items.some(item => item.recommended),
-    ordered: order.length && order.every(id => byId.has(id)) ? order.map(id => byId.get(id)!) : rows ?? [],
+    ordered: displayed.map(id => byId.get(id)!).filter(Boolean),
     all: () => begin(true),
-    take: () => {
-      const job = current.current;
-      return { probeId: job?.id, release: () => { if (current.current === job) cancel(); } };
-    },
+    probeId: () => current.current?.id,
   };
+}
+
+// Track positions relative to the list, independent of scroll and dialog transforms.
+function useRankMotion(order: string[], target: EpisodeRef | null) {
+  const listRef = useRef<HTMLUListElement>(null);
+  const previous = useRef(new Map<string, number>());
+  const [held, setHeld] = useState<string[] | null>(null);
+  // A poll between pointerdown and click must not move another source under the finger.
+  useEffect(() => {
+    const release = () => setHeld(null);
+    release();
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
+    };
+  }, [target]);
+
+  const displayed = held && held.length === order.length && held.every(id => order.includes(id)) ? held : order;
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const before = previous.current;
+    const after = new Map<string, number>();
+    previous.current = after;
+    if (!list) return;
+    const rows = Array.from(list.querySelectorAll<HTMLElement>(":scope > li[data-source]"));
+    for (const row of rows) after.set(row.dataset.source!, row.offsetTop);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    for (const row of rows) {
+      const id = row.dataset.source!;
+      const from = before.get(id);
+      const to = after.get(id)!;
+      if (from == null || from === to || !row.animate) continue;
+      const delta = from - to;
+      // Rising cards cross in front. Only transform the card, keeping the list height stable.
+      const layer = delta > 0 ? 2 : 1;
+      row.getAnimations().forEach(animation => animation.cancel());
+      row.animate([
+        { transform: `translateY(${delta}px)`, zIndex: layer },
+        { transform: "translateY(0)", zIndex: layer },
+      ], { duration: Math.min(460, 280 + Math.abs(delta) * 0.4), easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+    }
+  }, [displayed]);
+  return { listRef, displayed, holdOrder: () => setHeld(displayed) };
 }
 
 export function ProbeToolbar({ probe, busy, auto }: { probe: ReturnType<typeof useSourceProbe>; busy: boolean; auto: boolean }) {
   const { t } = useTranslation();
   const count = probe.snapshot?.items.filter(item => item.state === "measured" || item.state === "timeout").length ?? 0;
+  const warm = probe.snapshot?.items.filter(item => item.warming).length ?? 0;
+  const { batch = 0, batches = 0, elapsedSecs = 0 } = probe.snapshot ?? {};
   return (
-    <div className="mt-1.5 text-xs text-fg-muted">
-      <div className="flex flex-wrap items-center justify-between gap-x-2">
+    <div className="mt-2 space-y-1.5 text-xs text-fg-muted">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <select aria-label={t("probe.sort")} className="h-8 rounded-md bg-surface-3 px-1.5 text-fg"
           value={probe.mode} onChange={event => probe.apply(event.target.value as SortMode)}>
           {sortModes.map(mode => <option key={mode} value={mode}>{t(`probe.${mode}`)}</option>)}
         </select>
-        {probe.running && <span role="status">{t("probe.progress", { count })}</span>}
-        {probe.deferred && <Button variant="ghost" size="sm" onClick={() => probe.apply(probe.mode)}>{t("probe.update")}</Button>}
-        <Button variant="ghost" size="sm" disabled={busy} onClick={probe.all}>{t("probe.all")}</Button>
+        <Button className="ml-auto" variant="secondary" size="sm" disabled={busy || probe.running} onClick={probe.all}>{t("probe.all")}</Button>
       </div>
-      <p>{probe.failed ? t("probe.failed") : auto || probe.running || probe.snapshot ? t("probe.notice") : t("online.pickHint")}</p>
+      <p role="status" className="min-h-4 tabular-nums">
+        {probe.failed ? t("probe.failed")
+          : probe.running && batch > 0 ? <>{batches > 1 && t("probe.batch", { batch, batches })}{t("probe.progress", { elapsed: elapsedSecs })}</>
+          : probe.running ? t("probe.notice")
+          : probe.snapshot ? t("probe.progressDone", { count, total: probe.ordered.length })
+          : auto ? t("probe.notice") : t("online.pickHint")}
+        {warm > 0 && <span className="whitespace-nowrap text-fg-muted"> · {t("probe.warmCount", { count: warm })}</span>}
+      </p>
     </div>
   );
 }
 
 function health(item: ProbeItem) {
+  if (item.complete) return "complete";
+  if (item.noProgress) return "quiet";
   if (item.state !== "measured") return item.state;
   if (item.margin == null) return item.ready ? "ready" : "measured";
   if (item.margin >= 3) return "excellent";
@@ -154,12 +196,24 @@ const tones: Record<string, string> = {
   slow: "bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-200",
 };
 
-export function ProbeDetails({ item, title }: { item: ProbeItem; title: string }) {
+export function ProbeDetails({ item, fallback, title }: { item?: ProbeItem; fallback?: "pending" | "skipped"; title: string }) {
   const { t } = useTranslation();
-  const status = health(item);
-  const speed = item.rate > 0 ? formatSpeed(item.rate) : "—";
+  const status = item ? health(item) : fallback;
+  if (!status) return null;
+  const speed = item && item.rate > 0 ? formatSpeed(item.rate) : null;
+  const active = item?.state === "testing" || status === "connecting";
+  const pill = cn("inline-flex min-h-5 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs leading-4 tabular-nums",
+    tones[status] ?? "bg-surface-3 text-fg-muted");
+  const label = <>{active && <Loader2 className="size-3 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />}
+    {item?.warming && <ArrowDownToLine className="size-3 shrink-0" aria-hidden />}
+    <span>{t(`probe.${status}`)}</span>{speed && <span>{speed}</span>}</>;
+  if (!item || status === "skipped" || status === "pending" || (active && !speed && item.peers === 0)) {
+    return <span className={pill}>{label}</span>;
+  }
   const facts = [
-    [t("probe.speed"), speed],
+    ...(item.warming ? [[t("probe.warm"), t("probe.enabled")]] : []),
+    [t("probe.average"), speed ?? "—"],
+    ...(item.uploadRate != null && item.state !== "history" ? [[t("probe.upload"), formatSpeed(item.uploadRate)]] : []),
     [t("probe.connections"), String(item.peers)],
     [t("probe.seeds"), String(item.seeds)],
     [t("probe.margin"), item.margin == null ? "—" : `${item.margin.toFixed(1)}×`],
@@ -169,13 +223,9 @@ export function ProbeDetails({ item, title }: { item: ProbeItem; title: string }
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
-        <button aria-label={t("probe.details", { title })} className={cn(
-          "relative inline-flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] tabular-nums after:absolute after:-inset-y-2",
-          tones[status] ?? "bg-surface-3 text-fg-muted",
-        )}>
-          {t(`probe.${status}`)}
-          {item.rate > 0 && <span className="hidden @[280px]:inline">{speed}</span>}
-          <Info className="size-3" aria-hidden />
+        <button type="button" aria-label={`${t("probe.details", { title })} · ${t(`probe.${status}`)}${speed ? ` · ${speed}` : ""}${item.warming ? ` · ${t("probe.warm")}` : ""}`}
+          className={cn(pill, "relative z-10 cursor-pointer focus-visible:outline-2 focus-visible:outline-accent")}>
+          {label}<Info className="size-3 shrink-0" aria-hidden />
         </button>
       </Popover.Trigger>
       <Popover.Portal container={document.fullscreenElement ?? undefined}>
