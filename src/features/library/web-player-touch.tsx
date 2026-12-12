@@ -463,6 +463,7 @@ interface TouchControlsProps {
   title: string;
   /** 横屏或全屏：菜单改为播放区内的右侧面板，显示锁屏与选集 */
   expanded: boolean;
+  rotatedPhone: boolean;
   locked: boolean;
   onLock: (locked: boolean) => void;
   onActivity: () => void;
@@ -643,10 +644,11 @@ export function TouchControls(p: TouchControlsProps) {
 
   return (
     <div className="pointer-events-none absolute inset-0 z-[2] select-none">
-      {/* 隐藏时底边 2px 进度 */}
-      <div className={cn("absolute inset-x-0 bottom-0 h-0.5 bg-white/20 transition-opacity duration-200", show ? "opacity-0" : "opacity-100")}>
-        <div className="h-full bg-accent" style={{ width: `${ratio * 100}%` }} />
-      </div>
+      {!p.rotatedPhone && (
+        <div className={cn("absolute inset-x-0 bottom-0 h-0.5 bg-white/20 transition-opacity duration-200", show ? "opacity-0" : "opacity-100")}>
+          <div className="h-full bg-accent" style={{ width: `${ratio * 100}%` }} />
+        </div>
+      )}
 
       {/* 锁定：只显示解锁按钮（横屏右侧中间，左边缘留给系统返回手势） */}
       {p.expanded && (p.locked || show) && (
@@ -671,6 +673,7 @@ export function TouchControls(p: TouchControlsProps) {
               p.expanded
                 ? "pt-[max(0.5rem,var(--sa-t,env(safe-area-inset-top)))] pr-[max(0.75rem,var(--sa-r,env(safe-area-inset-right)))] pb-10 pl-[max(0.5rem,var(--sa-l,env(safe-area-inset-left)))]"
                 : "px-1 pt-1 pb-6",
+              p.rotatedPhone && "pl-[max(0.75rem,var(--sa-l))]",
             )}
           >
             {/* 全屏时返回先退出全屏，和 App 播放器一致；横着拿手机但没进全屏时直接关闭播放页 */}

@@ -1,6 +1,6 @@
 import { useMobilePolicy } from "@/services/mobile-policy";
 import { PlaybackVideo } from "@/features/library/playback-video";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpToLine, ChevronsRight, Link2, PictureInPicture2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -48,6 +48,18 @@ const ROTATED_STYLE = {
   "--sa-r": "env(safe-area-inset-bottom)",
   "--sa-t": "0px",
   "--sa-b": "0px",
+} as CSSProperties;
+
+const ROTATED_INSET = "max(env(safe-area-inset-top), env(safe-area-inset-bottom))";
+const ROTATED_PHONE_STYLE = {
+  ...ROTATED_STYLE,
+  left: "var(--player-short)",
+  width: "var(--player-long)",
+  height: "var(--player-short)",
+  paddingRight: "var(--player-status-bar)",
+  backgroundColor: "#000",
+  "--sa-l": ROTATED_INSET,
+  "--sa-r": ROTATED_INSET,
 } as CSSProperties;
 
 /** 当前播放位置落在哪个区间里（离终点不到 1 秒的不算，跳过后不会再次命中） */
@@ -211,6 +223,32 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const markWatched = useSetWatched();
   // 小窗：播放区滚出视口后浮到右下角继续播放；关掉后回到播放区再滚出去才会重新出现
   const scroller = useRef<HTMLDivElement>(null);
+  const rotatedPhone = forceLandscape && mobile && !isAndroid;
+  const measureRotation = rotatedPhone && !!file;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!measureRotation || !el) return;
+    const measure = () => {
+      const { innerWidth, innerHeight } = window;
+      const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true
+        || window.matchMedia("(display-mode: standalone)").matches;
+      // 主屏幕的不透明状态栏占据屏幕顶部，在底部留出等高黑边。旋转原点仍是 (innerWidth, 0)。
+      const statusBar = standalone ? Math.min(80, Math.max(0, window.screen.height - innerHeight)) : 0;
+      el.style.setProperty("--player-short", `${innerWidth}px`);
+      el.style.setProperty("--player-long", `${innerHeight}px`);
+      el.style.setProperty("--player-status-bar", `${statusBar}px`);
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+      el.style.removeProperty("--player-short");
+      el.style.removeProperty("--player-long");
+      el.style.removeProperty("--player-status-bar");
+    };
+  }, [measureRotation]);
   const slot = useRef<HTMLDivElement>(null);
   const [outOfView, setOutOfView] = useState(false);
   const [miniOff, setMiniOff] = useState(false);
@@ -737,7 +775,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       data-layout={layout}
       data-rotated={forceLandscape || undefined}
       ref={scroller}
-      style={forceLandscape ? ROTATED_STYLE : undefined}
+      style={rotatedPhone ? ROTATED_PHONE_STYLE : forceLandscape ? ROTATED_STYLE : undefined}
       className={cn(
         "fixed inset-0 z-50",
         immersive ? "dark flex flex-col overflow-hidden bg-black" : portrait ? "flex flex-col overflow-hidden bg-bg pt-[env(safe-area-inset-top)]" : "overflow-y-auto bg-bg",
@@ -884,6 +922,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               mediaKey={mediaKey}
               visible={controlsVisible && !failed}
               title={[file.episode != null ? t("anime.episodeN", { n: file.episode }) : null, current?.name || file.title].filter(Boolean).join(" ")}
+              rotatedPhone={rotatedPhone}
               expanded={immersive || isFull}
               locked={locked}
               onLock={setLocked}
