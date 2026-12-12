@@ -342,12 +342,12 @@ function CandidateRow({ c, item, showPreference, probing, busy, active, onPick }
   const fallback = probing ? c.trusted && c.matchState !== "needsReview" ? "pending" : "skipped" : undefined;
   return (
     <div className={cn(
-        "relative grid w-full grid-cols-[minmax(0,1fr)] items-center gap-x-3 gap-y-1 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left transition-colors hover:border-accent/55 @[480px]:grid-cols-[minmax(0,1fr)_10rem]",
+        "relative flex w-full min-w-0 flex-col gap-1 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left transition-colors hover:border-accent/55",
         busy && "opacity-60",
         recommended && "border-accent/35 bg-linear-to-r from-accent/[0.065] to-transparent",
       )}
     >
-      <span className="col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+      <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
         {active && <Loader2 aria-hidden className="size-4 shrink-0 animate-spin text-accent" />}
         <button disabled={busy} onClick={onPick} title={c.title}
           aria-busy={active} className="min-w-0 max-w-full cursor-pointer text-left after:absolute after:inset-0 after:rounded-xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent">
@@ -356,8 +356,15 @@ function CandidateRow({ c, item, showPreference, probing, busy, active, onPick }
         {c.matchState === "batch" && <span className={neutral}><Layers aria-hidden className="size-3" />{t("online.batch", { from: c.episode ?? "?", to: c.epTo ?? "?" })}</span>}
         {c.matchState === "needsReview" && <span className={cn(chip, "bg-warning/15 text-warning")}>{t("online.needsReview")}</span>}
         {!c.trusted && <span className={neutral}>{t("online.untrusted")}</span>}
+        {(recommended || item || fallback) && (
+          <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1">
+            {recommended && <span className={cn(chip, "rounded-full bg-accent text-accent-fg")}><Star aria-hidden className="size-3" />{badge}</span>}
+            {item?.unsupported && <span className={cn(chip, "bg-warning/15 text-warning")}>{t("probe.unsupported")}</span>}
+            <ProbeDetails item={item} fallback={fallback} title={c.group || t("online.unknownGroup")} />
+          </span>
+        )}
       </span>
-      <span className="col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-1">
+      <span className="flex min-w-0 flex-wrap items-center gap-1">
         {c.resolution && (
           <span className={cn(chip, "bg-[#e7eff9] font-semibold text-[#405e84] dark:bg-[#29374b] dark:text-[#b5ccea]")}>
             <Monitor aria-hidden className="hidden size-3 @[390px]:block" />
@@ -373,17 +380,10 @@ function CandidateRow({ c, item, showPreference, probing, busy, active, onPick }
         {c.source && <span className={neutral}>{c.source.toUpperCase()}</span>}
         {c.version > 1 && <span className={neutral}>v{c.version}</span>}
         {c.size ? <span className="shrink-0 pl-0.5 text-xs text-fg-muted tabular-nums">{formatBytes(c.size)}</span> : null}
-      </span>
-      <span className="col-span-full text-xs text-fg-muted wrap-anywhere">
-        {sites}{c.publishedAt && ` · ${formatRelative(c.publishedAt, i18n.language)}`}
-      </span>
-      {(recommended || item || fallback) && (
-        <span className="col-start-1 row-start-3 flex min-w-0 flex-wrap items-center gap-1 @[480px]:col-start-2 @[480px]:row-span-2 @[480px]:row-start-1 @[480px]:justify-end">
-          {recommended && <span className={cn(chip, "rounded-full bg-accent text-accent-fg")}><Star aria-hidden className="size-3" />{badge}</span>}
-          {item?.unsupported && <span className={cn(chip, "bg-warning/15 text-warning")}>{t("probe.unsupported")}</span>}
-          <ProbeDetails item={item} fallback={fallback} title={c.group || t("online.unknownGroup")} />
+        <span className="ml-auto min-w-0 text-right text-xs text-fg-muted wrap-anywhere">
+          {sites}{c.publishedAt && ` · ${formatRelative(c.publishedAt, i18n.language)}`}
         </span>
-      )}
+      </span>
     </div>
   );
 }

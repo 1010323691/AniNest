@@ -74,6 +74,14 @@ async function run() {
   await wait("ranking changes during the same test", () => firstGroup()?.textContent === "Other Source");
   assert(picker().textContent.includes("16/24 s"), "rank updated only on completion");
   await wait("final ranking", () => picker()?.textContent.includes("Average speeds"));
+  const row = firstGroup().closest("li");
+  const originalWidth = row.style.width;
+  if (row.offsetWidth >= 450) {
+    // A compact entry has room for both the result and the site below 480px.
+    row.style.width = "450px";
+    assert(row.offsetHeight <= 68 && row.scrollWidth <= row.clientWidth, "short source should fit in two lines");
+    row.style.width = originalWidth;
+  }
   passed.push("live ranking, row transitions and stable pointer selection");
   assert(document.querySelector('[role=dialog]:not([data-layout])')?.textContent.includes("Fixture EP3"), "stale episode lookup won");
   await click("cancel episode 3", () => byText(/^Cancel$/));
@@ -177,6 +185,21 @@ async function run() {
   const switched = await state();
   assert(!switched.released.includes(held.playbackId) && Object.keys(switched.leases).length === Object.keys(warming.leases).length, "buffering lease was lost");
   passed.push("Next takes over an unfinished preload despite a missing library file");
+  await post("mode", {mode:"busyOnce"});
+  await click("revisit previous episode", () => episodeButton(2));
+  await candidate();
+  await wait("retry fixture episode resumes", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12 && !video().paused);
+  await wait("background preload rejected", async () => (await state()).scenario === "recovered");
+  const noDot = root().querySelector('[aria-label="Next episode"]');
+  assert(noDot && !noDot.hasAttribute("aria-description"), "expected Next without a preload indicator");
+  noDot.click();
+  await wait("retry same group without picker", async () => {
+    assert(!document.querySelector('[role=dialog]:not([data-layout])'), "failed preload reopened source picker");
+    const s = await state();
+    const lease = s.leases[video()?.src.split("/")[5]];
+    return lease?.episodeKey === "ep:3" && lease.candidateId === "candidate" && !video().paused;
+  });
+  passed.push("Next recovers after a failed preload on a revisited episode");
   const currentId = video().src.split("/")[5];
   await change();
   await post("mode", {mode:"late"});

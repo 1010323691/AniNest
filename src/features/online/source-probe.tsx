@@ -72,7 +72,12 @@ export function useSourceProbe(target: EpisodeRef | null, rows: Candidate[] | un
         if (current.current !== job) return;
         cancel();
         if (previous) void ipc.cancelSourceProbe(clientId, previous.id).catch(() => {});
-        if (!completed) setFailed(true);
+        if (!completed) {
+          // Android releases active probes on backgrounding. Never leave a
+          // canceled job's live speeds and spinners on screen after resume.
+          setSnapshot(null);
+          setFailed(true);
+        }
       }
     }
     void receive(ipc.startSourceProbe(target.animeId, target.episodeKey, clientId, all, job.id, isDesktopLocal() || !remuxMkv));

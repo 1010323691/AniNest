@@ -19,6 +19,8 @@ Check for updates in Settings looks for a release with the matching APK. In-plac
 
 ## Data and storage
 
+On unmetered networks, all eligible releases are tested together by default. To limit concurrency, choose 2, 5 or 10 under Settings → Playback → Concurrent tests. On the first upgrade, the old value of 2 changes to Unlimited. Limits set after upgrading are preserved.
+
 In Settings → Playback, enable **Play on metered networks** to reveal the separate **Probe on metered networks** switch. Both are restricted by default. Without standing permission, confirm metered playback for each foreground session. Probing, prebuffering and playback can upload as well as download BT data. On a limited plan, use an unmetered network and disable automatic probing and next-episode prebuffering.
 
 The **Online cache limit** defaults to 4 GiB. Choose 2, 4, 8, 16 or 32 GiB. If space runs low, leave playback and tap **Clear unused cache**. The cache is temporary.

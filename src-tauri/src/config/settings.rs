@@ -75,7 +75,7 @@ impl Default for GeneralSettings {
             watch_mode: if cfg!(target_os = "android") { WatchMode::Online } else { WatchMode::Library },
             auto_probe: true,
             prefetch_next: true,
-            probe_concurrency: if cfg!(target_os = "android") { 2 } else { 0 },
+            probe_concurrency: 0,
         }
     }
 }

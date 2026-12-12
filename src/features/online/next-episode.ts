@@ -26,7 +26,7 @@ const playable = (l: LeaseView) => (l.phase === "ready" || l.phase === "complete
 // The foreground player can finish metadata lookup and buffering on the same lease.
 const transferable = (l: LeaseView) => playable(l) ||
   ((l.phase === "metadata" || l.phase === "buffering") && !l.reason && (!l.file || browserCanPlay(l.file.path)));
-const release = (l: LeaseView) => void ipc.releaseStream(l.playbackId, clientId).catch(() => {});
+const release = (l: LeaseView) => ipc.releaseStream(l.playbackId, clientId).catch(() => {});
 
 /** Only the current video can start a preload. A preloaded lease never mounts a player or writes progress. */
 export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatalog | undefined,
@@ -49,13 +49,19 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
     let timer: number;
     let attempts = 0;
     const schedule = (ms: number) => {
-      if (live) timer = window.setTimeout(() => void poll().catch(discard), ms);
+      window.clearTimeout(timer);
+      if (live) timer = window.setTimeout(() => void poll().catch(() => {
+        if (!live || taking?.()) return;
+        void discard();
+        if (attempts < 2) schedule(5000);
+      }), ms);
     };
     const discard = () => {
       if (!live || !pending) return;
-      release(pending.lease);
+      const lease = pending.lease;
       pending = null;
       setStatus(null);
+      return release(lease);
     };
     const watch = (lease: LeaseView) => {
       if (!transferable(lease)) return discard();
@@ -77,7 +83,9 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
       pending = { ref: { animeId, animeTitle, episodeKey: key }, candidate: chosen, candidateId: chosen.id, lease: result.lease };
       watch(result.lease);
     };
-    const ensure = () => creating ??= start();
+    // Share only an in-flight operation. A failed lookup or expired preload
+    // must never pin a rejected/empty result to this episode.
+    const ensure = () => creating ??= start().finally(() => { creating = undefined; });
     const poll = async () => {
       if (!live) return;
       const v = video.current;
@@ -92,13 +100,12 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
       // Never drop a lease that the user is actively transferring to the foreground.
       if (taking?.()) return schedule(1500);
       if (v && !v.paused && !v.ended && !v.seeking && ahead(v) < 2 && v.duration - v.currentTime > 4 && held.lease.phase !== "complete") {
-        discard();
-        creating = undefined;
+        void discard();
         if (attempts < 2) schedule(5000);
         return;
       }
       const lease = await ipc.streamHeartbeat(held.lease.playbackId, clientId);
-      if (!live || pending !== held) return;
+      if (!live || pending !== held || taking?.()) return;
       held.lease = lease;
       watch(lease);
     };
@@ -107,24 +114,31 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
       if (!live || ref.animeId !== animeId || ref.episodeKey !== key || !active()) return;
       taking = active;
       try {
-        if (!pending) {
-          setStatus("nextBuffering");
-          await ensure();
+        // One foreground retry if the background request failed during the
+        // handoff or the previous player was still releasing its slot.
+        for (let attempt = 0; attempt < 2 && live && active(); attempt++) {
+          try {
+            if (!pending) {
+              setStatus("nextBuffering");
+              await ensure();
+            }
+            const held = pending;
+            if (!held || !live || !active()) return;
+            const [local, lease] = await Promise.all([
+              ipc.localEpisodeAvailable(animeId, key),
+              ipc.streamHeartbeat(held.lease.playbackId, clientId),
+            ]);
+            if (!live || !active() || pending !== held || local) return;
+            if (transferable(lease)) {
+              window.clearTimeout(timer);
+              pending = null;
+              return { ...held, ref, lease };
+            }
+          } catch {
+            if (!live || !active()) return;
+          }
+          await discard();
         }
-        const held = pending;
-        if (!held || !live || !active()) return;
-        // Check for a newly added local file without repeating the source search.
-        const [local, lease] = await Promise.all([
-          ipc.localEpisodeAvailable(animeId, key),
-          ipc.streamHeartbeat(held.lease.playbackId, clientId),
-        ]);
-        if (!live || !active() || pending !== held || !transferable(lease)) return;
-        if (local) return;
-        window.clearTimeout(timer);
-        pending = null;
-        return { ...held, ref, lease };
-      } catch {
-        return;
       } finally {
         if (taking === active) {
           taking = undefined;
@@ -136,7 +150,7 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
       if (!live) return;
       takeNext.current = null;
       window.clearTimeout(timer);
-      discard();
+      void discard();
       live = false;
     };
     schedule(1000);

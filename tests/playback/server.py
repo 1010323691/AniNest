@@ -140,6 +140,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({})
         if self.path == "/api/invoke/stream_heartbeat" and body["playbackId"] not in leases:
             return self.send(b'{"code":"conflict","key":"streamExpired","message":"Expired"}', "application/json", 410)
+        if scenario == "busyOnce" and self.path == "/api/invoke/create_stream" and body["episodeKey"] == "ep:3":
+            scenario = "recovered"
+            return self.send(b'{"code":"conflict","key":"onlineBusy","message":"Slot not released yet"}', "application/json", HTTPStatus.CONFLICT)
         if scenario == "full" and self.path == "/api/invoke/create_stream":
             return self.send(b'{"code":"conflict","key":"onlineBusy","message":"Fixture capacity reached"}', "application/json", HTTPStatus.CONFLICT)
         if self.path.startswith("/api/invoke/"):
@@ -153,7 +156,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/events":
             return self.send(b": fixture\n\n", "text/event-stream")
         if route == "/fixture/state":
-            return self.reply(dict(released=released, saves=saves, leases=leases))
+            return self.reply(dict(released=released, saves=saves, leases=leases, scenario=scenario))
         if route.startswith(("/api/stream/", "/api/media/")):
             if scenario == "bad" and route.startswith("/api/stream/"):
                 return self.send(b"invalid media", "video/mp4")
