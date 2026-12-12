@@ -1,6 +1,8 @@
 # Getting started
 
-[简体中文](getting-started.md) · **English**
+[简体中文](getting-started.md) · **English** · [All guides](../README.en.md)
+
+> This page covers `main`. Use Library mode on stable releases. Online mode and Android currently require source builds.
 
 ## Installation
 
@@ -10,54 +12,45 @@
 | --- | --- | --- |
 | Windows 10 / 11 (x64) | Desktop | Download `AniNest_<version>_x64-setup.exe` from [Releases](https://github.com/1010323691/AniNest/releases) and double-click to install; the mpv player is bundled. See [Windows desktop](windows.en.md) |
 | macOS (Apple silicon) | Desktop | Download `AniNest_<version>_aarch64.dmg` from [Releases](https://github.com/1010323691/AniNest/releases) and drag it into "Applications" (mpv bundled on macOS 15+) |
-| NAS / Docker (linux/amd64) | Server | `docker compose up -d`, then open `http://<host>:8686` in a browser. See [NAS / Docker deployment](deploy.en.md) |
+| NAS / Docker (linux/amd64) | Server | Deploy the server using the linked guide, then open `http://<host>:8686` in a browser. See [NAS / Docker deployment](deploy.en.md) |
+| Android 8.0+ (ARM64) | Standalone | [Build and install the APK](android.en.md). No always-on computer or NAS required. |
 
-Each installer comes with a `.sha256` checksum file.
+Use the matching `.sha256` file to verify the Windows installer.
 
-**macOS note**: the installer is unsigned. If macOS blocks it on first launch, right-click the app and choose "Open". The app bundles mpv (requires macOS 15 or later); on older versions install mpv separately: download mpv.app from the [mpv website](https://mpv.io/) and drag it into "Applications", or run `brew install --cask mpv`.
+**macOS note**: the app is ad-hoc signed without a Developer ID certificate. If macOS blocks it on first launch, right-click the app and choose "Open". The app bundles mpv (requires macOS 15 or later); on older versions install mpv separately: download mpv.app from the [mpv website](https://mpv.io/) and drag it into "Applications", or run `brew install --cask mpv`.
 
-**NAS / Docker**: works on UGREEN, Synology, QNAP and other NAS devices, or any computer with Docker.
-
-```bash
-git clone https://github.com/1010323691/AniNest.git && cd AniNest/deploy
-cp .env.example .env    # adjust port, media directory and updater token as needed
-docker compose up -d
-```
-
-To build from source: for the desktop edition see the [development guide](../dev/development.md) (in Chinese), for the Windows installer see [Windows build](../dev/build-windows.md) (in Chinese), and for the Docker image see [NAS / Docker deployment](deploy.en.md#building-from-source).
+For source builds see [development](../dev/development.md) and [Windows builds](../dev/build-windows.md) (Chinese).
 
 ## First-launch setup
 
-On a fresh desktop install, AniNest first asks you to choose a **run mode**:
-- **Local Standalone Mode**: runs tracking, downloading and playback locally, then walks through the three-step setup below (existing users keep Local Mode and all existing data on upgrade).
-- **Remote Client Mode**: enter your NAS / Docker server URL, test the connection and sign in to share the server's library without starting a local download engine.
+Choose where to keep your data, then choose how to watch.
 
-Local Mode and the server edition then go through a three-step setup (the server edition first asks you to set a web access password):
-
-1. **Choose where to store anime**: the download directory and the library directory. Put both on the same disk so organizing uses hard links and does not take up double the space.
-2. **Add a source site**: paste the links of the source sites you use and the format is detected automatically. AniNest has no built-in source sites; skip this step and you can only browse, not download. See [Source sites](sources.en.md).
-3. **Network check**: tests whether Bangumi can be reached directly. If not, it recommends a working fallback data source that you can enable with one click. See [Network and fallback data sources](network.en.md).
-
-You can skip the setup and fill these in later under "Settings".
+- **Local desktop**. Select Local Standalone Mode to keep settings, progress and files on this computer.
+- **NAS browser**. Open `http://<host-address>:8686`, set the web password and configure the server. Phone browsers can sign in too.
+- **Remote desktop**. Select Remote Client Mode, enter that address, test the connection, save and sign in. Server settings apply. Your local data stays separate.
+- **[Standalone Android](android.en.md)**. Add sources and test the network. This app runs Online mode on the phone without connecting to a NAS.
 
 ## Required configuration
 
-| Item | Where | Required? | What happens if not set |
-| --- | --- | --- | --- |
-| Save location | Settings → Storage | Worth confirming | The desktop edition defaults to `AniNest/Downloads` (downloads) and `AniNest/Anime` (library) under the system "Videos" folder; the server edition uses `MEDIA_DIR` in `.env` |
-| Source sites | Settings → Sources | **Required** | You can only browse shows; following a show finds and downloads nothing |
-| Network | Settings → Advanced → Network | **Required in mainland China** | Bangumi is unreachable, so Discover, Schedule and anime details fail to load. Pick a "Fallback data source" or enter a proxy |
+1. On supported hosts choose Library or Online. For Library, confirm download and library folders on the same filesystem where possible (one `/data` mount in Docker). Online skips folder setup. Older servers without a mode selector still support Library.
+2. During setup or in Settings → Sources, add a [source](sources.en.md) you have permission to use. Browsing metadata works without one. Finding releases requires an enabled site or a custom RSS feed for the show.
+3. Run the network check. If Bangumi is unavailable, choose a [fallback or proxy](sources.en.md#network-check).
 
-All settings are saved automatically in the local data directory; see [Data and backup](data.en.md) for its location.
+Settings → Current mode changes how the current host follows shows for all connected clients. The desktop local/remote selector changes which host you use.
 
 ## Start following
 
-Find a show in "Discover" or "Schedule" and click "Follow". Checking, downloading and adding to the library then happen automatically, and downloaded episodes play directly from "My Anime".
+Browse seasons or search in Discover, or check local airing times in Schedule. Open a show, check the synopsis and episodes, then follow it to add it to My Anime.
 
-- To pick a fansub group before following: set "Settings → Preferences → Release selection" to "Pick a group"; see [Following and release selection](subscription.en.md).
-- To get notifications on your phone: turn on Telegram or Bark in "Settings → Advanced → Notifications" (the desktop edition uses system notifications by default); see [Features](features.en.md#notifications).
-- For existing anime folders: register them in place with "My Anime → Import local anime"; see [Library organization](library.en.md#import-existing-shows).
+- **Online**. Choose an aired episode, check the release and let it buffer. Existing files take priority. You can also watch without following. See [Online mode](online.en.md).
+- **Library**. Choose a download range for shows over 25 episodes. After confirming, wait for selection, download and [import](library.en.md), then play from My Anime. For delays, check [release selection](subscription.en.md) and the [FAQ](faq.en.md).
+
+**Web anime (WEB)**: Bangumi's WEB entries (mostly Western animation and children's shows) are hidden by default. If you need to follow shows that premiere online, turn them on in "Settings → Advanced → Network"; once enabled they appear only in search results.
 
 ## Updates
 
-All three editions update the same way: AniNest checks for a new version at startup and every 6 hours after that. When one is found, a dialog shows what's new; click "Update now" and your data is unaffected. If you don't want to upgrade, choose "Skip this version". You can also click "Check for updates" at the bottom of the left sidebar (it turns into a pink "Update available" when a new version is found). One-click updating in the Docker edition relies on the updater container in the compose file; see [NAS / Docker deployment](deploy.en.md#updating).
+Check for updates in the desktop app. Update remote clients and servers separately. Docker one-click updates require the [updater](deploy.en.md#updating). Android upgrades require an APK signed with the same key.
+
+## Interface and system
+
+Choose Chinese or English and a light, dark or system theme. On desktop, configure the tray and launch at login in Settings → General. See [data and backups](data.en.md) for moving follows and progress, or [notifications](subscription.en.md#notifications) for new episodes.

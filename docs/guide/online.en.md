@@ -1,18 +1,16 @@
-# Online mode
+# Streaming and player compatibility
 
-[简体中文](online.md) · **English**
+[简体中文](online.md) · **English** · [All guides](../README.en.md)
 
-AniNest has two modes, switched in Settings → Current mode. Every client (desktop, web, remote) can switch at any time; follows, subscription settings and watch progress are shared between modes.
+[Select an episode](#streaming) · [Switch modes](#when-switching-modes) · [Compatibility](#platform-limits) · [Sound and subtitles](#missing-sound-or-subtitles) · [Cache](#cache)
 
-| | Library mode (default) | Online mode |
-| --- | --- | --- |
-| Following | Picks releases, downloads and organizes them | Records the follow only; nothing is downloaded automatically |
-| Watching | Plays files in your library | Library files play locally; episodes without files can be streamed from a release you choose |
-| Storage | Needs library and download folders | Not needed; the stream cache lives in the app cache folder |
+For library files jump to [platform limits](#platform-limits). Streaming currently requires `main`. Use Settings → Current mode on desktop or web. Switching affects all clients of that host and keeps its follows and progress. [Standalone Android](android.en.md) streams only and keeps separate records.
 
 ## Streaming
 
-On an anime page, click an aired episode that isn't downloaded (tap the episode card on phones). AniNest lists every release on your enabled sites and this anime's custom RSS feed that matches the episode — group, resolution, subtitles, size and source — with the recommended one first. Trusted matches are tested continuously for 24 seconds. The order updates about once a second. Speeds average newly verified bytes over the elapsed test time. After five seconds without another piece, the previous data still counts toward the average. A concurrency limit splits testing into 24-second batches. Select a row anytime to play, or select the speed to see details.
+On an anime page, click an aired episode that isn't downloaded (tap the episode card on phones). AniNest lists every release on [your enabled sites and custom RSS feed](sources.en.md) that matches the episode — group, resolution, subtitles, size and source — with the recommended one first.
+
+With automatic probing enabled, trusted matches are tested continuously for 24 seconds. The order updates about once a second. Speeds average newly verified bytes over the elapsed test time. After five seconds without another piece, the previous data still counts toward the average. A concurrency limit splits testing into 24-second batches. Select a row anytime to play, or select the speed to see details.
 
 - **Local first**: if the episode is already in your library it plays the local file without querying sites or starting a torrent, including when it arrives while you are choosing.
 - **Batches**: the episode's file is found by name; when no single file matches, the files are listed for you to choose.
@@ -28,13 +26,34 @@ On an anime page, click an aired episode that isn't downloaded (tap the episode 
 
 ## Platform limits
 
-| Case | Behavior |
-| --- | --- |
-| MKV on macOS player / Safari | WebKit can't play MKV and a partial file can't be remuxed: desktop (local) hands off to mpv; web and remote clients suggest an MP4 release |
-| Codecs the browser can't decode | Desktop (local) hands off to mpv; otherwise suggests another source |
-| Upscaling or interpolation enabled | Desktop (local) streams through mpv |
-| Embedded subtitles, Dolby audio transcoding | Not available while streaming (needs the whole file); external subtitles named like the video (ASS / SRT / VTT) work |
+Check whether the episode is already in the library. Existing files use the complete-file player even in Online mode. Streaming below means watching a partial download on `main`.
+
+| Client | Library file | Streaming |
+| --- | --- | --- |
+| Windows local | In-app player with mpv fallback | In-app player or mpv |
+| macOS local | MKV remuxed to HLS, mpv if needed | mpv for MKV |
+| Chrome / Edge | Direct play or server audio conversion | Browser codecs |
+| Safari / iPhone / iPad | MKV via HLS | Choose MP4 for MKV sources |
+| Remote desktop | Server media in the system WebView | Switch sources if the WebView cannot decode it |
+| Standalone Android | No library | Native Media3 playback |
+
+## Missing sound or subtitles
+
+- **Complete files**. Remuxing preserves the video codec. The Docker image bundles a minimal FFmpeg to convert unsupported audio such as DTS, TrueHD or MP3 to AAC when needed. Video such as HEVC still requires device support. On web and remote desktop, copy a signed library playback link into VLC, mpv or Infuse. Keep the link private.
+- **Subtitles**. The player supports external ASS, SRT and VTT, MKV text tracks and embedded fonts. Browser streaming lacks a complete file for remuxing, subtitle extraction or audio conversion. Choose a release with a matching external subtitle filename.
+- **Android**. Media3 handles playback with additional FFmpeg audio decoding. MKV, high bit depth, complex ASS styling and fonts depend on the device and release. There is no server transcoding fallback.
+- **Switching sources**. For a black screen, try MP4 with H.264 video and AAC audio. When pieces stop arriving, [switch sources](#streaming) to keep your position.
+
+## Progress and enhancements
+
+Adjust resume and auto-play in Settings → Advanced → Playback. On supported players, skip buttons appear when AniSkip has timestamps.
+
+Under Settings → Advanced → Video enhancement, desktop Local Mode offers FSR upscaling and 2× RIFE interpolation. Either option launches mpv. Interpolation components download on demand and use Vulkan on Windows or CoreML on Apple silicon with macOS 15+. For stuttering, disable enhancements first, then check decoding and network speed. See [Getting started](getting-started.en.md).
 
 ## Cache
 
-The stream cache is under `online-stream` in the app cache folder, capped at 20 GB while keeping at least 2 GB free on disk. The picker keeps every sample and continues buffering up to two recommendations after testing. Other candidates switch to upload only. Online transfers share verified pieces by default and seed completed torrents while cached, subject to peer demand and upload limits. Choosing a source releases the others. Closing the picker or player releases its cache once the last user leaves. A heartbeat timeout handles disconnects and startup clears abandoned data. Streaming shares the speed limits in Settings and gets priority while active.
+On desktop and server hosts, the stream cache is under `online-stream` in the app cache folder, capped at 20 GiB while keeping at least 2 GiB free on disk.
+
+The picker keeps every sample and continues buffering up to two recommendations after testing. Other candidates switch to upload only. Online transfers share verified pieces by default and seed completed torrents while cached, subject to peer demand and upload limits. Choosing a source releases the others. Closing the picker or player releases its cache once the last user leaves. A heartbeat timeout handles disconnects and startup clears abandoned data. Streaming shares the speed limits in Settings and gets priority while active.
+
+Android defaults to 4 GiB, controls metered playback and probing separately, and pauses and saves progress on leaving the foreground.

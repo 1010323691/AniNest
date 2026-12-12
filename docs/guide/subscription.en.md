@@ -1,8 +1,12 @@
-# Following and release selection
+# Following, downloads and notifications
 
-[简体中文](subscription.md) · **English**
+[简体中文](subscription.md) · **English** · [All guides](../README.en.md)
 
-This page explains how AniNest finds and chooses releases after you follow a show, and which rules you can adjust per show. Global preferences are in "Settings → Preferences", advanced options such as source switching, upgrades, fallbacks and global exclude words are in "Settings → Advanced → Selection & switching", and per-show rules are in "Subscription settings" on the show's details page.
+For Library mode, set subtitle and resolution preferences in Settings → Preferences. Adjust individual shows under Subscription settings on the details page. Confirm a download range for series over 25 episodes. If episodes are missing, review prompts for alternative resolutions or subtitles.
+
+[Online mode](online.en.md) records follows and lets you switch sources per episode. Release overrides and manual episode confirmation are available only in Library mode.
+
+[Selection rules](#selection-rules) · [Per-show settings](#per-show-subscription-settings) · [Downloads](#downloads) · [Notifications](#notifications)
 
 ## Checking for new episodes
 
@@ -22,6 +26,8 @@ Switch in "Settings → Preferences → Release selection":
 For a show with a picked group, you can "Change group" in its subscription settings at any time: episodes already downloaded are kept and the rest use the new group. You can also switch back to automatic selection.
 
 ## Selection rules
+
+Configure switching, upgrades, fallbacks and global exclusions under Settings → Advanced → Selection & switching.
 
 With automatic selection:
 
@@ -45,7 +51,7 @@ In library mode, **Advanced → Selection & switching → Use measured download 
 | Feature | Behavior | Setting |
 | --- | --- | --- |
 | Auto-upgrade | When a clearly better release from another fansub group appears for an episode you haven't watched within a week, it is replaced automatically (revised releases from the same group don't trigger it), and the old file goes to the trash | Advanced → Selection & switching → Auto-upgrade releases (on by default) |
-| Stall switching | If a downloading task gains less than the set progress within one period (default 10 minutes, 20 percentage points), another release of the same episode matching your preferences is added and downloaded in parallel; whichever finishes first is kept. Each episode switches only once, and nothing switches if no release matches your preferences | Advanced → Selection & switching → Stall check period, Minimum progress per period |
+| Stall switching | If a downloading task gains less than the set progress within one period (default 10 minutes, 20 percentage points), AniNest checks eligible alternatives. With probing enabled, only a faster release making sustained progress joins the download. The first to finish is kept. Each episode switches only once, and nothing switches if no release matches your preferences | Advanced → Selection & switching → Stall check period, Minimum progress per period |
 | Bad torrents | Releases whose torrent metadata can't be fetched or that fail to download are cleaned up automatically and replaced with another release | Automatic |
 | Waiting for peers | Tasks with almost no download in 5 minutes temporarily give up their download slot so later tasks can start; they rejoin the queue once they have speed. Independent of source switching | Automatic |
 
@@ -63,6 +69,18 @@ On the Downloads page, two sources downloading in parallel are merged into one e
 | Start from episode | Earlier episodes are not downloaded automatically |
 | Skipped episodes | These episodes are not downloaded automatically, e.g. `3, 7-9` |
 
+## Downloads
+
+A built-in libtorrent download engine means no separate download software is needed.
+
+- Speed limits, concurrent downloads and BT listening port (port forwarding may improve connectivity, the Downloads page shows whether the port is reachable from the internet and the UPnP mapping result).
+- Seeding: set a seed ratio and seeding time limit; seeding stops once reached, and the download copy already organized into the library can be deleted.
+- Download only the files you need: batches skip episodes already in the library, as well as extras such as NCOP, NCED, CM and PV.
+- Tasks with no speed for a long time give up their download slot automatically (shown as "Waiting for peers") and keep looking for peers in the background; they rejoin the queue once they have speed.
+- Tasks show seeders / connections, tracker status and share ratio; a single episode can be "Reset import" to match releases again.
+
+These options are in "Settings → Advanced → Downloads".
+
 ## Manual intervention
 
 - Entries in the release list whose show title is uncertain are marked "Title unconfirmed" and not downloaded automatically; you can choose one manually with "Use this".
@@ -77,5 +95,27 @@ The following list is now part of "My Anime"; see [Library organization](library
 - The follow button on the details page shows the current status (Following / Paused / Archived); open it for Check now, Pause, Archive and Unfollow.
 - **Pause**: stops checking for new episodes; downloaded episodes are kept. **Archive**: archiving a finished show pauses it and puts it under its own filter; "Resume" unarchives it.
 - **Following follows your files**: when local files are matched to a show (import, manual matching, or placing them in the library folder) it is followed automatically if it has at most 25 episodes. Longer shows require a download range. Deleting all of a show's files in Manage files also unfollows it when there are no pending downloads.
-- **Unfollow**: deletes the show's download tasks, downloaded files, and its registered library videos and subtitles. This can't be undone once confirmed.
+- **Unfollow**: Online mode removes only the subscription. Library mode deletes the show's download tasks, downloaded files, and its registered library videos and subtitles. This can't be undone once confirmed.
 - **Import / export**: "Settings → Advanced → Data & diagnostics → Follow list" exports the subscription list as JSON, which can be and imported on another device; shows already being followed are skipped. For a full backup, see [Data and backup](data.en.md#backup-and-migration).
+
+## Notifications
+
+Configure notifications on desktop or server hosts. This setting is unavailable in the standalone Android app.
+
+Configure where notifications go in "Settings → Advanced → Notifications"; every channel has a "Test" button. Which events to be notified about (all on by default) is right below, under "Notification events".
+
+| Event | When |
+| --- | --- |
+| New episode added | A new episode finished downloading and was organized into the library |
+| Download failed | Retries exhausted, the download engine reported an error, or a bad torrent with no replacement release available yet |
+| Low disk space | The disk holding the download directory is too full for new tasks to start (at most once every 6 hours) |
+| Missing episodes | Same as "N missing" on My Anime cards; each episode is notified only once |
+| A new version is available | Each version is notified only once; the server edition notifies even if nobody opens the web page |
+
+| Channel | Description |
+| --- | --- |
+| System notifications | Windows Notification Center / macOS notifications (desktop edition) |
+| Telegram | Pushes to a private chat or group via a bot; a self-hosted Bot API URL can be entered |
+| Bark | iOS push notifications, self-hosted servers supported |
+
+Channel credentials are stored in the system credential store (in a file in the data directory for the server edition), not in the database, and the interface shows them masked.

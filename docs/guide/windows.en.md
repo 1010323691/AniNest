@@ -1,15 +1,8 @@
 # Windows desktop edition
 
-[简体中文](windows.md) · **English**
+[简体中文](windows.md) · **English** · [All guides](../README.en.md)
 
-This page covers installing the Windows desktop edition, the player, the tray, upgrading and uninstalling. To build the installer from source yourself, see [Windows Build](../dev/build-windows.md) (in Chinese).
-
-There are two ways to run AniNest on Windows:
-
-| Form | For | Description |
-|---|---|---|
-| **Desktop edition** (this page) | Your own computer | App window + tray, playback inside the app (an mpv window with upscaling / interpolation on) |
-| Server edition | An always-on Windows machine you want to reach from a phone or TV browser | Use Docker Desktop or run `aninest-server` directly; see [NAS / Docker Deployment](deploy.en.md) |
+To share a library from this PC, see [server deployment](deploy.en.md). For packaging see [Windows builds](../dev/build-windows.md) (Chinese).
 
 ## System requirements
 
@@ -32,11 +25,11 @@ There are two ways to run AniNest on Windows:
 
 > The program directory and the data directory are the same folder, `%LOCALAPPDATA%\AniNest\`: program files (`AniNest.exe`, `mpv\`, `uninstall.exe`, etc.) sit in the root, and data lives in subdirectories such as `database\` and `logs\`, so they never overwrite each other.
 
-The first launch runs the three-step setup ("Choose where to store anime" → "Add a source site" → "Network check"); see [Getting Started](getting-started.en.md#first-launch-setup).
+On [first launch](getting-started.en.md#first-launch-setup) choose Local or Remote. Confirm folders for a local library. Online mode on `main` skips this step. Remote mode uses server BT and storage with the in-app player or signed library links. See [player compatibility](online.en.md#platform-limits). The mpv section below applies to Local Mode.
 
 ## Player (mpv)
 
-The desktop edition plays inside the app by default; both external subtitles and subtitles embedded in MKV (including the fonts bundled by fansub groups) can be selected. It switches to a separate mpv window when upscaling or interpolation is on, and automatically when the built-in player can't decode a file (common on PCs without the HEVC extension), saving your position first.
+Local Mode uses bundled mpv for enhancements and videos the built-in player cannot decode.
 
 In the mpv window: hardware decoding, resume playback, auto-play next episode, automatic intro/outro skipping (when community data exists), and automatic loading of subtitles with the same name; each show remembers the subtitle and audio track you last chose. Use mpv's own control bar and shortcuts to switch subtitles / audio tracks, change speed and go full screen; press `s` to take a screenshot (saved to "Pictures\AniNest"), and `>` / `<` to go to the next / previous episode.
 

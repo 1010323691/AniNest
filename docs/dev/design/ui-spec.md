@@ -1,5 +1,7 @@
 # AniNest 界面美化方案与设计规范
 
+> 本文记录首版已实施的视觉规范。[设计稿](mockup.html) 保留历史布局。后续的「我的番剧」、在线选源、手机菜单和播放器以当前组件及[平台说明](../../guide/online.md#平台限制)为准。
+
 > 状态：已实现（2026-12-03）。设计稿见 `docs/dev/design/mockup.html`；插画只保留应用内用的 480px 版本，在 `src/assets/illustrations/`。
 
 ## 1. 结论

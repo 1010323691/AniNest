@@ -16,132 +16,96 @@
 </p>
 
 <p>
+  <a href="https://github.com/1010323691/AniNest/releases/latest">Downloads</a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="#highlights">Features</a> ·
-  <a href="docs/README.en.md">Docs</a> ·
-  <a href="docs/guide/faq.en.md">FAQ</a> ·
-  <a href="#disclaimer">Disclaimer</a>
+  <a href="docs/guide/online.en.md">Streaming</a> ·
+  <a href="docs/guide/deploy.en.md">Deployment</a> ·
+  <a href="docs/guide/faq.en.md">FAQ</a>
 </p>
 
 </div>
 
-**AniNest** (番栖) is an open-source, local-first anime tracker. Discovering shows, following them, downloading new episodes, organizing your library and playing them all happen in one app. The Windows / macOS desktop edition supports both **Local Standalone Mode** and **Remote Client Mode** (connecting to your NAS / Docker server with strict data and storage isolation); the server edition runs on a NAS or any Docker host and can also be used from any browser.
+**AniNest (番栖) is an open-source app for following and watching anime.**
+
+Find a show on the airing calendar, then pick a source for each episode or let AniNest download and organize new releases. Use it on Windows, macOS, Android or a NAS running Docker.
+
+> This guide covers `main`. **Online mode and the standalone Android app are not in the stable release yet.** For released desktop builds and Docker images, start with Library mode.
+
+## Choose how to watch
+
+| Feature | Online | Library |
+| --- | --- | --- |
+| Discover and follow | ✓ | ✓ |
+| Pick a source and stream per episode | ✓ | — |
+| Download new and missing episodes automatically | — | ✓ |
+| Organize files automatically | — | ✓ |
+| Play existing library files | Preferred when available | ✓ |
+| Prepare new files for media servers | — | ✓ |
+| Storage | Temporary cache | Download and library folders |
+| Standalone Android app | ✓ | — |
+
+**Online mode** lets you watch an aired episode on demand. Compare releases and measured speeds, then select one to start buffering.
+
+**Library mode** builds a collection. Set your folders and preferences once and AniNest handles each new episode as shown below.
 
 <p align="center"><img src="docs/images/workflow-en.webp" alt="Discover → Subscribe → Auto-download → Organize → Play" width="100%"></p>
 
-> [!IMPORTANT]
-> After installing, **you must finish the setup before AniNest is usable** (the first-run guide walks you through it):
-> - **Sources (required)**: AniNest ships with no source site addresses, and it does not host or distribute any content. Paste your own source links in **Settings → Sources**; see [Source sites](docs/guide/sources.en.md).
-> - **Fallback data source or proxy (required in mainland China)**: show information comes from Bangumi (bgm.tv), which cannot be reached directly from mainland China. Pick a fallback data source or enter a proxy in **Settings → Advanced → Network**; see [Network and fallback data sources](docs/guide/network.en.md).
-
 ## Highlights
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-discover.webp" alt="" width="64" align="left">
-      <b>Discover</b><br>
-      <sub>Weekly airing schedule, this season and past seasons, search; data from Bangumi and bangumi-data</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-follow.webp" alt="" width="64" align="left">
-      <b>One-click follow</b><br>
-      <sub>Searches all your sources, merges duplicates, and checks titles so sequels are never mixed up</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-pick.webp" alt="" width="64" align="left">
-      <b>Smart release picking</b><br>
-      <sub>By subtitles and resolution or a pinned fansub group; fallbacks, auto-upgrades, stall switching</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-engine.webp" alt="" width="64" align="left">
-      <b>Built-in download engine</b><br>
-      <sub>libtorrent inside, no separate client; speed limits, seeding limits, downloads only the files you need</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-library.webp" alt="" width="64" align="left">
-      <b>Library organizing</b><br>
-      <sub>Seasons and Specials sorted for you, hard links save space; Jellyfin / Emby / Plex ready</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-play.webp" alt="" width="64" align="left">
-      <b>Built-in playback &amp; enhancement</b><br>
-      <sub>Unified in-app player with pure-Rust MKV subtitle/font parsing and live HLS remuxing on macOS/Safari; desktop Local Mode adds FSR upscaling, 2× RIFE interpolation &amp; bundled mpv handoff</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-notify.webp" alt="" width="64" align="left">
-      <b>Notifications</b><br>
-      <sub>New, missing and failed episodes pushed to system notifications, Telegram or Bark</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-dualmode.webp" alt="" width="64" align="left">
-      <b>Dual modes &amp; multi-device</b><br>
-      <sub>Switch between Local Standalone Mode and Remote Client Mode for your NAS / Docker server with strict data isolation; EN/ZH, light/dark, in-app updates</sub>
-    </td>
-  </tr>
-</table>
+<img src="docs/images/feature-discover.webp" alt="" width="36" align="left">
 
-<p align="right"><a href="docs/guide/features.en.md">All features →</a></p>
+**Discover**<br>
+Browse seasons and airing schedules or search for a show to see its details.
+
+<img src="docs/images/feature-follow.webp" alt="" width="36" align="left">
+
+**Follow**<br>
+Manage subscriptions in My Anime, set download ranges for long series and spot missing episodes.
+
+**Stream** · [Streaming guide](docs/guide/online.en.md)<br>
+Compare live speeds per episode, prebuffer the next episode and resume after switching sources.
+
+<img src="docs/images/feature-pick.webp" alt="" width="36" align="left">
+
+**Choose releases**<br>
+Filter by group, subtitles and resolution. Set fallbacks, upgrade releases and replace stalled downloads.
+
+<img src="docs/images/feature-engine.webp" alt="" width="36" align="left">
+
+**Download**<br>
+Manage tasks, speed and seeding limits with the built-in libtorrent engine.
+
+<img src="docs/images/feature-library.webp" alt="" width="36" align="left">
+
+**Organize**<br>
+Group seasons by series, file movies separately and save space with hard links on the same filesystem.
+
+<img src="docs/images/feature-play.webp" alt="" width="36" align="left">
+
+**Watch**<br>
+Resume in the shared player. Subtitle and audio options, intro skips and desktop enhancements depend on the platform and source.
+
+<img src="docs/images/feature-dualmode.webp" alt="" width="36" align="left">
+
+**Connect**<br>
+Use desktop locally or connect to a NAS. Browsers share server data. Android keeps its own history.
 
 ## Quick start
 
-<table>
-  <tr>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/platform-windows.webp" alt="Windows desktop edition" width="100%"><br>
-      <b>Windows desktop</b><br>
-      <sub>Windows 10 / 11 · x64 · mpv included</sub><br><br>
-      <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/badge/download-installer-e8578a?style=for-the-badge" alt="Download the Windows installer"></a><br>
-      <sub><a href="docs/guide/windows.en.md">Install and use</a></sub>
-    </td>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/platform-macos.webp" alt="macOS desktop edition" width="100%"><br>
-      <b>macOS desktop</b><br>
-      <sub>Apple silicon · mpv included (macOS 15+)</sub><br><br>
-      <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/badge/download-dmg-e8578a?style=for-the-badge" alt="Download the macOS dmg"></a><br>
-      <sub><a href="docs/guide/getting-started.en.md#installation">macOS notes</a></sub>
-    </td>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/platform-nas.webp" alt="NAS / Docker server edition" width="100%"><br>
-      <b>NAS / Docker server</b><br>
-      <sub>Synology, UGREEN, QNAP or any Docker host</sub><br><br>
-      <code>docker compose up -d</code><br>
-      <sub><a href="docs/guide/deploy.en.md">Deployment guide</a></sub>
-    </td>
-  </tr>
-</table>
+| Platform | Installation and use |
+| --- | --- |
+| [Windows](docs/guide/windows.en.md) | Windows 10 / 11 x64. Get the `-setup.exe` installer and run locally or connect to a NAS. |
+| [macOS](docs/guide/getting-started.en.md#installation) | Apple silicon. Get the `.dmg` and run locally or connect to a NAS. |
+| [Android](docs/guide/android.en.md) | ARM64, Android 8.0+. Standalone streaming, currently built from source. |
+| [NAS / Docker](docs/guide/deploy.en.md) | Centralize downloads and share server data across browsers and desktop clients. |
 
-On first launch, the desktop app lets you choose between Local Standalone Mode and Remote Client Mode; Local Mode then walks you through storage folders, sources and network testing. See [Getting started](docs/guide/getting-started.en.md).
+Get the desktop app from [Releases](https://github.com/1010323691/AniNest/releases/latest). During [setup](docs/guide/getting-started.en.md#first-launch-setup), run locally or connect to a NAS. A phone browser shares NAS progress. Standalone Android keeps its own records.
 
-## Documentation
+[Add a source and test connectivity](docs/guide/sources.en.md). In Online mode, pick an episode and a source. In Library mode, confirm folders, follow a show and play it from My Anime after import.
 
-<table>
-  <tr>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/section-guide.webp" alt="" width="100%"><br>
-      <b>User guide</b><br>
-      <sub><a href="docs/guide/getting-started.en.md">Getting started</a> · <a href="docs/guide/features.en.md">Features</a><br><a href="docs/guide/subscription.en.md">Following</a> · <a href="docs/guide/library.en.md">Library</a><br><a href="docs/guide/sources.en.md">Sources</a> · <a href="docs/guide/network.en.md">Network</a><br><a href="docs/guide/data.en.md">Data and backup</a> · <a href="docs/guide/faq.en.md">FAQ</a></sub>
-    </td>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/section-deploy.webp" alt="" width="100%"><br>
-      <b>Deploying</b><br>
-      <sub><a href="docs/guide/deploy.en.md">NAS / Docker</a><br><a href="docs/guide/windows.en.md">Windows desktop</a></sub>
-    </td>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/section-dev.webp" alt="" width="100%"><br>
-      <b>Developing (in Chinese)</b><br>
-      <sub><a href="docs/dev/development.md">Development guide</a><br><a href="docs/dev/release.md">Build and release</a><br><a href="docs/dev/roadmap.md">Roadmap</a> · <a href="docs/dev/adr/">ADRs</a></sub>
-    </td>
-  </tr>
-</table>
+## [Documentation](docs/README.en.md)
 
-<p align="right"><a href="docs/README.en.md">Documentation home →</a></p>
+[Player compatibility](docs/guide/online.en.md#platform-limits) · [Following and downloads](docs/guide/subscription.en.md) · [Library](docs/guide/library.en.md) · [Backups](docs/guide/data.en.md) · [FAQ](docs/guide/faq.en.md) · [Development (Chinese)](docs/dev/development.md)
 
 ## Disclaimer
 
@@ -159,7 +123,7 @@ AniNest is a tool that runs locally. It **does not provide, host or distribute a
 
 </details>
 
-**Privacy:** AniNest collects no user data and has no telemetry. It only contacts public services for show information and updates, the sources you add yourself, and the notification channels you configure. Full list: [Network and fallback data sources](docs/guide/network.en.md#which-addresses-aninest-contacts).
+**Privacy and data usage** · AniNest has no telemetry. BT speed tests, prebuffering and playback cache data and may upload verified pieces to peers. Review [network usage](docs/guide/sources.en.md#probing-and-data-usage) before using metered data.
 
 ## Acknowledgements
 
@@ -167,7 +131,8 @@ AniNest is a tool that runs locally. It **does not provide, host or distribute a
 | --- | --- |
 | [libtorrent-rasterbar](https://github.com/arvidn/libtorrent) | BT download engine |
 | [mpv](https://mpv.io/) | Desktop player (including [FFmpeg](https://ffmpeg.org/) and [libass](https://github.com/libass/libass)) |
-| [Tauri](https://tauri.app/) | Desktop app framework |
+| [AndroidX Media3](https://github.com/androidx/media) | Android playback with the FFmpeg audio decoder extension |
+| [Tauri](https://tauri.app/) | Desktop and Android app framework |
 | [Bangumi](https://bgm.tv/) | Show information API |
 | [bangumi-data](https://github.com/bangumi-data/bangumi-data) | Air times, end dates, translated titles and other supplementary data (CC BY 4.0) |
 | [AniSkip](https://api.aniskip.com) | Opening and ending times |

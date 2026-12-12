@@ -1,6 +1,8 @@
 # Library organization
 
-[简体中文](library.md) · **English**
+[简体中文](library.md) · **English** · [All guides](../README.en.md)
+
+These operations apply to Library mode. Streaming caches are temporary. Standalone Android has no media library.
 
 Downloaded episodes are organized automatically into "Settings → Storage → Save location" (the library directory), named according to the conventions common to media servers, so Jellyfin, Emby and Plex can scrape them directly.
 
@@ -31,9 +33,9 @@ Anime/
 - The **show directory** uses the first season's title and year: `番名 (年份)` (show title (year)).
 - **Sequels** go into the first season's directory, split into `Season 02`, `Season 03`…; directory names don't include "Season 2" in the title.
 - **Split-cour broadcasts** ("Part 2" etc.) share a season with the first half and continue its episode numbering; releases numbered continuing from season 1 (e.g. S01E14) are matched as well.
-- **Movies, OVAs** and other spin-offs go into the show directory's `Specials`.
+- **Movies** sit alongside the TV series in `Series 剧场版/Title (Year)/Title (Year).mkv`. Scan the movie folder as movies or mixed content. Other specials such as OVAs use the series’ `Specials` folder.
 - **Standalone works** (such as the separate works in the Dragon Ball franchise) each get their own directory under their own title, rather than being numbered as later seasons.
-- `tvshow.nfo` (Bangumi subject ID, plus the TMDB ID when it can be determined) and `.plexmatch` are written into the show directory, so media servers scrape by ID and don't misidentify it.
+- `tvshow.nfo` (Bangumi subject ID, plus the TMDB ID when it can be determined) and `.plexmatch` are written into the show directory, so media servers scrape by ID. Check the resulting match.
 
 ## Hard links and copying
 

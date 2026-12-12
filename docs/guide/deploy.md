@@ -1,26 +1,19 @@
 # NAS / Docker 部署
 
-**简体中文** · [English](deploy.en.md)
+**简体中文** · [English](deploy.en.md) · [文档首页](../README.md)
 
-AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
-
-| 形态 | 适用 | 界面 | 播放 |
-|---|---|---|---|
-| 桌面版 | Windows、macOS 个人电脑 | 应用窗口（Tauri）；支持本地一体与远程客户端双模式 | 统一内置播放页（macOS 实时转封装 MKV 为 HLS）；本地模式开超分/插帧或遇不支持编码自动转随包 mpv，远程模式可复制外部播放器签名链接 |
-| 服务端版 | NAS（绿联、群晖、威联通等）、家里常开的电脑、任意装了 Docker 的 Windows / macOS / Linux | 浏览器访问 `http://<主机地址>:8686` | 浏览器直接播放；浏览器不支持的编码可复制播放链接交给 VLC / mpv / Infuse |
-
-桌面版的安装见 [快速上手](getting-started.md) 与 [Windows 桌面版](windows.md)，构建与发布见 [本机构建与发版](../dev/release.md)。下面是服务端版。
+为多台设备共享追番、文件和进度，在 NAS 或常开的电脑上部署服务端。手机用浏览器登录，电脑也可用[桌面远程模式](#使用-windows--macos-桌面端远程连接)。[Android 独立版](android.md) 单独保存记录。
 
 ## Docker 部署（推荐）
 
 镜像发布在 GHCR：`ghcr.io/1010323691/aninest`（linux/amd64），不用自己编译。
 
-1. 新建一个目录，放入仓库里 `deploy/` 下的 `docker-compose.yml` 与 `.env.example`，把后者复制为 `.env` 并按需修改：
+1. 新建一个目录，放入仓库里 [`deploy/`](../../deploy/) 下的 `docker-compose.yml` 与 `.env.example`，把后者复制为 `.env` 并按需修改：
 
    | 变量 | 默认 | 说明 |
    |---|---|---|
    | `WEB_PORT` | 8686 | 网页端口 |
-   | `BT_PORT` | 6881 | BT 监听端口（tcp + udp），容器内外使用同一个端口；路由器转发后下载更快，下载页会显示端口是否可从外网访问 |
+   | `BT_PORT` | 6881 | BT 监听端口（tcp + udp），容器内外使用同一个端口；端口转发有助于连接更多节点，下载页会显示端口是否可从外网访问 |
    | `PUID` / `PGID` | 1000 / 100 | 运行用户，生成的文件归属该用户 |
    | `CONFIG_DIR` | `./config` | 数据库、设置、日志 |
    | `MEDIA_DIR` | `./media` | 媒体根目录，其下自动建 `Downloads`（下载中）与 `Anime`（整理好的番剧） |
@@ -33,7 +26,9 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
    docker compose up -d
    ```
 
-3. 浏览器打开 `http://<主机地址>:8686`，首次打开会要求设置访问密码，然后进入三步引导（存放位置 → 资源站 → 网络检测），见 [快速上手](getting-started.md#首次启动引导)。程序不内置资源站，见 [资源站](sources.md)。
+3. 打开 `http://<主机地址>:8686`，首次设置访问密码，再按[首次启动引导](getting-started.md#首次启动引导)配置目录、资源站和网络。
+
+默认镜像跟随正式版。要试用[在线追番](online.md)，用 `main` [从源码构建](#从源码构建)，引导中选在线即可跳过目录设置。网页或远程端切换模式会影响整个服务端，暂停资源库下载。切回前确认 `MEDIA_DIR` 可写。
 
 > [!WARNING]
 > 需要从外网访问时，优先通过 VPN 或反向代理，不要直接把端口暴露到公网。
@@ -54,11 +49,12 @@ AniNest 有两种运行形态，功能一致，共用同一套后端与界面：
 
 ```bash
 scripts/fetch-deps.sh          # 可省略，省略时构建过程会自动下载
-cd deploy && cp .env.example .env
+cd deploy
+[ -f .env ] || cp .env.example .env
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-自己构建的镜像不检查更新、也不归更新器管；升级时拉取新源码，再执行一次上面的命令。
+自己构建的镜像不检查更新、也不归更新器管；升级时拉取新源码，在 `deploy/` 目录重新运行最后一条构建命令。
 
 ### 资源库目录怎么放
 
@@ -70,8 +66,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 
 - 「打开目录」「开机启动」「关闭时留在托盘」只在桌面版出现。
 - 选择目录时浏览的是服务器（容器内）的目录。
-- 浏览器能播放 H.264 / AAC 的 MP4 与多数 MKV；Chrome、Edge 解不了的音轨（DTS、TrueHD、AC-3 等）会自动改成只把音频转成 AAC 的 HLS 来播；Safari（含 iPhone、iPad）不认 MKV 封装，播放页会把 MKV 实时转封装成 HLS 再播（支持 H.264 / HEVC / AV1 视频；AAC / FLAC / Opus / AC-3 / E-AC-3 音频原样搬运，DTS、TrueHD、MP3 等 Safari 解不了的音轨由镜像自带的精简 ffmpeg 只把音频转成 AAC，视频不重新编码）；HEVC 等浏览器不支持的编码，点「复制播放链接」用外部播放器打开（链接支持拖动进度）。
-- 字幕：外挂 `.ass/.srt/.vtt` 与 MKV 内封文字字幕都能在网页播放器顶栏选择；ASS 用 JASSUB（libass）渲染，MKV 附带的字体会一并加载。内封字幕与字体由程序直接解析 MKV 取出，不需要 ffmpeg；首次打开一集要扫描一遍文件（视频数据大部分跳过，实际读入约为文件的二成），之后走缓存（`/config/cache/subtitles`）。中文后备字体可用 `ANINEST_SUB_FONT=<字体家族名>=<字体文件路径>` 指定。
+- [播放兼容性](online.md#平台限制)取决于文件与浏览器。首次读取 MKV 内封字幕后会缓存到 `/config/cache/subtitles`，可用 `ANINEST_SUB_FONT=<字体家族名>=<字体文件路径>` 指定后备字体。
 - 网页登录后用会话 Cookie（30 天），可在设置页退出登录或修改密码。「复制播放链接」给出带签名的链接，外部播放器无需密码，7 天内有效，修改密码后全部失效。
 - 访问密码只在网页上设置：首次打开网页时设置（存哈希），之后在设置页修改；登录失败 5 次锁定该 IP 15 分钟。旧版 `.env` 里的 `PASSWORD`（`ANINEST_PASSWORD`）已停用：沿用旧的 compose 只更新镜像时，第一次启动如还没有网页密码，会把它导入为网页密码（之后请从 `.env` 和 compose 里删掉）；新版 compose 不再传这个变量，换用新 compose 前请先用旧密码登录一次（导入完成），否则首次打开网页时要立即设置新密码。
 - 忘记密码：停止容器后执行 `sqlite3 config/database/aninest.db "DELETE FROM app_settings WHERE key = 'web.password'"`，再启动并重新设置。
@@ -104,6 +99,8 @@ ANINEST_WEB_DIR=../dist ./target/release/aninest-server
 3. **数据与存储隔离**：
    - 远程模式下桌面端**不会**启动本地下载内核、定时调度器或打开本地业务数据库，所有追番、下载与文件操作均在 Docker 服务端执行；关闭客户端或电脑关机不会影响服务端任务。
    - 会话令牌安全存储在系统钥匙串（macOS 钥匙串 / Windows 凭据管理器）中；删除连接配置时自动清理。
-   - 远程连接异常或鉴权失效时不会自动切回本地模式，避免跨模式数据污染。
+   - 远程连接异常或鉴权失效时不会自动切回本地模式。
    - 本地模式禁止选择 NAS / SMB / NFS 等网络挂载目录或指向网络共享的符号链接，请通过远程客户端模式连接服务端。
    - 桌面客户端与远程 Docker 服务端的版本和更新相互独立，可在「设置 → 运行模式与远程连接」直接检查并一键更新远程服务端。
+
+客户端日志与缓存位于本机数据目录的 `remote/` 下。侧栏可检查桌面版更新。

@@ -16,132 +16,96 @@
 </p>
 
 <p>
+  <a href="https://github.com/1010323691/AniNest/releases/latest">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="#功能亮点">功能</a> ·
-  <a href="docs/README.md">文档</a> ·
-  <a href="docs/guide/faq.md">常见问题</a> ·
-  <a href="#免责声明">免责声明</a>
+  <a href="docs/guide/online.md">在线追番</a> ·
+  <a href="docs/guide/deploy.md">部署指南</a> ·
+  <a href="docs/guide/faq.md">常见问题</a>
 </p>
 
 </div>
 
-**AniNest 番栖**是一款开源、本地优先的追番工具。从发现番剧、一键追番、自动下载、整理入库到播放，全部在一个应用里完成。Windows / macOS 桌面版支持**本地一体模式**与**远程客户端模式**（直连 NAS / Docker 服务端，多端共享数据，配置与存储严格隔离），服务端版部署到 NAS 或任意 Docker 主机，也可用浏览器直接访问。
+**AniNest 番栖，一站式开源追番工具。**
+
+在放送时间表里发现新番，追番后可以逐集选源、边下边播，也可以让 AniNest 自动下载、整理入库。支持 Windows、macOS、Android 和 NAS / Docker 部署。
+
+> 本文介绍 `main` 分支。**在线追番和 Android 独立版尚未随正式版发布**。使用已发布的桌面版或 Docker 镜像时，请按资源库模式上手。
+
+## 选择追番方式
+
+| 能力 | 在线追番模式 | 资源库模式 |
+| --- | --- | --- |
+| 发现与订阅 | ✓ | ✓ |
+| 逐集选源、边下边播 | ✓ | — |
+| 自动下载与补集 | — | ✓ |
+| 自动整理入库 | — | ✓ |
+| 播放已有入库文件 | 有资源库时优先播放 | ✓ |
+| 为媒体服务器整理新文件 | — | ✓ |
+| 存储 | 临时缓存 | 下载目录与媒体库 |
+| Android 独立版 | ✓ | — |
+
+**在线追番**适合想直接看一集的用户。选好已播出的剧集后，查看可用版本和测速结果，点选即可缓冲。
+
+**资源库模式**适合持续收藏。配好目录和偏好后，AniNest 按以下流程处理新集。
 
 <p align="center"><img src="docs/images/workflow.webp" alt="发现番剧 → 一键追番 → 自动下载 → 整理入库 → 原生播放" width="100%"></p>
 
-> [!IMPORTANT]
-> 装好后**必须先完成配置**（首次启动的引导会带你做）：
-> - **资源站（必需）**：AniNest 不内置任何资源站，也不托管、不分发任何内容。在「设置 → 资源站」粘贴你自己的资源站链接，见 [资源站](docs/guide/sources.md)。
-> - **备用数据源或代理（中国大陆必需）**：番剧资料来自 Bangumi 番组计划，中国大陆无法直连。在「设置 → 高级设置 → 网络」选一个备用数据源或填写代理，见 [网络与备用数据源](docs/guide/network.md)。
-
 ## 功能亮点
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-discover.webp" alt="" width="64" align="left">
-      <b>发现番剧</b><br>
-      <sub>每周放送时间表、当季与历史季度新番、搜索，资料来自 Bangumi 与 bangumi-data</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-follow.webp" alt="" width="64" align="left">
-      <b>一键追番</b><br>
-      <sub>多个资源站同时搜索、去重，核对番名与集数，续作、剧场版、同名番不会误下</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-pick.webp" alt="" width="64" align="left">
-      <b>聪明选版本</b><br>
-      <sub>按字幕、清晰度自动挑选或指定字幕组，支持降级顺序、自动洗版、停滞换源</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-engine.webp" alt="" width="64" align="left">
-      <b>内嵌下载内核</b><br>
-      <sub>内置 libtorrent，不用另装下载软件；限速、做种上限、只下需要的文件</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-library.webp" alt="" width="64" align="left">
-      <b>整理入库</b><br>
-      <sub>续作分季、衍生作品进 Specials，硬链接不占双份空间，Jellyfin / Emby / Plex 直接识别</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-play.webp" alt="" width="64" align="left">
-      <b>应用内播放与画质增强</b><br>
-      <sub>三端统一播放页，纯 Rust 解析 MKV 字幕/字体、macOS/Safari 实时转封装 HLS；桌面本地模式支持 FSR 超分与 2× RIFE 插帧及随包 mpv 自动接管</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-notify.webp" alt="" width="64" align="left">
-      <b>新番通知</b><br>
-      <sub>新集入库、缺集、下载失败等事件推送到系统通知、Telegram 或 Bark</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/images/feature-dualmode.webp" alt="" width="64" align="left">
-      <b>双运行模式与多端协同</b><br>
-      <sub>桌面端支持本地一体与远程客户端模式直连 NAS / Docker 服务端，数据严格隔离；中英双语、浅/深色、应用内一键更新</sub>
-    </td>
-  </tr>
-</table>
+<img src="docs/images/feature-discover.webp" alt="" width="36" align="left">
 
-<p align="right"><a href="docs/guide/features.md">完整功能说明 →</a></p>
+**发现番剧**<br>
+按季度浏览新番、查放送时间表，搜索番名查看详情。
+
+<img src="docs/images/feature-follow.webp" alt="" width="36" align="left">
+
+**追番订阅**<br>
+在「我的番剧」管理订阅，给长篇限定下载范围，查看缺集提示。
+
+**在线播放** · [选源指南](docs/guide/online.md)<br>
+逐集选源，连续测速，预缓冲下一集，换源时保留观看进度。
+
+<img src="docs/images/feature-pick.webp" alt="" width="36" align="left">
+
+**智能选种**<br>
+按字幕组、字幕和清晰度筛选，设置降级顺序、自动洗版和停滞换源。
+
+<img src="docs/images/feature-engine.webp" alt="" width="36" align="left">
+
+**自动下载**<br>
+内置 libtorrent，管理任务、限制速度和做种量，无需另装下载器。
+
+<img src="docs/images/feature-library.webp" alt="" width="36" align="left">
+
+**整理入库**<br>
+按系列和季度归档，单独整理剧场版，同一文件系统可用硬链接节省空间。
+
+<img src="docs/images/feature-play.webp" alt="" width="36" align="left">
+
+**播放体验**<br>
+统一播放页支持续播。字幕、音轨、跳过片头片尾和桌面画质增强的可用性取决于平台与片源。
+
+<img src="docs/images/feature-dualmode.webp" alt="" width="36" align="left">
+
+**多平台使用**<br>
+桌面可独立运行或连接 NAS，浏览器共享服务端数据，Android 独立版在手机保存记录。
 
 ## 快速开始
 
-<table>
-  <tr>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/platform-windows.webp" alt="Windows 桌面版" width="100%"><br>
-      <b>Windows 桌面版</b><br>
-      <sub>Windows 10 / 11 · x64 · 自带 mpv 播放器</sub><br><br>
-      <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/badge/下载-安装包-e8578a?style=for-the-badge" alt="下载 Windows 安装包"></a><br>
-      <sub><a href="docs/guide/windows.md">安装与使用说明</a></sub>
-    </td>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/platform-macos.webp" alt="macOS 桌面版" width="100%"><br>
-      <b>macOS 桌面版</b><br>
-      <sub>Apple 芯片 · 自带 mpv（macOS 15+）</sub><br><br>
-      <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/badge/下载-dmg-e8578a?style=for-the-badge" alt="下载 macOS dmg"></a><br>
-      <sub><a href="docs/guide/getting-started.md#安装">安装注意事项</a></sub>
-    </td>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/platform-nas.webp" alt="NAS / Docker 服务端版" width="100%"><br>
-      <b>NAS / Docker 服务端版</b><br>
-      <sub>群晖、绿联、威联通或任意 Docker 主机</sub><br><br>
-      <code>docker compose up -d</code><br>
-      <sub><a href="docs/guide/deploy.md">部署说明</a></sub>
-    </td>
-  </tr>
-</table>
+| 平台 | 安装与使用 |
+| --- | --- |
+| [Windows](docs/guide/windows.md) | Windows 10 / 11 x64，下载 `-setup.exe`，本机运行或连接 NAS |
+| [macOS](docs/guide/getting-started.md#安装) | Apple 芯片，下载 `.dmg`，本机运行或连接 NAS |
+| [Android](docs/guide/android.md) | ARM64、Android 8.0+，独立在线追番，目前需从源码构建 |
+| [NAS / Docker](docs/guide/deploy.md) | 集中下载和管理，手机、电脑通过浏览器或桌面客户端共享服务端数据 |
 
-桌面版首次启动可先选择「本地一体模式」或「远程客户端模式」；本地模式随后引导你选择存放位置、添加资源站、检测网络，详见 [快速上手](docs/guide/getting-started.md)。
+从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版，按[首次引导](docs/guide/getting-started.md#首次启动引导)选择本地运行或连接 NAS。手机浏览器可共享 NAS 进度，Android 独立版保留自己的记录。
 
-## 文档
+首次使用请[添加资源站并检测网络](docs/guide/sources.md)。在线追番从详情页选集、选源。资源库模式先确认目录，点「追番」，等入库后从「我的番剧」播放。
 
-<table>
-  <tr>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/section-guide.webp" alt="" width="100%"><br>
-      <b>使用指南</b><br>
-      <sub><a href="docs/guide/getting-started.md">快速上手</a> · <a href="docs/guide/features.md">功能详解</a><br><a href="docs/guide/subscription.md">追番与选种</a> · <a href="docs/guide/library.md">整理入库</a><br><a href="docs/guide/sources.md">资源站</a> · <a href="docs/guide/network.md">网络</a><br><a href="docs/guide/data.md">数据与备份</a> · <a href="docs/guide/faq.md">常见问题</a></sub>
-    </td>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/section-deploy.webp" alt="" width="100%"><br>
-      <b>部署</b><br>
-      <sub><a href="docs/guide/deploy.md">NAS / Docker 部署</a><br><a href="docs/guide/windows.md">Windows 桌面版</a></sub>
-    </td>
-    <td width="33%" align="center" valign="top">
-      <img src="docs/images/section-dev.webp" alt="" width="100%"><br>
-      <b>开发</b><br>
-      <sub><a href="docs/dev/development.md">开发指南</a><br><a href="docs/dev/release.md">本机构建与发版</a><br><a href="docs/dev/roadmap.md">开发路线</a> · <a href="docs/dev/adr/">架构决策</a></sub>
-    </td>
-  </tr>
-</table>
+## [文档](docs/README.md)
 
-<p align="right"><a href="docs/README.md">文档首页 →</a></p>
+[播放兼容性](docs/guide/online.md#平台限制) · [订阅与下载](docs/guide/subscription.md) · [整理入库](docs/guide/library.md) · [数据备份](docs/guide/data.md) · [常见问题](docs/guide/faq.md) · [开发指南](docs/dev/development.md)
 
 ## 免责声明
 
@@ -159,7 +123,7 @@ AniNest 只是在本地运行的工具软件，**不提供、不托管、不分�
 
 </details>
 
-**隐私：** AniNest 不收集任何用户数据，没有遥测。程序只会访问番剧资料与更新相关的公开服务、你自己添加的资源站和你配置的推送渠道，完整列表见 [网络与备用数据源](docs/guide/network.md#程序会访问哪些地址)。
+**隐私与流量** · AniNest 不含遥测。BT 测速、预缓冲和播放会缓存数据，也可能向其他节点上传已校验分片。使用计费网络前请查看[网络说明](docs/guide/sources.md#测速与流量)。
 
 ## 鸣谢
 
@@ -167,7 +131,8 @@ AniNest 只是在本地运行的工具软件，**不提供、不托管、不分�
 | --- | --- |
 | [libtorrent-rasterbar](https://github.com/arvidn/libtorrent) | BT 下载内核 |
 | [mpv](https://mpv.io/) | 桌面版播放器（含 [FFmpeg](https://ffmpeg.org/)、[libass](https://github.com/libass/libass)） |
-| [Tauri](https://tauri.app/) | 桌面应用框架 |
+| [AndroidX Media3](https://github.com/androidx/media) | Android 播放器，使用 FFmpeg 扩展补充音频解码 |
+| [Tauri](https://tauri.app/) | 桌面与 Android 应用框架 |
 | [Bangumi 番组计划](https://bgm.tv/) | 番剧资料 API |
 | [bangumi-data](https://github.com/bangumi-data/bangumi-data) | 放送时刻、完结时间、译名等补充数据（CC BY 4.0） |
 | [AniSkip](https://api.aniskip.com) | 片头片尾时间 |
