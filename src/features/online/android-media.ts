@@ -18,6 +18,7 @@ interface Snapshot {
 export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: string | null,
   auto: boolean, subtitles: SubtitleTrack[], selected: string, onTracks: (tracks: SubtitleTrack[]) => void) {
   const [audio, setAudio] = useState<Track[]>([]);
+  const selectedRef = useRef(selected);
   const control = useRef<(action: string, args: object) => void>(() => {});
   useLayoutEffect(() => {
     const el = video.current;
@@ -26,6 +27,7 @@ export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: 
     let live = true, paused = true, ended = false, ready = 0, time = 0, buffer = 0;
     let duration = NaN, rate = el.playbackRate, volume = el.volume, muted = el.muted;
     let error = 0, seeking = false;
+    let trackIds = "";
     const emit = (name: string) => el.dispatchEvent(new Event(name));
     const fail = (code: number) => {
       if (!live || error) return;
@@ -44,7 +46,7 @@ export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: 
       play: { value: () => send("play") },
       pause: { value: () => void send("pause") },
       currentTime: { get: () => time, set: (value: number) => {
-        time = value; seeking = true; emit("seeking"); void send("seek", { value: Math.round(value * 1000) });
+        time = value; ended = false; seeking = true; emit("seeking"); void send("seek", { value: Math.round(value * 1000) });
       } },
       paused: { get: () => paused },
       ended: { get: () => ended },
@@ -62,6 +64,11 @@ export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: 
       const s = (event as CustomEvent<Snapshot>).detail;
       if (s.id !== id || !live) return;
       if (s.tracks) {
+        const ids = s.tracks.filter(t => !t.audio).map(t => t.id).join(",");
+        if (ids !== trackIds) {
+          trackIds = ids;
+          if (ids) void send("track", { value: selectedRef.current });
+        }
         setAudio(s.tracks.filter(t => t.audio));
         onTracks(s.tracks.filter(t => !t.audio).map(t => ({ id: t.id, label: t.label, format: "vtt", embedded: true, lang: null, default: t.selected })));
         return;
@@ -78,13 +85,15 @@ export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: 
         emit("durationchange");
         if (first) emit("loadedmetadata");
       }
-      const changed = s.paused !== paused;
-      paused = s.paused;
+      const justEnded = !ended && s.state === 4;
+      ended = s.state === 4;
+      const changed = (s.paused || ended) !== paused;
+      paused = s.paused || ended;
       if (changed) emit(paused ? "pause" : "play");
       if (ready !== wasReady) emit(ready === 4 ? "canplay" : "waiting");
       if (!paused && ready === 4 && (changed || ready !== wasReady)) emit("playing");
       emit("timeupdate"); emit("progress");
-      if (!ended && s.state === 4) { ended = true; emit("ended"); }
+      if (justEnded) emit("ended");
     };
     window.addEventListener("ani-media", onState);
     const dialog = el.closest<HTMLElement>("[data-layout]")!;
@@ -115,6 +124,7 @@ export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: 
     };
   }, [url, video]);
   useLayoutEffect(() => {
+    selectedRef.current = selected;
     if (isAndroid && url) control.current("track", { value: selected });
   }, [url, selected]);
   return { audio, choose: (value: string) => control.current("track", { value, audio: true }) };

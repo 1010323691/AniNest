@@ -26,7 +26,7 @@ import { MobileTopBar, TopBarIcon } from "@/components/mobile/top-bar";
 import { TextTabs } from "@/components/mobile/text-tabs";
 import { chooseDirectory } from "@/components/directory-picker";
 import { ipc } from "@/services/ipc";
-import { isDesktopLocal } from "@/services/runtime";
+import { isAndroid, isDesktopLocal } from "@/services/runtime";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
@@ -81,7 +81,7 @@ export function LibraryPage() {
   // 开发模式下 StrictMode 会把 effect 执行两遍：用 ref 保证每次打开只扫一次，避免两次扫描并发登记同一文件
   const scanned = useRef(false);
   useEffect(() => {
-    if (scanned.current) return;
+    if (isAndroid || scanned.current) return;
     scanned.current = true;
     autoScan();
   }, [autoScan]);
@@ -135,7 +135,7 @@ export function LibraryPage() {
 
   const mobile = useIsMobile();
   // 手机：下拉刷新 = 重新同步媒体库并重读列表
-  const pullRefresh = () => Promise.all([library.refetch(), subs.refetch(), ipc.scanLibrary().catch(() => null)]);
+  const pullRefresh = () => Promise.all([library.refetch(), subs.refetch(), isAndroid ? null : ipc.scanLibrary().catch(() => null)]);
 
   const [manageOpen, setManageOpen] = useState(false);
   const sortOptions = [
@@ -162,7 +162,7 @@ export function LibraryPage() {
     </>
   );
 
-  const importButton = (
+  const importButton = !isAndroid && (
     <Button variant={items.length ? "primary" : "outline"} onClick={() => void importFolder()} disabled={busy}>
       <FolderInput />
       {t("library.import")}
@@ -221,7 +221,7 @@ export function LibraryPage() {
         <EmptyState
           illustration="library"
           title={t("pages.library.emptyTitle")}
-          description={t("pages.library.emptyDesc")}
+          description={t(isAndroid ? "android.emptyLibrary" : "pages.library.emptyDesc")}
           action={
             <div className="flex flex-wrap justify-center gap-2">
               <Button variant="primary" asChild>
@@ -329,7 +329,7 @@ export function LibraryPage() {
             ))}
           </div>
           <div className="mt-3 flex flex-col rounded-xl bg-surface-3/60 px-3">
-            <SheetItem
+            {!isAndroid && <SheetItem
               disabled={busy}
               onSelect={() => {
                 setManageOpen(false);
@@ -338,7 +338,7 @@ export function LibraryPage() {
             >
               <FolderInput />
               {t("library.import")}
-            </SheetItem>
+            </SheetItem>}
             {activeSubs && (
               <SheetItem
                 disabled={refreshing}

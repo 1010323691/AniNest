@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, ChevronLeft, ChevronRight, Ellipsis, EllipsisVertical, Info, Link2, Lock, LockOpen, Maximize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
+import { isAndroid } from "@/services/runtime";
 import { useTranslation } from "react-i18next";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
@@ -278,6 +279,8 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
           cur.mode = "volume";
           cur.startValue = v.muted ? 0 : v.volume;
         } else {
+          // A CSS filter cannot dim the native video layer.
+          if (isAndroid) { cur.mode = "hold"; return; }
           cur.mode = "brightness";
           cur.startValue = brightness;
         }

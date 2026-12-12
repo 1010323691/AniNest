@@ -131,7 +131,7 @@ pub async fn refresh_one(app: &Host, id: i64) -> crate::core::AppResult<crate::s
 
 async fn run_once(app: &Host, all: bool) {
     #[cfg(target_os = "android")]
-    if !crate::android::active() {
+    if !crate::android::foreground() {
         return;
     }
     let state = app;
@@ -161,7 +161,7 @@ async fn run_once(app: &Host, all: bool) {
         let svc = SubscriptionService::live(state);
         for id in ids {
             #[cfg(target_os = "android")]
-            if !crate::android::active() {
+            if !crate::android::foreground() {
                 break;
             }
             // 逐个订阅持锁：手动刷新可以插在两个订阅之间，不必等整批跑完

@@ -11,7 +11,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : TauriActivity() {
-    private external fun setActive(active: Boolean)
+    private external fun setActive(foreground: Boolean, active: Boolean)
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
     private val prefs by lazy { getSharedPreferences("online", MODE_PRIVATE) }
     private var foreground = false
@@ -40,7 +40,7 @@ class MainActivity : TauriActivity() {
         val limited = metered()
         if (!limited) confirmed = false
         val active = foreground && connectivity.activeNetwork != null && (!limited || allowed())
-        setActive(active)
+        setActive(foreground, active)
         if (limited != previous || !active) {
             web?.evaluateJavascript("window.dispatchEvent(new CustomEvent('ani-network',{detail:{metered:$limited,active:$active}}))", null)
         }
@@ -56,7 +56,7 @@ class MainActivity : TauriActivity() {
         foreground = false
         confirmed = false
         connectivity.unregisterNetworkCallback(networks)
-        setActive(false)
+        setActive(false, false)
         super.onStop()
     }
     override fun onWebViewCreate(webView: WebView) {

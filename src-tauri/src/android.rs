@@ -7,20 +7,23 @@ use crate::core::{
 use jni::{EnvUnowned, jni_mangle, objects::JObject};
 use serde_json::{Value, json};
 use std::sync::{
-    OnceLock,
+    LazyLock, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use tauri::{AppHandle, Emitter, Manager};
 
 pub static PATHS: OnceLock<AppPaths> = OnceLock::new();
 static HOST: OnceLock<Host> = OnceLock::new();
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+static FOREGROUND: AtomicBool = AtomicBool::new(false);
+static ACTIVE: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
 
 #[jni_mangle("com.aninest.android.MainActivity")]
-pub fn setActive<'a>(_: EnvUnowned<'a>, _: JObject<'a>, active: bool) {
-    if ACTIVE.swap(active, Ordering::AcqRel) == active {
+pub fn setActive<'a>(_: EnvUnowned<'a>, _: JObject<'a>, foreground: bool, active: bool) {
+    FOREGROUND.store(foreground, Ordering::Release);
+    if *ACTIVE.borrow() == active {
         return;
     }
+    ACTIVE.send_replace(active);
     if !active && let Some(host) = HOST.get() {
         let host = host.clone();
         Host::spawn(async move {
@@ -29,11 +32,11 @@ pub fn setActive<'a>(_: EnvUnowned<'a>, _: JObject<'a>, active: bool) {
     }
 }
 
-pub fn active() -> bool {
-    ACTIVE.load(Ordering::Acquire)
+pub fn foreground() -> bool {
+    FOREGROUND.load(Ordering::Acquire)
 }
 pub fn check_active() -> AppResult<()> {
-    if ACTIVE.load(Ordering::Acquire) { Ok(()) } else { Err(AppError::Cancelled) }
+    if *ACTIVE.borrow() { Ok(()) } else { Err(AppError::Cancelled) }
 }
 
 static QUOTA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(4);
@@ -110,7 +113,16 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
                 json!({"mode":"local","isDesktopShell":false,"platform":"android","activeProfile":null,"connectionState":null,"serverVersion":null,"prefs":null}),
             );
         }
-        "create_stream" | "start_source_probe" => check_active()?,
+        "create_stream" | "start_source_probe" => {
+            // Subscription precedes the check. Even a quick stop/start invalidates this request.
+            let mut active = ACTIVE.subscribe();
+            check_active()?;
+            return tokio::select! {
+                biased;
+                _ = active.changed() => Err(AppError::Cancelled),
+                result = crate::commands::dispatch(&host, &cmd, args) => result,
+            };
+        }
         "update_settings" => {
             if args.pointer("/patch/storage").is_some() || args.pointer("/patch/general/watchMode").is_some_and(|v| v != "online") {
                 return Err(AppError::Cancelled);

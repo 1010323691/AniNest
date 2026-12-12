@@ -176,7 +176,10 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
                     when (action) {
                         "close" -> release()
                         "rect" -> position(a)
-                        "play" -> p?.play()
+                        "play" -> p?.let {
+                            if (it.playbackState == Player.STATE_ENDED) it.seekTo(0)
+                            it.play()
+                        }
                         "pause" -> p?.pause()
                         "seek" -> p?.seekTo(a.getLong("value"))
                         "rate" -> p?.setPlaybackSpeed(a.getDouble("value").toFloat())

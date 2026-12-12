@@ -677,7 +677,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       void qc.invalidateQueries({ queryKey: ["library-files"] });
     });
   };
-  closeRef.current = close;
+  closeRef.current = isAndroid ? closeFromUi : close;
   /** 桌面版：播放页解码不了时保存进度，用 mpv 从同一位置接着播；找不到 mpv 时显示失败提示 */
   const fallbackToMpv = async () => {
     if (hasManualSwitch()) return;
