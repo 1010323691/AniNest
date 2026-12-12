@@ -9,9 +9,9 @@ const post = (path, body) => fetch("/fixture/" + path, { method: "POST", body: J
 const state = () => fetch("/fixture/state").then(r => r.json());
 const passed = [];
 let step;
-async function wait(label, fn) {
+async function wait(label, fn, ms = 12000) {
   step = label;
-  for (let i = 0; i < 160; i++) {
+  for (let i = 0; i < ms / 75; i++) {
     const value = await fn();
     if (value) return value;
     await delay(75);
@@ -168,6 +168,22 @@ async function run() {
   });
   assert(!after.released.includes(pending[0].playbackId) && Object.keys(after.leases).length === Object.keys(before.leases).length, "preload was recreated or released");
   passed.push("single same-group preload, no premature progress and lease reuse");
+  await post("mode", {mode:"noPeersOnce"});
+  await click("revisit episode 2 for an empty swarm", () => episodeButton(2));
+  await candidate();
+  await wait("episode 2 resumes before empty swarm", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12);
+  await video().play();
+  await wait("empty swarm preload dropped", async () => {
+    const s = await state();
+    return s.stalled.length && s.released.includes(s.stalled[0]);
+  });
+  await wait("preload retried after empty swarm", () => root().querySelector('[title="Next episode ready"]'), 40000);
+  const retried = await state();
+  assert(Object.values(retried.leases).some(l => l.episodeKey === "ep:3" && l.playbackId !== retried.stalled[0] && !retried.released.includes(l.playbackId)), "preload was not recreated");
+  const healthy = Object.values(retried.leases).find(l => l.episodeKey === "ep:3" && l.playbackId !== retried.stalled[0] && !retried.released.includes(l.playbackId));
+  await click("take over the retried preload", () => episodeButton(3));
+  await wait("decode retried preload", () => video()?.src.includes("/api/stream/" + healthy.playbackId + "/") && video().currentTime > 0);
+  passed.push("preload retries after an empty swarm instead of giving up");
   await post("mode", {mode:"bufferingNext"});
   await click("return to episode 2", () => episodeButton(2));
   await candidate();
