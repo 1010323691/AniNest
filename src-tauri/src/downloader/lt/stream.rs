@@ -85,6 +85,7 @@ impl StreamBackend for LtStream {
                     wanted: f.priority > 0,
                 })
                 .collect(),
+            payload: i.payload,
             download_rate: i.download_rate,
             upload_rate: i.upload_rate,
             peers: i.num_peers,

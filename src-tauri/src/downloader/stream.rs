@@ -31,6 +31,7 @@ pub struct StreamMeta {
     pub num_pieces: i32,
     pub last_piece_size: i64,
     pub files: Vec<StreamFile>,
+    pub payload: i64,
     pub download_rate: i64,
     pub upload_rate: i64,
     pub peers: i32,

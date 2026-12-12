@@ -99,7 +99,11 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_episode_target" => online::get_episode_target, anime_id: i64, episode_key: String, refresh: Option<bool>, fallback: Option<online::Fallback>;
         "save_episode_progress" => online::save_episode_progress, anime_id: i64, episode_key: String, position: f64, duration: Option<f64>, finished: bool, seq: i64;
         "set_episode_watched" => online::set_episode_watched, anime_id: i64, episode_keys: Vec<String>, watched: bool;
-        "create_stream" => online::create_stream, anime_id: i64, episode_key: String, candidate_id: String, client_id: String, idem_key: String, fallback: Option<online::Fallback>;
+        "start_source_probe" => online::start_source_probe, anime_id:i64, episode_key:String, client_id:String, all:bool, request_id:String;
+        "get_source_probe" => online::get_source_probe, client_id:String, probe_id:String;
+        "cancel_source_probe" => online::cancel_source_probe, client_id:String, probe_id:String;
+        "report_stream_quality" => online::report_stream_quality, client_id:String, playback_id:String, waits:u32, wait_ms:u64, played_ms:u64;
+        "create_stream" => online::create_stream, anime_id: i64, episode_key: String, candidate_id: String, client_id: String, idem_key: String, fallback: Option<online::Fallback>, probe_id: Option<String>;
         "stream_heartbeat" => online::stream_heartbeat, playback_id: String, client_id: String;
         "confirm_stream_file" => online::confirm_stream_file, playback_id: String, client_id: String, file_index: i32;
         "release_stream" => online::release_stream, playback_id: String, client_id: String;

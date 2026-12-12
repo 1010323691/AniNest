@@ -107,7 +107,7 @@ async fn invoke(
         _ => {
             let scope = crate::online::scope_of_session(session_token.as_deref());
             let request = crate::online::OWNER_SCOPE.scope(scope, crate::commands::dispatch(&app.host, &cmd, args));
-            if cmd == "create_stream" && app.auth.mode().await == Mode::Stored {
+            if matches!(cmd.as_str(), "create_stream" | "start_source_probe") && app.auth.mode().await == Mode::Stored {
                 STREAM_SESSION
                     .scope((app.auth, session_token.unwrap_or_default()), request)
                     .await

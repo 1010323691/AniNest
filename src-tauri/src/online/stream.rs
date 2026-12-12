@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+pub mod probe;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
@@ -155,6 +156,7 @@ struct State {
 
 pub struct Manager {
     creating: Mutex<()>,
+    probes: probe::Pool,
     state: Mutex<State>,
     backend: Mutex<Option<Arc<dyn StreamBackend>>>,
     cache_dir: PathBuf,
@@ -184,6 +186,7 @@ impl Manager {
     pub fn new(cache_dir: PathBuf) -> Self {
         Self {
             creating: Mutex::new(()),
+            probes: Default::default(),
             state: Mutex::new(State::default()),
             backend: Mutex::new(None),
             cache_dir,
@@ -297,6 +300,8 @@ impl Manager {
                 StreamSourceOwned::File(bytes) => b.add(StreamSource::File(bytes), &sp),
             })
             .await?;
+        let handed_off = self.probes.promote(&hash).await;
+        let save_path = handed_off.unwrap_or(save_path);
         let mut st = self.state.lock().await;
         if !st.torrents.contains_key(&hash) && st.torrents.len() >= MAX_TORRENTS {
             // 先回收没有租约的种子，仍然满时拒绝
@@ -432,6 +437,7 @@ impl Manager {
     /// 撤销一组所有者的租约（登出、改密、切换宿主）；`prefix` 为空时撤销全部
     pub async fn revoke(&self, prefix: &str) -> usize {
         let mut st = self.state.lock().await;
+        self.probes.revoke(prefix).await;
         let mut n = 0;
         for l in st.leases.values_mut().filter(|l| l.owner.starts_with(prefix) && l.phase != Phase::Ended) {
             end(l, "revoked");
@@ -769,7 +775,7 @@ impl Manager {
 
     /// 在线内核与资源库内核共享宿主带宽：有在线租约时在线内核拿限额的大头，资源库内核保底；没有时资源库照常
     async fn apply_rates(&self, host: &Host, settings: &Settings) {
-        let active = self.state.lock().await.leases.values().any(|l| l.phase != Phase::Ended);
+        let active = self.state.lock().await.leases.values().any(|l| l.phase != Phase::Ended) || !self.probes.paths().await.is_empty();
         if let Some(b) = self.backend.lock().await.clone() {
             let (down, up) = rates(settings, active);
             let s = settings.clone();
@@ -801,6 +807,7 @@ impl Manager {
     async fn cache_fits(&self, candidate: Option<&str>, incoming: Option<(PathBuf, u64)>) -> bool {
         let st = self.state.lock().await;
         let mut in_use: Vec<PathBuf> = st.torrents.values().map(|t| t.save_path.clone()).collect();
+        in_use.extend(self.probes.paths().await);
         let incoming = incoming.filter(|(path, _)| !in_use.contains(path));
         if let Some((path, _)) = &incoming {
             in_use.push(path.clone());
@@ -865,6 +872,7 @@ fn rates(settings: &Settings, active: bool) -> (i32, i32) {
 }
 
 /// 创建租约时的种子来源（已下载并校验的 .torrent 或磁力）
+#[derive(Clone)]
 pub enum StreamSourceOwned {
     File(Vec<u8>),
     Magnet(String),
@@ -1198,6 +1206,7 @@ mod tests {
             num_pieces: ((offset + (1 << 20) - 1) >> 20) as i32,
             last_piece_size: offset - (((offset + (1 << 20) - 1) >> 20) - 1) * (1 << 20),
             files,
+            payload: 0,
             download_rate: 0,
             upload_rate: 0,
             peers: 0,

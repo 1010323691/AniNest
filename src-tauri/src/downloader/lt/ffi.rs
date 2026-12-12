@@ -108,6 +108,7 @@ pub mod bridge {
         /// 最后一个分片的长度
         last_piece_size: i32,
         files: Vec<LtStreamFile>,
+        payload: i64,
         download_rate: i64,
         upload_rate: i64,
         num_peers: i32,

@@ -7,6 +7,8 @@
 pub mod candidates;
 pub mod catalog;
 pub mod stream;
+pub mod history;
+pub mod heat;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

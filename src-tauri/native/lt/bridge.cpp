@@ -435,6 +435,7 @@ LtStreamInfo Session::stream_info(rust::Str hash) const {
   LtStreamInfo out;
   out.has_metadata = st.has_metadata;
   out.name = lossy(st.name);
+  out.payload = st.total_payload_download;
   out.download_rate = st.download_payload_rate;
   out.upload_rate = st.upload_payload_rate;
   out.num_peers = st.num_peers;
