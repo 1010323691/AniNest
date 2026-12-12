@@ -2,6 +2,7 @@
 use crate::core::host::Host;
 
 const TTL_SECS: i64 = 900;
+const RETENTION_SECS: i64 = 30 * 86400;
 
 #[derive(Clone, Default, Debug, sqlx::FromRow)]
 pub struct Sample {
@@ -53,12 +54,17 @@ pub async fn record(host: &Host, hash: &str, file: i32, anime_id: i64, key: &str
     .execute(&host.db)
     .await;
     let _ = sqlx::query("DELETE FROM online_probe_history WHERE measured_at < ?")
-        .bind(now - TTL_SECS * 1_000_000)
+        .bind(now - RETENTION_SECS * 1_000_000)
         .execute(&host.db)
         .await;
 }
 
 pub async fn recent(host: &Host, hash: &str, anime_id: i64, key: &str, environment: &str) -> Option<Sample> {
+    recent_file(host, hash, None, anime_id, key, environment).await
+}
+
+/// 选源前按集取最近记录；播放文件确定后只读取同一文件的测速。
+pub async fn recent_file(host: &Host, hash: &str, file: Option<i32>, anime_id: i64, key: &str, environment: &str) -> Option<Sample> {
     let now = chrono::Utc::now().timestamp_micros();
     sqlx::query_as(
         "SELECT rate, first_ms, ready, margin, (?1 - measured_at) / 1000000 AS age_secs,
@@ -67,6 +73,7 @@ pub async fn recent(host: &Host, hash: &str, anime_id: i64, key: &str, environme
             CASE WHEN playback_at >= ?2 THEN played_ms ELSE 0 END AS played_ms
          FROM online_probe_history
          WHERE measured_at BETWEEN ?2 AND ?1 AND info_hash = ?3 AND anime_id = ?4 AND episode_key = ?5 AND environment = ?6
+           AND (?7 IS NULL OR file_index = ?7)
          ORDER BY measured_at DESC LIMIT 1",
     )
     .bind(now)
@@ -75,6 +82,7 @@ pub async fn recent(host: &Host, hash: &str, anime_id: i64, key: &str, environme
     .bind(anime_id)
     .bind(key)
     .bind(environment)
+    .bind(file)
     .fetch_optional(&host.db)
     .await
     .ok()
@@ -117,7 +125,19 @@ mod tests {
         assert_eq!(read().await.unwrap().played_ms, 0);
         record(&host, "abc", 2, 3, "ep:1", "web", Sample::default()).await;
         assert_eq!(read().await.unwrap().rate, 0);
-        sqlx::query("UPDATE online_probe_history SET measured_at = 0").execute(&host.db).await.unwrap();
+        let old_file = recent_file(&host, "abc", Some(1), 3, "ep:1", "web").await.unwrap();
+        assert_eq!(old_file.rate, 12345);
+        assert!(recent_file(&host, "abc", Some(3), 3, "ep:1", "web").await.is_none());
+        sqlx::query("UPDATE online_probe_history SET measured_at = measured_at - 86400000000 * file_index * 20")
+            .execute(&host.db)
+            .await
+            .unwrap();
+        record(&host, "other", 1, 3, "ep:1", "web", Sample::default()).await;
+        let retained: Vec<i32> = sqlx::query_scalar("SELECT file_index FROM online_probe_history WHERE info_hash = 'abc'")
+            .fetch_all(&host.db)
+            .await
+            .unwrap();
+        assert_eq!(retained, [1]);
         assert!(read().await.is_none());
     }
 }
