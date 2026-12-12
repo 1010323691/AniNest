@@ -5,6 +5,8 @@ import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { formatSpeed } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { isDesktopLocal } from "@/services/runtime";
+import { remuxMkv } from "@/features/library/player-route";
 import { ipc } from "@/services/ipc";
 import type { Candidate, ProbeItem, ProbeSnapshot } from "@/types/online";
 import { clientId, newIdemKey, type EpisodeRef } from "./online-store";
@@ -76,7 +78,7 @@ export function useSourceProbe(target: EpisodeRef | null, rows: Candidate[] | un
         setFailed(true);
       }
     }
-    void receive(ipc.startSourceProbe(target.animeId, target.episodeKey, clientId, all, job.id));
+    void receive(ipc.startSourceProbe(target.animeId, target.episodeKey, clientId, all, job.id, isDesktopLocal() || !remuxMkv));
   }
 
   useEffect(() => {

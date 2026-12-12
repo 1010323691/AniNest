@@ -260,8 +260,8 @@ export const ipc = {
     call<boolean>("save_episode_progress", { animeId, episodeKey, position, duration, finished, seq }),
   setEpisodeWatched: (animeId: number, episodeKeys: string[], watched: boolean) =>
     call<void>("set_episode_watched", { animeId, episodeKeys, watched }),
-  startSourceProbe: (animeId: number, episodeKey: string, clientId: string, all: boolean, requestId: string) =>
-    call<ProbeSnapshot>("start_source_probe", { animeId, episodeKey, clientId, all, requestId }),
+  startSourceProbe: (animeId: number, episodeKey: string, clientId: string, all: boolean, requestId: string, allowMkv: boolean) =>
+    call<ProbeSnapshot>("start_source_probe", { animeId, episodeKey, clientId, all, requestId, allowMkv }),
   getSourceProbe: (clientId: string, probeId: string) => call<ProbeSnapshot>("get_source_probe", { clientId, probeId }),
   cancelSourceProbe: (clientId: string, probeId: string) => call<void>("cancel_source_probe", { clientId, probeId }),
   reportStreamQuality: (clientId: string, playbackId: string, waits: number, waitMs: number, playedMs: number) =>

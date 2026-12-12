@@ -1181,7 +1181,7 @@ fn newest_mtime(p: &Path) -> Option<std::time::SystemTime> {
 mod tests {
     use super::*;
 
-    fn meta(files: &[(&str, i64)]) -> StreamMeta {
+    pub(super) fn meta(files: &[(&str, i64)]) -> StreamMeta {
         let mut offset = 0;
         let files = files
             .iter()

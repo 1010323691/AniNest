@@ -211,7 +211,15 @@ pub(crate) async fn load_source(
 
 use crate::online::stream::probe::Snapshot;
 
-pub async fn start_source_probe(state: &Host, anime_id: i64, episode_key: String, client_id: String, all: bool, request_id: String) -> AppResult<Snapshot> {
+pub async fn start_source_probe(
+    state: &Host,
+    anime_id: i64,
+    episode_key: String,
+    client_id: String,
+    all: bool,
+    request_id: String,
+    allow_mkv: Option<bool>,
+) -> AppResult<Snapshot> {
     let key = EpisodeKey::parse(&episode_key)?;
     let owner = stream_owner(&client_id)?;
     let settings = state.settings.read().await;
@@ -219,7 +227,10 @@ pub async fn start_source_probe(state: &Host, anime_id: i64, episode_key: String
         return Err(AppError::conflict_t("onlineClosed", "自动测速已关闭"));
     }
     drop(settings);
-    state.online.start_probe(state, owner, request_id, anime_id, key, all).await
+    state
+        .online
+        .start_probe(state, owner, request_id, anime_id, key, all, allow_mkv.unwrap_or(true))
+        .await
 }
 pub async fn get_source_probe(state: &Host, client_id: String, probe_id: String) -> AppResult<Snapshot> {
     state.online.snapshot(&stream_owner(&client_id)?, &probe_id).await

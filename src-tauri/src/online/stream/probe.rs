@@ -32,7 +32,7 @@ impl Item {
     fn good(&self) -> bool {
         self.ready && self.margin.is_some_and(|m| m >= 3.) && self.first_ms.is_some_and(|ms| ms <= 4000)
     }
-    fn score(&self) -> (u8, u8, bool) {
+    fn score(&self) -> (u8, u8, bool, i64) {
         let evidence = match self.state {
             "measured" if self.ready => 5,
             "measured" => 4,
@@ -50,7 +50,12 @@ impl Item {
         } else {
             0
         };
-        (evidence, tier, self.first_ms.is_some_and(|ms| ms <= 4000))
+        (
+            evidence,
+            tier,
+            self.first_ms.is_some_and(|ms| ms <= 4000),
+            if tier == 3 { 0 } else { self.rate },
+        )
     }
 }
 #[derive(Clone, Serialize)]
@@ -60,16 +65,39 @@ pub struct Snapshot {
     done: bool,
     items: Vec<Item>,
 }
+impl Snapshot {
+    fn finish(&mut self) {
+        self.done = true;
+        for item in &mut self.items {
+            item.recommended = false;
+            if matches!(item.state, "pending" | "testing") {
+                item.state = "skipped";
+            }
+        }
+        self.items.sort_by_key(|item| std::cmp::Reverse(item.score()));
+        if let Some(top) = self.items.first_mut() {
+            top.recommended = match top.state {
+                "measured" => top.ready || top.rate > 0,
+                "history" => top.ready,
+                _ => false,
+            };
+        }
+    }
+}
+
 struct Job {
     owner: String,
     anime: i64,
     key: EpisodeKey,
     all: bool,
+    allow_mkv: bool,
     epoch: u64,
     snapshot: Mutex<Snapshot>,
     heartbeat: Mutex<Instant>,
     cancel: CancellationToken,
     sources: Mutex<HashMap<String, (String, StreamSourceOwned)>>,
+    // Keep only the best completed transfer alive for selection.
+    warm: Mutex<Option<(Item, String)>>,
 }
 impl Job {
     async fn update(&self, item: Item) {
@@ -82,6 +110,7 @@ impl Job {
 struct Handle {
     path: PathBuf,
     refs: usize,
+    ready: bool,
     episode: (i64, String),
 }
 #[derive(Default)]
@@ -114,7 +143,26 @@ fn env() -> &'static str {
 }
 
 impl Manager {
-    pub async fn start_probe(&self, host: &Host, owner: String, id: String, anime: i64, key: EpisodeKey, all: bool) -> AppResult<Snapshot> {
+    async fn probe_limit(&self, configured: u32) -> usize {
+        if self
+            .state
+            .lock()
+            .await
+            .leases
+            .values()
+            .any(|l| !matches!(l.phase, Phase::Ended | Phase::Failed | Phase::Complete))
+        {
+            return 1;
+        }
+        match configured {
+            2 => 2,
+            10 => 10,
+            _ => 5,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_probe(&self, host: &Host, owner: String, id: String, anime: i64, key: EpisodeKey, all: bool, allow_mkv: bool) -> AppResult<Snapshot> {
         if id.is_empty() || id.len() > 96 {
             return Err(AppError::validation("requestId", "测速标识无效"));
         }
@@ -141,11 +189,13 @@ impl Manager {
             anime,
             key,
             all,
+            allow_mkv,
             epoch: host.gate.epoch(),
             snapshot: Mutex::new(snapshot.clone()),
             heartbeat: Mutex::new(Instant::now()),
             cancel: CancellationToken::new(),
             sources: Default::default(),
+            warm: Default::default(),
         });
         jobs.insert(owner, j.clone());
         drop(jobs);
@@ -157,29 +207,33 @@ impl Manager {
             loop {
                 tokio::select! {
                     res=&mut task,if !finished=>{
-                        finished=true;
-                        if let Err(e)=res{tracing::debug!(error=%e,"测速停止");}
-                        let mut snap=j.snapshot.lock().await;
-                        snap.done=true;
-                        for i in &mut snap.items{
-                            if matches!(i.state,"pending"|"testing"){i.state="skipped";}
+                        finished = true;
+                        if let Err(e) = res {
+                            tracing::debug!(error = %e, "测速停止");
                         }
-                        snap.items.sort_by_key(|i|std::cmp::Reverse(i.score()));
-                        if let Some(top)=snap.items.first_mut().filter(|i|i.state=="measured" && (i.ready||i.rate>0)){
-                            top.recommended=true;
-                        }
+                        j.snapshot.lock().await.finish();
                     }
                     _=j.cancel.cancelled()=>break,
                     _=h.cancel_token().cancelled()=>break,
                     _=tokio::time::sleep(Duration::from_secs(1))=>{
                         let settings=h.settings.read().await;
-                        if j.heartbeat.lock().await.elapsed()>TTL || h.gate.epoch()!=j.epoch || settings.general.watch_mode!=crate::config::WatchMode::Online || (!j.all && !settings.general.auto_probe){break;}
+                        if j.heartbeat.lock().await.elapsed() > TTL
+                            || h.gate.epoch() != j.epoch
+                            || settings.general.watch_mode != crate::config::WatchMode::Online
+                            || (!j.all && !settings.general.auto_probe)
+                        {
+                            break;
+                        }
                     }
                 }
             }
             j.cancel.cancel();
             if !finished {
                 let _ = task.await;
+            }
+            if let Some((_, hash)) = j.warm.lock().await.take() {
+                let settings = h.settings.read().await.clone();
+                h.online.detach_probe(&settings, hash).await;
             }
             h.online.probes.jobs.lock().await.retain(|_, active| !Arc::ptr_eq(active, &j));
         });
@@ -220,7 +274,7 @@ impl Manager {
         let key = l.key.to_string();
         let rate = st.torrents.get(&hash).and_then(|t| t.meta.as_ref()).map_or(0, |m| m.download_rate);
         drop(st);
-        let mut sample = history::recent(host, &hash, anime, &key, env()).await.unwrap_or_default();
+        let mut sample = history::recent_file(host, &hash, Some(index), anime, &key, env()).await.unwrap_or_default();
         if sample.rate == 0 {
             sample.rate = rate;
         }
@@ -278,12 +332,12 @@ impl Manager {
             _=j.cancel.cancelled()=>return Ok(()),
             l=candidates::episode_candidates(host,j.anime,&j.key,false)=>l?,
         };
-        let cfg = host.settings.read().await.general.clone();
-        let cap = match cfg.probe_concurrency {
-            2 => 2,
-            10 => 10,
-            _ => 5,
-        };
+        let settings = host.settings.read().await.clone();
+        let cfg = settings.general;
+        let mut cap = self.probe_limit(cfg.probe_concurrency).await;
+        if cfg.probe_concurrency == 0 && (1..=4096).contains(&settings.download.max_download_kib) {
+            cap = cap.min(2);
+        }
         let mut budget = i64::from(cfg.probe_budget_mib.clamp(8, 256)) << 20;
         let mut queue = Vec::new();
         let mut items = Vec::new();
@@ -294,6 +348,9 @@ impl Manager {
                 state: "skipped",
                 ..Default::default()
             };
+            if j.cancel.is_cancelled() {
+                return Ok(());
+            }
             if c.trusted && c.match_state != candidates::MatchState::NeedsReview {
                 let r = candidates::resolve(host, j.anime, &j.key, &c.id).await?;
                 let mut score = 0;
@@ -303,6 +360,7 @@ impl Manager {
                 {
                     score = prior(&old);
                     item.state = "history";
+                    item.recommended = score > 0 && old.ready && !items.iter().any(|i: &Item| i.recommended);
                     item.age_secs = Some(old.age_secs);
                     item.margin = old.margin;
                     item.rate = old.rate;
@@ -390,7 +448,7 @@ impl Manager {
         if st.torrents.contains_key(&hash) {
             return Ok(None);
         }
-        let busy = st.leases.values().any(|l| l.phase != Phase::Ended);
+        let busy = st.leases.values().any(|l| !matches!(l.phase, Phase::Ended | Phase::Failed | Phase::Complete));
         drop(st);
         let episode = (job.anime, job.key.to_string());
         let mut handles = self.probes.handles.lock().await;
@@ -400,13 +458,21 @@ impl Manager {
             }
             existing.refs += 1;
         } else {
-            let max = if busy { 2 } else { cap };
-            if handles.len() >= max {
+            let max = if busy { 1 } else { cap };
+            if handles.values().filter(|v| !v.ready).count() >= max || handles.len() >= 20 {
                 drop(handles);
                 self.call(settings, move |b| b.remove(&hash, false)).await?;
                 return Ok(None);
             }
-            handles.insert(hash.clone(), Handle { path, refs: 1, episode });
+            handles.insert(
+                hash.clone(),
+                Handle {
+                    path,
+                    refs: 1,
+                    ready: false,
+                    episode,
+                },
+            );
             crate::online::mark_in_use(&hash, true);
         }
         Ok(Some(hash))
@@ -462,14 +528,19 @@ impl Manager {
             };
             history::record(host, &hash, index, job.anime, &job.key.to_string(), env(), sample).await;
         }
-        if item.ready && !job.all && !job.cancel.is_cancelled() && (item.good() || cap == 10) {
-            let h = host.clone();
-            let cancel = job.cancel.clone();
-            Host::spawn(async move {
-                tokio::select! {_=cancel.cancelled()=>{},_=tokio::time::sleep(TTL)=>{}}
-                h.online.detach_probe(&settings, hash).await;
-            });
-        } else {
+        let mut release = Some((item.candidate_id.clone(), hash));
+        if item.ready && outcome.is_ok() && !job.cancel.is_cancelled() {
+            let mut warm = job.warm.lock().await;
+            if warm.as_ref().is_none_or(|(current, _)| item.score() > current.score()) {
+                let (_, hash) = release.take().expect("probe owns a reference");
+                if let Some(handle) = self.probes.handles.lock().await.get_mut(&hash) {
+                    handle.ready = true;
+                }
+                release = warm.replace((item.clone(), hash)).map(|(prev, old)| (prev.candidate_id, old));
+            }
+        }
+        if let Some((id, hash)) = release {
+            job.sources.lock().await.remove(&id);
             self.detach_probe(&settings, hash).await;
         }
         outcome.map(|_| ())
@@ -546,6 +617,10 @@ impl Manager {
                     return Err(expired());
                 }
                 let file = meta.files.iter().find(|f| f.index == index).ok_or_else(expired)?;
+                if !job.allow_mkv && file.path.to_ascii_lowercase().ends_with(".mkv") {
+                    item.state = "skipped";
+                    return Err(expired());
+                }
                 let pieces = probe_pieces(&meta, file);
                 if pieces.is_empty() || meta.piece_length > LIMIT {
                     item.state = "skipped";
@@ -606,6 +681,53 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn finish_selects_a_single_verified_winner_and_preserves_fallback_order() {
+        let mut snap = Snapshot {
+            probe_id: "request".into(),
+            done: false,
+            items: vec![
+                Item {
+                    candidate_id: "old".into(),
+                    state: "history",
+                    recommended: true,
+                    ready: true,
+                    ..Default::default()
+                },
+                Item {
+                    candidate_id: "slow".into(),
+                    state: "measured",
+                    rate: 20,
+                    ..Default::default()
+                },
+                Item {
+                    candidate_id: "fast".into(),
+                    state: "measured",
+                    rate: 80,
+                    ..Default::default()
+                },
+                Item {
+                    candidate_id: "pending".into(),
+                    state: "testing",
+                    ..Default::default()
+                },
+            ],
+        };
+        snap.finish();
+        assert!(snap.done);
+        assert_eq!(snap.items[0].candidate_id, "fast");
+        assert_eq!(snap.items.iter().filter(|item| item.recommended).count(), 1);
+        assert_eq!(snap.items.last().unwrap().state, "skipped");
+    }
+    #[test]
+    fn probe_ranges_exclude_middle_and_deduplicate_short_files() {
+        let mut meta = super::super::tests::meta(&[("video.mp4", 20 << 20)]);
+        meta.piece_length = 1 << 20;
+        meta.num_pieces = 20;
+        assert_eq!(probe_pieces(&meta, &meta.files[0]), vec![0, 1, 2, 3, 16, 17, 18, 19]);
+        meta.files[0].size = 5 << 20;
+        assert_eq!(probe_pieces(&meta, &meta.files[0]), vec![0, 1, 2, 3, 4]);
+    }
     #[test]
     fn parse_times() {
         assert_eq!(duration_seconds("00:23:40"), Some(1420.));
