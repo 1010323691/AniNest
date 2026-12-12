@@ -161,6 +161,17 @@ impl Http {
         Err(last_err.unwrap_or_else(|| AppError::Network("请求失败".into())))
     }
 
+    /// 探测只发一个请求，限制响应体，失败视为没有热度数据。
+    pub(crate) async fn tracker_scrape(&self, url: &str) -> Option<Vec<u8>> {
+        ensure_public(url).await.ok()?;
+        let client = self.public_client.read().ok()?.clone();
+        let response = client.get(url).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        read_limited(response, 16 * 1024).await.ok()
+    }
+
     /// 只发一次、不重试，返回状态码与响应正文（推送通知用：服务的错误说明在正文里）。
     /// 错误信息不含请求地址：地址里可能带令牌
     pub async fn send_once(&self, build: impl FnOnce(&Client) -> reqwest::RequestBuilder) -> AppResult<(u16, String)> {
@@ -439,7 +450,14 @@ fn build_client(network: &NetworkSettings, public_only: bool) -> AppResult<Clien
         // 域名解析结果在实际连接时过滤：重定向到解析为内网的域名、或两次解析结果不同（DNS 重绑定）都会被拒绝
         builder = builder.dns_resolver(PublicResolver);
         builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 10 {
+            // 公开 tracker 白名单只允许原始地址，不跟随重定向转交 info_hash。
+            if attempt
+                .previous()
+                .first()
+                .is_some_and(|url| url.path() == "/scrape" && url.query().is_some_and(|q| q.starts_with("info_hash=")))
+            {
+                attempt.stop()
+            } else if attempt.previous().len() >= 10 {
                 attempt.error("重定向次数过多")
             } else if attempt.url().host_str().is_some_and(host_is_private_literal) {
                 attempt.error("重定向到本机或局域网地址，已拒绝")

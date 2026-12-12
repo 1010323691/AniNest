@@ -497,6 +497,9 @@ pub struct FoundRelease {
     pub title: String,
     #[serde(skip)]
     pub torrent_url: String,
+    /// RSS 声明的活跃做种与下载人数；缺失与明确的零分开处理。
+    pub seeds: Option<u32>,
+    pub leechers: Option<u32>,
     /// 规范化的小写十六进制 info hash（v1 40 位或 v2 64 位）；未知时为空，取得真实元数据后再归并
     pub info_hash: Option<String>,
     pub size: Option<i64>,
@@ -2179,6 +2182,8 @@ impl SubscriptionService<'_> {
             });
             if let Some(r) = dup {
                 r.trusted |= trusted;
+                r.seeds = r.seeds.or(item.seeds);
+                r.leechers = r.leechers.or(item.leechers);
                 if let Some(site) = site
                     && r.site.as_deref() != Some(site)
                     && !r.also_on.iter().any(|s| s == site)
@@ -2192,6 +2197,8 @@ impl SubscriptionService<'_> {
                 title: item.title.clone(),
                 torrent_url: item.torrent_url.clone(),
                 info_hash: hash,
+                seeds: item.seeds,
+                leechers: item.leechers,
                 size: item.size.and_then(|s| i64::try_from(s).ok()),
                 published_at: item.published_at.map(|d| d.to_rfc3339()),
                 site: site.map(str::to_owned),
@@ -3095,6 +3102,8 @@ mod tests {
             title: title.into(),
             link: None,
             torrent_url: "magnet:?xt=urn:btih:x".into(),
+            seeds: None,
+            leechers: None,
             info_hash: None,
             size: None,
             published_at: chrono::DateTime::parse_from_rfc3339(published).ok().map(|d| d.with_timezone(&Utc)),

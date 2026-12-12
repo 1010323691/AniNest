@@ -328,6 +328,8 @@ mod tests {
             guid: title.into(),
             title: title.into(),
             torrent_url: "magnet:?xt=urn:btih:x".into(),
+            seeds: None,
+            leechers: None,
             info_hash: hash.map(str::to_owned),
             size: None,
             published_at: None,
