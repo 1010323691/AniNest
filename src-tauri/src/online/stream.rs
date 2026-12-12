@@ -1198,7 +1198,19 @@ fn managed(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_dir()) && path.join(MARKER).symlink_metadata().is_ok_and(|m| m.is_file())
 }
 
+// libtorrent tears a removed torrent down asynchronously. A late block write or
+// part-file flush can recreate its directory after the sweep, without the
+// marker. Only names produced by source_dir qualify, so foreign data is safe.
+fn orphaned(path: &Path) -> bool {
+    let ours = |n: &str| n.len() == 20 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    path.file_name().and_then(|n| n.to_str()).is_some_and(ours) && path.symlink_metadata().is_ok_and(|m| m.is_dir()) && !managed(path)
+}
+
 async fn prepare_cache(path: &Path) -> AppResult<()> {
+    // Never adopt a stale part file. Its header maps pieces that were not written.
+    if orphaned(path) {
+        tokio::fs::remove_dir_all(path).await?;
+    }
     match tokio::fs::create_dir(path).await {
         Ok(()) => tokio::fs::write(path.join(MARKER), b"").await?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && managed(path) => {}
@@ -1220,7 +1232,7 @@ fn clean_dir(dir: &Path, in_use: &[PathBuf], need: u64) -> Option<usize> {
     let mut total = 0u64;
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
-        if !managed(&path) {
+        if !managed(&path) && !orphaned(&path) {
             continue;
         }
         if !in_use.contains(&path) {
@@ -1418,5 +1430,17 @@ mod tests {
         assert!(!managed(&foreign));
         purge_abandoned(tmp.path().to_owned()).await;
         assert!(!cache.exists() && foreign.exists());
+        // A removed torrent flushed its part file after the sweep.
+        let late = tmp.path().join(source_dir(&StreamSourceOwned::Magnet("magnet:?xt=urn:btih:late".into())));
+        for reuse in [true, false] {
+            std::fs::create_dir(&late).unwrap();
+            std::fs::write(late.join(".late.parts"), b"stale").unwrap();
+            if reuse {
+                prepare_cache(&late).await.unwrap();
+                assert!(managed(&late) && !late.join(".late.parts").exists());
+            }
+            purge_abandoned(tmp.path().to_owned()).await;
+            assert!(!late.exists() && foreign.exists());
+        }
     }
 }
