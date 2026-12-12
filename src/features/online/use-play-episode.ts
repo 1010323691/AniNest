@@ -6,8 +6,8 @@ import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { MediaFile } from "@/types/library";
 import type { PlayTarget } from "@/types/online";
-import { useWebPlayer } from "@/features/library/web-player";
-import { clientId, useOnlinePlayer, useSourcePicker, type EpisodeRef } from "./online-store";
+import { beginSelection } from "@/features/library/player-state";
+import { useSourcePicker, type EpisodeRef } from "./online-store";
 
 export const candidatesKey = (animeId: number, key: string, fallback?: number) => ["episode-candidates", animeId, key, fallback ?? null] as const;
 
@@ -15,14 +15,6 @@ export const candidatesKey = (animeId: number, key: string, fallback?: number) =
 export async function localFile(animeId: number, mediaId: number): Promise<MediaFile | null> {
   const list = await ipc.listLibraryFiles(animeId, "").catch(() => [] as MediaFile[]);
   return list.find((f) => f.id === mediaId) ?? null;
-}
-
-/** 结束当前在线会话（换集、换到本地播放、关闭） */
-export function closeOnlineSession() {
-  const s = useOnlinePlayer.getState().session;
-  if (!s) return;
-  useOnlinePlayer.setState({ session: null });
-  void ipc.releaseStream(s.lease.playbackId, clientId).catch(() => {});
 }
 
 /**
@@ -35,12 +27,14 @@ export function usePlayEpisode() {
   const play = usePlay();
   return useMutation<void, AppError, EpisodeRef>({
     mutationFn: async (ref) => {
+      const active = beginSelection();
       const target: PlayTarget = await ipc.getEpisodeTarget(ref.animeId, ref.episodeKey, false, ref.fallbackMediaId);
+      if (!active()) return;
       if (target.kind === "local") {
         const file = await localFile(ref.animeId, target.mediaId);
+        if (!active()) return;
         if (file) {
-          closeOnlineSession();
-          play.mutate(file);
+          await play.mutateAsync(file);
           return;
         }
       }
@@ -54,8 +48,3 @@ export function usePlayEpisode() {
     onError: (e) => toast.error(t("online.targetFailed"), e.message),
   });
 }
-
-/** 播放页里本地文件打开时关掉在线播放，反之亦然，避免两边同时出声 */
-useWebPlayer.subscribe((s, prev) => {
-  if (s.file && !prev.file) closeOnlineSession();
-});

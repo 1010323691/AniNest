@@ -1,12 +1,12 @@
+import { PlaybackVideo } from "@/features/library/playback-video";
 import type { TFunction } from "i18next";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type RefObject, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Loader2, MonitorPlay, RefreshCw, Repeat, X } from "lucide-react";
+import { Loader2, MonitorPlay, RefreshCw, Repeat } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useSettings } from "@/hooks/useSettings";
 import { formatBytes, formatSpeed } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { isDesktopLocal, mediaHref } from "@/services/runtime";
@@ -14,11 +14,9 @@ import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { SubtitleTrack } from "@/types/library";
 import type { LeaseView, PlayCatalog } from "@/types/online";
-import { PlayerControls, useControlsVisible } from "@/features/library/web-player-controls";
 import { isMac, remuxMkv } from "@/features/library/player-route";
-import { SUB_OFF } from "@/features/library/web-subtitles";
-import { clientId, episodeLabel, useOnlinePlayer, useSourcePicker, type OnlineSession } from "./online-store";
-import { closeOnlineSession, usePlayEpisode } from "./use-play-episode";
+import { clientId, type OnlineSession } from "./online-store";
+import { finishHandoff, useWebPlayer } from "../library/player-state";
 
 const SAVE_EVERY = 5;
 /** 准备阶段轮询状态；可播后只按租约心跳间隔续约 */
@@ -28,26 +26,33 @@ const HEARTBEAT_MS = 15_000;
 const RETRY_DELAYS = [1500, 3000, 6000, 10_000, 15_000, 20_000];
 
 /** 浏览器能不能直接播这个封装：WebKit 播不了 MKV（在线来源没有完整文件，不能转封装成 HLS） */
-function browserCanPlay(path: string): boolean {
+export function browserCanPlay(path: string): boolean {
   if (/\.mkv$/i.test(path)) return !remuxMkv;
   if (/\.(mp4|m4v|mov|webm)$/i.test(path)) return true;
   return !isMac;
 }
 
-const streamBase = (l: LeaseView) => mediaHref(`/api/stream/${l.playbackId}/${l.token}`);
+export const streamBase = (l: LeaseView) => mediaHref(`/api/stream/${l.playbackId}/${l.token}`);
 
-/** 在线播放页：边下边播宿主的在线会话，进度写入剧集级记录 */
-export function OnlinePlayer() {
-  const session = useOnlinePlayer((s) => s.session);
-  if (!session) return null;
-  return <OnlineStage key={session.lease.playbackId} session={session} />;
+export interface StreamActions {
+  save: (finished: boolean) => Promise<void>;
 }
 
-function OnlineStage({ session }: { session: OnlineSession }) {
+export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPlaying, onEnd, changeSource, style, fullscreen }: {
+  session: OnlineSession;
+  video: RefObject<HTMLVideoElement | null>;
+  actions: RefObject<StreamActions | null>;
+  subtitle: string;
+  onTracks: (tracks: SubtitleTrack[]) => void;
+  onPlaying: (playing: boolean) => void;
+  onEnd: () => void;
+  changeSource: () => void;
+  style?: CSSProperties;
+  fullscreen: () => void;
+}) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const settings = useSettings().data;
-  const playEpisode = usePlayEpisode();
   const { ref } = session;
   const [lease, updateLease] = useState<LeaseView>(session.lease);
   // 以宿主采样值为基准，只用客户端单调时钟计时。忽略乱序心跳，连续回调也分配不同序号。
@@ -72,25 +77,17 @@ function OnlineStage({ session }: { session: OnlineSession }) {
   const [waiting, setWaiting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState(false);
-  const [webFull, setWebFull] = useState(false);
-  const [isFull, setIsFull] = useState(false);
-  const [sub, setSub] = useState<string>(SUB_OFF);
-  const video = useRef<HTMLVideoElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
   const lastSaved = useRef(0);
   const retries = useRef(0);
+  const reload = useRef(0);
   /** 最后一个确认过的播放位置：重连、换源后从这里接着播 */
   const lastPos = useRef<number | null>(ref.resumeAt ?? null);
-  const handedOff = useRef(false);
   const catalog = useQuery<PlayCatalog>({ queryKey: queryKeys.playCatalog(ref.animeId), queryFn: () => ipc.getPlayCatalog(ref.animeId), staleTime: 30_000 }).data;
   const episode = catalog?.episodes.find((e) => e.key === ref.episodeKey);
   const resume = settings?.player.resumePlayback ?? true;
-  const autoPlayNext = settings?.player.autoPlayNext ?? true;
-  const controlsVisible = useControlsVisible(stage, video, lease.playbackId);
-  const title = [episodeLabel(ref.episodeKey, t), episode?.title || ref.episodeTitle].filter(Boolean).join(" ");
   const ready = lease.phase === "ready" || lease.phase === "complete";
   const tracks: SubtitleTrack[] = lease.subtitles ?? [];
-  const subTrack = tracks.find((x) => x.id === sub) ?? null;
+  const subTrack = tracks.find((x) => x.id === subtitle) ?? null;
 
   // 状态轮询兼心跳：准备阶段 1.5 秒一次，可播后按租约心跳间隔
   useEffect(() => {
@@ -127,10 +124,7 @@ function OnlineStage({ session }: { session: OnlineSession }) {
     // toMpv 依赖的状态都在 lease 里
   }, [ready, src, lease.file]);
 
-  // 默认字幕：第一条外挂文字字幕
-  useEffect(() => {
-    if (sub === SUB_OFF && tracks.length) setSub(tracks[0]?.id ?? SUB_OFF);
-  }, [tracks.length]);
+  useEffect(() => { onTracks(lease.subtitles ?? []); }, [lease.subtitles, onTracks]);
 
   // ASS 字幕交给 JASSUB 画（后备中文字体由宿主提供）
   useEffect(() => {
@@ -157,16 +151,9 @@ function OnlineStage({ session }: { session: OnlineSession }) {
     };
   }, [src, subTrack?.id]);
 
-  // 全屏状态同步
-  useEffect(() => {
-    const on = () => setIsFull(!!document.fullscreenElement && document.fullscreenElement === stage.current);
-    document.addEventListener("fullscreenchange", on);
-    return () => document.removeEventListener("fullscreenchange", on);
-  }, []);
-
   const save = (finished: boolean) => {
     const v = video.current;
-    if (!v || !Number.isFinite(v.currentTime) || (v.currentTime < 1 && !finished)) return Promise.resolve();
+    if (!v || (!finished && v.ended) || !Number.isFinite(v.currentTime) || (v.currentTime < 1 && !finished)) return Promise.resolve();
     lastSaved.current = v.currentTime;
     lastPos.current = v.currentTime;
     return ipc
@@ -175,15 +162,7 @@ function OnlineStage({ session }: { session: OnlineSession }) {
       .catch(() => {});
   };
 
-  const refreshProgress = () => {
-    void qc.invalidateQueries({ queryKey: queryKeys.playCatalog(ref.animeId) });
-    void qc.invalidateQueries({ queryKey: queryKeys.subscriptions });
-  };
-
-  const close = () => {
-    void save(false).then(refreshProgress);
-    closeOnlineSession();
-  };
+  useImperativeHandle(actions, () => ({ save }));
 
   // 离开页面（关闭标签页、刷新）时尽量释放；释放不到由宿主的租约超时回收
   useEffect(() => {
@@ -201,12 +180,18 @@ function OnlineStage({ session }: { session: OnlineSession }) {
       setUnsupported(true);
       return;
     }
+    const active = () => {
+      const source = useWebPlayer.getState().source;
+      return source?.kind === "online" && source.session === session;
+    };
+    if (!active()) return;
     await save(false);
+    if (!active()) return;
     try {
       await ipc.playStreamExternal(lease.playbackId, clientId);
-      handedOff.current = true;
+
       // 租约已归 mpv：只关页面，不释放
-      useOnlinePlayer.setState({ session: null });
+      finishHandoff(session);
       if (unsupportedHere) toast.info(t("player.mpvHandoff"));
       void qc.invalidateQueries({ queryKey: ["player"] });
     } catch (e) {
@@ -216,6 +201,8 @@ function OnlineStage({ session }: { session: OnlineSession }) {
   };
 
   /** 数据暂缺或连接中断：保留位置，按退避重连；超过上限才提示 */
+  const retryTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(retryTimer.current), [expired]);
   const reconnect = () => {
     const v = video.current;
     if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) lastPos.current = v.currentTime;
@@ -226,9 +213,10 @@ function OnlineStage({ session }: { session: OnlineSession }) {
     }
     retries.current += 1;
     setWaiting(true);
-    setTimeout(() => {
+    window.clearTimeout(retryTimer.current);
+    retryTimer.current = window.setTimeout(() => {
       if (!video.current || expired) return;
-      setSrc(`${streamBase(lease)}/media?r=${retries.current}`);
+      setSrc(`${streamBase(lease)}/media?r=${++reload.current}`);
     }, delay);
   };
 
@@ -238,111 +226,16 @@ function OnlineStage({ session }: { session: OnlineSession }) {
     reconnect();
   };
 
-  const changeSource = async () => {
-    const current = video.current;
-    current?.pause();
-    const resumeAt = current && Number.isFinite(current.currentTime) && current.currentTime > 0 ? current.currentTime : lastPos.current;
-    await save(false);
-    refreshProgress();
-    if (useOnlinePlayer.getState().session !== session) return;
-    closeOnlineSession();
-    useSourcePicker.setState({ target: { ...ref, resumeAt: resumeAt ?? undefined } });
-  };
-
-  const nextEpisode = () => {
-    if (!catalog) return null;
-    const i = catalog.episodes.findIndex((e) => e.key === ref.episodeKey);
-    const next = i >= 0 ? catalog.episodes.slice(i + 1).find((e) => e.aired && e.kind === episode?.kind) : null;
-    return next ?? null;
-  };
-  const prevEpisode = () => {
-    if (!catalog) return null;
-    const i = catalog.episodes.findIndex((e) => e.key === ref.episodeKey);
-    return i > 0 ? ([...catalog.episodes.slice(0, i)].reverse().find((e) => e.kind === episode?.kind) ?? null) : null;
-  };
-  const goTo = (key: string, episodeTitle: string) => {
-    void save(false).then(() => {
-      closeOnlineSession();
-      playEpisode.mutate({ animeId: ref.animeId, episodeKey: key, animeTitle: ref.animeTitle, episodeTitle });
-    });
-  };
-  const next = nextEpisode();
-  const prev = prevEpisode();
-
-  const ended = () => {
-    void save(true).then(() => {
-      void qc.invalidateQueries({ queryKey: ["play-catalog"] });
-      if (autoPlayNext && next) goTo(next.key, next.title);
-    });
-  };
-
-  const fullscreen = () => {
-    if (!document.fullscreenEnabled) return setWebFull(!webFull);
-    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    else void stage.current?.requestFullscreen().catch(() => {});
-  };
-
-  // 空格、方向键、F：与本地播放页一致
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const v = video.current;
-      const typing = e.target instanceof Element && !!e.target.closest("input, textarea, select, [contenteditable], [role=listbox], [role=menu]");
-      if (!v || e.altKey || e.ctrlKey || e.metaKey || typing) return;
-      if (e.key === " " || e.key === "k") {
-        e.preventDefault();
-        if (v.paused || v.ended) void v.play().catch(() => {});
-        else v.pause();
-      } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-        e.preventDefault();
-        v.currentTime = Math.max(0, v.currentTime + (e.key === "ArrowRight" ? 5 : -5));
-      } else if (e.key === "f" || e.key === "F") {
-        e.preventDefault();
-        fullscreen();
-      } else if (e.key === "Escape" && webFull && !document.fullscreenElement) {
-        setWebFull(false);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
-
   const status = statusText(lease, t);
   const showOverlay = expired || !!failure || unsupported || lease.phase === "failed" || lease.phase === "selectFile" || !ready || waiting;
 
   return (
-    <div role="dialog" aria-label={title} className="dark fixed inset-0 z-50 flex flex-col bg-black text-white">
-      {!webFull && !isFull && (
-        <header className="flex h-12 shrink-0 items-center gap-2 px-3 pt-[env(safe-area-inset-top)]">
-          <Button variant="ghost" size="sm" className="text-white hover:bg-white/10" onClick={close} aria-label={t("common.close")}>
-            <ArrowLeft />
-          </Button>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium">{ref.animeTitle}</p>
-            <p className="truncate text-xs text-white/60">
-              {title}
-              {lease.file && ` · ${lease.file.path.split("/").pop()}`}
-            </p>
-          </div>
-          <span className="hidden text-xs text-white/60 tabular-nums sm:block">{t("online.peers", { peers: lease.peers, speed: formatSpeed(lease.downloadRate) })}</span>
-          <Button variant="ghost" size="sm" className="text-white hover:bg-white/10" onClick={changeSource}>
-            <Repeat />
-            <span className="mobile:hidden">{t("online.changeSource")}</span>
-          </Button>
-        </header>
-      )}
-      <div ref={stage} className="relative min-h-0 flex-1 bg-black">
-        {src && (
-          <video
+    <>
+          <PlaybackVideo
             ref={video}
-            src={src}
-            autoPlay
-            playsInline
-            className="size-full"
-            onClick={(e) => {
-              const v = e.currentTarget;
-              if (v.paused || v.ended) void v.play().catch(() => {});
-              else v.pause();
-            }}
+            src={src ?? undefined}
+            autoPlay={!ref.startPaused || reload.current > 0}
+            style={style}
             onDoubleClick={fullscreen}
             onLoadedMetadata={(e) => {
               const el = e.currentTarget;
@@ -355,6 +248,7 @@ function OnlineStage({ session }: { session: OnlineSession }) {
                 el.currentTime = start;
               }
             }}
+            onPlay={() => onPlaying(true)}
             onWaiting={() => setWaiting(true)}
             onPlaying={() => {
               setWaiting(false);
@@ -365,12 +259,12 @@ function OnlineStage({ session }: { session: OnlineSession }) {
               const now = e.currentTarget.currentTime;
               if (Math.abs(now - lastSaved.current) >= SAVE_EVERY) void save(false);
             }}
-            onPause={() => void save(false)}
+            onPause={() => { onPlaying(false); if (!video.current?.ended) void save(false); }}
             onEnded={(e) => {
               // 数据中断时浏览器可能误报结束：离时长还远就当作暂缺重连
               const el = e.currentTarget;
-              if (Number.isFinite(el.duration) && el.currentTime < el.duration - 3) return reconnect();
-              ended();
+              if (!Number.isFinite(el.duration) || el.currentTime < el.duration - 3) return reconnect();
+              onEnd();
             }}
             onError={(e) => {
               const code = e.currentTarget.error?.code;
@@ -391,10 +285,9 @@ function OnlineStage({ session }: { session: OnlineSession }) {
             }}
           >
             {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={`${streamBase(lease)}/subtitles/${encodeURIComponent(subTrack.id)}`} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
-          </video>
-        )}
+          </PlaybackVideo>
         {showOverlay && (
-          <div className="absolute inset-0 flex items-center justify-center p-4">
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-4 text-white [&_button]:pointer-events-auto">
             <div role={failure || expired || unsupported || lease.phase === "failed" ? "alert" : "status"} className="w-[min(30rem,92vw)] rounded-xl bg-black/75 p-5 text-center text-[13px] backdrop-blur">
               {expired ? (
                 <Overlay text={t("online.expired")} actions={<Button size="sm" variant="primary" onClick={changeSource}>{t("online.pickAgain")}</Button>} />
@@ -448,39 +341,7 @@ function OnlineStage({ session }: { session: OnlineSession }) {
             </div>
           </div>
         )}
-        {src && (
-          <PlayerControls
-            video={video}
-            mediaKey={lease.playbackId}
-            visible={controlsVisible && !showOverlay}
-            title={title}
-            onPrev={prev ? () => goTo(prev.key, prev.title) : undefined}
-            onNext={next ? () => goTo(next.key, next.title) : undefined}
-            subtitles={tracks.length ? [{ value: SUB_OFF, label: t("player.subtitlesOff") }, ...tracks.map((s) => ({ value: s.id, label: s.label }))] : []}
-            subtitle={sub}
-            onSubtitle={setSub}
-            theater={null}
-            onTheater={() => {}}
-            webFull={webFull}
-            onWebFull={() => setWebFull(!webFull)}
-            fullscreen={isFull}
-            onFullscreen={document.fullscreenEnabled ? fullscreen : null}
-            episodes={[]}
-            currentId={-1}
-            onPlayEpisode={() => {}}
-          />
-        )}
-        {(webFull || isFull) && (
-          <button
-            aria-label={t("common.close")}
-            className={cn("absolute top-3 right-3 z-10 flex size-9 items-center justify-center rounded-full bg-black/60 text-white transition-opacity hover:bg-black/80", !controlsVisible && "opacity-0")}
-            onClick={() => (document.fullscreenElement ? void document.exitFullscreen() : setWebFull(false))}
-          >
-            <X className="size-4" />
-          </button>
-        )}
-      </div>
-    </div>
+    </>
   );
 }
 
@@ -494,7 +355,7 @@ function Overlay({ text, actions }: { text: string; actions: ReactNode }) {
 }
 
 /** 合集里有多个可能的文件：列出文件名、大小与推断集号，由用户确认（不按文件顺序猜） */
-function FilePicker({ lease, onPicked }: { lease: LeaseView; onPicked: (v: LeaseView) => void }) {
+export function FilePicker({ lease, onPicked }: { lease: LeaseView; onPicked: (v: LeaseView) => void }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   return (

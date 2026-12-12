@@ -34,7 +34,7 @@
 ### 播放端
 
 - 前端统一入口 `usePlayEpisode`：宿主先新鲜检查正式文件，命中走原播放链路；否则（在线模式）打开选源面板。
-- 在线播放页 `features/online/online-player.tsx` 复用播放页控制栏，进入「可播」后才设置媒体地址；网络错误先查会话状态，暂缺按退避重连并恢复位置，过期提示重新选源。
+- 在线播放与资源库共用 WebPlayer 的布局、选集和控制栏。`features/online/online-media.tsx` 管理在线媒体，进入「可播」后才设置媒体地址；网络错误先查会话状态，暂缺按退避重连并恢复位置，过期提示重新选源。换源时保留原租约，浏览器验证替代源可加载后才释放原租约。
 - 桌面本地遇到浏览器不能播的封装（macOS 上的 MKV）、解码失败或开着画质增强时，`play_stream_external` 把租约原子转交给 mpv（`player/session.rs::play_stream`），之后心跳、进度与退出释放都由宿主管理；启动失败时交回。
 - 远程客户端的本机媒体代理转发 `/api/stream/*`（GET / HEAD、Range、`Retry-After`）。
 

@@ -1,6 +1,7 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Layers, Loader2, Play, RefreshCw, Star } from "lucide-react";
+import { createPortal } from "react-dom";
 import { Dialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -18,8 +19,10 @@ import { isDesktopLocal } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { Candidate, CandidateList, PlayTarget, StreamStart } from "@/types/online";
-import { clientId, episodeLabel, newIdemKey, useOnlinePlayer, useSourcePicker } from "./online-store";
-import { candidatesKey, closeOnlineSession, localFile } from "./use-play-episode";
+import { clientId, episodeLabel, newIdemKey, useSourcePicker, type OnlineSession } from "./online-store";
+import { useWebPlayer } from "../library/player-state";
+import { FilePicker, browserCanPlay, streamBase } from "./online-media";
+import { candidatesKey, localFile } from "./use-play-episode";
 
 /**
  * 选源面板：一集在所有启用站点与自定义 RSS 上查到、能解释为本集的 BT 版本。
@@ -30,7 +33,25 @@ export function SourcePicker() {
   const qc = useQueryClient();
   const target = useSourcePicker((s) => s.target);
   const play = usePlay();
-  const close = () => useSourcePicker.setState({ target: null });
+  const settings = useSettings().data;
+  const nativeTransfer = useRef(false);
+  const pendingRef = useRef<OnlineSession | null>(null);
+  const [pending, setPending] = useState<OnlineSession | null>(null);
+  const discard = () => {
+    const item = pendingRef.current;
+    pendingRef.current = null;
+    setPending(null);
+    if (item) void ipc.releaseStream(item.lease.playbackId, clientId).catch(() => {});
+  };
+  useEffect(() => {
+    const unsubscribe = useSourcePicker.subscribe((next, prev) => {
+      if (next.target !== prev.target) discard();
+    });
+    return () => { unsubscribe(); discard(); };
+  }, []);
+  const close = () => {
+    if (!nativeTransfer.current) useSourcePicker.setState({ target: null });
+  };
   const key = target ? candidatesKey(target.animeId, target.episodeKey, target.fallbackMediaId) : ["episode-candidates", "none"];
   const query = useQuery<PlayTarget, AppError>({
     queryKey: key,
@@ -48,12 +69,10 @@ export function SourcePicker() {
     if (!target) return;
     const file = await localFile(target.animeId, mediaId);
     if (useSourcePicker.getState().target !== target) return;
-    close();
     if (file) {
-      closeOnlineSession();
       play.mutate(file);
       toast.info(t("online.nowLocal"));
-    }
+    } else close();
   };
   const start = useMutation<StreamStart, AppError, Candidate, typeof target>({
     onMutate: () => target,
@@ -80,9 +99,12 @@ export function SourcePicker() {
           return;
         }
       }
-      closeOnlineSession();
-      useOnlinePlayer.setState({ session: { ref: target, candidateId: c.id, lease: res.lease } });
-      close();
+      const session = { ref: target, candidateId: c.id, lease: res.lease };
+      if (useWebPlayer.getState().source?.kind === "online") {
+        discard();
+        pendingRef.current = session;
+        setPending(session);
+      } else useWebPlayer.getState().open({ kind: "online", session });
     },
     onError: (e) => {
       if (e.key === "candidateGone") void refresh.mutate();
@@ -90,6 +112,42 @@ export function SourcePicker() {
     },
   });
 
+  useEffect(() => {
+    if (!pending) return;
+    const owner = pendingRef.current;
+    let live = true;
+    const timer = setInterval(() => {
+      void ipc.streamHeartbeat(pending.lease.playbackId, clientId).then(lease => {
+        if (live && pendingRef.current === owner) setPending(old => old && lease.hostTimeUs >= old.lease.hostTimeUs ? { ...old, lease } : old);
+      }, (e: AppError) => {
+        if (live && pendingRef.current === owner && e.key === "streamExpired") {
+          toast.error(t("online.expired")); discard();
+        }
+      });
+    }, 1500);
+    return () => { live = false; clearInterval(timer); };
+  }, [pending?.lease.playbackId]);
+  const commit = () => {
+    if (!pending || pendingRef.current?.lease.playbackId !== pending.lease.playbackId || useSourcePicker.getState().target !== pending.ref) return;
+    pendingRef.current = null;
+    useWebPlayer.getState().open({ kind: "online", session: pending });
+  };
+  const commitNative = async () => {
+    if (!pending || nativeTransfer.current || pendingRef.current?.lease.playbackId !== pending.lease.playbackId) return;
+    nativeTransfer.current = true;
+    try {
+      await ipc.playStreamExternal(pending.lease.playbackId, clientId);
+      if (pendingRef.current?.lease.playbackId !== pending.lease.playbackId) return;
+      pendingRef.current = null;
+      useWebPlayer.getState().open(null);
+      void qc.invalidateQueries({ queryKey: ["player"] });
+    } catch (error) {
+      toast.error(t("player.failed"), (error as AppError).message);
+      discard();
+    } finally {
+      nativeTransfer.current = false;
+    }
+  };
   const data = query.data;
   // 选源期间同集入库：宿主返回的是本地目标
   const localId = data?.kind === "local" ? data.mediaId : null;
@@ -100,9 +158,21 @@ export function SourcePicker() {
   const list: CandidateList | null = data?.kind === "candidates" ? data : null;
   const title = target ? [target.animeTitle, episodeLabel(target.episodeKey, t), target.episodeTitle].filter(Boolean).join(" · ") : "";
 
+  const stage = pending && document.querySelector("[data-player-stage]");
+  if (pending && stage) return createPortal(
+    <div role="dialog" aria-label={t("online.changeSource")} className="absolute inset-0 z-40 grid place-items-center overflow-auto bg-black/80 p-2 text-white">
+      <div className="flex flex-col items-center gap-2">
+        <ReplacementPreview session={pending} onReady={commit} onNative={isDesktopLocal() ? commitNative : undefined}
+          enhance={!!(settings?.player.upscale || settings?.player.interpolation)} onDiscard={discard}
+          onPicked={lease => setPending(old => old?.lease.playbackId === lease.playbackId ? { ...old, lease } : old)} />
+        <Button variant="secondary" onClick={close}>{t("common.cancel")}</Button>
+      </div>
+    </div>, stage,
+  );
+
   return (
     <Dialog.Root open={!!target} onOpenChange={(v) => !v && close()}>
-      <Dialog.Portal>
+      <Dialog.Portal container={document.fullscreenElement ?? undefined}>
         <Dialog.Overlay className="fixed inset-0 z-[60] animate-fade-in bg-black/50" />
         <Dialog.Content
           className={cn(
@@ -171,6 +241,43 @@ export function SourcePicker() {
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+/** Keep the current stream until the replacement produces its first decodable frame. */
+function ReplacementPreview({ session, onReady, onNative, enhance, onDiscard, onPicked }: {
+  session: OnlineSession;
+  onReady: () => void;
+  onNative?: () => void;
+  enhance: boolean;
+  onDiscard: () => void;
+  onPicked: (lease: OnlineSession["lease"]) => void;
+}) {
+  const { t } = useTranslation();
+  const { lease } = session;
+  if (lease.phase === "selectFile") return <FilePicker lease={lease} onPicked={onPicked} />;
+  if (lease.phase === "failed" || lease.phase === "ended") {
+    return <StatusBox tone="danger" text={lease.message || t("online.stalled")} action={<Button onClick={onDiscard}>{t("online.changeSource")}</Button>} />;
+  }
+  if (!lease.file || (lease.phase !== "ready" && lease.phase !== "complete")) return <p>{t("online.phase.buffering")}</p>;
+  if (onNative && (enhance || !browserCanPlay(lease.file.path))) {
+    return <Button onClick={onNative}>{t("player.play")}</Button>;
+  }
+  if (!browserCanPlay(lease.file.path)) {
+    return <StatusBox text={t("online.unsupported")} action={<Button onClick={onDiscard}>{t("online.changeSource")}</Button>} />;
+  }
+  return (
+    <div className="grid justify-items-center gap-2">
+      <p>{t("online.phase.preparing")}</p>
+      <video key={lease.playbackId} className="aspect-video max-h-32" autoPlay muted playsInline preload="auto"
+        src={streamBase(lease) + "/media"}
+        onLoadedMetadata={({ currentTarget: video }) => {
+          if (session.ref.resumeAt && Number.isFinite(video.duration)) video.currentTime = Math.min(session.ref.resumeAt, Math.max(0, video.duration - 1));
+        }}
+        onCanPlay={({ currentTarget: video }) => { if (!video.seeking) onReady(); }}
+        onSeeked={({ currentTarget: video }) => { if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) onReady(); }}
+        onError={() => { toast.error(t("online.unsupported")); onDiscard(); }} />
+    </div>
   );
 }
 

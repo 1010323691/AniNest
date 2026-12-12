@@ -14,6 +14,7 @@ export interface EpisodeRef {
   fallbackMediaId?: number;
   /** 同集换源时优先使用刚才的播放位置 */
   resumeAt?: number;
+  startPaused?: boolean;
 }
 
 /** 选源面板：打开时是哪一集 */
@@ -24,9 +25,6 @@ export interface OnlineSession {
   candidateId: string;
   lease: LeaseView;
 }
-
-/** 在线播放页正在播放的会话 */
-export const useOnlinePlayer = create<{ session: OnlineSession | null }>(() => ({ session: null }));
 
 /** 播放器实例 ID：同一登录会话下各标签页的在线租约互不影响 */
 export const clientId: string = (() => {

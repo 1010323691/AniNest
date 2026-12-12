@@ -21,7 +21,7 @@ import type { AppError } from "@/types/app";
 import type { MediaFile } from "@/types/library";
 import { cn } from "@/lib/utils";
 
-export const fileName = (f: MediaFile) => f.path.split(/[\\/]/).pop() ?? f.path;
+export const fileName = (f: { path: string }) => f.path.split(/[\\/]/).pop() ?? f.path;
 
 /**
  * 「继续」播哪一集：最近播放的那一集没看完就接着播，看完了播它的下一集；

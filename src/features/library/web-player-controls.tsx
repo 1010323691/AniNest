@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { ChevronLeft, Expand, Maximize, Minimize, Pause, Play, RectangleHorizontal, Shrink, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
-import type { MediaFile } from "@/types/library";
+import type { PlayerItem } from "./player-catalog";
 import { freshIds, type EpisodeSlot } from "./web-player-parts";
 
 /**
@@ -144,7 +144,7 @@ const EP_RANGE = 50;
  * 标题「选集」14px；分段标签 12px（左侧箭头往回翻），当前分段强调色 + 8% 白底；
  * 每集一行 30px，12px 字，当前集前面带 ▶、强调色；打开时当前集滚到可见处
  */
-function EpisodeMenu({ slots, currentId, onPlay }: { slots: EpisodeSlot[]; currentId: number; onPlay: (f: MediaFile) => void }) {
+function EpisodeMenu({ slots, currentId, onPlay }: { slots: EpisodeSlot[]; currentId: number | string; onPlay: (f: PlayerItem) => void }) {
   const { t } = useTranslation();
   const ranges = useMemo(() => {
     const out: { from: number; to: number }[] = [];
@@ -247,8 +247,9 @@ interface PlayerControlsProps {
   fullscreen: boolean;
   onFullscreen: (() => void) | null;
   episodes: EpisodeSlot[];
-  currentId: number;
-  onPlayEpisode: (f: MediaFile) => void;
+  currentId: number | string;
+  onChangeSource?: () => void;
+  onPlayEpisode: (f: PlayerItem) => void;
   /** 片头、片尾区间（秒），在进度条上标出分界 */
   marks?: [number, number][];
 }
@@ -381,6 +382,7 @@ export function PlayerControls(p: PlayerControlsProps) {
           <span className="flex-1" />
           {!p.compact && (
             <div className="flex items-center">
+              {p.onChangeSource && <button className={textBtn} onClick={p.onChangeSource}>{t("online.changeSource")}</button>}
               {big && p.episodes.length > 0 && (
                 <HoverMenu className="h-8" gapClassName="pb-[31px]" panelClassName="bg-transparent py-0" trigger={<button className={cn(textBtn, "w-[54px]")}>{t("player.episodes")}</button>}>
                   <EpisodeMenu slots={p.episodes} currentId={p.currentId} onPlay={p.onPlayEpisode} />
