@@ -22,6 +22,7 @@ rust::String source_hash(rust::Slice<const std::uint8_t> data, rust::Str magnet)
 
 struct LtSettings;
 struct LtTorrent;
+struct LtProbe;
 struct LtFile;
 struct LtEvent;
 struct LtNetStatus;
@@ -36,6 +37,13 @@ public:
   rust::String add_torrent_file(rust::Slice<const std::uint8_t> data, rust::Str save_path) const;
   rust::String add_magnet(rust::Str uri, rust::Str save_path) const;
   rust::String add_resume_data(rust::Slice<const std::uint8_t> data, bool paused) const;
+  // Library candidates run on the final session, without occupying download slots.
+  void probe_begin(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str path) const;
+  rust::Vec<LtFile> probe_files(rust::Str path) const;
+  void probe_plan(rust::Str path, rust::Slice<const std::int32_t> skip) const;
+  LtProbe probe_status(rust::Str path) const;
+  rust::String probe_end(rust::Str path, bool promote, bool discard) const;
+  void probe_hold(rust::Str path, bool blocked) const;
   rust::Vec<LtTorrent> torrents() const;
   rust::Vec<LtFile> files(rust::Str hash) const;
   void set_file_priorities(rust::Str hash, rust::Slice<const std::int32_t> indices, rust::Slice<const std::uint8_t> priorities) const;
@@ -56,6 +64,7 @@ public:
   rust::String stream_add(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str save_path) const;
   LtStreamInfo stream_info(rust::Str hash) const;
   rust::Vec<std::uint8_t> stream_have(rust::Str hash, std::int32_t first, std::int32_t last) const;
+  void stream_upload_only(rust::Str hash, bool enabled) const;
   void stream_files(rust::Str hash, rust::Slice<const std::int32_t> wanted) const;
   void stream_deadlines(rust::Str hash, rust::Slice<const std::int32_t> pieces, rust::Slice<const std::int32_t> deadlines) const;
 
@@ -64,6 +73,9 @@ private:
   bool exists(std::string const& hash) const;
   void request_save(libtorrent::torrent_handle const& h) const;
 
+  bool speculative(libtorrent::torrent_handle const& h) const;
+  mutable std::mutex probe_mutex_;
+  mutable std::map<std::string, std::shared_ptr<libtorrent::torrent_handle>> probes_;
   std::unique_ptr<libtorrent::session> ses_;
   mutable std::atomic<int> outstanding_{0};
   // pop_alerts 返回的指针在下次调用前有效，串行化处理

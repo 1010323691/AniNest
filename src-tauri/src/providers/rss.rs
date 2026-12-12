@@ -22,6 +22,9 @@ pub struct FeedItem {
     pub link: Option<String>,
     /// .torrent 下载地址或 magnet 链接
     pub torrent_url: String,
+    /// RSS 声明的活跃做种与下载人数；缺失与明确的零分开处理。
+    pub seeds: Option<u32>,
+    pub leechers: Option<u32>,
     pub info_hash: Option<String>,
     pub size: Option<u64>,
     pub published_at: Option<DateTime<Utc>>,
@@ -41,6 +44,8 @@ struct Draft {
     torrent_pub_date: String,
     /// 来源直接给出的种子哈希
     hash: String,
+    seeds: String,
+    leechers: String,
     /// 命名空间字段里的可读大小，如「1.2 GiB」
     size_text: String,
     bgm_id: String,
@@ -215,6 +220,8 @@ fn append_text(draft: &mut Option<Draft>, stack: &[String], text: &str) {
             return;
         }
         (Some("infoHash" | "infohash"), Some("item" | "torrent")) => &mut d.hash,
+        (Some("seeders" | "seeds"), Some("item" | "torrent")) => &mut d.seeds,
+        (Some("leechers"), Some("item" | "torrent")) => &mut d.leechers,
         (Some("size"), Some("item")) => &mut d.size_text,
         (Some("bgmId"), Some("item")) => &mut d.bgm_id,
         _ => return,
@@ -264,6 +271,8 @@ fn finish(d: Draft) -> Option<FeedItem> {
         link,
         torrent_url,
         info_hash,
+        seeds: d.seeds.trim().parse().ok(),
+        leechers: d.leechers.trim().parse().ok(),
         // length="0"/"1" 是占位值，不当作大小
         size: d.content_length.or(parse_size(&d.size_text)).or(d.enclosure_len.filter(|n| *n > 1)),
         published_at,
@@ -384,6 +393,21 @@ mod tests {
         assert_eq!(items[2].size, None, "占位长度不当作大小");
         assert_eq!(items[3].info_hash.as_deref(), Some("ff190fea055214e0d78b33c59f081353aef5b4c0"));
         assert_eq!(items[4].size, Some(8_198_506_496));
+    }
+
+    #[test]
+    fn optional_swarm_counts_preserve_zero_and_reject_invalid_values() {
+        let items = parse_feed(
+            r#"<rss xmlns:nyaa="urn:example"><channel>
+            <item><title>A</title><link>magnet:?a</link><nyaa:seeders>0</nyaa:seeders><nyaa:leechers> 5 </nyaa:leechers></item>
+            <item><title>B</title><link>magnet:?b</link><torrent><seeds>12</seeds><leechers>-1</leechers></torrent></item>
+            <item><title>C</title><link>magnet:?c</link><seeders>?</seeders></item>
+        </channel></rss>"#,
+        )
+        .unwrap();
+        assert_eq!((items[0].seeds, items[0].leechers), (Some(0), Some(5)));
+        assert_eq!((items[1].seeds, items[1].leechers), (Some(12), None));
+        assert_eq!((items[2].seeds, items[2].leechers), (None, None));
     }
 
     #[test]

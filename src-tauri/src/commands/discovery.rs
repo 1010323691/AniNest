@@ -65,7 +65,7 @@ pub struct AnimeDetailView {
 
 pub async fn get_anime(state: &Host, id: i64) -> AppResult<AnimeDetailView> {
     let detail = state.bangumi.detail(id).await?;
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let mut subscription = svc.find_by_anime(id).await?;
     if let Some(view) = subscription.as_mut() {
         crate::commands::subscription::annotate(state, view, chrono::Utc::now());

@@ -3,13 +3,14 @@ import { ArrowDownWideNarrow, ArrowUpNarrowWide, Check, ExternalLink, LayoutGrid
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import type { AnimeDetail, Episode } from "@/types/anime";
+import type { PlayerItem } from "./player-catalog";
 import type { MediaFile } from "@/types/library";
 import { FollowButton } from "@/components/anime/follow-button";
 import { Button } from "@/components/ui/button";
 import { ipc } from "@/services/ipc";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
-import { fileName, useSetWatched } from "./episodes";
+import { fileName } from "./episodes";
 import { timeOf } from "./shelf";
 
 /** page：标准；theater：宽屏；immersive：网页全屏（只在本次有效，不记住） */
@@ -43,7 +44,7 @@ export interface EpisodeSlot {
   ep: number | null;
   label: string;
   name: string;
-  file: MediaFile | null;
+  file: PlayerItem | null;
 }
 
 const NEW_WITHIN = 3 * 86400_000;
@@ -55,8 +56,8 @@ const RANGE = 50;
  * 哪些集要标「新」：3 天内入库、还没播过，并且比最早入库的一集晚一天以上。
  * 整季一起下载时一集都不标，只有之后陆续更新的集才标，「新」才有区分度。
  */
-export function freshIds(slots: EpisodeSlot[]): Set<number> {
-  const files = slots.flatMap((s) => (s.file ? [s.file] : []));
+export function freshIds(slots: EpisodeSlot[]): Set<number | string> {
+  const files = slots.flatMap((s) => (s.file && !("episodeRef" in s.file) ? [s.file] : []));
   const added = files.map((f) => timeOf(f.addedAt)).filter((time) => time > 0);
   if (!added.length) return new Set();
   const first = Math.min(...added);
@@ -100,7 +101,7 @@ export function episodeSlots(files: MediaFile[], detail: AnimeDetail | undefined
   return slots;
 }
 
-function progressOf(f: MediaFile | null): number {
+function progressOf(f: PlayerItem | null): number {
   if (!f || f.finished || !f.position || !f.duration) return 0;
   return Math.min(1, f.position / f.duration);
 }
@@ -122,10 +123,10 @@ function EqBars({ playing }: { playing: boolean }) {
 
 interface EpisodePanelProps {
   slots: EpisodeSlot[];
-  currentId: number;
+  currentId: number | string;
   /** 当前集是否在播放（音柱是否跳动） */
   playing: boolean;
-  onPlay: (file: MediaFile) => void;
+  onPlay: (file: PlayerItem) => void;
   className?: string;
   /** 面板内选集区域的最大高度（超出滚动） */
   listClassName?: string;
@@ -291,9 +292,8 @@ export function EpisodePanel({ slots, currentId, playing, onPlay, className, lis
 }
 
 /** 播放器下方的当前集标题：播放状态 + 第几集 · 集名，右侧「标记已看」 */
-export function NowPlaying({ file, slots, playing }: { file: MediaFile; slots: EpisodeSlot[]; playing: boolean }) {
+export function NowPlaying({ file, slots, playing, onToggleWatched }: { onToggleWatched: () => void; file: PlayerItem; slots: EpisodeSlot[]; playing: boolean }) {
   const { t } = useTranslation();
-  const mark = useSetWatched();
   const slot = slots.find((s) => s.file?.id === file.id);
   // 播放中的文件对象不随列表刷新，已看状态以最新的列表为准
   const finished = !!(slot?.file ?? file).finished;
@@ -308,8 +308,7 @@ export function NowPlaying({ file, slots, playing }: { file: MediaFile; slots: E
         variant={finished ? "secondary" : "outline"}
         className={cn("h-10 rounded-lg", finished && "bg-accent-soft text-accent hover:bg-accent-soft")}
         aria-pressed={finished}
-        loading={mark.isPending}
-        onClick={() => mark.mutate({ ids: [file.id], watched: !finished })}
+        onClick={onToggleWatched}
       >
         <Check />
         {t(finished ? "player.markedWatched" : "player.markWatched")}
@@ -321,11 +320,11 @@ export function NowPlaying({ file, slots, playing }: { file: MediaFile; slots: E
 const MONTH_TAG = /^\d{4}年\d{1,2}月$/;
 
 /** 番剧信息卡：封面 + 标题与评分 + 放送与下载情况 + 追番 / Bangumi + 标签 + 简介（默认两行，可展开） */
-export function MediaInfo({ file, detail, slots }: { file: MediaFile; detail: AnimeDetail | undefined; slots: EpisodeSlot[] }) {
+export function MediaInfo({ file, detail, slots }: { file: PlayerItem; detail: AnimeDetail | undefined; slots: EpisodeSlot[] }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const title = detail?.nameCn || detail?.name || file.title;
-  const downloaded = slots.filter((s) => s.file).length;
+  const downloaded = slots.filter((s) => s.file && !("episodeRef" in s.file)).length;
   const total = detail?.eps ?? null;
   const complete = !!total && downloaded >= total;
   // 与标题、放送年月重复的标签不再显示

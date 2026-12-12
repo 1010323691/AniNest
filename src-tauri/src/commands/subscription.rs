@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 pub async fn list_subscriptions(state: &Host) -> AppResult<Vec<SubscriptionView>> {
-    let mut list = SubscriptionService { db: &state.db }.list().await?;
+    let mut list = SubscriptionService::live(state).list().await?;
     let now = chrono::Utc::now();
     for view in &mut list {
         annotate(state, view, now);
@@ -48,7 +48,7 @@ pub async fn subscribe(state: &Host, anime_id: i64, range: Option<EpisodeRange>)
     let library = state.settings.read().await.general.watch_mode == crate::config::WatchMode::Library;
     let view = {
         let _guard = state.refresh_lock.lock().await;
-        SubscriptionService { db: &state.db }
+        SubscriptionService::live(state)
             .subscribe_with(&state.bangumi, anime_id, range, library)
             .await?
     };
@@ -72,7 +72,7 @@ pub struct PreparedSubscribe {
 }
 
 pub async fn prepare_subscribe(state: &Host, anime_id: i64) -> AppResult<PreparedSubscribe> {
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let (id, draft) = svc.subscribe_draft(&state.bangumi, anime_id).await?;
     if draft && svc.get(id).await?.last_checked_at.is_none() {
         let host = state.clone();
@@ -100,7 +100,7 @@ pub struct DraftStatus {
 }
 
 pub async fn draft_status(state: &Host, draft_id: i64) -> AppResult<DraftStatus> {
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let sub = svc.get(draft_id).await?;
     Ok(DraftStatus {
         checked: sub.last_checked_at.is_some(),
@@ -130,7 +130,7 @@ pub async fn confirm_subscribe(
 ) -> AppResult<SubscriptionView> {
     let _effects = state.gate.effects.read().await;
     let version = parse_version(&group, version)?;
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let settings = state.settings.read().await.clone();
     let library = settings.general.watch_mode == crate::config::WatchMode::Library;
     let _guard = state.refresh_lock.lock().await;
@@ -150,7 +150,7 @@ pub async fn confirm_subscribe(
 /// 追番后首次搜索完成时检查：已播出的集里按当前要求找不到版本、接受降级后能补上的（见 [`SubscriptionService::downgrade_offer`]）。
 /// 还没搜索过、草稿、暂停、不知道已播集数，或这部番单独指定了清晰度或字幕（用户明确只要这一种）时为 None
 pub async fn downgrade_offer(state: &Host, id: i64) -> AppResult<Option<DowngradeOffer>> {
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let sub = svc.get(id).await?;
     if sub.draft
         || sub.status != "active"
@@ -180,7 +180,7 @@ pub async fn downgrade_offer(state: &Host, id: i64) -> AppResult<Option<Downgrad
 pub async fn accept_downgrade(state: &Host, id: i64, tiers: Vec<String>) -> AppResult<SubscriptionView> {
     let _effects = state.gate.effects.read().await;
     crate::core::policy::require_library_mode(&*state.settings.read().await)?;
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let _guard = state.refresh_lock.lock().await;
     svc.accept_downgrade(id, &tiers).await?;
     let settings = state.settings.read().await.clone();
@@ -199,7 +199,7 @@ pub async fn accept_downgrade(state: &Host, id: i64, tiers: Vec<String>) -> AppR
 /// 放弃追番（关闭选组弹窗）：删除草稿
 pub async fn cancel_subscribe(state: &Host, draft_id: i64) -> AppResult<()> {
     let _guard = state.refresh_lock.lock().await;
-    SubscriptionService { db: &state.db }.discard_draft(draft_id).await
+    SubscriptionService::live(state).discard_draft(draft_id).await
 }
 
 /// 中途更换字幕组：已下载完成的集保留，未完成的集（排队、下载中、等待资源）移除后按新字幕组重新选。
@@ -210,7 +210,7 @@ pub async fn switch_group(state: &Host, id: i64, group: Option<String>, version:
     let version = parse_version(&group, version)?;
     let _downloads_guard = state.download_cleanup_lock.lock().await;
     let _guard = state.refresh_lock.lock().await;
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let tasks = svc.unfinished_tasks(id).await?;
     if tasks.iter().any(|(_, in_engine, _)| *in_engine) && !matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. }) {
         return Err(crate::core::AppError::Conflict("下载内核未运行，暂时无法更换字幕组，请稍后再试".into()));
@@ -249,7 +249,7 @@ pub async fn unsubscribe(state: &Host, id: i64, expected_mode: Option<crate::con
 }
 
 pub(super) async fn unsubscribe_locked(state: &Host, id: i64) -> AppResult<()> {
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let anime_id = svc.get(id).await?.anime_id;
     if state.settings.read().await.general.watch_mode == crate::config::WatchMode::Online {
         return unsubscribe_only(state, &svc, id).await;
@@ -320,7 +320,7 @@ async fn unsubscribe_only(state: &Host, svc: &SubscriptionService<'_>, id: i64) 
 pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch) -> AppResult<SubscriptionView> {
     let _effects = state.gate.effects.read().await;
     let reselect = patch.affects_selection();
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     // 改集数偏移会在媒体库里挪文件：与下载整理、取消追番互斥。加锁顺序与取消追番一致（先清理锁再刷新锁）
     let _downloads_guard = match patch.episode_offset {
         Some(_) => Some(state.download_cleanup_lock.lock().await),
@@ -349,7 +349,7 @@ pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch
 pub async fn choose_release(state: &Host, release_id: i64, episode: Option<i64>) -> AppResult<()> {
     let _effects = state.gate.effects.read().await;
     crate::core::policy::require_library_mode(&*state.settings.read().await)?;
-    let tasks = SubscriptionService { db: &state.db }.choose_release(release_id, episode).await?;
+    let tasks = SubscriptionService::live(state).choose_release(release_id, episode).await?;
     // 选源已生效；旧任务移除失败（如内核暂不可用）由下载循环持续重试，不把整个操作报成失败
     let _downloads_guard = state.download_cleanup_lock.lock().await;
     for id in tasks {
@@ -364,11 +364,11 @@ pub async fn choose_release(state: &Host, release_id: i64, episode: Option<i64>)
 }
 
 pub async fn list_release_groups(state: &Host, subscription_id: i64) -> AppResult<Vec<GroupSummary>> {
-    SubscriptionService { db: &state.db }.groups(subscription_id).await
+    SubscriptionService::live(state).groups(subscription_id).await
 }
 
 pub async fn list_releases(state: &Host, subscription_id: i64) -> AppResult<Vec<ReleaseView>> {
-    SubscriptionService { db: &state.db }.releases(subscription_id).await
+    SubscriptionService::live(state).releases(subscription_id).await
 }
 
 pub async fn refresh_subscription(state: &Host, id: i64) -> AppResult<RefreshOutcome> {
@@ -452,7 +452,7 @@ pub struct ImportReport {
 
 /// 导出全部订阅的设置（桌面版与 NAS 版之间迁移用）
 pub async fn export_subscriptions(state: &Host) -> AppResult<SubscriptionExport> {
-    let list = SubscriptionService { db: &state.db }.list().await?;
+    let list = SubscriptionService::live(state).list().await?;
     let subscriptions = list
         .into_iter()
         .map(|v| {
@@ -499,7 +499,7 @@ pub async fn import_subscriptions(state: &Host, data: serde_json::Value) -> AppR
     if data.subscriptions.len() > MAX_IMPORT {
         return Err(crate::core::AppError::validation("file", format!("一次最多导入 {MAX_IMPORT} 部")));
     }
-    let svc = SubscriptionService { db: &state.db };
+    let svc = SubscriptionService::live(state);
     let mut report = ImportReport::default();
     for item in data.subscriptions {
         let label = if item.name.is_empty() { item.anime_id.to_string() } else { item.name.clone() };
@@ -612,6 +612,7 @@ pub(crate) mod tests {
                 reason: "测试".into(),
                 failed: false,
             }),
+            library_probes: Default::default(),
             download_notify: Notify::new(),
             player: Default::default(),
             online: Arc::new(crate::online::stream::Manager::new(dir.join("online-stream"))),

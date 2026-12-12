@@ -7,7 +7,6 @@ import { Toaster } from "@/components/feedback/toaster";
 import { DirectoryPickerHost } from "@/components/directory-picker";
 import { FollowDowngradePrompts } from "@/components/anime/downgrade-dialog";
 import { WebPlayer } from "@/features/library/web-player";
-import { OnlinePlayer } from "@/features/online/online-player";
 import { SourcePicker } from "@/features/online/source-picker";
 import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
 import { UpdateDialog } from "@/features/updater/update-dialog";
@@ -60,7 +59,6 @@ function Main() {
       <FollowDowngradePrompts pathname={pathname} />
       {isRemoteBackend() && <DirectoryPickerHost />}
       <WebPlayer onNavigate={(to) => void router.navigate(to)} />
-      <OnlinePlayer />
       <SourcePicker />
     </>
   );

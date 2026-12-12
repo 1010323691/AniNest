@@ -8,8 +8,8 @@ import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import type { PlayCatalog } from "@/types/online";
-import { episodeLabel } from "./online-store";
-import { usePlayEpisode } from "./use-play-episode";
+import { episodeLabel, useSourcePicker } from "./online-store";
+import { selectEpisodeSource } from "./episode-source";
 
 /** 详情页在线追番入口：番剧播放目录、按集号在线播放、继续观看。资源库模式返回 undefined */
 export function useOnlineEpisodes(animeId: number, animeTitle: string) {
@@ -20,14 +20,14 @@ export function useOnlineEpisodes(animeId: number, animeTitle: string) {
     enabled: online,
     staleTime: 30_000,
   }).data;
-  const play = usePlayEpisode();
+  const pending = useSourcePicker(s => s.target?.animeId === animeId);
   if (!online) return undefined;
   const resume = catalog?.resumeKey ? (catalog.episodes.find((e) => e.key === catalog.resumeKey) ?? null) : null;
   return {
     catalog,
     resume,
-    pending: play.isPending,
-    playKey: (key: string, title: string) => play.mutate({ animeId, episodeKey: key, animeTitle, episodeTitle: title || undefined }),
+    pending,
+    playKey: (key: string, title: string) => selectEpisodeSource({ animeId, episodeKey: key, animeTitle, episodeTitle: title || undefined }),
   };
 }
 

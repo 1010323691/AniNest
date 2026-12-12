@@ -6,6 +6,8 @@
 
 pub mod candidates;
 pub mod catalog;
+pub mod heat;
+pub mod history;
 pub mod stream;
 
 use std::collections::HashMap;

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { needsMpv } from "@/features/library/player-route";
-import { useWebPlayer } from "@/features/library/web-player";
+import { beginSelection, useWebPlayer } from "@/features/library/player-state";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { isRemoteBackend } from "@/services/runtime";
@@ -19,7 +19,7 @@ export interface PlayerState {
 
 /** 播放器事件由应用根部的 useSubscriptionEvents 统一处理 */
 export function usePlayerState(): { data: PlayerState | undefined } {
-  const webFile = useWebPlayer((s) => s.file);
+  const webFile = useWebPlayer((s) => s.source?.kind === "library" ? s.source.file : null);
   const remote = isRemoteBackend();
   const mpv = useQuery({ queryKey: ["player"], queryFn: ipc.getPlayerState, staleTime: 5_000, enabled: !remote });
   if (remote) return { data: { available: true, mpvAvailable: false, playingMediaId: webFile?.id ?? null } };
@@ -32,11 +32,14 @@ export function usePlay() {
   const qc = useQueryClient();
   return useMutation<void, AppError, MediaFile>({
     mutationFn: async (f) => {
+      const active = beginSelection();
       const remote = isRemoteBackend();
       // 设置可能还没读到（刚启动就点播放）：先取到再分流，免得开着超分却进了播放页
       const settings = remote ? undefined : await qc.ensureQueryData({ queryKey: queryKeys.settings, queryFn: ipc.getSettings });
+      if (!active()) return;
       if (needsMpv(f, settings?.player)) {
         await ipc.playMedia(f.id);
+        if (active()) useWebPlayer.getState().open(null);
         return;
       }
       let file = f;
@@ -46,7 +49,7 @@ export function usePlay() {
         await ipc.stopPlayer().catch(() => {});
         if (playing) file = (await ipc.listLibraryFiles(f.animeId, f.title).catch(() => [])).find((x) => x.id === f.id) ?? f;
       }
-      useWebPlayer.getState().setFile(file);
+      if (active()) useWebPlayer.getState().open({ kind: "library", file });
     },
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["player"] }),
     onError: (e) => toast.error(t("player.failed"), e.message),

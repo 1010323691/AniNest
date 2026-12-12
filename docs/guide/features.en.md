@@ -28,11 +28,11 @@ See [Following and release selection](subscription.en.md).
 
 ## Release selection and source switching
 
-- **Two selection modes**: "Automatic" chooses by Simplified/Traditional subtitles, resolution and revised release (v2); when those are equal it sticks with the same fansub group, then picks the smallest file. "Pick a group" lists each fansub group's releases before you follow so you can choose, and only that release is downloaded afterward.
+- **Two selection modes**: "Automatic" compares measured speeds after filtering for subtitles and resolution. Ties favor the same group, revisions (v2), then smaller files. "Pick a group" lists each fansub group's releases before you follow so you can choose, and only that release is downloaded afterward.
 - **Wait for better releases**: after a new episode appears, candidates are collected for a while before choosing (default 60 minutes, adjustable).
 - **Fallback order**: when the preferred release isn't available, other resolutions or subtitles are used in the order you set (e.g. without 1080P, use 720P then 4K; without Simplified Chinese, use Traditional Chinese or raw (no subtitles)); once the preferred release appears, it switches back automatically.
 - **Auto-upgrade**: when a clearly better release from another fansub group appears for an episode you haven't watched within a week, it is replaced automatically and the old file goes to the trash.
-- **Stall switching**: when a download stalls (by default, less than 20% progress in 10 minutes), another release of the same episode matching your preferences is added and downloaded in parallel; whichever finishes first is kept. Each episode switches only once. Bad torrents are cleaned up automatically and replaced with another release.
+- **Stall switching**: when a download stalls (by default, less than 20% progress in 10 minutes), the fastest matching active alternative that beats the current download is added and downloaded in parallel; whichever finishes first is kept. Each episode switches only once. Bad torrents are cleaned up automatically and replaced with another release.
 
 See [Following and release selection](subscription.en.md#selection-rules).
 

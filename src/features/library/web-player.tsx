@@ -1,8 +1,15 @@
+import { PlaybackVideo } from "@/features/library/playback-video";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpToLine, ChevronsRight, Link2, PictureInPicture2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { create } from "zustand";
+import { beginSelection, useWebPlayer } from "./player-state";
+import { catalogItem, type PlayerItem } from "./player-catalog";
+import { OnlineMedia, type StreamActions } from "../online/online-media";
+import { selectEpisodeSource } from "../online/episode-source";
+import { useNextEpisode } from "../online/next-episode";
+import { useSourcePicker, type EpisodeRef } from "../online/online-store";
+import type { SubtitleTrack } from "@/types/library";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
@@ -96,17 +103,6 @@ function useMedia(query: string): boolean {
   return match;
 }
 
-/** 播放页正在播放的剧集（三端共用；桌面版要用 mpv 的文件不经过这里，见 player-route） */
-export const useWebPlayer = create<{
-  file: MediaFile | null;
-  generation: number;
-  setFile: (file: MediaFile | null) => void;
-}>((set) => ({
-  file: null,
-  generation: 0,
-  setFile: (file) => set((state) => ({ file, generation: state.generation + 1 })),
-}));
-
 function copyByCommand(text: string): boolean {
   const area = document.createElement("textarea");
   area.value = text;
@@ -133,7 +129,21 @@ function copyByCommand(text: string): boolean {
 export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const file = useWebPlayer((s) => s.file);
+  const source = useWebPlayer((s) => s.source);
+  useEffect(() => {
+    const onHide = () => {
+      useWebPlayer.getState().open(null);
+    };
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, []);
+  const library = source?.kind === "library" ? source.file : null;
+  const session = source?.kind === "online" ? source.session : null;
+  const stream = useRef<StreamActions | null>(null);
+  const [tracks, setTracks] = useState<SubtitleTrack[]>([]);
+  const [selected, setSelected] = useState(SUB_OFF);
+  const picker = useSourcePicker((s) => s.target);
+  const animeId = library?.animeId ?? session?.ref.animeId;
   const generation = useWebPlayer((s) => s.generation);
   const switchRequest = useRef(0);
   const manualSwitch = useRef<{ request: number; generation: number } | null>(null);
@@ -144,18 +154,30 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const [playing, setPlaying] = useState(false);
   const [copied, setCopied] = useState(false);
   const settings = useSettings().data;
+  const catalogEnabled = !!animeId && (!!session || settings?.general.watchMode === "online");
+  const catalog = useQuery({
+    queryKey: queryKeys.playCatalog(animeId ?? 0), queryFn: () => ipc.getPlayCatalog(animeId!),
+    enabled: catalogEnabled, staleTime: 30_000,
+  }).data;
+  const file = useMemo(() => library ?? (session ? catalogItem(session.ref, catalog?.episodes.find(e => e.key === session.ref.episodeKey)) : null), [library, session, catalog]);
+  const preload = useNextEpisode(session, catalog, video,
+    !!settings?.general.prefetchNext && settings.general.watchMode === "online" && !picker);
+  const mediaKey = session?.lease.playbackId ?? library?.id;
+  useEffect(() => { setSelected(SUB_OFF); }, [mediaKey]);
+  useEffect(() => { if (tracks[0]) setSelected(tracks[0].id); }, [tracks[0]?.id, mediaKey]);
   const autoSkip = settings?.player.autoSkip ?? false;
   // 与桌面版一致：遵循「自动播放下一集」「从上次位置继续播放」设置
   const autoPlayNext = settings?.player.autoPlayNext ?? true;
   const resume = settings?.player.resumePlayback ?? true;
-  const subs = useSubtitleTracks(file, settings?.subscription.subtitleLanguage ?? "zh-Hans");
+  const librarySubs = useSubtitleTracks(library, settings?.subscription.subtitleLanguage ?? "zh-Hans");
+  const subs = session ? { tracks, selected, setSelected } : librarySubs;
   const subTrack = subs.tracks.find((t) => t.id === subs.selected) ?? null;
-  const assState = useAssRenderer(video, file, subTrack);
-  const playback = usePlayback(file);
+  const assState = useAssRenderer(video, library, subTrack);
+  const playback = usePlayback(library);
   useHlsJs(video, playback.hlsJs, playback.hlsFailed);
   // 外部播放器用带签名、有时效的链接，不需要输入密码；打开时先取好，复制时不用再等网络（剪贴板要求在点击时同步写入）
-  const remoteBackend = isRemoteBackend();
-  const link = useQuery({ queryKey: ["media-link", file?.id], queryFn: () => ipc.mediaLink(file?.id ?? 0), enabled: !!file && remoteBackend, staleTime: 60 * 60 * 1000 }).data;
+  const remoteBackend = !!library && isRemoteBackend();
+  const link = useQuery({ queryKey: ["media-link", library?.id], queryFn: () => ipc.mediaLink(library?.id ?? 0), enabled: !!file && remoteBackend, staleTime: 60 * 60 * 1000 }).data;
   // 片头片尾：播放器读到时长后查询；每个区间只自动跳一次，往回拖进去想看时不再跳
   const [skip, setSkip] = useState<SkipTimes | null>(null);
   const [region, setRegion] = useState<SkipKind | null>(null);
@@ -217,7 +239,19 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     enabled: !!file,
   }).data;
   const detail = useQuery({ queryKey: queryKeys.anime(file?.animeId ?? 0), queryFn: () => ipc.getAnime(file?.animeId ?? 0), enabled: !!file?.animeId, staleTime: 60 * 60 * 1000 }).data;
-  const slots = useMemo(() => episodeSlots(files ?? (file ? [file] : []), detail), [files, file, detail]);
+  const slots = useMemo(() => {
+    const librarySlots = episodeSlots(files ?? (library ? [library] : []), detail);
+    if (!catalogEnabled || !catalog || !animeId) return librarySlots;
+    const used = new Set<number>();
+    const episodes = catalog.episodes.filter(e => e.aired || e.key === session?.ref.episodeKey).map(e => {
+      const local = files?.find(f => f.id === e.localMediaId && !f.missing);
+      if (local) used.add(local.id);
+      const ref = { animeId, episodeKey: e.key, animeTitle: file?.title ?? "", episodeTitle: e.title };
+      const item = session?.ref.episodeKey === e.key || !local ? catalogItem(ref, e) : local;
+      return { key: e.key, ep: e.number, label: e.kind === "sp" ? "SP" + e.number : String(e.number), name: e.title, file: item };
+    });
+    return [...episodes, ...librarySlots.filter(s => s.file && typeof s.file.id === "number" && !used.has(s.file.id))];
+  }, [files, library, detail, catalogEnabled, catalog, animeId, session, file?.title]);
 
   useEffect(() => {
     setFailed(false);
@@ -227,7 +261,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     setNotice(null);
     autoSkipped.current.clear();
     lastSaved.current = 0;
-  }, [file]);
+  }, [mediaKey]);
 
   useEffect(() => {
     const el = slot.current;
@@ -341,8 +375,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       unlisten?.();
     };
   }, [hasDomFullscreen, useWindowFullscreen, file]);
-  const pcControlsVisible = useControlsVisible(stage, video, file?.id);
-  const touchControls = useTouchControls(video, file?.id);
+  const pcControlsVisible = useControlsVisible(stage, video, mediaKey);
+  const touchControls = useTouchControls(video, mediaKey);
   const controlsVisible = touch ? touchControls.visible && !locked : pcControlsVisible;
   // 换集、关闭时解除锁屏
   useEffect(() => setLocked(false), [file?.id]);
@@ -404,6 +438,11 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
         ignorePop.current = false;
         return;
       }
+      if (useSourcePicker.getState().target) {
+        useSourcePicker.setState({ target: null });
+        window.history.pushState({ aninestPlayer: true }, "");
+        return;
+      }
       if (panelPushed.current) {
         panelPushed.current = false;
         setPanelState(null);
@@ -425,7 +464,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
 
   // 与 B 站一致的快捷键：空格 播放/暂停，←/→ 快退/快进 5 秒，↑/↓ 音量，F 全屏
   useEffect(() => {
-    if (!file) return;
+    if (!file || picker) return;
     const onKey = (e: KeyboardEvent) => {
       const v = video.current;
       // 在输入框、下拉框里打字时不拦截
@@ -466,17 +505,35 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     return () => document.removeEventListener("visibilitychange", onHide);
   });
 
+  useEffect(() => {
+    if (!source) return;
+    let pausedVideo: HTMLVideoElement | null = null;
+    let resumeAfterCancel = false;
+    return useSourcePicker.subscribe(({ target }, previous) => {
+      if (!previous.target && target) {
+        pausedVideo = video.current;
+        resumeAfterCancel = !!pausedVideo && !pausedVideo.paused;
+        pausedVideo?.pause();
+      } else if (!target && pausedVideo) {
+        if (resumeAfterCancel && useWebPlayer.getState().source === source) void pausedVideo.play().catch(() => {});
+        pausedVideo = null;
+      }
+    });
+  }, [source]);
+
   if (!file) return null;
 
   const save = (finished: boolean): Promise<void> => {
+    if (!finished && video.current?.ended) return Promise.resolve();
+    if (session) return stream.current?.save(finished) ?? Promise.resolve();
     const v = video.current;
-    if (!v || !Number.isFinite(v.currentTime) || (v.currentTime < 1 && !finished)) return Promise.resolve();
+    if (!library || !v || !Number.isFinite(v.currentTime) || (v.currentTime < 1 && !finished)) return Promise.resolve();
     lastSaved.current = v.currentTime;
-    return ipc.savePlayback(file.id, finished ? 0 : v.currentTime, Number.isFinite(v.duration) ? v.duration : null, finished);
+    return ipc.savePlayback(library.id, finished ? 0 : v.currentTime, Number.isFinite(v.duration) ? v.duration : null, finished);
   };
   /** 桌面版：关掉播放页，用 mpv 播放 target（调用前已保存好进度）；unsupported 表示是播放页解码不了才转过去 */
   const toMpv = (target: MediaFile, unsupported: boolean) => {
-    useWebPlayer.getState().setFile(null);
+    useWebPlayer.getState().open(null);
     ipc.playMedia(target.id).then(
       () => {
         if (unsupported) toast.info(t("player.mpvHandoff"));
@@ -489,41 +546,73 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   /** 换集：要用 mpv 的文件（如开了超分插帧、macOS 上的 AVI）直接交给 mpv，其余留在播放页 */
   const open = (target: MediaFile) => {
     if (needsMpv(target, settings?.player)) return toMpv(target, false);
-    useWebPlayer.getState().setFile(target);
+    useWebPlayer.getState().open({ kind: "library", file: target });
     void qc.invalidateQueries({ queryKey: ["library-files"] });
   };
   const active = () => useWebPlayer.getState().generation === generation;
   const currentSwitch = (request: number) => active() && switchRequest.current === request;
 
+  const selectOnline = async (ref: EpisodeRef, request: number) => {
+    const valid = beginSelection();
+    const active = () => valid() && currentSwitch(request);
+    const prepared = await preload.take(ref, active);
+    if (!active()) return;
+    if (prepared) useWebPlayer.getState().open({ kind: "online", session: prepared });
+    else selectEpisodeSource(ref);
+  };
+
   /** 换到同一部番的上一集 / 下一集；等待期间可离开播放器或发起另一次选集。 */
   const go = async (forward: boolean, request: number): Promise<boolean> => {
     if (!currentSwitch(request)) return false;
-    const target = await ipc.adjacentMedia(file.id, forward).catch(() => null);
+    if (catalogEnabled && catalog && animeId) {
+      const key = session?.ref.episodeKey ?? catalog.episodes.find(e => e.localMediaId === library?.id)?.key
+        ?? (library?.episode != null ? `ep:${library.episode}` : null);
+      const current = catalog.episodes.find(e => e.key === key);
+      if (current) {
+        const items = catalog.episodes.filter(e => e.kind === current.kind && (e.aired || e.key === key));
+        const next = items[items.indexOf(current) + (forward ? 1 : -1)];
+        if (!next) return false;
+        await selectOnline({ animeId, episodeKey: next.key, animeTitle: file.title, episodeTitle: next.title }, request);
+        return true;
+      }
+    }
+    if (!library) return false;
+    const target = await ipc.adjacentMedia(library.id, forward).catch(() => null);
     if (!target || !currentSwitch(request)) return false;
     open(target);
     return true;
   };
   const hasManualSwitch = () => manualSwitch.current?.generation === generation;
   const selectManually = (select: (request: number) => void | Promise<boolean>) => {
+    beginSelection();
     const request = ++switchRequest.current;
     manualSwitch.current = { request, generation };
     void save(false)
       .catch(() => {})
       .then(async () => { await select(request); })
+      .catch(() => {})
       .finally(() => {
         if (manualSwitch.current?.request === request) manualSwitch.current = null;
       });
   };
   const switchTo = (forward: boolean) => selectManually((request) => go(forward, request));
   /** 从选集面板换集：先保存当前进度 */
-  const playFile = (target: MediaFile) => selectManually((request) => {
-    if (currentSwitch(request)) open(target);
+  const playFile = (target: PlayerItem) => selectManually(async (request) => {
+    if (!currentSwitch(request)) return false;
+    if ("episodeRef" in target) await selectOnline(target.episodeRef, request);
+    else {
+      const canonical = catalogEnabled && catalog?.episodes.find(e => e.localMediaId === target.id);
+      if (canonical && animeId) selectEpisodeSource({ animeId, episodeKey: canonical.key, animeTitle: file.title, episodeTitle: canonical.title });
+      else open(target);
+    }
+    return true;
   });
   const ended = () => {
     const request = autoPlayNext && !hasManualSwitch() ? ++switchRequest.current : null;
     void save(true)
       .catch(() => {})
       .then(async () => {
+        if (session) void qc.invalidateQueries({ queryKey: queryKeys.playCatalog(session.ref.animeId) });
         if (request !== null && (await go(true, request))) return;
         void qc.invalidateQueries({ queryKey: ["library"] });
         void qc.invalidateQueries({ queryKey: ["library-files"] });
@@ -531,7 +620,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   };
   const chooseSubtitle = (id: string) => {
     subs.setSelected(id);
-    rememberSubtitle(file, subs.tracks.find((t) => t.id === id) ?? null);
+    if (library) rememberSubtitle(library, subs.tracks.find((t) => t.id === id) ?? null);
   };
   /** 撤掉播放页与面板压入的历史记录；then：撤完之后再做的事（如跳到番剧详情） */
   const unwindHistory = (then?: () => void) => {
@@ -567,8 +656,9 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const close = () => {
     // 等最后一次进度保存完再刷新：媒体库排序与「继续」的集数都取决于它
     const saved = save(false).catch(() => {});
-    useWebPlayer.getState().setFile(null);
+    useWebPlayer.getState().open(null);
     void saved.then(() => {
+      if (session) void qc.invalidateQueries({ queryKey: queryKeys.playCatalog(session.ref.animeId) });
       void qc.invalidateQueries({ queryKey: ["library"] });
       void qc.invalidateQueries({ queryKey: ["library-files"] });
     });
@@ -582,7 +672,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     if (!currentSwitch(request)) return;
     if (!state?.available) return setFailed(true);
     await save(false).catch(() => {});
-    if (currentSwitch(request)) toMpv(file, true);
+    if (currentSwitch(request) && library) toMpv(library, true);
   };
   const skipTo = (kind: SkipKind) => {
     const v = video.current;
@@ -591,7 +681,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     setRegion(null);
   };
   const copy = () => {
-    const url = link ? `${externalMediaOrigin()}${link}` : mediaUrl(file.id);
+    const url = link ? `${externalMediaOrigin()}${link}` : mediaUrl(library!.id);
     // 局域网 http 访问不是安全上下文，没有 navigator.clipboard：退回到选中文本再复制
     if (navigator.clipboard) {
       void navigator.clipboard.writeText(url).then(() => setCopied(true), () => setCopied(copyByCommand(url)));
@@ -600,6 +690,25 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     }
   };
 
+  const toggleWatched = () => {
+    const watched = !(current?.file ?? file).finished;
+    if (session) {
+      void ipc.setEpisodeWatched(session.ref.animeId, [session.ref.episodeKey], watched)
+        .then(() => qc.invalidateQueries({ queryKey: queryKeys.playCatalog(session.ref.animeId) }))
+        .catch((e: AppError) => toast.error(t("common.errorTitle"), e.message));
+    } else if (library) markWatched.mutate({ ids: [library.id], watched });
+  };
+  const changeSource = () => {
+    if (!session) return;
+    const v = video.current;
+    const target = { ...session.ref };
+    // 起播前的 0 秒和默认暂停不代表用户选择，保留原断点和播放意图。
+    if (v && v.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      target.resumeAt = v.currentTime;
+      if (!v.paused || v.played.length > 0) target.startPaused = v.paused;
+    }
+    useSourcePicker.setState({ target });
+  };
   const immersive = layout === "immersive";
   const portrait = mobile && !immersive;
   const subtitleOptions = subs.tracks.length
@@ -646,29 +755,23 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
         >
         {mini && <p className="absolute inset-0 flex items-center justify-center text-[13px] text-white/50">{t("player.miniPlaying")}</p>}
         <div
+          data-player-stage
           ref={stage}
           className={cn(mini ? cn("fixed right-[99px] bottom-12 z-30 overflow-hidden rounded bg-black shadow-pop", large ? "h-[225px] w-[400px]" : "h-[180px] w-[320px]") : "absolute inset-0")}
         >
-          <video
+          {session ? <OnlineMedia key={mediaKey} session={session} video={video} actions={stream} fullscreen={fullscreen}
+            style={touch && brightness !== 1 ? { filter: `brightness(${brightness})` } : undefined}
+            subtitle={selected} onTracks={setTracks} onPlaying={setPlaying} onEnd={ended} changeSource={changeSource} /> : library && <PlaybackVideo
             ref={video}
             key={file.id}
             src={playback.src}
-            autoPlay
-            playsInline
-            className="size-full"
             style={touch && brightness !== 1 ? { filter: `brightness(${brightness})` } : undefined}
-            // 自绘控制栏（见 web-player-controls）：单击 播放/暂停，双击 全屏
-            onClick={(e) => {
-              const v = e.currentTarget;
-              if (v.paused || v.ended) void v.play().catch(() => {});
-              else v.pause();
-            }}
             onDoubleClick={fullscreen}
             onLoadedMetadata={(e) => {
               // 看完后重看中途关闭也会留下进度：与桌面版一致，有进度就从那里继续
               const start = file.position ?? 0;
               if (resume && start > 5) e.currentTarget.currentTime = start;
-              const id = file.id;
+              const id = library.id;
               const duration = e.currentTarget.duration;
               if (Number.isFinite(duration)) {
                 ipc
@@ -704,8 +807,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               else setFailed(true);
             }}
           >
-            {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={subtitleUrl(file.id, subTrack.id)} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
-          </video>
+            {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={subtitleUrl(library.id, subTrack.id)} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
+          </PlaybackVideo>}
           {touch && !failed && !mini && (
             <GestureLayer
               video={video}
@@ -764,7 +867,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               onPanel={setPanel}
               portal={portrait ? lower : null}
               video={video}
-              mediaKey={file.id}
+              mediaKey={mediaKey}
               visible={controlsVisible && !failed}
               title={[file.episode != null ? t("anime.episodeN", { n: file.episode }) : null, current?.name || file.title].filter(Boolean).join(" ")}
               expanded={immersive || isFull}
@@ -773,6 +876,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               onActivity={touchControls.show}
               onClose={closeFromUi}
               onPrev={file.episode != null ? () => switchTo(false) : undefined}
+              nextStatus={preload.status}
               onNext={file.episode != null ? () => switchTo(true) : undefined}
               subtitles={subtitleOptions}
               subtitle={subs.selected}
@@ -796,21 +900,23 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               episodes={slots}
               currentId={file.id}
               onPlayEpisode={playFile}
+              onChangeSource={session ? changeSource : undefined}
               marks={[skip?.op, skip?.ed].filter((r): r is [number, number] => !!r)}
               onCopyLink={remoteBackend ? copy : null}
               linkCopied={copied}
               onPip={canPip ? togglePip : null}
               watched={!!(current?.file ?? file).finished}
-              onToggleWatched={() => markWatched.mutate({ ids: [file.id], watched: !(current?.file ?? file).finished })}
+              onToggleWatched={toggleWatched}
             />
           ) : (
           <PlayerControls
             video={video}
-            mediaKey={file.id}
+            mediaKey={mediaKey}
             visible={controlsVisible && !failed}
             title={[file.episode != null ? t("anime.episodeN", { n: file.episode }) : null, current?.name || file.title].filter(Boolean).join(" ")}
             compact={mini}
             onPrev={file.episode != null ? () => switchTo(false) : undefined}
+            nextStatus={preload.status}
             onNext={file.episode != null ? () => switchTo(true) : undefined}
             subtitles={subtitleOptions}
             subtitle={subs.selected}
@@ -824,6 +930,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
             episodes={slots}
             currentId={file.id}
             onPlayEpisode={playFile}
+              onChangeSource={session ? changeSource : undefined}
             marks={[skip?.op, skip?.ed].filter((r): r is [number, number] => !!r)}
           />
           )}
@@ -849,7 +956,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
                 onPlay={playFile}
                 hasSubtitles={subtitleOptions.length > 1}
                 watched={!!(current?.file ?? file).finished}
-                onToggleWatched={() => markWatched.mutate({ ids: [file.id], watched: !(current?.file ?? file).finished })}
+                onToggleWatched={toggleWatched}
                 onPip={canPip ? togglePip : null}
                 onCopyLink={remoteBackend ? copy : null}
                 linkCopied={copied}
@@ -862,7 +969,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
         {!immersive && !portrait && (
           <>
             <div style={{ gridArea: "in" }} className={cn("flex min-w-0 flex-col gap-4 pt-4", mobile && "px-4")}>
-              <NowPlaying file={file} slots={slots} playing={playing} />
+              <NowPlaying onToggleWatched={toggleWatched} file={file} slots={slots} playing={playing} />
               <MediaInfo file={file} detail={detail} slots={slots} />
             </div>
 

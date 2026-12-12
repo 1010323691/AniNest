@@ -35,6 +35,11 @@ pub enum PlayTarget {
     LibraryOnly,
 }
 
+/// 接管预缓冲前只复核本集文件，不重新查询在线来源。
+pub async fn local_episode_available(state: &Host, anime_id: i64, episode_key: String) -> AppResult<bool> {
+    Ok(catalog::local_media(state, anime_id, &EpisodeKey::parse(&episode_key)?).await?.is_some())
+}
+
 /// 一集的播放目标：先由宿主新鲜检查正式文件，命中直接返回；否则（在线模式）查候选资源
 pub async fn get_episode_target(state: &Host, anime_id: i64, episode_key: String, refresh: Option<bool>, fallback: Option<Fallback>) -> AppResult<PlayTarget> {
     let key = EpisodeKey::parse(&episode_key)?;
@@ -107,6 +112,7 @@ pub async fn create_stream(
     client_id: String,
     idem_key: String,
     fallback: Option<Fallback>,
+    probe_id: Option<String>,
 ) -> AppResult<StreamStart> {
     let key = EpisodeKey::parse(&episode_key)?;
     let owner = stream_owner(&client_id)?;
@@ -126,19 +132,27 @@ pub async fn create_stream(
     }
     let epoch = state.gate.epoch();
     let release = candidates::resolve(state, anime_id, &key, &candidate_id).await?;
-    let source = if release.torrent_url.starts_with("magnet:") {
-        crate::online::stream::StreamSourceOwned::Magnet(release.torrent_url.clone())
-    } else {
-        let allow_private = trusted_torrent_host(state, anime_id, &release.torrent_url).await;
-        let bytes = state.http.get_bytes(&release.torrent_url, allow_private).await?;
-        crate::downloader::engine::validate_torrent_bytes(&bytes)?;
-        crate::online::stream::StreamSourceOwned::File(bytes)
+    let source = match state
+        .online
+        .probe_source(&owner, probe_id.as_deref(), anime_id, &key, &candidate_id, &release.torrent_url)
+        .await
+    {
+        Some(source) => source,
+        None => load_source(state, anime_id, &release).await?,
     };
     let _effects = state.gate.effects.read().await;
     if state.gate.epoch() != epoch || state.settings.read().await.general.watch_mode != crate::config::WatchMode::Online {
         return Err(AppError::conflict_t("onlineClosed", "在线播放暂不可用，请稍后再试"));
     }
-    let lease = state.online.create(state, &owner, &idem_key, anime_id, &key, &release, source).await?;
+    let lease = state
+        .online
+        .create(state, &owner, &idem_key, anime_id, &key, &release, source, probe_id.as_deref())
+        .await?;
+    // The selected lease now owns its files. Do not depend on the client receiving
+    // this response to release the final probe reference.
+    if let Some(id) = probe_id {
+        state.online.cancel_probe(&owner, &id).await;
+    }
     Ok(StreamStart::Stream { lease: Box::new(lease) })
 }
 
@@ -190,4 +204,61 @@ pub async fn release_stream(state: &Host, playback_id: String, client_id: String
 /// 桌面本地：在线播放交给 mpv（宿主确认的原子交接，见 `Player::play_stream`）
 pub async fn play_stream_external(state: &Host, playback_id: String, client_id: String) -> AppResult<()> {
     state.player.play_stream(state, &playback_id, &stream_owner(&client_id)?).await
+}
+
+pub(crate) async fn load_source(
+    state: &Host,
+    anime_id: i64,
+    release: &crate::subscription::service::FoundRelease,
+) -> AppResult<crate::online::stream::StreamSourceOwned> {
+    load_source_url(state, anime_id, &release.torrent_url).await
+}
+
+pub(crate) async fn load_source_url(state: &Host, anime_id: i64, url: &str) -> AppResult<crate::online::stream::StreamSourceOwned> {
+    let source = if url.starts_with("magnet:") {
+        crate::online::stream::StreamSourceOwned::Magnet(url.to_owned())
+    } else {
+        let allow_private = trusted_torrent_host(state, anime_id, url).await;
+        let bytes = state.http.get_bytes(url, allow_private).await?;
+        crate::downloader::engine::validate_torrent_bytes(&bytes)?;
+        crate::online::stream::StreamSourceOwned::File(bytes)
+    };
+    Ok(source)
+}
+
+use crate::online::stream::probe::Snapshot;
+
+pub async fn start_source_probe(
+    state: &Host,
+    anime_id: i64,
+    episode_key: String,
+    client_id: String,
+    all: bool,
+    request_id: String,
+    allow_mkv: Option<bool>,
+) -> AppResult<Snapshot> {
+    let key = EpisodeKey::parse(&episode_key)?;
+    let owner = stream_owner(&client_id)?;
+    let settings = state.settings.read().await;
+    if settings.general.watch_mode != crate::config::WatchMode::Online || (!all && !settings.general.auto_probe) {
+        return Err(AppError::conflict_t("onlineClosed", "自动测速已关闭"));
+    }
+    drop(settings);
+    state
+        .online
+        .start_probe(state, owner, request_id, anime_id, key, all, allow_mkv.unwrap_or(true))
+        .await
+}
+pub async fn get_source_probe(state: &Host, client_id: String, probe_id: String) -> AppResult<Snapshot> {
+    state.online.snapshot(&stream_owner(&client_id)?, &probe_id).await
+}
+pub async fn cancel_source_probe(state: &Host, client_id: String, probe_id: String) -> AppResult<()> {
+    state.online.cancel_probe(&stream_owner(&client_id)?, &probe_id).await;
+    Ok(())
+}
+pub async fn report_stream_quality(state: &Host, client_id: String, playback_id: String, waits: u32, wait_ms: u64, played_ms: u64) -> AppResult<()> {
+    state
+        .online
+        .quality(state, &stream_owner(&client_id)?, &playback_id, waits, wait_ms, played_ms)
+        .await
 }

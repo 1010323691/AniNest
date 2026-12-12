@@ -97,7 +97,7 @@ const defaults: Settings = {
   subscription: { preferredResolution: "1080p", subtitleLanguage: "zh-Hans", refreshIntervalMinutes: 30, source: "all", sites: [
     { id: "page.example.invalid", name: "示例番剧页站", kind: "bangumiPage", url: "https://page.example.invalid", originalName: false, enabled: true },
     { id: "search.example.invalid", name: "示例搜索站", kind: "search", url: "https://search.example.invalid/rss.xml?keyword={keyword}", originalName: false, enabled: true },
-  ], waitMinutes: 60, allowUnknownSubtitle: false, resolutionFallback: [], subtitleFallback: [], switchWindowMinutes: 10, switchMinProgress: 20, autoUpgrade: true, excludeWords: "", selectionMode: "auto" },
+  ], waitMinutes: 60, allowUnknownSubtitle: false, resolutionFallback: [], subtitleFallback: [], switchWindowMinutes: 10, switchMinProgress: 20, speedSelection: true, autoUpgrade: true, excludeWords: "", selectionMode: "auto" },
   player: { autoPlayNext: true, resumePlayback: true, hardwareDecoding: true, autoSkip: false, interpolation: false, interpolationHeight: "720", interpolationEnhance: true, upscale: false, upscaleSharpness: "medium" },
   network: { proxyUrl: "", bangumiMirror: "off", bangumiApiUrl: "", bangumiImageUrl: "", bangumiWeb: false },
   diagnostics: { logLevel: "info" },

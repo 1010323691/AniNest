@@ -115,10 +115,12 @@ async fn apply(state: &Host, guard: &mut Settings, mut next: Settings) -> AppRes
     Ok(publish(state, guard, next, network).await)
 }
 
-pub(super) async fn publish(state: &Host, guard: &mut Settings, next: Settings, network: Option<HttpConfiguration>) -> Settings {
+pub(crate) async fn publish(state: &Host, guard: &mut Settings, next: Settings, network: Option<HttpConfiguration>) -> Settings {
     let download_changed =
         guard.download != next.download || guard.storage.download_dir != next.storage.download_dir || guard.network.proxy_url != next.network.proxy_url;
-    let source_changed = guard.subscription.source != next.subscription.source || guard.subscription.sites != next.subscription.sites;
+    let source_changed = guard.subscription.speed_selection != next.subscription.speed_selection
+        || guard.subscription.source != next.subscription.source
+        || guard.subscription.sites != next.subscription.sites;
     let mode_changed = guard.general.watch_mode != next.general.watch_mode;
     let dirs_changed = guard.storage.download_dir != next.storage.download_dir || guard.storage.library_dir != next.storage.library_dir;
     if let Some(network) = network {
@@ -134,6 +136,11 @@ pub(super) async fn publish(state: &Host, guard: &mut Settings, next: Settings, 
     }
     if guard.general.language != next.general.language {
         state.platform().set_language(next.general.language);
+    }
+    // A ready-to-ready directory switch also invalidates in-flight dispatch
+    // and probe work. refresh_gate_locked reopens on the new destination.
+    if guard.storage.download_dir != next.storage.download_dir && state.gate.open() {
+        state.gate.close_for_switch(crate::core::policy::decide(next.general.watch_mode, false));
     }
     let guard_storage_confirmed = guard.storage.dirs_confirmed;
     *guard = next.clone();

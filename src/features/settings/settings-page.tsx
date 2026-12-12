@@ -615,7 +615,7 @@ interface AdvancedProps {
 }
 
 /** 高级设置里的字段：后端校验报错落在这些字段上时自动展开，免得错误藏在折叠里 */
-const ADVANCED_FIELDS = /^(download\.|network\.|notification\.|diagnostics\.|storage\.(downloadDir|organizeMode)|subscription\.(excludeWords|refreshIntervalMinutes|waitMinutes|switch|autoUpgrade|resolutionFallback|subtitleFallback))/;
+const ADVANCED_FIELDS = /^(download\.|network\.|notification\.|diagnostics\.|storage\.(downloadDir|organizeMode)|subscription\.(excludeWords|refreshIntervalMinutes|waitMinutes|switch|speedSelection|autoUpgrade|resolutionFallback|subtitleFallback))/;
 
 /** 高级设置的各分组：PC 收在折叠区里依次显示，手机上各自是一个二级页 */
 function useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNumber, commitPort, pickDir }: AdvancedProps) {
@@ -639,6 +639,9 @@ function useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNu
             <CommitInput id="wait" type="number" min={0} max={1440} className="w-28 text-right" invalid={!!fieldError("subscription.waitMinutes")} value={s.subscription.waitMinutes} onCommit={(r) => commitInt("subscription.waitMinutes", r, 0, 1440, (n) => void patch("subscription", { waitMinutes: n }))} />
           </SettingRow>
           <FallbackRows s={s} patch={patch} />
+          <SettingRow label={t("settings.advanced.speedSelection")} hint={t("settings.advanced.speedSelectionHint")} htmlFor="speed-selection">
+            <Switch id="speed-selection" checked={s.subscription.speedSelection} onCheckedChange={(v) => void patch("subscription", { speedSelection: v })} />
+          </SettingRow>
           <SettingRow label={t("settings.advanced.autoUpgrade")} hint={t("settings.advanced.autoUpgradeHint")} htmlFor="auto-upgrade">
             <Switch id="auto-upgrade" checked={s.subscription.autoUpgrade} onCheckedChange={(v) => void patch("subscription", { autoUpgrade: v })} />
           </SettingRow>
@@ -730,6 +733,26 @@ function useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNu
           <SettingRow label={t("settings.player.autoSkip")} hint={t("settings.player.autoSkipHint")} htmlFor="auto-skip">
             <Switch id="auto-skip" checked={s.player.autoSkip} onCheckedChange={(v) => void patch("player", { autoSkip: v })} />
           </SettingRow>
+          {s.general.autoProbe != null && (
+            <>
+              <SettingRow label={t("probe.auto")} hint={t("probe.autoHint")} htmlFor="auto-probe">
+                <Switch id="auto-probe" checked={s.general.autoProbe} onCheckedChange={(autoProbe) => void patch("general", { autoProbe })} />
+              </SettingRow>
+              {s.general.prefetchNext != null && (
+                <SettingRow label={t("probe.prefetchNext")} hint={t("probe.prefetchHint")} htmlFor="prefetch-next">
+                  <Switch id="prefetch-next" checked={s.general.prefetchNext} onCheckedChange={(prefetchNext) => void patch("general", { prefetchNext })} />
+                </SettingRow>
+              )}
+              <SettingRow label={t("probe.concurrency")}>
+                <Select
+                  aria-label={t("probe.concurrency")}
+                  value={String(s.general.probeConcurrency ?? 0)}
+                  options={[0, 2, 5, 10].map(n => ({ value: String(n), label: n ? String(n) : t("probe.unlimited") }))}
+                  onChange={value => void patch("general", { probeConcurrency: Number(value) })}
+                />
+              </SettingRow>
+            </>
+          )}
           {/* 硬件解码只作用于桌面本地模式的 mpv */}
           {isDesktopLocal() && (
             <SettingRow label={t("settings.player.hardwareDecoding")} hint={t("settings.player.hardwareDecodingHint")} htmlFor="hwdec">

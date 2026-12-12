@@ -143,11 +143,45 @@ pub enum TorrentSource<'a> {
     Magnet(&'a str),
 }
 
+pub enum ProbeAction<'a> {
+    Adopt(&'a str),
+    Discard,
+    KeepFiles,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProbeProgress {
+    pub hash: String,
+    pub verified: i64,
+    pub total: i64,
+    pub finished: bool,
+    pub failed: bool,
+}
+
 #[async_trait]
 pub trait DownloadEngine: Send + Sync {
     async fn status(&self) -> EngineStatus;
     /// 添加任务，返回 info hash。重复添加同一种子视为成功。
     async fn add(&self, source: TorrentSource<'_>, save_path: &Path, tag: &str) -> AppResult<String>;
+    /// Candidates are private until the normal dispatcher claims the exact task directory.
+    async fn probe_begin(&self, _source: TorrentSource<'_>, _path: &str) -> AppResult<()> {
+        Err(AppError::Platform("下载内核不支持测速".into()))
+    }
+    async fn probe_files(&self, _path: &str) -> AppResult<Vec<TorrentFile>> {
+        Ok(Vec::new())
+    }
+    async fn probe_plan(&self, _path: &str, _skip: Vec<i32>) -> AppResult<()> {
+        Ok(())
+    }
+    async fn probe_status(&self, _path: &str) -> AppResult<Option<ProbeProgress>> {
+        Ok(None)
+    }
+    async fn probe_hold(&self, _path: &str, _blocked: bool) -> AppResult<()> {
+        Ok(())
+    }
+    async fn probe_end(&self, _path: &str, _action: ProbeAction<'_>) -> AppResult<Option<String>> {
+        Ok(None)
+    }
     async fn torrents(&self) -> AppResult<Vec<TorrentInfo>>;
     async fn files(&self, hash: &str) -> AppResult<Vec<TorrentFile>>;
     async fn pause(&self, hash: &str) -> AppResult<()>;

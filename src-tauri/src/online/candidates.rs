@@ -125,7 +125,7 @@ async fn snapshot(host: &Host, anime_id: i64, refresh: bool) -> AppResult<(i64, 
     if let Some(s) = guard.as_ref().filter(|s| !refresh && s.at.elapsed() < CACHE_TTL) {
         return Ok((s.fetched_at, s.search.clone()));
     }
-    let svc = SubscriptionService { db: &host.db };
+    let svc = SubscriptionService::live(host);
     let search = tokio::time::timeout(
         SEARCH_TIMEOUT,
         svc.online_search(&host.custom_rss, &host.sites, &host.bangumi, &settings, anime_id),
@@ -328,6 +328,8 @@ mod tests {
             guid: title.into(),
             title: title.into(),
             torrent_url: "magnet:?xt=urn:btih:x".into(),
+            seeds: None,
+            leechers: None,
             info_hash: hash.map(str::to_owned),
             size: None,
             published_at: None,
@@ -439,6 +441,7 @@ mod tests {
                 &k,
                 &r,
                 StreamSourceOwned::Magnet(format!("magnet:?xt=urn:btih:{}", "1".repeat(40))),
+                None,
             )
         };
         let v = create().await.unwrap();
@@ -465,6 +468,7 @@ mod tests {
                 &EpisodeKey::main(1),
                 &r,
                 StreamSourceOwned::Magnet(format!("magnet:?xt=urn:btih:{}", "2".repeat(40))),
+                None,
             )
             .await;
         h.online.shutdown().await;

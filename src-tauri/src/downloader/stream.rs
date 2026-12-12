@@ -26,11 +26,13 @@ pub struct StreamFile {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamMeta {
     pub has_metadata: bool,
+    pub has_web_seeds: bool,
     pub name: String,
     pub piece_length: i64,
     pub num_pieces: i32,
     pub last_piece_size: i64,
     pub files: Vec<StreamFile>,
+    pub payload: i64,
     pub download_rate: i64,
     pub upload_rate: i64,
     pub peers: i32,
@@ -72,6 +74,8 @@ pub trait StreamBackend: Send + Sync {
     fn set_files(&self, hash: &str, wanted: &[i32]) -> AppResult<()>;
     /// 替换紧急分片：清除旧截止时间后设置这些
     fn set_deadlines(&self, hash: &str, pieces: &[i32], deadlines: &[i32]) -> AppResult<()>;
+    /// 仅停止请求新分片，保留连接并继续分享已校验的分片。
+    fn set_upload_only(&self, hash: &str, upload_only: bool) -> AppResult<()>;
     fn remove(&self, hash: &str, delete_files: bool) -> AppResult<()>;
     /// 宿主分配给在线内核的速率（字节/秒，0 不限）
     fn set_rates(&self, settings: &Settings, download_rate: i32, upload_rate: i32) -> AppResult<()>;

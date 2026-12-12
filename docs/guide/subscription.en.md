@@ -25,10 +25,20 @@ For a show with a picked group, you can "Change group" in its subscription setti
 
 With automatic selection:
 
-1. Releases are first filtered by preferred subtitles (default Simplified Chinese) and resolution (default 1080P), with revised releases (v2) preferred.
-2. When those are equal, the same fansub group as previous episodes is kept, then the smallest file is chosen; only one release is downloaded per episode.
+1. Releases are first filtered by preferred subtitles (default Simplified Chinese) and resolution (default 1080P). The library also compares measured download speeds.
+2. For tied scores, the same fansub group as previous episodes is preferred, followed by revisions (v2) and smaller files; only one release is downloaded per episode.
 3. After a new episode appears, candidates are collected for a while first ("Wait for better releases", default 60 minutes; 0 means choose immediately).
 4. When an episode has no preferred release, other releases are used according to the "Resolution fallback order" and "Subtitle fallback order" (e.g. without 1080P, use 720P then 4K; without Simplified Chinese, use Traditional Chinese or raw (no subtitles) releases with no subtitle tag); if not set, only the preferred release is downloaded. If the preferred release appears later, it switches back automatically (requires auto-upgrade to be on).
+
+### Measured download speeds
+
+In library mode, **Advanced → Selection & switching → Use measured download speeds** is on by default. Your group, pinned version, keywords, allowed fallbacks and waiting period still apply.
+
+- A single eligible episode release starts directly. Multiple versions of an episode are tested in parallel, for up to 24 seconds per batch. A season pack is tested even when it is the only pack, as it may take precedence over individual episodes.
+- The comparison uses newly verified bytes over the whole sample. Sustained transfers outrank stalled ones. Quality and speed both contribute to the score. A test with no data is inconclusive. If none respond, the episode waits for a later refresh.
+- When a download stalls, AniNest retests eligible alternatives and adds the fastest active one only if it beats the current download. Recent inactivity rules out a replacement. Auto-upgrades also require transfer evidence.
+- Open the full release list to see test status and measured speeds. Manual selection can interrupt testing.
+- When a candidate wins, the download keeps the existing connections and verified pieces. Only losing candidates are cleaned up. Testing those alternatives uses extra traffic. Queue limits, pauses or network interruptions can disconnect peers. Saved pieces remain available when the download resumes.
 
 ## Upgrades and source switching
 

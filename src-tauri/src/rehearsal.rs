@@ -46,7 +46,7 @@ async fn rehearse_upgrade() {
     let disk_before = files_under(&library_dir);
 
     // 1. 解析规则变了：重新解析已入库的资源（同启动时 init_state）
-    let subs = SubscriptionService { db: &db };
+    let subs = SubscriptionService::new(&db);
     let stale: Vec<(i64,)> = sqlx::query_as("SELECT DISTINCT subscription_id FROM release WHERE parser_version < ?")
         .bind(PARSER_VERSION)
         .fetch_all(&db)

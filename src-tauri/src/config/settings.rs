@@ -57,6 +57,12 @@ pub struct GeneralSettings {
     pub minimize_to_tray: bool,
     /// 业务模式（与桌面版的本地一体 / 远程客户端无关，随宿主保存）
     pub watch_mode: WatchMode,
+    /// 在线选源时自动探测速率
+    pub auto_probe: bool,
+    /// 播放稳定后只预取同字幕组的下一集
+    pub prefetch_next: bool,
+    /// 同时探测的资源数，0 表示全部同时测速
+    pub probe_concurrency: u32,
 }
 
 impl Default for GeneralSettings {
@@ -67,6 +73,9 @@ impl Default for GeneralSettings {
             launch_at_login: false,
             minimize_to_tray: true,
             watch_mode: WatchMode::Library,
+            auto_probe: true,
+            prefetch_next: true,
+            probe_concurrency: 0,
         }
     }
 }
@@ -257,6 +266,8 @@ pub struct SubscriptionSettings {
     pub switch_min_progress: u32,
     /// 自动洗版：一周内且尚未观看的集，出现明显更好的版本时自动替换（同组修正版不换）
     pub auto_upgrade: bool,
+    /// 资源库自动选源、洗版与停滞换源前实测下载速度。
+    pub speed_selection: bool,
     /// 全局排除词：对所有订阅生效，与单部番的排除词合并；写法同单部番（逗号或空格分隔，`/…/` 为正则）
     pub exclude_words: String,
     /// 选种方式：指定字幕组时点追番先弹窗选字幕组与版本
@@ -298,6 +309,7 @@ impl Default for SubscriptionSettings {
             switch_window_minutes: 10,
             switch_min_progress: 20,
             auto_upgrade: true,
+            speed_selection: true,
             exclude_words: String::new(),
             selection_mode: SelectionMode::Auto,
         }
@@ -584,6 +596,9 @@ impl Settings {
     }
 
     pub fn validate(&self) -> AppResult<()> {
+        if !matches!(self.general.probe_concurrency, 0 | 2 | 5 | 10) {
+            return Err(AppError::validation("general.probeConcurrency", "测速并发数可选不限、2、5 或 10"));
+        }
         validate_dir("storage.downloadDir", &self.storage.download_dir)?;
         validate_dir("storage.libraryDir", &self.storage.library_dir)?;
         let (dl, lib) = (comparable_path(&self.storage.download_dir), comparable_path(&self.storage.library_dir));
@@ -832,6 +847,9 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"general":{"theme":"light"}}"#).expect("parse");
         assert_eq!(s.general.theme, Theme::Light);
         assert!(s.general.minimize_to_tray);
+        assert!(s.general.auto_probe);
+        assert!(s.general.prefetch_next);
+        assert_eq!(s.general.probe_concurrency, 0);
         assert_eq!(s.subscription.refresh_interval_minutes, 30);
         assert_eq!(s.subscription.selection_mode, SelectionMode::Auto);
         let s: Settings = serde_json::from_str(r#"{"subscription":{"selectionMode":"pinnedGroup"}}"#).expect("parse");

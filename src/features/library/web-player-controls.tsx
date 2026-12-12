@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { ChevronLeft, Expand, Maximize, Minimize, Pause, Play, RectangleHorizontal, Shrink, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
-import type { MediaFile } from "@/types/library";
+import type { PlayerItem } from "./player-catalog";
 import { freshIds, type EpisodeSlot } from "./web-player-parts";
 
 /**
@@ -14,6 +14,20 @@ import { freshIds, type EpisodeSlot } from "./web-player-parts";
  * - 网页全屏 / 全屏时整体放大：按钮 54×43、图标 28px、文字 16px、时间 14px；进度条距底边 98px，按钮行距底边 73px；
  *   多一个「选集」，悬停在按钮上方弹出选集菜单（320px 宽，最高 465px）
  */
+
+export type NextStatus = "nextBuffering" | "nextReady" | null;
+export function NextButton({ status, className, onClick }: { status?: NextStatus; className: string; onClick: () => void }) {
+  const { t } = useTranslation();
+  const hint = status ? t(`probe.${status}`) : t("player.nextEpisode");
+  return (
+    <button aria-label={t("player.nextEpisode")} aria-description={status ? hint : undefined} title={hint} className={className} onClick={onClick}>
+      <span className="relative inline-flex">
+        <SkipForward className="fill-current" />
+        {status && <span className={cn("absolute -top-0.5 -right-1 size-1.5 rounded-full", status === "nextReady" ? "bg-emerald-300" : "bg-amber-300")} />}
+      </span>
+    </button>
+  );
+}
 
 const HIDE_AFTER = 2000;
 const RATES = [2, 1.5, 1.25, 1, 0.75, 0.5];
@@ -144,7 +158,7 @@ const EP_RANGE = 50;
  * 标题「选集」14px；分段标签 12px（左侧箭头往回翻），当前分段强调色 + 8% 白底；
  * 每集一行 30px，12px 字，当前集前面带 ▶、强调色；打开时当前集滚到可见处
  */
-function EpisodeMenu({ slots, currentId, onPlay }: { slots: EpisodeSlot[]; currentId: number; onPlay: (f: MediaFile) => void }) {
+function EpisodeMenu({ slots, currentId, onPlay }: { slots: EpisodeSlot[]; currentId: number | string; onPlay: (f: PlayerItem) => void }) {
   const { t } = useTranslation();
   const ranges = useMemo(() => {
     const out: { from: number; to: number }[] = [];
@@ -237,6 +251,7 @@ interface PlayerControlsProps {
   compact?: boolean;
   onPrev?: () => void;
   onNext?: () => void;
+  nextStatus?: NextStatus;
   subtitles: SubtitleOption[];
   subtitle: string;
   onSubtitle: (v: string) => void;
@@ -247,8 +262,9 @@ interface PlayerControlsProps {
   fullscreen: boolean;
   onFullscreen: (() => void) | null;
   episodes: EpisodeSlot[];
-  currentId: number;
-  onPlayEpisode: (f: MediaFile) => void;
+  currentId: number | string;
+  onChangeSource?: () => void;
+  onPlayEpisode: (f: PlayerItem) => void;
   /** 片头、片尾区间（秒），在进度条上标出分界 */
   marks?: [number, number][];
 }
@@ -368,9 +384,7 @@ export function PlayerControls(p: PlayerControlsProps) {
               {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
             </button>
             {!p.compact && p.onNext && (
-              <button aria-label={t("player.nextEpisode")} title={t("player.nextEpisode")} className={btn} onClick={p.onNext}>
-                <SkipForward className="fill-current" />
-              </button>
+              <NextButton status={p.nextStatus} className={btn} onClick={p.onNext} />
             )}
             <span className={cn("mr-1.5 ml-0.5 whitespace-nowrap text-white/80 tabular-nums", big ? "text-sm" : "text-xs")}>
               {fmt(ratio * s.duration)}
@@ -381,6 +395,7 @@ export function PlayerControls(p: PlayerControlsProps) {
           <span className="flex-1" />
           {!p.compact && (
             <div className="flex items-center">
+              {p.onChangeSource && <button className={textBtn} onClick={p.onChangeSource}>{t("online.changeSource")}</button>}
               {big && p.episodes.length > 0 && (
                 <HoverMenu className="h-8" gapClassName="pb-[31px]" panelClassName="bg-transparent py-0" trigger={<button className={cn(textBtn, "w-[54px]")}>{t("player.episodes")}</button>}>
                   <EpisodeMenu slots={p.episodes} currentId={p.currentId} onPlay={p.onPlayEpisode} />

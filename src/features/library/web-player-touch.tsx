@@ -4,8 +4,8 @@ import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, ChevronLeft, C
 import { useTranslation } from "react-i18next";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import type { MediaFile } from "@/types/library";
-import type { SubtitleOption } from "./web-player-controls";
+import type { PlayerItem } from "./player-catalog";
+import { NextButton, type NextStatus, type SubtitleOption } from "./web-player-controls";
 import { freshIds, type EpisodeSlot } from "./web-player-parts";
 import { EpisodeCard, EpisodeCardGrid, EpisodeStrip, episodeRanges } from "@/components/mobile/episode-card";
 import { FollowButton } from "@/components/anime/follow-button";
@@ -466,14 +466,16 @@ interface TouchControlsProps {
   onClose: () => void;
   onPrev?: () => void;
   onNext?: () => void;
+  nextStatus?: NextStatus;
   subtitles: SubtitleOption[];
   subtitle: string;
   onSubtitle: (v: string) => void;
   fullscreen: boolean;
   onFullscreen: () => void;
   episodes: EpisodeSlot[];
-  currentId: number;
-  onPlayEpisode: (f: MediaFile) => void;
+  currentId: number | string;
+  onChangeSource?: () => void;
+  onPlayEpisode: (f: PlayerItem) => void;
   marks?: [number, number][];
   /** 「···」更多 */
   onCopyLink: (() => void) | null;
@@ -673,6 +675,7 @@ export function TouchControls(p: TouchControlsProps) {
               <ChevronLeft className="!size-7" />
             </button>
             <p className={cn("min-w-0 flex-1 truncate font-medium text-white", p.expanded ? "text-[17px] font-semibold" : "text-[15px]")}>{p.title}</p>
+            {p.onChangeSource && <button className={TEXT_BTN} onClick={p.onChangeSource}>{t("online.changeSource")}</button>}
             {p.expanded && p.onPip && (
               <button aria-label={t("player.pip")} className={ICON_BTN} onClick={p.onPip}>
                 <PictureInPicture2 />
@@ -708,9 +711,7 @@ export function TouchControls(p: TouchControlsProps) {
               {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
             </button>
             {p.onNext ? (
-              <button aria-label={t("player.nextEpisode")} className={ICON_BTN} onClick={p.onNext}>
-                <SkipForward className="fill-current" />
-              </button>
+              <NextButton status={p.nextStatus} className={ICON_BTN} onClick={p.onNext} />
             ) : (
               <span className="size-11" />
             )}
@@ -730,9 +731,7 @@ export function TouchControls(p: TouchControlsProps) {
                     {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
                   </button>
                   {p.onNext && (
-                    <button aria-label={t("player.nextEpisode")} className={ICON_BTN} onClick={p.onNext}>
-                      <SkipForward className="fill-current" />
-                    </button>
+                    <NextButton status={p.nextStatus} className={ICON_BTN} onClick={p.onNext} />
                   )}
                 </div>
                 <div className="flex items-center gap-2">
@@ -876,13 +875,13 @@ function LowerPanel({ title, onClose, children }: { title: ReactNode; onClose: (
 }
 
 /** 一格选集的状态：有文件 = 已下载（新入库的标「新」），没有文件 = 未下载、置灰、不能在这里播放 */
-export function SlotCard({ slot, fresh, current, progress, onPlay, className }: { slot: EpisodeSlot; fresh: boolean; current: boolean; progress?: number; onPlay: (f: MediaFile) => void; className?: string }) {
+export function SlotCard({ slot, fresh, current, progress, onPlay, className }: { slot: EpisodeSlot; fresh: boolean; current: boolean; progress?: number; onPlay: (f: PlayerItem) => void; className?: string }) {
   const f = slot.file;
   return (
     <EpisodeCard
-      n={slot.ep != null ? slot.ep : slot.label}
+      n={slot.key.startsWith("sp:") ? slot.label : slot.ep ?? slot.label}
       title={slot.name || undefined}
-      badge={f ? (fresh ? "new" : "downloaded") : "missing"}
+      badge={f && "episodeRef" in f ? null : f ? (fresh ? "new" : "downloaded") : "missing"}
       watched={!!f?.finished}
       playing={current}
       progress={current ? progress : undefined}
@@ -894,7 +893,7 @@ export function SlotCard({ slot, fresh, current, progress, onPlay, className }: 
 }
 
 /** 选集面板内容：超过 24 集按 12 集分段，可倒序；两列集卡 */
-function EpisodesBody({ slots, currentId, progress, onPlay }: { slots: EpisodeSlot[]; currentId: number; progress: number; onPlay: (f: MediaFile) => void }) {
+function EpisodesBody({ slots, currentId, progress, onPlay }: { slots: EpisodeSlot[]; currentId: number | string; progress: number; onPlay: (f: PlayerItem) => void }) {
   const { t } = useTranslation();
   const fresh = useMemo(() => freshIds(slots), [slots]);
   const ranges = episodeRanges(slots.length);
@@ -904,7 +903,7 @@ function EpisodesBody({ slots, currentId, progress, onPlay }: { slots: EpisodeSl
   const [a, b] = ranges[range] ?? [0, slots.length];
   const shown = slots.slice(a, b);
   if (desc) shown.reverse();
-  const downloaded = slots.filter((x) => x.file).length;
+  const downloaded = slots.filter((x) => x.file && !("episodeRef" in x.file)).length;
   return (
     <div className="flex flex-col gap-3">
       <p className="text-[13px] text-fg-muted">{t("player.downloadedOf", { n: downloaded, total: slots.length })} · {t("player.missingHint")}</p>
@@ -970,12 +969,12 @@ export function MobilePlayerInfo({
   onDetail,
 }: {
   video: RefObject<HTMLVideoElement | null>;
-  file: MediaFile;
+  file: PlayerItem;
   current: EpisodeSlot | undefined;
   slots: EpisodeSlot[];
   detail: AnimeDetail | undefined;
   onPanel: (panel: TouchPanel) => void;
-  onPlay: (f: MediaFile) => void;
+  onPlay: (f: PlayerItem) => void;
   hasSubtitles: boolean;
   watched: boolean;
   onToggleWatched: () => void;
@@ -991,7 +990,7 @@ export function MobilePlayerInfo({
   const { patch } = useUpdateSettings();
   const title = [file.episode != null ? t("anime.episodeN", { n: current?.label ?? file.episode }) : null, current?.name || (file.episode == null ? fileName(file) : null)].filter(Boolean).join(" · ");
   const animeTitle = detail?.nameCn || detail?.name || file.title;
-  const downloaded = slots.filter((x) => x.file).length;
+  const downloaded = slots.filter((x) => x.file && !("episodeRef" in x.file)).length;
   const watchedCount = slots.filter((x) => x.file?.finished).length;
   const total = detail?.eps || slots.length;
   const meta = [animeTitle, detail?.eps ? t("player.totalEps", { n: detail.eps }) : null, t("player.watchedOf", { n: watchedCount, total })].filter(Boolean).join(" · ");

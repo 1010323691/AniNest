@@ -96,6 +96,7 @@ impl Host {
         // 先关闭在线准入、撤销租约并唤醒等待中的读取，再停播放器与内核
         self.online.shutdown().await;
         self.player.stop().await;
+        self.library_probes.drain().await;
         self.engine.shutdown().await;
         self.db.close().await;
     }
