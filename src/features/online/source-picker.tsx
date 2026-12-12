@@ -311,12 +311,9 @@ function containerOf(title: string): string | null {
 }
 
 function CandidateRow({ c, busy, active, onPick }: { c: Candidate; busy: boolean; active: boolean; onPick: () => void }) {
-  const { t, i18n } = useTranslation();
-  const { data: settings } = useSettings();
-  const siteNames = new Map(settings?.subscription.sites.map((s) => [s.id, s.name]));
-  const sites = [c.site ? (siteNames.get(c.site) ?? c.site) : t("online.customFeed"), ...c.alsoOn.map((x) => siteNames.get(x) ?? x)].join(" / ");
-  const specs = [c.codec?.toUpperCase(), containerOf(c.title), c.source?.toUpperCase(), c.version > 1 ? `v${c.version}` : null].filter(Boolean);
-  const chip = "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4";
+  const { t } = useTranslation();
+  const container = containerOf(c.title);
+  const chip = "inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4";
   const neutral = cn(chip, "bg-surface-3 text-fg-muted");
   return (
     <button
@@ -324,12 +321,15 @@ function CandidateRow({ c, busy, active, onPick }: { c: Candidate; busy: boolean
       onClick={onPick}
       title={c.title}
       className={cn(
-        "group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-xl border border-border bg-surface-2 px-4 py-3 text-left transition-colors hover:border-accent/55 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent disabled:opacity-60 mobile:px-3",
+        "group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-xl whitespace-nowrap border border-border bg-surface-2 px-4 py-2 text-left transition-colors hover:border-accent/55 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent disabled:opacity-60 mobile:px-3",
         c.recommended && "border-accent/35 bg-linear-to-r from-accent/[0.065] to-transparent",
       )}
     >
-      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="min-w-0 text-[15px] leading-snug font-semibold text-fg [overflow-wrap:anywhere]">{c.group || t("online.unknownGroup")}</span>
+      <span className="flex items-center gap-1.5 overflow-hidden">
+        <span className="truncate text-[15px] leading-5 font-semibold text-fg">{c.group || t("online.unknownGroup")}</span>
+        {c.matchState === "batch" && <span className={neutral}><Layers aria-hidden className="size-3" />{t("online.batch", { from: c.episode ?? "?", to: c.epTo ?? "?" })}</span>}
+        {c.matchState === "needsReview" && <span className={cn(chip, "bg-warning/15 text-warning")}>{t("online.needsReview")}</span>}
+        {!c.trusted && <span className={neutral}>{t("online.untrusted")}</span>}
         {c.recommended && <span className={cn(chip, "rounded-full bg-accent text-accent-fg")}><Star aria-hidden className="size-3" />{t("online.recommended")}</span>}
       </span>
       <span aria-hidden className={cn(
@@ -338,18 +338,22 @@ function CandidateRow({ c, busy, active, onPick }: { c: Candidate; busy: boolean
       )}>
         {active ? <Loader2 className="size-4 animate-spin" /> : <Play className="ml-0.5 size-3.5 fill-current" />}
       </span>
-      <span className="flex flex-wrap items-center gap-1">
-        {c.resolution && <span className={cn(chip, "bg-fg/8 font-semibold text-fg")}><Monitor aria-hidden className="size-3" />{RESOLUTION[c.resolution] ?? c.resolution.toUpperCase()}</span>}
-        <span className={neutral}><Captions aria-hidden className="size-3" />{subtitleLabel(t, c.subtitle, c.subFormat as Release["subFormat"])}</span>
-        {specs.map((spec, i) => <span key={i} className={neutral}>{spec}</span>)}
-        {c.matchState === "batch" && <span className={neutral}><Layers aria-hidden className="size-3" />{t("online.batch", { from: c.episode ?? "?", to: c.epTo ?? "?" })}</span>}
-        {c.matchState === "needsReview" && <span className={cn(chip, "bg-warning/15 text-warning")}>{t("online.needsReview")}</span>}
-        {!c.trusted && <span className={neutral}>{t("online.untrusted")}</span>}
-      </span>
-      <span className="col-span-2 flex flex-wrap items-baseline gap-x-1.5 text-xs leading-4 text-fg-muted tabular-nums">
-        {c.size ? <><span>{formatBytes(c.size)}</span><span aria-hidden>·</span></> : null}
-        <span className="min-w-0 [overflow-wrap:anywhere]">{sites}</span>
-        {c.publishedAt && <span className="ml-auto">{formatRelative(c.publishedAt, i18n.language)}</span>}
+      <span className="@container flex min-w-0 items-center gap-1 overflow-hidden">
+        {c.resolution && (
+          <span className={cn(chip, "bg-fg/8 font-semibold text-fg")}>
+            <Monitor aria-hidden className="hidden size-3 @[270px]:block" />
+            {RESOLUTION[c.resolution] ?? c.resolution.toUpperCase()}
+          </span>
+        )}
+        <span className={cn(neutral, "min-w-0 shrink")}>
+          <Captions aria-hidden className="hidden size-3 shrink-0 @[270px]:block" />
+          <span className="truncate">{subtitleLabel(t, c.subtitle, c.subFormat as Release["subFormat"])}</span>
+        </span>
+        {c.codec && <span className={neutral}>{c.codec.toUpperCase()}</span>}
+        {container && <span className={cn(neutral, "hidden @[245px]:inline-flex")}>{container}</span>}
+        {c.source && <span className={cn(neutral, "hidden @[370px]:inline-flex")}>{c.source.toUpperCase()}</span>}
+        {c.version > 1 && <span className={cn(neutral, "hidden @[370px]:inline-flex")}>v{c.version}</span>}
+        {c.size ? <span className="shrink-0 pl-0.5 text-xs text-fg-muted tabular-nums">{formatBytes(c.size)}</span> : null}
       </span>
     </button>
   );
