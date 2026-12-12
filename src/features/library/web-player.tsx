@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { beginSelection, useWebPlayer } from "./player-state";
 import { catalogItem, type PlayerItem } from "./player-catalog";
 import { OnlineMedia, type StreamActions } from "../online/online-media";
-import { usePlayEpisode } from "../online/use-play-episode";
+import { selectEpisodeSource } from "../online/episode-source";
 import { useSourcePicker } from "../online/online-store";
 import type { SubtitleTrack } from "@/types/library";
 import { Button } from "@/components/ui/button";
@@ -139,7 +139,6 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const library = source?.kind === "library" ? source.file : null;
   const session = source?.kind === "online" ? source.session : null;
   const stream = useRef<StreamActions | null>(null);
-  const playEpisode = usePlayEpisode();
   const [tracks, setTracks] = useState<SubtitleTrack[]>([]);
   const [selected, setSelected] = useState(SUB_OFF);
   const picker = useSourcePicker((s) => s.target);
@@ -561,7 +560,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
         const items = catalog.episodes.filter(e => e.kind === current.kind && (e.aired || e.key === key));
         const next = items[items.indexOf(current) + (forward ? 1 : -1)];
         if (!next) return false;
-        await playEpisode.mutateAsync({ animeId, episodeKey: next.key, animeTitle: file.title, episodeTitle: next.title }).catch(() => {});
+        selectEpisodeSource({ animeId, episodeKey: next.key, animeTitle: file.title, episodeTitle: next.title });
         return true;
       }
     }
@@ -588,10 +587,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   /** 从选集面板换集：先保存当前进度 */
   const playFile = (target: PlayerItem) => selectManually((request) => {
     if (!currentSwitch(request)) return;
-    if ("episodeRef" in target) playEpisode.mutate(target.episodeRef);
+    if ("episodeRef" in target) selectEpisodeSource(target.episodeRef);
     else {
       const canonical = catalogEnabled && catalog?.episodes.find(e => e.localMediaId === target.id);
-      if (canonical && animeId) playEpisode.mutate({ animeId, episodeKey: canonical.key, animeTitle: file.title, episodeTitle: canonical.title });
+      if (canonical && animeId) selectEpisodeSource({ animeId, episodeKey: canonical.key, animeTitle: file.title, episodeTitle: canonical.title });
       else open(target);
     }
   });

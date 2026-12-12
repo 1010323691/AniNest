@@ -5,7 +5,6 @@ import { createPortal } from "react-dom";
 import { Dialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { usePlay } from "@/hooks/usePlayer";
 import { useSettings } from "@/hooks/useSettings";
 import { subtitleLabel } from "@/components/anime/group-version-list";
@@ -19,10 +18,10 @@ import { isDesktopLocal } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { Candidate, CandidateList, PlayTarget, StreamStart } from "@/types/online";
-import { clientId, episodeLabel, newIdemKey, useSourcePicker, type OnlineSession } from "./online-store";
-import { useWebPlayer } from "../library/player-state";
+import { clientId, episodeLabel, newIdemKey, useSourcePicker, type OnlineSession, type EpisodeRef } from "./online-store";
+import { beginSelection, useWebPlayer } from "../library/player-state";
 import { FilePicker, browserCanPlay, streamBase } from "./online-media";
-import { candidatesKey, localFile } from "./use-play-episode";
+import { candidatesKey, localFile } from "./episode-source";
 
 /**
  * 选源面板：一集在所有启用站点与自定义 RSS 上查到、能解释为本集的 BT 版本。
@@ -50,28 +49,36 @@ export function SourcePicker() {
     return () => { unsubscribe(); discard(); };
   }, []);
   const close = () => {
-    if (!nativeTransfer.current) useSourcePicker.setState({ target: null });
+    if (nativeTransfer.current) return;
+    beginSelection();
+    useSourcePicker.setState({ target: null });
   };
   const key = target ? candidatesKey(target.animeId, target.episodeKey, target.fallbackMediaId) : ["episode-candidates", "none"];
   const query = useQuery<PlayTarget, AppError>({
     queryKey: key,
     queryFn: () => ipc.getEpisodeTarget(target?.animeId ?? 0, target?.episodeKey ?? "", false, target?.fallbackMediaId),
     enabled: !!target,
-    staleTime: 60_000,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   });
-  const refresh = useMutation<PlayTarget, AppError>({
-    mutationFn: () => ipc.getEpisodeTarget(target?.animeId ?? 0, target?.episodeKey ?? "", true, target?.fallbackMediaId),
-    onSuccess: (data) => qc.setQueryData(key, data),
-    onError: (e) => toast.error(t("online.targetFailed"), e.message),
+  const refresh = useMutation<PlayTarget, AppError, EpisodeRef>({
+    mutationFn: (ref) => ipc.getEpisodeTarget(ref.animeId, ref.episodeKey, true, ref.fallbackMediaId),
+    onSuccess: (data, ref) => {
+      if (useSourcePicker.getState().target === ref) qc.setQueryData(candidatesKey(ref.animeId, ref.episodeKey, ref.fallbackMediaId), data);
+    },
+    onError: (e, ref) => {
+      if (useSourcePicker.getState().target === ref) toast.error(t("online.targetFailed"), e.message);
+    },
   });
+  const refreshSources = () => { if (target) refresh.mutate(target); };
   const openLocal = async (mediaId: number) => {
     if (!target) return;
     const file = await localFile(target.animeId, mediaId);
     if (useSourcePicker.getState().target !== target) return;
     if (file) {
-      play.mutate(file);
-      toast.info(t("online.nowLocal"));
+      play.mutate(file, { onError: () => { if (useSourcePicker.getState().target === target) close(); } });
     } else close();
   };
   const start = useMutation<StreamStart, AppError, Candidate, typeof target>({
@@ -107,7 +114,7 @@ export function SourcePicker() {
       } else useWebPlayer.getState().open({ kind: "online", session });
     },
     onError: (e) => {
-      if (e.key === "candidateGone") void refresh.mutate();
+      if (e.key === "candidateGone") refreshSources();
       toast.error(t("online.startFailed"), e.key === "cacheFull" ? t("online.reason.cacheFull") : e.message);
     },
   });
@@ -148,13 +155,14 @@ export function SourcePicker() {
       nativeTransfer.current = false;
     }
   };
-  const data = query.data;
+  const searching = query.isPending || query.isFetching || (refresh.isPending && refresh.variables === target);
+  const data = searching || query.isError ? undefined : query.data;
   // 选源期间同集入库：宿主返回的是本地目标
   const localId = data?.kind === "local" ? data.mediaId : null;
   useEffect(() => {
     if (localId != null) void openLocal(localId);
     // openLocal 每次渲染都是新函数，只随目标变化触发
-  }, [localId]);
+  }, [localId, target]);
   const list: CandidateList | null = data?.kind === "candidates" ? data : null;
   const title = target ? [target.animeTitle, episodeLabel(target.episodeKey, t), target.episodeTitle].filter(Boolean).join(" · ") : "";
 
@@ -178,18 +186,19 @@ export function SourcePicker() {
           className={cn(
             "fixed top-1/2 left-1/2 z-[60] flex max-h-[80vh] w-[min(680px,94vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop",
             sheetOnMobile,
-            "mobile:h-[85dvh] mobile:overflow-hidden mobile:px-4 mobile:pt-5",
+            "mobile:overflow-hidden mobile:px-4 mobile:pt-5",
+            !searching && localId == null && "mobile:h-[85dvh]",
           )}
         >
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <Dialog.Title className="truncate text-base font-semibold mobile:text-[17px]">{t("online.pickTitle")}</Dialog.Title>
+              <Dialog.Title className="truncate text-base font-semibold mobile:text-[17px]">{t(localId != null ? "online.openLocal" : searching ? "online.searchTitle" : "online.pickTitle")}</Dialog.Title>
               <Dialog.Description className="mt-1 truncate text-[13px] text-fg-muted">{title}</Dialog.Description>
             </div>
-            <Button variant="ghost" size="sm" disabled={refresh.isPending || query.isFetching} onClick={() => refresh.mutate()} aria-label={t("online.refresh")}>
+            {!searching && localId == null && <Button variant="ghost" size="sm" onClick={refreshSources} aria-label={t("online.refresh")}>
               <RefreshCw className={cn(refresh.isPending && "animate-spin")} />
               <span className="mobile:hidden">{t("online.refresh")}</span>
-            </Button>
+            </Button>}
           </div>
           {list && (
             <p className="mt-2 text-xs text-fg-subtle">
@@ -198,11 +207,10 @@ export function SourcePicker() {
             </p>
           )}
           <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
-            {query.isPending && !data ? (
-              <div className="flex flex-col gap-2">
-                {Array.from({ length: 4 }, (_, i) => (
-                  <Skeleton key={i} className="h-[72px] rounded-md" />
-                ))}
+            {searching || localId != null ? (
+              <div role="status" className="flex items-center gap-3 py-6 text-sm text-fg-muted">
+                <Loader2 aria-hidden className="size-5 shrink-0 animate-spin text-accent motion-reduce:animate-none" />
+                {t(localId != null ? "online.openLocal" : "online.searchHint")}
               </div>
             ) : query.isError ? (
               <StatusBox tone="danger" text={query.error.message} action={<Button size="sm" variant="secondary" onClick={() => void query.refetch()}>{t("common.retry")}</Button>} />
@@ -213,7 +221,7 @@ export function SourcePicker() {
                 {list.sources.length === 0 ? (
                   <StatusBox text={t("online.noSources")} />
                 ) : list.status === "allFailed" ? (
-                  <StatusBox tone="danger" text={t("online.allFailed")} action={<Button size="sm" variant="secondary" onClick={() => refresh.mutate()}>{t("common.retry")}</Button>} />
+                  <StatusBox tone="danger" text={t("online.allFailed")} action={<Button size="sm" variant="secondary" onClick={refreshSources}>{t("common.retry")}</Button>} />
                 ) : list.status === "empty" ? (
                   <StatusBox text={t("online.empty")} />
                 ) : list.status === "partial" ? (

@@ -51,7 +51,9 @@ async function run() {
   await post("mode", {mode:"slowLookup"});
   const episodeButton = n => buttons(root()).find(b => b.title?.includes("Fixture EP"+n) || b.textContent.includes("Fixture EP"+n));
   await click("request episode 2", () => episodeButton(2));
-  await delay(120);
+  await wait("lookup status before results", () => document.querySelector('[role=dialog]:not([data-layout]) [role=status]')?.textContent.includes("Checking your library"));
+  assert(document.body.getAttribute("style")?.includes("pointer-events: none"), "modal should block background input");
+  await click("cancel lookup", () => byText(/^Cancel$/));
   await click("supersede with episode 3", () => episodeButton(3));
   await wait("third episode picker", () => document.querySelector('[role=dialog]:not([data-layout])')?.textContent.includes("Fixture EP3"));
   await delay(1000);
