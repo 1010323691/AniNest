@@ -57,6 +57,12 @@ pub struct GeneralSettings {
     pub minimize_to_tray: bool,
     /// 业务模式（与桌面版的本地一体 / 远程客户端无关，随宿主保存）
     pub watch_mode: WatchMode,
+    /// 在线选源时自动探测速率
+    pub auto_probe: bool,
+    /// 同时探测的资源数，0 由宿主自动选择
+    pub probe_concurrency: u32,
+    /// 单轮探测的总流量预算（MiB）
+    pub probe_budget_mib: u32,
 }
 
 impl Default for GeneralSettings {
@@ -67,6 +73,9 @@ impl Default for GeneralSettings {
             launch_at_login: false,
             minimize_to_tray: true,
             watch_mode: WatchMode::Library,
+            auto_probe: true,
+            probe_concurrency: 0,
+            probe_budget_mib: 80,
         }
     }
 }
@@ -584,6 +593,12 @@ impl Settings {
     }
 
     pub fn validate(&self) -> AppResult<()> {
+        if !matches!(self.general.probe_concurrency, 0 | 2 | 5 | 10) {
+            return Err(AppError::validation("general.probeConcurrency", "测速并发数可选自动、2、5 或 10"));
+        }
+        if !(8..=256).contains(&self.general.probe_budget_mib) {
+            return Err(AppError::validation("general.probeBudgetMib", "测速流量预算需在 8 到 256 MiB 之间"));
+        }
         validate_dir("storage.downloadDir", &self.storage.download_dir)?;
         validate_dir("storage.libraryDir", &self.storage.library_dir)?;
         let (dl, lib) = (comparable_path(&self.storage.download_dir), comparable_path(&self.storage.library_dir));
@@ -832,6 +847,9 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"general":{"theme":"light"}}"#).expect("parse");
         assert_eq!(s.general.theme, Theme::Light);
         assert!(s.general.minimize_to_tray);
+        assert!(s.general.auto_probe);
+        assert_eq!(s.general.probe_concurrency, 0);
+        assert_eq!(s.general.probe_budget_mib, 80);
         assert_eq!(s.subscription.refresh_interval_minutes, 30);
         assert_eq!(s.subscription.selection_mode, SelectionMode::Auto);
         let s: Settings = serde_json::from_str(r#"{"subscription":{"selectionMode":"pinnedGroup"}}"#).expect("parse");
