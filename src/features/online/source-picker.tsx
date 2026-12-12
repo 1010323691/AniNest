@@ -340,17 +340,17 @@ function CandidateRow({ c, busy, active, onPick }: { c: Candidate; busy: boolean
       </span>
       <span className="@container flex min-w-0 items-center gap-1 overflow-hidden">
         {c.resolution && (
-          <span className={cn(chip, "bg-fg/8 font-semibold text-fg")}>
+          <span className={cn(chip, "bg-[#e7eff9] font-semibold text-[#405e84] dark:bg-[#29374b] dark:text-[#b5ccea]")}>
             <Monitor aria-hidden className="hidden size-3 @[270px]:block" />
             {RESOLUTION[c.resolution] ?? c.resolution.toUpperCase()}
           </span>
         )}
-        <span className={cn(neutral, "min-w-0 shrink")}>
+        <span className={cn(chip, "min-w-0 shrink bg-[#e4f1ed] text-[#32665c] dark:bg-[#233c39] dark:text-[#a4d4c7]")}>
           <Captions aria-hidden className="hidden size-3 shrink-0 @[270px]:block" />
           <span className="truncate">{subtitleLabel(t, c.subtitle, c.subFormat as Release["subFormat"])}</span>
         </span>
-        {c.codec && <span className={neutral}>{c.codec.toUpperCase()}</span>}
-        {container && <span className={cn(neutral, "hidden @[245px]:inline-flex")}>{container}</span>}
+        {c.codec && <span className={cn(chip, "bg-[#efebf7] text-[#665281] dark:bg-[#393148] dark:text-[#d0bfe7]")}>{c.codec.toUpperCase()}</span>}
+        {container && <span className={cn(chip, "hidden bg-[#f6ede3] text-[#795a3a] dark:bg-[#41352c] dark:text-[#e6c6a5] @[245px]:inline-flex")}>{container}</span>}
         {c.source && <span className={cn(neutral, "hidden @[370px]:inline-flex")}>{c.source.toUpperCase()}</span>}
         {c.version > 1 && <span className={cn(neutral, "hidden @[370px]:inline-flex")}>v{c.version}</span>}
         {c.size ? <span className="shrink-0 pl-0.5 text-xs text-fg-muted tabular-nums">{formatBytes(c.size)}</span> : null}
