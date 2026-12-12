@@ -739,14 +739,9 @@ function useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNu
                 <Select
                   aria-label={t("probe.concurrency")}
                   value={String(s.general.probeConcurrency ?? 0)}
-                  options={[0, 2, 5, 10].map(n => ({ value: String(n), label: n ? String(n) : t("probe.adaptive") }))}
+                  options={[0, 2, 5, 10].map(n => ({ value: String(n), label: n ? String(n) : t("probe.unlimited") }))}
                   onChange={value => void patch("general", { probeConcurrency: Number(value) })}
                 />
-              </SettingRow>
-              <SettingRow label={t("probe.budget")} hint="8–256 MiB" htmlFor="probe-budget" error={fieldError("general.probeBudgetMib")}>
-                <CommitInput id="probe-budget" type="number" min={8} max={256} className="w-24 text-right"
-                  value={s.general.probeBudgetMib ?? 80} onCommit={value => void patch("general", { probeBudgetMib: Number(value) })} />
-                <span className="text-xs text-fg-muted">MiB</span>
               </SettingRow>
             </>
           )}

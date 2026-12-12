@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 const TTL: Duration = Duration::from_secs(15);
 const META: Duration = Duration::from_secs(12);
 const WINDOW: Duration = Duration::from_secs(8);
-const LIMIT: i64 = HEAD_BYTES + TAIL_BYTES;
+const SAMPLE_BYTES: i64 = HEAD_BYTES + TAIL_BYTES;
 
 #[derive(Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -143,24 +143,6 @@ fn env() -> &'static str {
 }
 
 impl Manager {
-    async fn probe_limit(&self, configured: u32) -> usize {
-        if self
-            .state
-            .lock()
-            .await
-            .leases
-            .values()
-            .any(|l| !matches!(l.phase, Phase::Ended | Phase::Failed | Phase::Complete))
-        {
-            return 1;
-        }
-        match configured {
-            2 => 2,
-            10 => 10,
-            _ => 5,
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub async fn start_probe(&self, host: &Host, owner: String, id: String, anime: i64, key: EpisodeKey, all: bool, allow_mkv: bool) -> AppResult<Snapshot> {
         if id.is_empty() || id.len() > 96 {
@@ -288,6 +270,10 @@ impl Manager {
     }
 }
 
+fn concurrency(configured: u32, candidates: usize) -> usize {
+    if configured == 0 { candidates } else { configured as usize }
+}
+
 fn duration_seconds(text: &str) -> Option<f64> {
     let mut parts = text.trim().split(':').rev();
     let seconds = parts.next()?.parse::<u64>().ok()?;
@@ -332,13 +318,7 @@ impl Manager {
             _=j.cancel.cancelled()=>return Ok(()),
             l=candidates::episode_candidates(host,j.anime,&j.key,false)=>l?,
         };
-        let settings = host.settings.read().await.clone();
-        let cfg = settings.general;
-        let mut cap = self.probe_limit(cfg.probe_concurrency).await;
-        if cfg.probe_concurrency == 0 && (1..=4096).contains(&settings.download.max_download_kib) {
-            cap = cap.min(2);
-        }
-        let mut budget = i64::from(cfg.probe_budget_mib.clamp(8, 256)) << 20;
+        let configured = host.settings.read().await.general.probe_concurrency;
         let mut queue = Vec::new();
         let mut items = Vec::new();
         let mut heat_tasks = JoinSet::new();
@@ -370,7 +350,7 @@ impl Manager {
                 let h = host.clone();
                 let release = r.clone();
                 let pos = queue.len();
-                if pos < 32 {
+                if release.seeds.is_some() || release.torrent_url.starts_with("magnet:") {
                     heat_tasks.spawn(async move { (pos, heat::seeds(&h, &release).await.unwrap_or_default()) });
                 }
                 queue.push((score, 0u32, c.id, r));
@@ -383,21 +363,16 @@ impl Manager {
             queue[pos].1 = seeds;
         }
         queue.sort_by_key(|(score, seeds, ..)| std::cmp::Reverse((*score, *seeds)));
-        if !j.all {
-            queue.truncate(10);
-        }
+        let cap = concurrency(configured, queue.len());
         let mut work = queue.into_iter();
         let mut tasks = JoinSet::new();
         let stop = j.cancel.child_token();
         loop {
-            while tasks.len() < cap && !stop.is_cancelled() && budget >= LIMIT {
+            while tasks.len() < cap && !stop.is_cancelled() {
                 let Some((_, _, id, r)) = work.next() else { break };
                 let h = host.clone();
                 let job = j.clone();
                 let token = stop.clone();
-                if !j.all {
-                    budget -= LIMIT;
-                }
                 tasks.spawn(async move {
                     let mut item = Item {
                         candidate_id: id,
@@ -432,7 +407,7 @@ impl Manager {
         }
         let path = self.cache_dir.join(source_dir(&source));
         tokio::fs::create_dir_all(&self.cache_dir).await?;
-        if !self.cache_fits(None, Some((path.clone(), LIMIT as u64))).await {
+        if !self.cache_fits(None, Some((path.clone(), SAMPLE_BYTES as u64))).await {
             return Err(AppError::conflict_t("cacheFull", "缓存空间不足"));
         }
         tokio::fs::create_dir_all(&path).await?;
@@ -448,7 +423,6 @@ impl Manager {
         if st.torrents.contains_key(&hash) {
             return Ok(None);
         }
-        let busy = st.leases.values().any(|l| !matches!(l.phase, Phase::Ended | Phase::Failed | Phase::Complete));
         drop(st);
         let episode = (job.anime, job.key.to_string());
         let mut handles = self.probes.handles.lock().await;
@@ -458,8 +432,7 @@ impl Manager {
             }
             existing.refs += 1;
         } else {
-            let max = if busy { 1 } else { cap };
-            if handles.values().filter(|v| !v.ready).count() >= max || handles.len() >= 20 {
+            if settings.general.probe_concurrency != 0 && handles.values().filter(|v| !v.ready).count() >= cap {
                 drop(handles);
                 self.call(settings, move |b| b.remove(&hash, false)).await?;
                 return Ok(None);
@@ -622,7 +595,7 @@ impl Manager {
                     return Err(expired());
                 }
                 let pieces = probe_pieces(&meta, file);
-                if pieces.is_empty() || meta.piece_length > LIMIT {
+                if pieces.is_empty() {
                     item.state = "skipped";
                     return Err(expired());
                 }
@@ -662,7 +635,7 @@ impl Manager {
                 item.margin = seconds.map(|s| item.rate as f64 * s / file.size.max(1) as f64);
             }
             let payload = (meta.payload - payload_start).max(0);
-            if item.ready || began.elapsed() >= WINDOW || payload >= LIMIT + 2 * meta.piece_length {
+            if item.ready || began.elapsed() >= WINDOW {
                 tracing::info!(
                     payload,
                     verified = bytes - baseline,
@@ -727,6 +700,12 @@ mod tests {
         assert_eq!(probe_pieces(&meta, &meta.files[0]), vec![0, 1, 2, 3, 16, 17, 18, 19]);
         meta.files[0].size = 5 << 20;
         assert_eq!(probe_pieces(&meta, &meta.files[0]), vec![0, 1, 2, 3, 4]);
+    }
+    #[test]
+    fn no_default_ceiling_on_personal_library() {
+        assert_eq!(concurrency(0, 14), 14);
+        assert_eq!(concurrency(0, 0), 0);
+        assert_eq!(concurrency(5, 14), 5);
     }
     #[test]
     fn parse_times() {

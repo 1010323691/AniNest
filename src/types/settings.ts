@@ -57,7 +57,6 @@ export interface Settings {
     watchMode?: WatchMode;
     autoProbe?: boolean;
     probeConcurrency?: number;
-    probeBudgetMib?: number;
   };
   storage: {
     downloadDir: string;
