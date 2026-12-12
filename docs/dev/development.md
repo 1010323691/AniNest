@@ -29,6 +29,8 @@ npm run tauri dev
 | `npm run build:win` | Windows 一键打包（见 [Windows 构建](build-windows.md#2-一键打包)） |
 | `npm run licenses` | 生成第三方许可证清单 `THIRD_PARTY_LICENSES.txt`（打包时自动执行） |
 
+每次功能迭代按 [项目规则](../../AGENTS.md) 核对 Android 影响。涉及共享页面、命令或播放逻辑时，在本次改动中完成 Android 适配，并按 [Android 回归清单](android.md#回归清单) 验证。
+
 提交前自测（项目不运行 CI）：
 
 ```bash

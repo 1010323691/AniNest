@@ -30,6 +30,17 @@ Android 工程在 `src-tauri/gen/android`，包含手写插件，请勿重新初
 
 ## 回归清单
 
+每次迭代从变更入口走到实际操作，按影响范围选择以下检查。关注手机端独有的底部菜单、空态、弹窗和返回键。涉及共享命令时同时核对 Android 白名单与后端的模式限制。例如订阅资源列表在在线模式下不应显示「改用此版本」和「确认集号」，资源库模式保留这些操作。
+
+从仓库根目录构建后，在已连接的专用测试设备上覆盖安装并启动。连接多台设备时用 `adb -s <序列号>` 指定目标。使用相同签名，避免清除已有数据。
+
+```bash
+npm run build:android
+apk="src-tauri/target/AniNest-$(node -p 'require("./package.json").version')-android-arm64.apk"
+"$ANDROID_HOME/platform-tools/adb" install -r "$apk"
+"$ANDROID_HOME/platform-tools/adb" shell am start -W -n com.aninest.android/.MainActivity
+```
+
 1. 在 4 KB 和 16 KB 页 ARM64 设备上安装，检查引导、网络检测、季番、追番、重启后的本地记录。未配置资源时应提示添加资源站。
 2. 使用有授权的源，覆盖从添加 RSS、匹配剧集、选源、缓冲到播放。测试 MP4 和多音轨 MKV、字幕、拖动和横竖屏切换，检查后台停播与重启续播。
 3. 切换 Wi-Fi 和计费网络，核对确认、探测开关和空闲缓存清理。使用相同密钥覆盖安装并检查进度。

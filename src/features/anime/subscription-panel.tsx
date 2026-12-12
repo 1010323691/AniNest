@@ -200,6 +200,8 @@ function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pendi
   const touch = useIsTouch();
   const { data: settings } = useSettings();
   const siteNames = new Map(settings?.subscription.sites.map((s) => [s.id, s.name]));
+  // choose_release 只接受资源库模式。旧版服务端没有 watchMode 字段。
+  const canChoose = !!settings && settings.general.watchMode !== "online";
   const isSelected = !r.episodePending && r.status === "selected";
   const tags = [
     r.episodePending ? t("subscription.episodePending") : null,
@@ -235,7 +237,7 @@ function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pendi
       </div>
       {/* 右侧固定宽度槽位：已选显示标记（悬停看理由），其他行悬停时出现「改用此版本」，切换时行宽不变 */}
       <div className="flex w-28 shrink-0 justify-end mobile:w-auto">
-        {r.episodePending && r.episode != null ? (
+        {canChoose && r.episodePending && r.episode != null ? (
           <EpisodeConfirmation release={r} pending={pending} onChoose={onChoose} />
         ) : isSelected ? (
           touch ? (
@@ -279,7 +281,7 @@ function ReleaseRow({ release: r, pending, onChoose }: { release: Release; pendi
             </span>
           </Tooltip>
           )
-        ) : !r.episodePending && r.episode != null ? (
+        ) : canChoose && !r.episodePending && r.episode != null ? (
           <ConfirmDialog
             title={t("subscription.useThisTitle")}
             description={t("subscription.useThisDesc")}

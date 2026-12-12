@@ -9,7 +9,11 @@ npm run typecheck
 cd src-tauri && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-仓库只放源码，安装包与许可证清单都在打包时生成，不入库。打包时必须带上 `--config src-tauri/tauri.release.conf.json`：它会先生成 `THIRD_PARTY_LICENSES.txt`（`npm run licenses`），再把它与 `LICENSE` 放进安装包。Docker 镜像构建时同样会生成并放到 `/usr/share/doc/aninest/`。
+仓库只放源码，安装包与许可证清单都在打包时生成，不入库。桌面端打包时必须带上 `--config src-tauri/tauri.release.conf.json`：它会先生成 `THIRD_PARTY_LICENSES.txt`（`npm run licenses`），再把它与 `LICENSE` 放进安装包。Docker 镜像构建时同样会生成并放到 `/usr/share/doc/aninest/`。
+
+## Android 安装包
+
+按 [Android 开发指南](android.md) 准备 SDK、NDK 和签名密钥。执行 `npm run build:android` 构建并验签，在设备上覆盖安装，验证本次迭代受影响的入口、订阅和进度。发布时保持原签名，确保 npm 和 Cargo 版本一致，将 `src-tauri/target/AniNest-<版本>-android-arm64.apk` 按原名附在对应版本的 GitHub Release，供应用检查更新。密钥和密码仅保存在构建机或安全备份中。
 
 ## macOS 安装包
 
