@@ -51,6 +51,8 @@ def command(cmd, arg):
         candidate = dict(id="candidate", title="Fixture.mp4", group="Fixture Source", site="Site A", alsoOn=["Site B"], publishedAt="2026-01-01T00:00:00Z",
                          trusted=True, version=1, resolution="1080p", matchState="single")
         rows = [candidate]
+        if scenario == "bufferingFirst" and arg["episodeKey"] == "ep:2":
+            rows.append(dict(candidate, id="other", group="Other Source"))
         if arg["episodeKey"] == "ep:3":
             rows = [dict(candidate, id="other", group="Other Source"),
                     dict(candidate, id="review", matchState="needsReview"), candidate]
@@ -79,6 +81,8 @@ def command(cmd, arg):
         lease = dict(playbackId=key, candidateId=arg["candidateId"], token="fixture", animeId=7, episodeKey=arg["episodeKey"],
                      phase="ready", file=dict(path="fixture.mp4"), options=[], subtitles=[], hostTimeUs=time.time_ns()//1000,
                      bufferedAhead=1000000, verifiedBytes=1500000, downloadRate=100000, peers=1, seeds=1)
+        if scenario == "bufferingFirst" and arg["candidateId"] == "candidate":
+            lease["phase"] = "buffering"
         if scenario == "late":
             time.sleep(1)
         leases[key] = lease

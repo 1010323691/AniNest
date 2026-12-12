@@ -701,7 +701,13 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const changeSource = () => {
     if (!session) return;
     const v = video.current;
-    useSourcePicker.setState({ target: { ...session.ref, resumeAt: v?.currentTime ?? session.ref.resumeAt, startPaused: v?.paused } });
+    const target = { ...session.ref };
+    // 起播前的 0 秒和默认暂停不代表用户选择，保留原断点和播放意图。
+    if (v && v.readyState >= HTMLMediaElement.HAVE_METADATA) {
+      target.resumeAt = v.currentTime;
+      if (!v.paused || v.played.length > 0) target.startPaused = v.paused;
+    }
+    useSourcePicker.setState({ target });
   };
   const immersive = layout === "immersive";
   const portrait = mobile && !immersive;
