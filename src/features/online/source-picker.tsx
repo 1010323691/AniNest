@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Layers, Loader2, Play, RefreshCw, Star } from "lucide-react";
+import { AlertTriangle, Captions, Layers, Loader2, Monitor, Play, RefreshCw, Star } from "lucide-react";
 import { createPortal } from "react-dom";
 import { Dialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
@@ -230,7 +230,7 @@ export function SourcePicker() {
                     {t("online.partial", { names: list.sources.filter((s) => !s.ok).map((s) => s.name).join("、") })}
                   </p>
                 ) : null}
-                <ul className="flex flex-col gap-1.5">
+                <ul className="flex flex-col gap-2">
                   {list.candidates.map((c) => (
                     <li key={c.id}>
                       <CandidateRow c={c} busy={start.isPending} active={start.isPending && start.variables?.id === c.id} onPick={() => start.mutate(c)} />
@@ -310,61 +310,46 @@ function containerOf(title: string): string | null {
   return ext ? ext.toUpperCase() : null;
 }
 
-/** 一个候选：用解析后的标签组成规范名称（字幕组 清晰度 字幕 封装），原始标题只在悬停提示里 */
 function CandidateRow({ c, busy, active, onPick }: { c: Candidate; busy: boolean; active: boolean; onPick: () => void }) {
   const { t, i18n } = useTranslation();
   const { data: settings } = useSettings();
   const siteNames = new Map(settings?.subscription.sites.map((s) => [s.id, s.name]));
-  const name = [
-    c.group ?? t("online.unknownGroup"),
-    c.resolution ? (RESOLUTION[c.resolution] ?? c.resolution.toUpperCase()) : null,
-    subtitleLabel(t, c.subtitle, c.subFormat as Release["subFormat"]),
-    containerOf(c.title),
-  ]
-    .filter(Boolean)
-    .join(" ");
-  const tags = [c.source === "bdrip" ? "BD" : null, c.codec === "hevc" ? "HEVC" : null, c.version > 1 ? `v${c.version}` : null].filter(Boolean) as string[];
   const sites = [c.site ? (siteNames.get(c.site) ?? c.site) : t("online.customFeed"), ...c.alsoOn.map((x) => siteNames.get(x) ?? x)].join(" / ");
-  const tag = "rounded-sm px-1 text-[11px] leading-[18px]";
+  const specs = [c.codec?.toUpperCase(), containerOf(c.title), c.source?.toUpperCase(), c.version > 1 ? `v${c.version}` : null].filter(Boolean);
+  const chip = "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4";
+  const neutral = cn(chip, "bg-surface-3 text-fg-muted");
   return (
     <button
       disabled={busy}
       onClick={onPick}
       title={c.title}
       className={cn(
-        "group flex w-full items-center gap-3 rounded-lg border border-border p-3 text-left transition-colors hover:border-accent/50 hover:bg-surface-3 disabled:opacity-60 mobile:min-h-[64px]",
-        c.recommended && "border-accent/40",
+        "group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 rounded-xl border border-border bg-surface-2 px-4 py-3 text-left transition-colors hover:border-accent/55 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent disabled:opacity-60 mobile:px-3",
+        c.recommended && "border-accent/35 bg-linear-to-r from-accent/[0.065] to-transparent",
       )}
     >
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent">
-        {active ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4 fill-current" />}
+      <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className="min-w-0 text-[15px] leading-snug font-semibold text-fg [overflow-wrap:anywhere]">{c.group || t("online.unknownGroup")}</span>
+        {c.recommended && <span className={cn(chip, "rounded-full bg-accent text-accent-fg")}><Star aria-hidden className="size-3" />{t("online.recommended")}</span>}
       </span>
-      <span className="min-w-0 flex-1">
-        <span className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[14px] font-medium text-fg mobile:text-[15px]">{name}</span>
-          {c.recommended && (
-            <span className={cn(tag, "inline-flex items-center gap-0.5 bg-accent text-accent-fg")}>
-              <Star className="size-3" />
-              {t("online.recommended")}
-            </span>
-          )}
-          {c.matchState === "batch" && (
-            <span className={cn(tag, "inline-flex items-center gap-0.5 bg-surface-3 text-fg-muted")}>
-              <Layers className="size-3" />
-              {t("online.batch", { from: c.episode ?? "?", to: c.epTo ?? "?" })}
-            </span>
-          )}
-          {c.matchState === "needsReview" && <span className={cn(tag, "bg-warning/15 text-warning")}>{t("online.needsReview")}</span>}
-          {!c.trusted && <span className={cn(tag, "bg-surface-3 text-fg-muted")}>{t("online.untrusted")}</span>}
-          {tags.map((x) => (
-            <span key={x} className={cn(tag, "bg-surface-3 text-fg-muted")}>
-              {x}
-            </span>
-          ))}
-        </span>
-        <span className="mt-0.5 block truncate text-xs text-fg-subtle tabular-nums">
-          {[c.size ? formatBytes(c.size) : null, sites, c.publishedAt && formatRelative(c.publishedAt, i18n.language)].filter(Boolean).join(" · ")}
-        </span>
+      <span aria-hidden className={cn(
+        "row-span-2 grid size-8 place-items-center rounded-full border border-border bg-surface-2 text-fg-muted transition-colors group-hover:border-accent/40 group-hover:text-accent",
+        c.recommended && "border-accent/20 bg-accent-soft text-accent",
+      )}>
+        {active ? <Loader2 className="size-4 animate-spin" /> : <Play className="ml-0.5 size-3.5 fill-current" />}
+      </span>
+      <span className="flex flex-wrap items-center gap-1">
+        {c.resolution && <span className={cn(chip, "bg-fg/8 font-semibold text-fg")}><Monitor aria-hidden className="size-3" />{RESOLUTION[c.resolution] ?? c.resolution.toUpperCase()}</span>}
+        <span className={neutral}><Captions aria-hidden className="size-3" />{subtitleLabel(t, c.subtitle, c.subFormat as Release["subFormat"])}</span>
+        {specs.map((spec, i) => <span key={i} className={neutral}>{spec}</span>)}
+        {c.matchState === "batch" && <span className={neutral}><Layers aria-hidden className="size-3" />{t("online.batch", { from: c.episode ?? "?", to: c.epTo ?? "?" })}</span>}
+        {c.matchState === "needsReview" && <span className={cn(chip, "bg-warning/15 text-warning")}>{t("online.needsReview")}</span>}
+        {!c.trusted && <span className={neutral}>{t("online.untrusted")}</span>}
+      </span>
+      <span className="col-span-2 flex flex-wrap items-baseline gap-x-1.5 text-xs leading-4 text-fg-muted tabular-nums">
+        {c.size ? <><span>{formatBytes(c.size)}</span><span aria-hidden>·</span></> : null}
+        <span className="min-w-0 [overflow-wrap:anywhere]">{sites}</span>
+        {c.publishedAt && <span className="ml-auto">{formatRelative(c.publishedAt, i18n.language)}</span>}
       </span>
     </button>
   );
