@@ -2,9 +2,9 @@ pub mod error;
 pub mod host;
 pub mod logging;
 pub mod maintenance;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 pub mod mode;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 pub mod path_guard;
 pub mod paths;
 pub mod policy;

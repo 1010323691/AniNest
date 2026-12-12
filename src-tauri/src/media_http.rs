@@ -407,8 +407,14 @@ pub fn spawn_local(host: &Host) -> AppResult<&'static str> {
     let mut raw = [0u8; 16];
     getrandom::fill(&mut raw).map_err(|e| AppError::Platform(format!("无法生成媒体服务令牌：{e}")))?;
     let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    #[cfg(not(target_os = "android"))]
+    let media_routes = routes::<Host>();
+    #[cfg(target_os = "android")]
+    let media_routes = Router::new()
+        .route("/api/stream/{id}/{token}/media", get(stream_media).head(stream_media))
+        .route("/api/stream/{id}/{token}/subtitles/{track}", get(stream_subtitle));
     let app = Router::new()
-        .nest(&format!("/{token}"), routes::<Host>())
+        .nest(&format!("/{token}"), media_routes)
         .layer(axum::middleware::from_fn(allow_cross_origin))
         .with_state(host.clone());
     let cancel = host.cancel_token().clone();

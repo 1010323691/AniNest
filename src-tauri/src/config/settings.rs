@@ -72,10 +72,10 @@ impl Default for GeneralSettings {
             theme: Theme::System,
             launch_at_login: false,
             minimize_to_tray: true,
-            watch_mode: WatchMode::Library,
+            watch_mode: if cfg!(target_os = "android") { WatchMode::Online } else { WatchMode::Library },
             auto_probe: true,
             prefetch_next: true,
-            probe_concurrency: 0,
+            probe_concurrency: if cfg!(target_os = "android") { 2 } else { 0 },
         }
     }
 }

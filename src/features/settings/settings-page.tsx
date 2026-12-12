@@ -1,3 +1,5 @@
+import { useMobilePolicy, mobilePolicy } from "@/services/mobile-policy";
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Collapsible } from "radix-ui";
 import { ChevronDown, FileText, FolderCog, RotateCcw, Trash2 } from "lucide-react";
@@ -14,7 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useResetSettings, useSettings, useUpdateSettings } from "@/hooks/useSettings";
 import { chooseDirectory } from "@/components/directory-picker";
 import { ipc } from "@/services/ipc";
-import { isDesktopLocal, isDesktopRemote, isRemoteBackend, isTauri, setRuntimeContext, useRuntimeContext } from "@/services/runtime";
+import { isAndroid, isDesktopLocal, isDesktopRemote, isRemoteBackend, isDesktopShell, setRuntimeContext, useRuntimeContext } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError, ClientPrefs, Location } from "@/types/app";
 import { ALL_SITES, type Resolution, type Settings, type Site, type SubtitleFallback } from "@/types/settings";
@@ -365,7 +367,7 @@ function SettingsForm({ settings: s, section }: { settings: Settings; section?: 
 
   const toc = [
     { id: "settings-watch-mode", label: t("watchMode.title") },
-    ...(isTauri ? [{ id: "settings-mode", label: t("mode.sectionTitle") }] : []),
+    ...(isDesktopShell ? [{ id: "settings-mode", label: t("mode.sectionTitle") }] : []),
     { id: "settings-storage", label: t("settings.sections.storage") },
     { id: "settings-sites", label: t("settings.sections.sites") },
     { id: "settings-preference", label: t("settings.sections.preference") },
@@ -462,7 +464,7 @@ function SettingsForm({ settings: s, section }: { settings: Settings; section?: 
           />
         </SettingRow>
         {/* 开机启动与托盘只对桌面版有意义；服务端版随 Docker 容器启动 */}
-        {isTauri && (
+        {isDesktopShell && (
           <>
             <SettingRow label={t("settings.startup.launchAtLogin")} hint={t("settings.startup.launchAtLoginHint")} htmlFor="launch-at-login">
               <Switch
@@ -502,7 +504,7 @@ function SettingsForm({ settings: s, section }: { settings: Settings; section?: 
       <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-8 mobile:gap-6">
       {blocks.watchMode}
 
-      {isTauri && <ModeSection />}
+      {isDesktopShell && <ModeSection />}
 
       {blocks.storage}
 
@@ -733,6 +735,7 @@ function useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNu
           <SettingRow label={t("settings.player.autoSkip")} hint={t("settings.player.autoSkipHint")} htmlFor="auto-skip">
             <Switch id="auto-skip" checked={s.player.autoSkip} onCheckedChange={(v) => void patch("player", { autoSkip: v })} />
           </SettingRow>
+          {isAndroid && <MobileTransferSettings />}
           {s.general.autoProbe != null && (
             <>
               <SettingRow label={t("probe.auto")} hint={t("probe.autoHint")} htmlFor="auto-probe">
@@ -825,7 +828,7 @@ function useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNu
               options={(["error", "warn", "info", "debug", "trace"] as const).map((v) => ({ value: v, label: v.toUpperCase() }))}
             />
           </SettingRow>
-          {isTauri && <div className="flex flex-wrap gap-2 px-5 py-3">
+          {isDesktopShell && <div className="flex flex-wrap gap-2 px-5 py-3">
             <Button size="sm" variant="outline" onClick={() => void openLocation("logs")}>
               <FileText />
               {t("settings.advanced.openLogs")}
@@ -907,4 +910,28 @@ function AdvancedSettings({ blocks, error }: { blocks: AdvancedBlocks; error: Ap
       </Collapsible.Content>
     </Collapsible.Root>
   );
+}
+
+function MobileTransferSettings() {
+  const { t } = useTranslation();
+  const state = useMobilePolicy();
+  const [quota, setQuota] = useState(4);
+  const cache = (size?: number, clear = false) => invoke<number>("api", { cmd: "android_cache", args: { size, clear } })
+    .then(value => { setQuota(value); if (clear) toast.success(t("android.cleared")); })
+    .catch((error: AppError) => toast.error(t("common.errorTitle"), error.message));
+  useEffect(() => { void cache(); }, []);
+  return <>
+    <SettingRow label={t("android.data")} hint={t("android.dataHint")} htmlFor="mobile-data">
+      <Switch id="mobile-data" checked={state.data} onCheckedChange={value => void mobilePolicy("data", value)} />
+    </SettingRow>
+    {state.data && <SettingRow label={t("android.probe")} htmlFor="mobile-probe">
+      <Switch id="mobile-probe" checked={state.probe} onCheckedChange={value => void mobilePolicy("probe", value)} />
+    </SettingRow>}
+    <SettingRow label={t("android.cache")}>
+      <Select aria-label={t("android.cache")} value={String(quota)} options={[2,4,8,16,32].map(n => ({ value: String(n), label: n+" GiB" }))} onChange={v => void cache(Number(v))} />
+    </SettingRow>
+    <SettingRow label={t("android.clean")}>
+      <Button size="sm" variant="outline" onClick={() => void cache(undefined, true)}>{t("android.clean")}</Button>
+    </SettingRow>
+  </>;
 }

@@ -180,7 +180,13 @@ impl Pool {
     }
 }
 fn env() -> &'static str {
-    if cfg!(feature = "server") { "nas" } else { "desktop" }
+    if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(feature = "server") {
+        "nas"
+    } else {
+        "desktop"
+    }
 }
 
 impl Manager {
@@ -190,6 +196,8 @@ impl Manager {
             return Err(AppError::validation("requestId", "测速标识无效"));
         }
         let mut jobs = self.probes.jobs.lock().await;
+        #[cfg(target_os = "android")]
+        crate::android::check_active()?;
         #[cfg(feature = "server")]
         crate::server::check_stream_session().await?;
         let mut sources = HashMap::new();

@@ -322,7 +322,7 @@ impl Channel {
     fn enabled(self, n: &NotificationSettings) -> bool {
         match self {
             // 服务端版没有系统通知：开关忽略
-            Self::System => n.system.enabled && cfg!(feature = "desktop"),
+            Self::System => n.system.enabled && cfg!(all(feature = "desktop", not(target_os = "android"))),
             Self::Telegram => n.telegram.enabled,
             Self::Bark => n.bark.enabled,
         }

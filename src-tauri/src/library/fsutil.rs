@@ -395,10 +395,15 @@ fn discard_impl(path: &Path, library: &Path, mode: DiscardMode) -> io::Result<()
     }
     let trashed = if staged.is_some() {
         Err("续做上一次未完成的跨卷回收".to_owned())
-    } else if cfg!(feature = "desktop") {
-        trash::delete(path).map_err(|e| e.to_string())
     } else {
-        Err("服务端版不使用系统回收站".to_owned())
+        #[cfg(all(feature = "desktop", not(target_os = "android")))]
+        {
+            trash::delete(path).map_err(|e| e.to_string())
+        }
+        #[cfg(any(not(feature = "desktop"), target_os = "android"))]
+        {
+            Err("当前平台不使用系统回收站".to_owned())
+        }
     };
     match trashed {
         Ok(()) => Ok(()),
@@ -451,7 +456,7 @@ pub fn discard_backup(backup: &Path, library: &Path) -> io::Result<()> {
     if cfg!(test) {
         return std::fs::remove_file(&source);
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(target_os = "android")))]
     match trash::delete(&source) {
         Ok(()) => return Ok(()),
         Err(e) => tracing::debug!(error = %e, "回收站不可用，移到媒体库内的回收目录"),

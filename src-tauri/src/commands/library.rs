@@ -69,7 +69,7 @@ pub async fn import_folder(state: &Host, path: std::path::PathBuf) -> AppResult<
     if !path.is_dir() {
         return Err(crate::core::AppError::validation_t("path", "dirMissing", &[], "目录不存在"));
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(target_os = "android")))]
     crate::core::path_guard::validate_local_business_path("path", &path, &state.paths.root)?;
     super::app::ensure_browsable("path", &path)?;
     let mut report = {

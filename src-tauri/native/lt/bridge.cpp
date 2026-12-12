@@ -84,7 +84,11 @@ lt::settings_pack base_settings(LtSettings const& s) {
             lt::alert_category::error | lt::alert_category::status | lt::alert_category::storage |
                 lt::alert_category::port_mapping);
   p.set_bool(lt::settings_pack::announce_to_all_tiers, true);
+#ifdef __ANDROID__
+  p.set_int(lt::settings_pack::connections_limit, 100);
+#else
   p.set_int(lt::settings_pack::connections_limit, 500);
+#endif
   p.set_bool(lt::settings_pack::dont_count_slow_torrents, false);
   p.set_int(lt::settings_pack::stop_tracker_timeout, 3);
   p.set_bool(lt::settings_pack::enable_dht, true);

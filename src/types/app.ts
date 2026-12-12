@@ -3,7 +3,7 @@ export interface AppInfo {
   version: string;
   platform: string;
   /** desktop：桌面窗口；server：NAS / Docker 上的网页服务 */
-  mode: "desktop" | "server";
+  mode: "desktop" | "server" | "android";
   dataDir: string;
   logDir: string;
   /** 首次运行：显示引导向导 */

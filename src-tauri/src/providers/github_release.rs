@@ -115,6 +115,28 @@ pub fn parse_notes(body: &str) -> Notes {
     }
 }
 
+/// Offer only published APKs following the packaging script's filename convention.
+#[cfg(target_os = "android")]
+pub async fn android_version(http: &Http) -> AppResult<Option<String>> {
+    let body = http.get_text(RELEASES_URL).await?;
+    let list: Vec<serde_json::Value> = serde_json::from_str(&body)?;
+    Ok(list
+        .iter()
+        .filter_map(|release| {
+            if release["draft"] != false || release["prerelease"] != false {
+                return None;
+            }
+            let tag = release["tag_name"].as_str()?;
+            let v = tag.trim_start_matches('v');
+            if !v.bytes().all(|b| b.is_ascii_digit() || b == b'.') || !cmp(v, env!("CARGO_PKG_VERSION")).is_gt() {
+                return None;
+            }
+            let name = format!("AniNest-{v}-android-arm64.apk");
+            release["assets"].as_array()?.iter().any(|a| a["name"] == name).then(|| tag.to_owned())
+        })
+        .max_by_key(|v| version_key(v)))
+}
+
 /// 正式发布（非草稿、非预发布）且写了更新内容的版本，新版本在前
 fn parse(json: &str) -> AppResult<Vec<ReleaseNotes>> {
     let releases: Vec<Release> = serde_json::from_str(json)?;
@@ -176,7 +198,7 @@ fn filter_since(list: Vec<ReleaseNotes>, since: Option<&str>, current: &str) -> 
 }
 
 /// 远程客户端模式：不依赖本地 SQLite 缓存，直接拉取 GitHub Releases 并按桌面端自身版本筛选
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 pub async fn since_direct(client: &reqwest::Client, since: Option<&str>, current: &str) -> AppResult<Vec<ReleaseNotes>> {
     let res = client
         .get(RELEASES_URL)

@@ -1,5 +1,7 @@
 # 开发指南
 
+Android 独立版的环境、签名和回归步骤见 [Android 开发指南](android.md)。
+
 ## 环境
 
 - [Node.js](https://nodejs.org/) 20.19 及以上的 20.x 或 22.12+、[Rust](https://rustup.rs/) 1.94+

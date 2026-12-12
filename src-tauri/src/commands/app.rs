@@ -25,7 +25,13 @@ pub async fn get_app_info(state: &Host) -> AppResult<AppInfo> {
         name: "AniNest",
         version: env!("CARGO_PKG_VERSION"),
         platform: std::env::consts::OS,
-        mode: if cfg!(feature = "desktop") { "desktop" } else { "server" },
+        mode: if cfg!(target_os = "android") {
+            "android"
+        } else if cfg!(feature = "desktop") {
+            "desktop"
+        } else {
+            "server"
+        },
         data_dir: state.paths.root.clone(),
         log_dir: state.paths.logs.clone(),
         onboarding: state.onboarding.load(std::sync::atomic::Ordering::Relaxed),
@@ -38,7 +44,7 @@ pub async fn get_release_notes(state: &Host, since: Option<String>) -> AppResult
 }
 
 /// 只允许打开应用已知的目录，前端无法传入任意路径（桌面版「打开目录」用）。
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Location {
@@ -50,7 +56,7 @@ pub enum Location {
     Screenshots,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 pub async fn location_path(state: &Host, location: Location) -> PathBuf {
     match location {
         Location::Data => state.paths.root.clone(),
@@ -72,7 +78,7 @@ pub struct DirListing {
 /// 网页版可浏览的根目录：`ANINEST_BROWSE_ROOT`，其次 `ANINEST_MEDIA_DIR`（Docker 镜像里为 /data），都没有时为用户主目录。
 /// 桌面版用系统对话框，不限制。
 pub fn browse_root() -> Option<PathBuf> {
-    if cfg!(feature = "desktop") {
+    if cfg!(all(feature = "desktop", not(target_os = "android"))) {
         return None;
     }
     let root = ["ANINEST_BROWSE_ROOT", "ANINEST_MEDIA_DIR"]

@@ -6,6 +6,9 @@
 
 | 组件 | 用途 | 许可证 | 源码 | 状态 |
 | --- | --- | --- | --- | --- |
+| AndroidX Media3 1.9.2 | Android 播放器和 FFmpeg JNI 扩展 | Apache-2.0 | https://github.com/androidx/media/tree/1.9.2 | Android |
+| FFmpeg 8.1.4 | Android 音频解码，静态链接至 libffmpegJNI.so | LGPL-2.1-or-later | https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz | 构建及重新链接见 scripts/android-audio.sh |
+| Android NDK libc++ | Android C++ 运行时 | Apache-2.0 WITH LLVM-exception | https://github.com/llvm/llvm-project/tree/main/libcxx | Android |
 | libtorrent-rasterbar 2.0.16 | 内嵌下载内核（与 qBittorrent 同一内核），静态链接 | BSD-3-Clause | https://github.com/arvidn/libtorrent | 已接入（ADR 0003） |
 | try_signal | libtorrent 依赖（磁盘映射错误处理），静态链接 | BSD-3-Clause | https://github.com/arvidn/try_signal | 已接入 |
 | Boost 1.89（仅头文件） | libtorrent 依赖 | BSL-1.0 | https://www.boost.org/ | 已接入 |

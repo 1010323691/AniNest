@@ -1,3 +1,4 @@
+import { useAndroidMedia } from "./android-media";
 import { PlaybackVideo } from "@/features/library/playback-video";
 import type { TFunction } from "i18next";
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type RefObject, type CSSProperties } from "react";
@@ -9,7 +10,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { formatBytes, formatSpeed } from "@/lib/format";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { isDesktopLocal, mediaHref } from "@/services/runtime";
+import { isAndroid, isDesktopLocal, mediaHref } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { SubtitleTrack } from "@/types/library";
@@ -28,6 +29,7 @@ const RETRY_DELAYS = [1500, 3000, 6000, 10_000, 15_000, 20_000];
 
 /** 浏览器能不能直接播这个封装：WebKit 播不了 MKV（在线来源没有完整文件，不能转封装成 HLS） */
 export function browserCanPlay(path: string): boolean {
+  if (isAndroid) return true;
   if (/\.mkv$/i.test(path)) return !remuxMkv;
   if (/\.(mp4|m4v|mov|webm)$/i.test(path)) return true;
   return !isMac;
@@ -39,7 +41,8 @@ export interface StreamActions {
   save: (finished: boolean) => Promise<void>;
 }
 
-export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPlaying, onEnd, changeSource, style, fullscreen }: {
+export function OnlineMedia({ controlsVisible, session, video, actions, subtitle, onTracks, onPlaying, onEnd, changeSource, style, fullscreen }: {
+  controlsVisible: boolean;
   session: OnlineSession;
   video: RefObject<HTMLVideoElement | null>;
   actions: RefObject<StreamActions | null>;
@@ -95,7 +98,8 @@ export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPla
   const resume = settings?.player.resumePlayback ?? true;
   const ready = lease.phase === "ready" || lease.phase === "complete";
   const tracks: SubtitleTrack[] = lease.subtitles ?? [];
-  const subTrack = tracks.find((x) => x.id === subtitle) ?? null;
+  const native = useAndroidMedia(video, src, !ref.startPaused || reload.current > 0, tracks, subtitle, onTracks);
+  const subTrack = isAndroid ? null : tracks.find((x) => x.id === subtitle) ?? null;
 
   // 状态轮询兼心跳：准备阶段 1.5 秒一次，可播后按租约心跳间隔
   useEffect(() => {
@@ -133,7 +137,7 @@ export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPla
     // toMpv 依赖的状态都在 lease 里
   }, [ready, src, lease.file, resume, ref.resumeAt, catalog.isFetchedAfterMount, catalog.isFetching]);
 
-  useEffect(() => { onTracks(lease.subtitles ?? []); }, [lease.subtitles, onTracks]);
+  useEffect(() => { if (!isAndroid) onTracks(lease.subtitles ?? []); }, [lease.subtitles, onTracks]);
 
   // ASS 字幕交给 JASSUB 画（后备中文字体由宿主提供）
   useEffect(() => {
@@ -242,7 +246,7 @@ export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPla
     <>
           <PlaybackVideo
             ref={video}
-            src={src ?? undefined}
+            src={isAndroid ? undefined : src ?? undefined}
             autoPlay={!ref.startPaused || reload.current > 0}
             style={style}
             onDoubleClick={fullscreen}
@@ -295,6 +299,12 @@ export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPla
           >
             {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={`${streamBase(lease)}/subtitles/${encodeURIComponent(subTrack.id)}`} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
           </PlaybackVideo>
+        {controlsVisible && native.audio.length > 1 && !showOverlay && (
+          <select aria-label={t("player.audioTrack")} className="absolute top-12 right-3 z-30 max-w-36 rounded-lg bg-black/60 p-1 text-xs text-white"
+            value={native.audio.find(a => a.selected)?.id ?? ""} onChange={e => native.choose(e.target.value)}>
+            {native.audio.map(a => <option key={a.id} value={a.id}>{a.label}</option>)}
+          </select>
+        )}
         {showOverlay && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center p-4 text-white [&_button]:pointer-events-auto">
             <div role={failure || expired || unsupported || lease.phase === "failed" ? "alert" : "status"} className="w-[min(30rem,92vw)] rounded-xl bg-black/75 p-5 text-center text-[13px] backdrop-blur">

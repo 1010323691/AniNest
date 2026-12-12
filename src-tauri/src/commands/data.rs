@@ -592,7 +592,11 @@ pub async fn get_diagnostics(state: &Host) -> AppResult<String> {
          ===== 最近日志 Recent logs =====\n{logs}\n",
         now = chrono::Local::now().to_rfc3339(),
         version = env!("CARGO_PKG_VERSION"),
-        mode = if cfg!(feature = "desktop") { "desktop" } else { "server" },
+        mode = if cfg!(all(feature = "desktop", not(target_os = "android"))) {
+            "desktop"
+        } else {
+            "server"
+        },
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
         data = state.paths.root.display(),

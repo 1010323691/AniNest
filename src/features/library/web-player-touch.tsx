@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, ChevronLeft, ChevronRight, Ellipsis, EllipsisVertical, Info, Link2, Lock, LockOpen, Maximize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
+import { isAndroid } from "@/services/runtime";
 import { useTranslation } from "react-i18next";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
@@ -278,6 +279,8 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
           cur.mode = "volume";
           cur.startValue = v.muted ? 0 : v.volume;
         } else {
+          // A CSS filter cannot dim the native video layer.
+          if (isAndroid) { cur.mode = "hold"; return; }
           cur.mode = "brightness";
           cur.startValue = brightness;
         }
@@ -892,6 +895,15 @@ export function SlotCard({ slot, fresh, current, progress, onPlay, className }: 
   );
 }
 
+function useEpisodeSummary(slots: EpisodeSlot[], withHint = false) {
+  const { t } = useTranslation();
+  const online = slots.some(({ file }) => file && "episodeRef" in file);
+  if (online) return t("player.totalEps", { n: slots.length });
+  const downloaded = slots.filter(({ file }) => file).length;
+  const summary = t("player.downloadedOf", { n: downloaded, total: slots.length });
+  return withHint ? `${summary} · ${t("player.missingHint")}` : summary;
+}
+
 /** 选集面板内容：超过 24 集按 12 集分段，可倒序；两列集卡 */
 function EpisodesBody({ slots, currentId, progress, onPlay }: { slots: EpisodeSlot[]; currentId: number | string; progress: number; onPlay: (f: PlayerItem) => void }) {
   const { t } = useTranslation();
@@ -903,10 +915,10 @@ function EpisodesBody({ slots, currentId, progress, onPlay }: { slots: EpisodeSl
   const [a, b] = ranges[range] ?? [0, slots.length];
   const shown = slots.slice(a, b);
   if (desc) shown.reverse();
-  const downloaded = slots.filter((x) => x.file && !("episodeRef" in x.file)).length;
+  const episodeSummary = useEpisodeSummary(slots, true);
   return (
     <div className="flex flex-col gap-3">
-      <p className="text-[13px] text-fg-muted">{t("player.downloadedOf", { n: downloaded, total: slots.length })} · {t("player.missingHint")}</p>
+      <p className="text-[13px] text-fg-muted">{episodeSummary}</p>
       <div className="flex items-center gap-1.5">
         <div className="no-scrollbar flex min-w-0 flex-1 gap-1.5 overflow-x-auto">
           {ranges.map(([x, y], i) => (
@@ -990,7 +1002,7 @@ export function MobilePlayerInfo({
   const { patch } = useUpdateSettings();
   const title = [file.episode != null ? t("anime.episodeN", { n: current?.label ?? file.episode }) : null, current?.name || (file.episode == null ? fileName(file) : null)].filter(Boolean).join(" · ");
   const animeTitle = detail?.nameCn || detail?.name || file.title;
-  const downloaded = slots.filter((x) => x.file && !("episodeRef" in x.file)).length;
+  const episodeSummary = useEpisodeSummary(slots);
   const watchedCount = slots.filter((x) => x.file?.finished).length;
   const total = detail?.eps || slots.length;
   const meta = [animeTitle, detail?.eps ? t("player.totalEps", { n: detail.eps }) : null, t("player.watchedOf", { n: watchedCount, total })].filter(Boolean).join(" · ");
@@ -1019,7 +1031,7 @@ export function MobilePlayerInfo({
           <div className="flex items-center justify-between gap-3">
             <h3 className="shrink-0 text-base font-bold">{t("player.episodes")}</h3>
             <button type="button" onClick={() => onPanel("episodes")} className="-my-2 flex h-10 min-w-0 items-center gap-0.5 text-[12.5px] text-fg-muted">
-              <span className="truncate">{t("player.downloadedOf", { n: downloaded, total: slots.length })}</span>
+              <span className="truncate">{episodeSummary}</span>
               <ChevronRight className="size-3.5 shrink-0" />
             </button>
           </div>

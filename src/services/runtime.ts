@@ -4,11 +4,14 @@ import type { DesktopBootMode, RuntimeContext } from "@/types/app";
 /** 运行形态：桌面壳（Tauri 窗口）或浏览器网页版（NAS / Docker 上的服务端） */
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 export const isWeb = !isTauri;
+export const isAndroid = isTauri && (import.meta.env.TAURI_ENV_PLATFORM === "android" || /Android/i.test(navigator.userAgent));
+if (isAndroid) document.documentElement.classList.add("android-shell");
+export const isDesktopShell = isTauri && !isAndroid;
 
 let localMediaBase: string | null = null;
 
 let runtimeCtx: RuntimeContext = {
-  isDesktopShell: isTauri,
+  isDesktopShell,
   mode: isTauri ? "local" : "web",
   activeProfile: null,
   connectionState: null,
@@ -41,13 +44,13 @@ export function useRuntimeContext(): RuntimeContext {
 export const currentMode = (): DesktopBootMode => runtimeCtx.mode;
 
 /** 桌面本地一体模式：运行本地业务后端（libtorrent、SQLite、mpv） */
-export const isDesktopLocal = () => isTauri && runtimeCtx.mode === "local";
+export const isDesktopLocal = () => isDesktopShell && runtimeCtx.mode === "local";
 
 /** 桌面远程客户端模式：连接 Docker 服务端，无本地业务后端 */
-export const isDesktopRemote = () => isTauri && runtimeCtx.mode === "remote";
+export const isDesktopRemote = () => isDesktopShell && runtimeCtx.mode === "remote";
 
 /** 桌面端全新安装尚未选择运行模式 */
-export const isPendingMode = () => isTauri && runtimeCtx.mode === "pending";
+export const isPendingMode = () => isDesktopShell && runtimeCtx.mode === "pending";
 
 /** 业务后端位于远程 Docker 服务端（浏览器网页版 或 桌面远程客户端模式） */
 export const isRemoteBackend = () => isWeb || isDesktopRemote();
