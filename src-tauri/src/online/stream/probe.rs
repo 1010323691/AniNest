@@ -240,21 +240,7 @@ impl Manager {
                         let settings = h.settings.read().await.clone();
                         let mut result = j.snapshot.lock().await.clone();
                         result.rank(true);
-                        let mut warm = 0;
-                        for item in &mut result.items {
-                            if j.cancel.is_cancelled() { break; }
-                            let held = j.sources.lock().await.get(&item.candidate_id).map(|src| (src.hash.clone(), src.index));
-                            let Some((hash, index)) = held else { continue };
-                            if warm < WARM_LIMIT && item.state == "measured" && !item.unsupported
-                                && let Some(index) = index
-                                && h.online.resume_sample(&settings, &j, &item.candidate_id).await.is_ok()
-                                && h.online.warm_transfer(&settings, &hash, index, item.ready).await.is_ok() {
-                                item.warming = true;
-                                warm += 1;
-                            } else {
-                                h.online.stop_sampling(&settings, &j, &item.candidate_id).await;
-                            }
-                        }
+                        h.online.warm_ranked(&settings, &j, &mut result.items).await;
                         *j.snapshot.lock().await = result;
                     }
                     _=j.cancel.cancelled()=>break,
@@ -527,6 +513,47 @@ impl Manager {
         }
         Ok(Some(hash))
     }
+
+    async fn warm_ranked(&self, settings: &Settings, job: &Job, items: &mut [Item]) {
+        let mut warm = 0;
+        let mut tail = items.len();
+        for rank in 0..items.len() {
+            if job.cancel.is_cancelled() {
+                break;
+            }
+            let item = &items[rank];
+            let id = &item.candidate_id;
+            let target = job.sources.lock().await.get(id).and_then(|s| s.index.map(|index| (s.hash.clone(), index)));
+            if warm < WARM_LIMIT
+                && item.state == "measured"
+                && !item.unsupported
+                && let Some((hash, index)) = target
+                && self.resume_sample(settings, job, id).await.is_ok()
+            {
+                // Keep fast peers connected. Only reclaim lower ranks on actual
+                // pressure. stop_sampling drops this job's demand, never its sample
+                // or another viewer's reservation. Each lower rank yields once.
+                while !job.cancel.is_cancelled() {
+                    match self.warm_transfer(settings, &hash, index, item.ready).await {
+                        Ok(()) => {
+                            items[rank].warming = true;
+                            warm += 1;
+                            break;
+                        }
+                        Err(AppError::Localized { key: "cacheFull", .. }) if tail > rank + 1 => {
+                            tail -= 1;
+                            self.stop_sampling(settings, job, &items[tail].candidate_id).await;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            if !items[rank].warming {
+                self.stop_sampling(settings, job, &items[rank].candidate_id).await;
+            }
+        }
+    }
+
     // Reserve the remaining space before enabling a file, including during a probe.
     async fn warm_transfer(&self, settings: &Settings, hash: &str, index: i32, ready: bool) -> AppResult<()> {
         let _guard = self.creating.lock().await;
@@ -904,28 +931,78 @@ impl Manager {
 mod tests {
     use super::*;
     #[cfg(aninest_lt)]
+    fn job(owner: &str) -> Arc<Job> {
+        Arc::new(Job {
+            owner: owner.into(),
+            anime: 1,
+            key: EpisodeKey::main(1),
+            all: true,
+            allow_mkv: true,
+            epoch: 0,
+            snapshot: Mutex::new(Snapshot {
+                probe_id: "job".into(),
+                ..Default::default()
+            }),
+            heartbeat: Mutex::new(Instant::now()),
+            cancel: CancellationToken::new(),
+            sources: Default::default(),
+        })
+    }
+
+    #[cfg(aninest_lt)]
+    #[tokio::test]
+    async fn warming_reclaims_lower_ranked_demand_without_losing_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = Manager::new(dir.path().join("cache"));
+        let settings = Settings::default();
+        let picker = job("picker");
+        let mut snap = Snapshot::default();
+        for (name, rate) in [("a", 1), ("b", 2), ("c", 3)] {
+            let source = StreamSourceOwned::File(
+                format!("d4:infod6:lengthi16384e4:name5:{name}.mp412:piece lengthi16384e6:pieces20:123456789012345678907:privatei1eee").into_bytes(),
+            );
+            let hash = m.attach_probe(&settings, &picker, source.clone()).await.unwrap().unwrap();
+            picker.sources.lock().await.insert(
+                name.into(),
+                Held {
+                    url: String::new(),
+                    source,
+                    hash: hash.clone(),
+                    index: Some(0),
+                    active: true,
+                },
+            );
+            snap.items.push(Item {
+                candidate_id: name.into(),
+                state: "measured",
+                rate,
+                ..Default::default()
+            });
+            if name != "c" {
+                m.warm_transfer(&settings, &hash, 0, true).await.unwrap();
+            }
+        }
+        let slow = picker.sources.lock().await["a"].hash.clone();
+        // Simulate a full reservation without writing gigabytes of test data.
+        m.probes.handles.lock().await.get_mut(&slow).unwrap().reserved.as_mut().unwrap().2 = CACHE_QUOTA;
+        snap.rank(true);
+        m.warm_ranked(&settings, &picker, &mut snap.items).await;
+        let warm = snap.items.iter().filter(|i| i.warming).map(|i| i.candidate_id.as_str()).collect::<Vec<_>>();
+        assert_eq!(warm, ["c", "b"]);
+        assert_eq!(m.probes.paths().await.len(), 3);
+        assert_eq!(m.probes.handles.lock().await[&slow].active, 0);
+        for held in std::mem::take(&mut *picker.sources.lock().await).into_values() {
+            m.detach_probe(&settings, held).await;
+        }
+        m.shutdown().await;
+    }
+
+    #[cfg(aninest_lt)]
     #[tokio::test]
     async fn shared_demand_and_picker_reservations_are_independent() {
         let tmp = tempfile::tempdir().unwrap();
         let m = Manager::new(tmp.path().join("online"));
         let settings = Settings::default();
-        let job = |owner: &str| {
-            Arc::new(Job {
-                owner: owner.into(),
-                anime: 1,
-                key: EpisodeKey::main(1),
-                all: true,
-                allow_mkv: true,
-                epoch: 0,
-                snapshot: Mutex::new(Snapshot {
-                    probe_id: "job".into(),
-                    ..Default::default()
-                }),
-                heartbeat: Mutex::new(Instant::now()),
-                cancel: CancellationToken::new(),
-                sources: Default::default(),
-            })
-        };
         let a = job("a");
         let b = job("b");
         let source = |id: &str| StreamSourceOwned::Magnet(format!("magnet:?xt=urn:btih:{}", id.repeat(40)));

@@ -27,23 +27,11 @@ export interface OnlineSession {
   lease: LeaseView;
 }
 
-/** 播放器实例 ID：同一登录会话下各标签页的在线租约互不影响 */
-export const clientId: string = (() => {
-  const key = "aninest.onlineClient";
-  const fresh = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
-  try {
-    const saved = sessionStorage.getItem(key);
-    if (saved && /^[A-Za-z0-9_-]{1,64}$/.test(saved)) return saved;
-    const id = fresh();
-    sessionStorage.setItem(key, id);
-    return id;
-  } catch {
-    return fresh();
-  }
-})();
-
 export const newIdemKey = () =>
   typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+
+// 同源新标签页会复制 sessionStorage。只在本页面内复用标识，让重测和播放接管共享归属。
+export const clientId = newIdemKey();
 
 /** 显示用的集名：「第 12 集」「SP1」 */
 export function episodeLabel(key: string, t: TFunction): string {
