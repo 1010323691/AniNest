@@ -100,13 +100,22 @@ def command(cmd, arg):
             file.update(position=arg["position"], finished=arg["finished"])
     if cmd == "get_skip_times":
         return dict(op=[1, 3], ed=None)
+    if cmd == "check_update":
+        return None
     if cmd == "get_watch_status":
         return dict(watchMode="online", gate="online", onlineSupported=True)
     return []
 
 
+stalled = []
+
+
 def lease_view(lease):
     phase = "buffering" if scenario == "bufferingNext" and lease["episodeKey"] == "ep:3" else lease["phase"]
+    # The first ep:3 preload sees an empty swarm. Later ones are healthy.
+    if scenario == "noPeersOnce" and lease["episodeKey"] == "ep:3" and stalled in ([], [lease["playbackId"]]):
+        stalled[:] = [lease["playbackId"]]
+        return dict(lease, phase="buffering", reason="noPeers", hostTimeUs=time.time_ns()//1000)
     return dict(lease, phase=phase, hostTimeUs=time.time_ns()//1000)
 
 
@@ -156,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/events":
             return self.send(b": fixture\n\n", "text/event-stream")
         if route == "/fixture/state":
-            return self.reply(dict(released=released, saves=saves, leases=leases, scenario=scenario))
+            return self.reply(dict(released=released, saves=saves, leases=leases, scenario=scenario, stalled=stalled))
         if route.startswith(("/api/stream/", "/api/media/")):
             if scenario == "bad" and route.startswith("/api/stream/"):
                 return self.send(b"invalid media", "video/mp4")

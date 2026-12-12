@@ -48,14 +48,20 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
     let taking: (() => boolean) | undefined;
     let timer: number;
     let attempts = 0;
+    // Seconds the current video must have buffered before a preload starts.
+    // Raised after the preload starved the current episode.
+    let need = 12;
     const schedule = (ms: number) => {
       window.clearTimeout(timer);
       if (live) timer = window.setTimeout(() => void poll().catch(() => {
         if (!live || taking?.()) return;
         void discard();
-        if (attempts < 2) schedule(5000);
+        retry();
       }), ms);
     };
+    // A slow or briefly empty swarm recovers, and the current episode often
+    // finishes downloading later. Keep trying for the whole episode, backing off.
+    const retry = () => schedule(Math.min(60000, 15000 * attempts));
     const discard = () => {
       if (!live || !pending) return;
       const lease = pending.lease;
@@ -64,7 +70,10 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
       return release(lease);
     };
     const watch = (lease: LeaseView) => {
-      if (!transferable(lease)) return discard();
+      if (!transferable(lease)) {
+        void discard();
+        return retry();
+      }
       setStatus(playable(lease) ? "nextReady" : "nextBuffering");
       schedule(playable(lease) ? 10000 : 1500);
     };
@@ -91,7 +100,7 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
       const v = video.current;
       const held = pending;
       if (!held) {
-        if (!v || v.paused || v.ended || v.seeking || v.currentTime < 2 || !Number.isFinite(v.duration) || ahead(v) + 0.5 < Math.min(12, v.duration - v.currentTime)) {
+        if (!v || v.paused || v.ended || v.seeking || v.currentTime < 2 || !Number.isFinite(v.duration) || ahead(v) + 0.5 < Math.min(need, v.duration - v.currentTime)) {
           schedule(1000);
           return;
         }
@@ -101,8 +110,8 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
       if (taking?.()) return schedule(1500);
       if (v && !v.paused && !v.ended && !v.seeking && ahead(v) < 2 && v.duration - v.currentTime > 4 && held.lease.phase !== "complete") {
         void discard();
-        if (attempts < 2) schedule(5000);
-        return;
+        need = Math.min(60, need * 2);
+        return retry();
       }
       const lease = await ipc.streamHeartbeat(held.lease.playbackId, clientId);
       if (!live || pending !== held || taking?.()) return;

@@ -23,7 +23,7 @@ export function NextButton({ status, className, onClick }: { status?: NextStatus
     <button aria-label={t("player.nextEpisode")} aria-description={status ? hint : undefined} title={hint} className={className} onClick={onClick}>
       <span className="relative inline-flex">
         <SkipForward className="fill-current" />
-        {status && <span className={cn("absolute -top-0.5 -right-1 size-1.5 rounded-full", status === "nextReady" ? "bg-emerald-300" : "bg-amber-300")} />}
+        {status && <span className={cn("absolute -top-0.5 -right-1 size-1.5 rounded-full", status === "nextReady" ? "bg-[#6ee7b7]" : "bg-[#fcd34d]")} />}
       </span>
     </button>
   );

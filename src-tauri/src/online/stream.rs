@@ -52,8 +52,6 @@ const MAX_LEASES: usize = if cfg!(target_os = "android") { 2 } else { 12 };
 /// 起播需要的文件头与文件尾（MP4 尾置 moov、MKV 尾置 Cues）
 const HEAD_BYTES: i64 = 4 << 20;
 const TAIL_BYTES: i64 = 4 << 20;
-/// 起播分片长时间不齐时也允许整文件下载
-const STARTUP_PRIORITY: Duration = Duration::from_secs(12);
 /// 当前读取位置往后优先下载的窗口
 const WINDOW_BYTES: i64 = 48 << 20;
 /// 一个种子同时设置截止时间的分片数上限（避免多次拖动形成无界 deadline）
@@ -587,6 +585,7 @@ impl Manager {
             let Some(t) = torrents.get(hash) else { continue };
             for l in leases.values_mut().filter(|l| selected(l) && &l.hash == hash) {
                 advance(l, t);
+                fault(l, t);
             }
         }
         // 仅在选中或确认文件时检查一次。串行预留，未获准前不能设置分片优先级。
@@ -759,12 +758,11 @@ impl Manager {
                 let Some(file) = meta.files.iter().find(|f| Some(f.index) == l.file) else {
                     continue;
                 };
-                // 冷启动先只请求起播分片，避免整文件随机下载挤占片头和索引。
-                // 已在下载的文件不降级；异常慢时恢复整文件优先级，避免只等少数分片。
-                if l.phase != Phase::Buffering || t.files_sig.contains(&file.index) || l.created.elapsed() >= STARTUP_PRIORITY {
-                    files.insert(file.index);
-                    files.extend(paired_subtitles(meta, file));
-                }
+                // 选中的文件立即启用，起播靠片头片尾的截止时间优先。不能先关后开：
+                // 关闭期间收到的残缺分片存在 part 文件里，启用时 libtorrent 导出会报
+                // file too short 并暂停整个种子。
+                files.insert(file.index);
+                files.extend(paired_subtitles(meta, file));
                 if l.phase == Phase::Complete {
                     continue;
                 }
@@ -1091,6 +1089,19 @@ pub async fn read_subtitle(manager: &Manager, h: &ReadHandle, track: &str, setti
     Ok(crate::web_subtitles::convert_external(Path::new(&sub.path), &raw))
 }
 
+/// libtorrent pauses a torrent on a storage error and stops all peers. Without
+/// this the lease would wait forever as an apparently empty swarm.
+fn fault(l: &mut Lease, t: &Torrent) {
+    if !matches!(l.phase, Phase::Buffering | Phase::Ready) {
+        return;
+    }
+    let Some(e) = t.meta.as_ref().and_then(|m| m.error.as_ref()) else { return };
+    tracing::warn!(id = %l.id, hash = %l.hash, error = %e, "在线种子出错，结束租约");
+    l.phase = Phase::Failed;
+    l.reason = Some("badTorrent".into());
+    l.message = Some(e.clone());
+}
+
 /// 元数据到达后确认文件；超时、坏种按原因失败
 fn advance(l: &mut Lease, t: &Torrent) {
     if l.phase != Phase::Metadata {
@@ -1198,7 +1209,19 @@ fn managed(path: &Path) -> bool {
     path.symlink_metadata().is_ok_and(|m| m.is_dir()) && path.join(MARKER).symlink_metadata().is_ok_and(|m| m.is_file())
 }
 
+// libtorrent tears a removed torrent down asynchronously. A late block write or
+// part-file flush can recreate its directory after the sweep, without the
+// marker. Only names produced by source_dir qualify, so foreign data is safe.
+fn orphaned(path: &Path) -> bool {
+    let ours = |n: &str| n.len() == 20 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    path.file_name().and_then(|n| n.to_str()).is_some_and(ours) && path.symlink_metadata().is_ok_and(|m| m.is_dir()) && !managed(path)
+}
+
 async fn prepare_cache(path: &Path) -> AppResult<()> {
+    // Never adopt a stale part file. Its header maps pieces that were not written.
+    if orphaned(path) {
+        tokio::fs::remove_dir_all(path).await?;
+    }
     match tokio::fs::create_dir(path).await {
         Ok(()) => tokio::fs::write(path.join(MARKER), b"").await?,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && managed(path) => {}
@@ -1220,7 +1243,7 @@ fn clean_dir(dir: &Path, in_use: &[PathBuf], need: u64) -> Option<usize> {
     let mut total = 0u64;
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
-        if !managed(&path) {
+        if !managed(&path) && !orphaned(&path) {
             continue;
         }
         if !in_use.contains(&path) {
@@ -1313,6 +1336,41 @@ mod tests {
             error: None,
             save_path: String::new(),
         }
+    }
+
+    #[test]
+    fn torrent_error_after_metadata_fails_the_lease() {
+        let now = Instant::now();
+        let mut l = Lease {
+            id: "l".into(),
+            token: String::new(),
+            owner: "o".into(),
+            anime_id: 1,
+            key: crate::library::progress::EpisodeKey::parse("ep:2").unwrap(),
+            title: String::new(),
+            hash: "h".into(),
+            target_episode: Some(2),
+            file: Some(0),
+            admitted: true,
+            options: Vec::new(),
+            phase: Phase::Buffering,
+            reason: None,
+            message: None,
+            created: now,
+            heartbeat: now,
+            cursor: 0,
+            seek_seq: 0,
+            last_progress: now,
+            verified: 0,
+            buffered_ahead: 0,
+            cancel: CancellationToken::new(),
+        };
+        let mut t = Torrent { save_path: PathBuf::new(), meta: Some(meta(&[("a.mkv", 5 << 20)])), files_sig: Vec::new(), deadline_sig: Vec::new() };
+        fault(&mut l, &t);
+        assert_eq!((l.phase, l.reason.as_deref()), (Phase::Buffering, None), "healthy torrent keeps buffering");
+        t.meta.as_mut().unwrap().error = Some("file too short".into());
+        fault(&mut l, &t);
+        assert_eq!((l.phase, l.reason.as_deref(), l.message.as_deref()), (Phase::Failed, Some("badTorrent"), Some("file too short")));
     }
 
     #[test]
@@ -1418,5 +1476,17 @@ mod tests {
         assert!(!managed(&foreign));
         purge_abandoned(tmp.path().to_owned()).await;
         assert!(!cache.exists() && foreign.exists());
+        // A removed torrent flushed its part file after the sweep.
+        let late = tmp.path().join(source_dir(&StreamSourceOwned::Magnet("magnet:?xt=urn:btih:late".into())));
+        for reuse in [true, false] {
+            std::fs::create_dir(&late).unwrap();
+            std::fs::write(late.join(".late.parts"), b"stale").unwrap();
+            if reuse {
+                prepare_cache(&late).await.unwrap();
+                assert!(managed(&late) && !late.join(".late.parts").exists());
+            }
+            purge_abandoned(tmp.path().to_owned()).await;
+            assert!(!late.exists() && foreign.exists());
+        }
     }
 }
