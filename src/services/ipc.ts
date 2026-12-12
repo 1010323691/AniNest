@@ -57,9 +57,10 @@ export function toAppError(err: unknown): AppError {
 /** 网页版会话失效（或尚未设置密码）时广播，访问控制页据此切回登录 */
 export const UNAUTHORIZED_EVENT = "aninest:unauthorized";
 
-async function post<T>(url: string, body: unknown): Promise<T> {
+async function post<T>(url: string, body: unknown, keepalive = false): Promise<T> {
   const res = await fetch(url, {
     method: "POST",
+    keepalive,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {}),
   });
@@ -75,7 +76,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     if (isTauri) return await invoke<T>("api", { cmd, args: args ?? {} });
-    return await post<T>(`/api/invoke/${cmd}`, args ?? {});
+    return await post<T>(`/api/invoke/${cmd}`, args ?? {}, cmd === "release_stream");
   } catch (err) {
     throw toAppError(err);
   }

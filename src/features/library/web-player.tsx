@@ -129,6 +129,13 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const { t } = useTranslation();
   const qc = useQueryClient();
   const source = useWebPlayer((s) => s.source);
+  useEffect(() => {
+    const onHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) useWebPlayer.getState().open(null);
+    };
+    window.addEventListener("pagehide", onHide);
+    return () => window.removeEventListener("pagehide", onHide);
+  }, []);
   const library = source?.kind === "library" ? source.file : null;
   const session = source?.kind === "online" ? source.session : null;
   const stream = useRef<StreamActions | null>(null);

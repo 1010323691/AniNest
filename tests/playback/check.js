@@ -106,6 +106,22 @@ async function run() {
   await wait("file resumes", () => video()?.src.includes("/api/media/11") && video().currentTime >= 5);
   assert(root() === page, "return to file remounted page");
   passed.push("short EOF and return to library");
+  await click("revisit episode 2", () => episodeButton(2));
+  await candidate();
+  await wait("resume recent episode checkpoint", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12);
+  passed.push("revisit online episode within catalog cache window");
+  const currentId = video().src.split("/")[5];
+  await change();
+  await post("mode", {mode:"late"});
+  await candidate();
+  await delay(100);
+  window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:false}));
+  await wait("close active and late leases", async () => {
+    const ids = (await state()).released;
+    return !root() && ids.includes(currentId) && ids.some(id => +id > +currentId);
+  });
+  await post("mode", {mode:"ok"});
+  passed.push("close during pending selection");
 }
 run().then(() => post("result", {passed, browser:navigator.userAgent, viewport:[innerWidth, innerHeight]}))
   .catch(e => post("result", {passed, failed:String(e), step, page:document.body.innerText.slice(-1500), browser:navigator.userAgent}));

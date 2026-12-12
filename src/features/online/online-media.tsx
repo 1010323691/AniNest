@@ -82,8 +82,14 @@ export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPla
   const reload = useRef(0);
   /** 最后一个确认过的播放位置：重连、换源后从这里接着播 */
   const lastPos = useRef<number | null>(ref.resumeAt ?? null);
-  const catalog = useQuery<PlayCatalog>({ queryKey: queryKeys.playCatalog(ref.animeId), queryFn: () => ipc.getPlayCatalog(ref.animeId), staleTime: 30_000 }).data;
-  const episode = catalog?.episodes.find((e) => e.key === ref.episodeKey);
+  // Re-read the checkpoint when returning to an episode, even within the catalog cache window.
+  const catalog = useQuery<PlayCatalog>({
+    queryKey: queryKeys.playCatalog(ref.animeId),
+    queryFn: () => ipc.getPlayCatalog(ref.animeId),
+    refetchOnMount: "always",
+    retry: false,
+  });
+  const episode = catalog.data?.episodes.find((e) => e.key === ref.episodeKey);
   const resume = settings?.player.resumePlayback ?? true;
   const ready = lease.phase === "ready" || lease.phase === "complete";
   const tracks: SubtitleTrack[] = lease.subtitles ?? [];
@@ -111,6 +117,7 @@ export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPla
   // 可播后再给播放器地址：初始化数据、起播窗口都已校验
   useEffect(() => {
     if (!ready || src || !lease.file) return;
+    if (resume && ref.resumeAt == null && !catalog.isFetchedAfterMount && catalog.isFetching) return;
     if (!browserCanPlay(lease.file.path)) {
       if (isDesktopLocal()) void toMpv(true);
       else setUnsupported(true);
@@ -122,7 +129,7 @@ export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPla
     }
     setSrc(`${streamBase(lease)}/media`);
     // toMpv 依赖的状态都在 lease 里
-  }, [ready, src, lease.file]);
+  }, [ready, src, lease.file, resume, ref.resumeAt, catalog.isFetchedAfterMount, catalog.isFetching]);
 
   useEffect(() => { onTracks(lease.subtitles ?? []); }, [lease.subtitles, onTracks]);
 

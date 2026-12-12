@@ -64,6 +64,9 @@ def command(cmd, arg):
         released.append(arg["playbackId"])
     if cmd in ("save_episode_progress", "save_playback"):
         saves.append(arg)
+        if cmd == "save_episode_progress":
+            episode = next(e for e in episodes if e["key"] == arg["episodeKey"])
+            episode["progress"] = dict(position=arg["position"], duration=arg["duration"], finished=arg["finished"])
         if cmd == "save_playback":
             file.update(position=arg["position"], finished=arg["finished"])
     if cmd == "get_skip_times":

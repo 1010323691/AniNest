@@ -276,7 +276,10 @@ function ReplacementPreview({ session, onReady, onNative, enhance, onDiscard, on
         }}
         onCanPlay={({ currentTarget: video }) => { if (!video.seeking) onReady(); }}
         onSeeked={({ currentTarget: video }) => { if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) onReady(); }}
-        onError={() => { toast.error(t("online.unsupported")); onDiscard(); }} />
+        onError={({ currentTarget: video }) => {
+          if (onNative && (video.error?.code === 3 || video.error?.code === 4)) onNative();
+          else { toast.error(t("online.unsupported")); onDiscard(); }
+        }} />
     </div>
   );
 }
