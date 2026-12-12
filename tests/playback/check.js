@@ -62,6 +62,7 @@ async function run() {
   firstGroup().focus();
   firstGroup().closest("ul").parentElement.dispatchEvent(new Event("scroll"));
   await wait("first ranking after focus and scroll", () => firstGroup()?.textContent === "Fixture Source");
+  assert(picker().textContent.includes("Site A / Site B"), "missing source details");
   assert(!picker().querySelector("li .lucide-play"), "redundant play icon");
   const moving = () => [...picker().querySelectorAll("li")].some(row => row.getAnimations().length);
   if (!matchMedia("(prefers-reduced-motion: reduce)").matches) await wait("live position transition", moving);
@@ -160,7 +161,7 @@ async function run() {
   await wait("finish buffering same lease", () => video()?.src.includes("/api/stream/" + held.playbackId + "/") && video().currentTime > 0);
   const switched = await state();
   assert(!switched.released.includes(held.playbackId) && Object.keys(switched.leases).length === Object.keys(warming.leases).length, "buffering lease was lost");
-  passed.push("Next takes over an unfinished preload without selecting again");
+  passed.push("Next takes over an unfinished preload despite a missing library file");
   const currentId = video().src.split("/")[5];
   await change();
   await post("mode", {mode:"late"});

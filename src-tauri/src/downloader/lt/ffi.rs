@@ -154,8 +154,10 @@ pub mod bridge {
         /// 从断点数据恢复任务（同步添加，返回后即可在任务列表中查到）；paused 为 true 时以暂停、非自动管理状态登记
         fn add_resume_data(self: &Session, data: &[u8], paused: bool) -> Result<String>;
         fn probe_begin(self: &Session, data: &[u8], magnet: &str, path: &str) -> Result<()>;
+        fn probe_files(self: &Session, path: &str) -> Result<Vec<LtFile>>;
+        fn probe_plan(self: &Session, path: &str, skip: &[i32]) -> Result<()>;
         fn probe_status(self: &Session, path: &str) -> Result<LtProbe>;
-        fn probe_hold(self: &Session, path: &str) -> Result<()>;
+        fn probe_hold(self: &Session, path: &str, blocked: bool) -> Result<()>;
         fn probe_end(self: &Session, path: &str, promote: bool, discard: bool) -> Result<String>;
         fn torrents(self: &Session) -> Result<Vec<LtTorrent>>;
         fn files(self: &Session, hash: &str) -> Result<Vec<LtFile>>;

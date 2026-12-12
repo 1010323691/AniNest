@@ -441,6 +441,7 @@ mod tests {
                 &k,
                 &r,
                 StreamSourceOwned::Magnet(format!("magnet:?xt=urn:btih:{}", "1".repeat(40))),
+                None,
             )
         };
         let v = create().await.unwrap();
@@ -467,6 +468,7 @@ mod tests {
                 &EpisodeKey::main(1),
                 &r,
                 StreamSourceOwned::Magnet(format!("magnet:?xt=urn:btih:{}", "2".repeat(40))),
+                None,
             )
             .await;
         h.online.shutdown().await;

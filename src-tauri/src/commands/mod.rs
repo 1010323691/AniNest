@@ -96,6 +96,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "adjacent_media" => library::adjacent_media, id: i64, forward: bool;
         "match_library_title" => library::match_library_title, title: String, anime_id: i64;
         "get_play_catalog" => online::get_play_catalog, anime_id: i64;
+        "local_episode_available" => online::local_episode_available, anime_id: i64, episode_key: String;
         "get_episode_target" => online::get_episode_target, anime_id: i64, episode_key: String, refresh: Option<bool>, fallback: Option<online::Fallback>;
         "save_episode_progress" => online::save_episode_progress, anime_id: i64, episode_key: String, position: f64, duration: Option<f64>, finished: bool, seq: i64;
         "set_episode_watched" => online::set_episode_watched, anime_id: i64, episode_keys: Vec<String>, watched: bool;
@@ -155,10 +156,12 @@ mod online_regression {
             .unwrap();
         let args = json!({"animeId":1,"episodeKey":"ep:1","candidateId":"a","clientId":"c","idemKey":"b"});
         let target = dispatch(&h, "get_episode_target", args.clone()).await.unwrap();
-        let stream = dispatch(&h, "create_stream", args).await.unwrap();
+        assert_eq!(dispatch(&h, "local_episode_available", args.clone()).await.unwrap(), true);
+        let stream = dispatch(&h, "create_stream", args.clone()).await.unwrap();
         assert_eq!(stream["mediaId"], 77);
         assert_eq!(target["mediaId"], 77);
         std::fs::write(&f, b"").unwrap();
+        assert_eq!(dispatch(&h, "local_episode_available", args).await.unwrap(), false);
         let key = EpisodeKey::main(1);
         let target = || crate::online::catalog::local_media(&h, 1, &key);
         assert_eq!(target().await.unwrap(), None);

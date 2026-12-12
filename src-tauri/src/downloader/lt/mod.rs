@@ -25,6 +25,19 @@ use crate::core::{AppError, AppResult};
 
 pub(super) use self::ffi::bridge::source_hash;
 
+fn torrent_files(files: Vec<lt::LtFile>) -> Vec<TorrentFile> {
+    files
+        .into_iter()
+        .map(|f| TorrentFile {
+            progress: if f.size > 0 { f.done as f64 / f.size as f64 } else { 1.0 },
+            path: f.path,
+            size: f.size,
+            index: f.index,
+            wanted: f.priority > 0,
+        })
+        .collect()
+}
+
 const RESUME_EXT: &str = "fastresume";
 const TAGS_FILE: &str = "tags.json";
 /// 定期保存有变化的断点数据
@@ -248,9 +261,24 @@ impl DownloadEngine for LibtorrentEngine {
             TorrentSource::Magnet(m) => (Vec::new(), m.to_owned()),
         };
         let path = path.to_owned();
-        self.call(move |inner| inner.session.probe_begin(&bytes, &magnet, &path).map_err(ffi_err)).await
+        self.call(move |inner| {
+            if crate::online::any_in_use() && crate::online::hash_in_use(&source_hash(&bytes, &magnet).map_err(ffi_err)?) {
+                return Err(AppError::conflict_t("onlineBusy", "该种子正在在线播放"));
+            }
+            inner.session.probe_begin(&bytes, &magnet, &path).map_err(ffi_err)
+        })
+        .await
     }
 
+    async fn probe_files(&self, path: &str) -> AppResult<Vec<TorrentFile>> {
+        let path = path.to_owned();
+        self.call(move |inner| inner.session.probe_files(&path).map(torrent_files).map_err(ffi_err))
+            .await
+    }
+    async fn probe_plan(&self, path: &str, skip: Vec<i32>) -> AppResult<()> {
+        let path = path.to_owned();
+        self.call(move |inner| inner.session.probe_plan(&path, &skip).map_err(ffi_err)).await
+    }
     async fn probe_status(&self, path: &str) -> AppResult<Option<super::engine::ProbeProgress>> {
         let path = path.to_owned();
         self.call(move |inner| {
@@ -266,9 +294,9 @@ impl DownloadEngine for LibtorrentEngine {
         .await
     }
 
-    async fn probe_hold(&self, path: &str) -> AppResult<()> {
+    async fn probe_hold(&self, path: &str, blocked: bool) -> AppResult<()> {
         let path = path.to_owned();
-        self.call(move |inner| inner.session.probe_hold(&path).map_err(ffi_err)).await
+        self.call(move |inner| inner.session.probe_hold(&path, blocked).map_err(ffi_err)).await
     }
 
     async fn probe_end(&self, path: &str, action: super::engine::ProbeAction<'_>) -> AppResult<Option<String>> {
@@ -301,16 +329,7 @@ impl DownloadEngine for LibtorrentEngine {
         let hash = hash.to_ascii_lowercase();
         self.call(move |inner| {
             let files = inner.session.files(&hash).map_err(ffi_err)?;
-            Ok(files
-                .into_iter()
-                .map(|f| TorrentFile {
-                    progress: if f.size > 0 { f.done as f64 / f.size as f64 } else { 1.0 },
-                    path: f.path,
-                    size: f.size,
-                    index: f.index,
-                    wanted: f.priority > 0,
-                })
-                .collect())
+            Ok(torrent_files(files))
         })
         .await
     }
@@ -608,11 +627,18 @@ mod tests {
         let second = loser.to_str().unwrap();
         let torrent = make_torrent("episode.mp4", &[7; 65536], 16384);
         let other = make_torrent("alternative.mp4", &[8; 65536], 16384);
+        let online_hash = source_hash(&torrent, "").unwrap();
+        crate::online::mark_in_use(&online_hash, true);
+        let conflict = engine.probe_begin(TorrentSource::File(&torrent), first).await;
+        crate::online::mark_in_use(&online_hash, false);
+        assert!(conflict.is_err());
         engine.probe_begin(TorrentSource::File(&torrent), first).await.unwrap();
         assert!(engine.probe_begin(TorrentSource::File(&torrent), second).await.is_err());
         engine.probe_begin(TorrentSource::File(&other), second).await.unwrap();
         let hash = engine.probe_status(first).await.unwrap().unwrap().hash;
-        engine.probe_hold(first).await.unwrap();
+        assert_eq!(engine.probe_files(first).await.unwrap()[0].path, "episode.mp4");
+        engine.probe_plan(first, vec![]).await.unwrap();
+        engine.probe_hold(first, false).await.unwrap();
         assert!(engine.torrents().await.unwrap().is_empty());
         engine.inner.session.save_resume(true).unwrap();
         assert_eq!(engine.inner.session.outstanding().unwrap(), 0);

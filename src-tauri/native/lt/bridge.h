@@ -39,9 +39,11 @@ public:
   rust::String add_resume_data(rust::Slice<const std::uint8_t> data, bool paused) const;
   // Library candidates run on the final session, without occupying download slots.
   void probe_begin(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str path) const;
+  rust::Vec<LtFile> probe_files(rust::Str path) const;
+  void probe_plan(rust::Str path, rust::Slice<const std::int32_t> skip) const;
   LtProbe probe_status(rust::Str path) const;
   rust::String probe_end(rust::Str path, bool promote, bool discard) const;
-  void probe_hold(rust::Str path) const;
+  void probe_hold(rust::Str path, bool blocked) const;
   rust::Vec<LtTorrent> torrents() const;
   rust::Vec<LtFile> files(rust::Str hash) const;
   void set_file_priorities(rust::Str hash, rust::Slice<const std::int32_t> indices, rust::Slice<const std::uint8_t> priorities) const;

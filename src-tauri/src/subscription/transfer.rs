@@ -31,6 +31,7 @@ async fn begin(host: &Host, anime: i64, epoch: u64, id: i64, url: &str, until: I
             source?
         }
     };
+    let _effects = host.gate.effects.read().await;
     let dir = host.settings.read().await.storage.download_dir.clone();
     let path = dir.join(format!("aninest-{id}"));
     let Some(save) = path.to_str() else { return Ok(None) };
@@ -82,6 +83,23 @@ async fn unmark(runtime: &Path, path: &Path, id: i64) {
     let _ = tokio::fs::remove_file(receipt(runtime, id)).await;
 }
 
+// A selected release can be dispatched into a different directory after
+// a settings change. Only protect the actual task or its pending destination.
+async fn owns_path(host: &Host, id: i64, path: &Path) -> AppResult<bool> {
+    let pending = host.settings.read().await.storage.download_dir.join(format!("aninest-{id}")) == path;
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM download_task WHERE save_path=?) OR
+         (? AND EXISTS(SELECT 1 FROM release WHERE id=? AND status='selected')
+            AND NOT EXISTS(SELECT 1 FROM download_task WHERE release_id=?))",
+    )
+    .bind(path.to_string_lossy().as_ref())
+    .bind(pending)
+    .bind(id)
+    .bind(id)
+    .fetch_one(&host.db)
+    .await?)
+}
+
 pub(super) async fn recover(host: &Host) -> AppResult<()> {
     if !host.gate.open() {
         return Ok(());
@@ -107,14 +125,7 @@ pub(super) async fn recover(host: &Host) -> AppResult<()> {
         if token.parse::<u64>().is_err() || tokio::fs::read_to_string(path.join(MARKER)).await.ok().as_ref() != Some(&token) {
             continue;
         }
-        let owned = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM download_task WHERE release_id=? OR save_path=?) OR EXISTS(SELECT 1 FROM release WHERE id=? AND status='selected')",
-        )
-        .bind(id)
-        .bind(path.to_string_lossy().as_ref())
-        .bind(id)
-        .fetch_one(&host.db)
-        .await?;
+        let owned = owns_path(host, id, &path).await?;
         if owned {
             unmark(runtime, &path, id).await;
         } else if tokio::fs::remove_dir_all(&path).await.is_ok() {
@@ -125,6 +136,7 @@ pub(super) async fn recover(host: &Host) -> AppResult<()> {
 }
 
 async fn measure(host: &Host, id: i64, path: &str, start: Instant, cancel: &CancellationToken) -> Speed {
+    let mut planned = false;
     let mut verified = 0;
     let mut last = start;
     loop {
@@ -136,8 +148,28 @@ async fn measure(host: &Host, id: i64, path: &str, start: Instant, cancel: &Canc
             return Speed::default();
         };
         if s.failed {
-            let _ = host.engine.probe_hold(path).await;
+            let _ = host.engine.probe_hold(path, true).await;
             return Speed::default();
+        }
+        if !planned {
+            if start.elapsed() >= WINDOW {
+                return Speed::default();
+            }
+            let Ok(files) = host.engine.probe_files(path).await else {
+                return Speed::default();
+            };
+            if files.is_empty() {
+                continue;
+            }
+            let downloads = crate::downloader::service::Downloads { db: &host.db };
+            let Ok(skip) = downloads.plan_probe(id, &files).await else {
+                return Speed::default();
+            };
+            if cancel.is_cancelled() || !has_space(Path::new(path)).await || host.engine.probe_plan(path, skip).await.is_err() {
+                return Speed::default();
+            }
+            planned = true;
+            continue;
         }
         if s.verified > verified {
             verified = s.verified;
@@ -163,7 +195,7 @@ async fn measure(host: &Host, id: i64, path: &str, start: Instant, cancel: &Canc
 }
 
 impl Trials {
-    pub(super) async fn batch(&mut self, host: &Host, anime: i64, epoch: u64, batch: &[(i64, String)], cancel: CancellationToken, more: bool) -> Speeds {
+    pub(super) async fn batch(&mut self, host: &Host, anime: i64, epoch: u64, batch: &[(i64, String)], cancel: CancellationToken) -> Speeds {
         let start = Instant::now();
         let mut tasks = JoinSet::new();
         for (id, url) in batch.iter().cloned() {
@@ -179,10 +211,9 @@ impl Trials {
                     }
                 };
                 let speed = measure(&host, id, &path, start, &cancel).await;
-                // Earlier batches retain their pieces while the next batch uses the bandwidth.
-                if more {
-                    let _ = host.engine.probe_hold(&path).await;
-                }
+                // Throttle even the last batch until the dispatcher admits it.
+                let blocked = cancel.is_cancelled() || speed.rate == 0 || !has_space(Path::new(&path)).await;
+                let _ = host.engine.probe_hold(&path, blocked).await;
                 Some((id, path, speed))
             });
         }
@@ -232,12 +263,8 @@ impl Trials {
             }
             // A selected task may be waiting for disk space or paused. Preserve
             // its data even when the live handle cannot be adopted before exit.
-            let keep = selected.contains(&id)
-                || sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM release WHERE id=? AND status='selected')")
-                    .bind(id)
-                    .fetch_one(&host.db)
-                    .await
-                    .unwrap_or(true);
+            let _effects = host.gate.effects.read().await;
+            let keep = owns_path(host, id, Path::new(&path)).await.unwrap_or(true);
             let action = if keep { ProbeAction::KeepFiles } else { ProbeAction::Discard };
             match host.engine.probe_end(&path, action).await {
                 Ok(Some(_)) if !keep => removed.push((id, PathBuf::from(path))),
@@ -262,6 +289,39 @@ impl Trials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn changing_ready_directory_invalidates_trials_and_protects_only_the_task_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(dir.path()).await;
+        let epoch = host.gate.epoch();
+        let mut guard = host.settings.write().await;
+        let old = guard.storage.download_dir.join("aninest-1");
+        let mut next = guard.clone();
+        next.storage.download_dir = dir.path().join("another");
+        std::fs::create_dir(&next.storage.download_dir).unwrap();
+        let new = next.storage.download_dir.join("aninest-1");
+        crate::commands::settings::publish(&host, &mut guard, next, None).await;
+        drop(guard);
+        assert!(host.gate.open() && host.gate.epoch() != epoch);
+        sqlx::raw_sql(
+            "INSERT INTO anime(id,name,eps) VALUES(1,'Show',3);
+        INSERT INTO subscription(id,anime_id,keyword,status) VALUES(1,1,'Show','active');
+        INSERT INTO release(id,subscription_id,guid,title,torrent_url,episode,status) VALUES(1,1,'x','Show','test',1,'selected');",
+        )
+        .execute(&host.db)
+        .await
+        .unwrap();
+        assert!(!owns_path(&host, 1, &old).await.unwrap());
+        assert!(owns_path(&host, 1, &new).await.unwrap());
+        sqlx::query("INSERT INTO download_task(title,torrent_url,tag,save_path,release_id) VALUES('Show','test','test',?,1)")
+            .bind(old.to_str())
+            .execute(&host.db)
+            .await
+            .unwrap();
+        assert!(owns_path(&host, 1, &old).await.unwrap());
+        assert!(!owns_path(&host, 1, &new).await.unwrap());
+    }
 
     #[tokio::test]
     async fn recovery_requires_matching_receipt_and_preserves_registered_files() {

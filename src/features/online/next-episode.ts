@@ -114,12 +114,12 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
         const held = pending;
         if (!held || !live || !active()) return;
         // Check for a newly added local file without repeating the source search.
-        const [files, lease] = await Promise.all([
-          ipc.listLibraryFiles(animeId, ""),
+        const [local, lease] = await Promise.all([
+          ipc.localEpisodeAvailable(animeId, key),
           ipc.streamHeartbeat(held.lease.playbackId, clientId),
         ]);
         if (!live || !active() || pending !== held || !transferable(lease)) return;
-        if (files.some(f => `ep:${f.episode}` === key)) return;
+        if (local) return;
         window.clearTimeout(timer);
         pending = null;
         return { ...held, ref, lease };

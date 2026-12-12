@@ -167,10 +167,16 @@ pub trait DownloadEngine: Send + Sync {
     async fn probe_begin(&self, _source: TorrentSource<'_>, _path: &str) -> AppResult<()> {
         Err(AppError::Platform("下载内核不支持测速".into()))
     }
+    async fn probe_files(&self, _path: &str) -> AppResult<Vec<TorrentFile>> {
+        Ok(Vec::new())
+    }
+    async fn probe_plan(&self, _path: &str, _skip: Vec<i32>) -> AppResult<()> {
+        Ok(())
+    }
     async fn probe_status(&self, _path: &str) -> AppResult<Option<ProbeProgress>> {
         Ok(None)
     }
-    async fn probe_hold(&self, _path: &str) -> AppResult<()> {
+    async fn probe_hold(&self, _path: &str, _blocked: bool) -> AppResult<()> {
         Ok(())
     }
     async fn probe_end(&self, _path: &str, _action: ProbeAction<'_>) -> AppResult<Option<String>> {

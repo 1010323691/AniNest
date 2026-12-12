@@ -223,7 +223,9 @@ impl Manager {
     async fn add_source(&self, settings: &Settings, source: StreamSourceOwned, estimate: u64) -> AppResult<(String, PathBuf)> {
         tokio::fs::create_dir_all(&self.cache_dir).await?;
         let path = self.cache_dir.join(source_dir(&source));
-        if estimate > CACHE_QUOTA || !self.cache_fits(None, Some((path.clone(), estimate))).await {
+        // An existing probe already accounts for this file. Recheck the
+        // chosen video and its subtitles at lease admission.
+        if estimate > CACHE_QUOTA || (!self.probes.paths().await.contains(&path) && !self.cache_fits(None, Some((path.clone(), estimate))).await) {
             return Err(AppError::conflict_t("cacheFull", "在线播放缓存空间不足"));
         }
         prepare_cache(&path).await?;
@@ -282,6 +284,7 @@ impl Manager {
         key: &EpisodeKey,
         release: &FoundRelease,
         torrent: StreamSourceOwned,
+        probe_id: Option<&str>,
     ) -> AppResult<LeaseView> {
         let _guard = self.creating.lock().await;
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
@@ -366,6 +369,11 @@ impl Manager {
         st.idem.insert((owner.to_owned(), idem.to_owned()), id.clone());
         super::mark_in_use(&hash, true);
         drop(st);
+        // Only a successful selection can release the other reservations.
+        // Do so before refresh can make its final file admission decision.
+        if let Some(probe) = probe_id {
+            self.release_alternatives(&settings, owner, probe, anime_id, key, &hash).await;
+        }
         drop(_guard);
         if promoted {
             // Use the same admission and verified-piece checks as the driver, without waiting

@@ -254,6 +254,7 @@ export const ipc = {
   /** 在线追番：番剧播放目录（剧集、正式文件、共享进度、继续观看） */
   getPlayCatalog: (animeId: number) => call<PlayCatalog>("get_play_catalog", { animeId }),
   /** 一集的播放目标：宿主先查正式文件，没有时（在线模式）返回候选资源；fallback 是终态不兼容后的显式回退 */
+  localEpisodeAvailable: (animeId: number, episodeKey: string) => call<boolean>("local_episode_available", { animeId, episodeKey }),
   getEpisodeTarget: (animeId: number, episodeKey: string, refresh = false, fallbackMediaId?: number) =>
     call<PlayTarget>("get_episode_target", { animeId, episodeKey, refresh, fallback: fallbackMediaId == null ? null : { mediaId: fallbackMediaId } }),
   saveEpisodeProgress: (animeId: number, episodeKey: string, position: number, duration: number | null, finished: boolean, seq: number) =>

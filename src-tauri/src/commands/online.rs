@@ -35,6 +35,11 @@ pub enum PlayTarget {
     LibraryOnly,
 }
 
+/// 接管预缓冲前只复核本集文件，不重新查询在线来源。
+pub async fn local_episode_available(state: &Host, anime_id: i64, episode_key: String) -> AppResult<bool> {
+    Ok(catalog::local_media(state, anime_id, &EpisodeKey::parse(&episode_key)?).await?.is_some())
+}
+
 /// 一集的播放目标：先由宿主新鲜检查正式文件，命中直接返回；否则（在线模式）查候选资源
 pub async fn get_episode_target(state: &Host, anime_id: i64, episode_key: String, refresh: Option<bool>, fallback: Option<Fallback>) -> AppResult<PlayTarget> {
     let key = EpisodeKey::parse(&episode_key)?;
@@ -139,9 +144,12 @@ pub async fn create_stream(
     if state.gate.epoch() != epoch || state.settings.read().await.general.watch_mode != crate::config::WatchMode::Online {
         return Err(AppError::conflict_t("onlineClosed", "在线播放暂不可用，请稍后再试"));
     }
-    let lease = state.online.create(state, &owner, &idem_key, anime_id, &key, &release, source).await?;
+    let lease = state
+        .online
+        .create(state, &owner, &idem_key, anime_id, &key, &release, source, probe_id.as_deref())
+        .await?;
     // The selected lease now owns its files. Do not depend on the client receiving
-    // this response to release the rest, or cancel the picker on a failed create.
+    // this response to release the final probe reference.
     if let Some(id) = probe_id {
         state.online.cancel_probe(&owner, &id).await;
     }

@@ -319,7 +319,10 @@ function containerOf(title: string): string | null {
 }
 
 function CandidateRow({ c, item, showPreference, probing, busy, active, onPick }: { c: Candidate; item?: ProbeItem; showPreference: boolean; probing: boolean; busy: boolean; active: boolean; onPick: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const settings = useSettings().data;
+  const name = (id: string) => settings?.subscription.sites.find(site => site.id === id)?.name ?? id;
+  const sites = [c.site ? name(c.site) : t("online.customFeed"), ...c.alsoOn.map(name)].join(" / ");
   const container = containerOf(c.title);
   const recommended = !item?.unsupported && (item?.recommended || (showPreference && c.recommended));
   const badge = item?.recommended && item.state === "history" ? t("probe.historyPick")
@@ -360,6 +363,9 @@ function CandidateRow({ c, item, showPreference, probing, busy, active, onPick }
         {c.source && <span className={neutral}>{c.source.toUpperCase()}</span>}
         {c.version > 1 && <span className={neutral}>v{c.version}</span>}
         {c.size ? <span className="shrink-0 pl-0.5 text-xs text-fg-muted tabular-nums">{formatBytes(c.size)}</span> : null}
+      </span>
+      <span className="col-span-full text-xs text-fg-muted wrap-anywhere">
+        {sites}{c.publishedAt && ` · ${formatRelative(c.publishedAt, i18n.language)}`}
       </span>
       {(recommended || item || fallback) && (
         <span className="col-start-1 row-start-3 flex min-w-0 flex-wrap items-center gap-1 @[480px]:col-start-2 @[480px]:row-span-2 @[480px]:row-start-1 @[480px]:justify-end">

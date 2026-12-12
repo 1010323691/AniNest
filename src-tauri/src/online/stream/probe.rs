@@ -114,6 +114,7 @@ struct Held {
     url: String,
     source: StreamSourceOwned,
     hash: String,
+    active: bool,
     index: Option<i32>,
 }
 
@@ -128,6 +129,7 @@ impl Job {
 struct Handle {
     path: PathBuf,
     refs: usize,
+    active: usize,
     reserved: Option<(i32, PathBuf, u64)>,
     promoted: bool,
     sampling: Option<(PathBuf, u64)>,
@@ -239,11 +241,12 @@ impl Manager {
                             let Some((hash, index)) = held else { continue };
                             if warm < WARM_LIMIT && item.state == "measured" && !item.unsupported
                                 && let Some(index) = index
+                                && h.online.resume_sample(&settings, &j, &item.candidate_id).await.is_ok()
                                 && h.online.warm_transfer(&settings, &hash, index, item.ready).await.is_ok() {
                                 item.warming = true;
                                 warm += 1;
                             } else {
-                                h.online.stop_sampling(&settings, hash).await;
+                                h.online.stop_sampling(&settings, &j, &item.candidate_id).await;
                             }
                         }
                         *j.snapshot.lock().await = result;
@@ -267,10 +270,10 @@ impl Manager {
                 let _ = task.await;
             }
             let settings = h.settings.read().await.clone();
-            let sources = std::mem::take(&mut *j.sources.lock().await);
             let _guard = h.online.creating.lock().await;
+            let sources = std::mem::take(&mut *j.sources.lock().await);
             for held in sources.into_values() {
-                h.online.detach_probe(&settings, held.hash).await;
+                h.online.detach_probe(&settings, held).await;
             }
             h.online.cache_fits(None, None).await;
             drop(_guard);
@@ -472,10 +475,7 @@ impl Manager {
             if batched && pos + 1 < count {
                 let settings = host.settings.read().await.clone();
                 for (_, _, id, _) in batch {
-                    let hash = j.sources.lock().await.get(id).map(|s| s.hash.clone());
-                    if let Some(hash) = hash {
-                        self.stop_sampling(&settings, hash).await;
-                    }
+                    self.stop_sampling(&settings, &j, id).await;
                 }
             }
         }
@@ -500,6 +500,7 @@ impl Manager {
                 return Ok(None);
             }
             existing.refs += 1;
+            existing.active += 1;
             drop(handles);
             let h = hash.clone();
             let _ = self.call(settings, move |b| b.set_upload_only(&h, false)).await;
@@ -509,6 +510,7 @@ impl Manager {
                 Handle {
                     path,
                     refs: 1,
+                    active: 1,
                     reserved: None,
                     promoted: false,
                     sampling: None,
@@ -565,19 +567,87 @@ impl Manager {
         result
     }
 
-    async fn stop_sampling(&self, settings: &Settings, hash: String) {
+    // All changes to download demand are serialized with promotion. Holding
+    // previously verified pieces does not require continuing the download.
+    async fn resume_sample(&self, settings: &Settings, job: &Job, id: &str) -> AppResult<()> {
         let _guard = self.creating.lock().await;
+        let mut sources = job.sources.lock().await;
+        let held = sources.get_mut(id).ok_or_else(expired)?;
         let mut handles = self.probes.handles.lock().await;
-        let Some(handle) = handles.get_mut(&hash).filter(|h| !h.promoted && h.refs == 1) else {
+        let handle = handles
+            .get_mut(&held.hash)
+            .filter(|h| !h.promoted && !job.cancel.is_cancelled())
+            .ok_or_else(expired)?;
+        if !held.active {
+            let hash = held.hash.clone();
+            if handle.active == 0 {
+                self.call(settings, move |b| b.set_upload_only(&hash, false)).await?;
+            }
+            held.active = true;
+            handle.active += 1;
+        }
+        Ok(())
+    }
+
+    async fn stop_sampling(&self, settings: &Settings, job: &Job, id: &str) {
+        let _guard = self.creating.lock().await;
+        if let Some(held) = job.sources.lock().await.get_mut(id) {
+            self.release_demand(settings, held).await;
+        }
+    }
+
+    async fn release_demand(&self, settings: &Settings, held: &mut Held) {
+        if !std::mem::take(&mut held.active) {
+            return;
+        }
+        let mut handles = self.probes.handles.lock().await;
+        let Some(handle) = handles.get_mut(&held.hash) else { return };
+        handle.active -= 1;
+        if handle.promoted || handle.active != 0 {
+            return;
+        }
+        handle.sampling = None;
+        let reset = handle.reserved.take().is_some();
+        let hash = held.hash.clone();
+        drop(handles);
+        let _ = self
+            .call(settings, move |b| {
+                b.set_upload_only(&hash, true)?;
+                if reset {
+                    b.set_files(&hash, &[])?;
+                }
+                Ok(())
+            })
+            .await;
+    }
+
+    // Called under creating. Drop only this picker's competing reservations
+    // before file admission. The selected handle has already been promoted.
+    pub(super) async fn release_alternatives(&self, settings: &Settings, owner: &str, id: &str, anime: i64, key: &EpisodeKey, winner: &str) {
+        let Some(job) = self.probes.jobs.lock().await.get(owner).cloned() else {
             return;
         };
-        handle.sampling = None;
-        drop(handles);
-        let _ = self.call(settings, move |b| b.set_upload_only(&hash, true)).await;
+        if job.anime != anime || job.key != *key || job.snapshot.lock().await.probe_id != id {
+            return;
+        }
+        job.cancel.cancel();
+        let others: Vec<_> = job
+            .sources
+            .lock()
+            .await
+            .extract_if(|_, held| held.hash != winner)
+            .map(|(_, held)| held)
+            .collect();
+        for other in others {
+            self.detach_probe(settings, other).await;
+        }
+        self.cache_fits(None, None).await;
     }
 
     // Caller holds creating for the entire batch, including the final disk sweep.
-    async fn detach_probe(&self, settings: &Settings, hash: String) {
+    async fn detach_probe(&self, settings: &Settings, mut held: Held) {
+        self.release_demand(settings, &mut held).await;
+        let hash = held.hash;
         let mut handles = self.probes.handles.lock().await;
         let Some(entry) = handles.get_mut(&hash) else { return };
         entry.refs -= 1;
@@ -596,12 +666,7 @@ impl Manager {
         let settings = host.settings.read().await.clone();
         let cached = job.sources.lock().await.get(&item.candidate_id).map(|held| held.hash.clone());
         let hash = if let Some(hash) = cached {
-            let _guard = self.creating.lock().await;
-            if job.cancel.is_cancelled() || self.probes.handles.lock().await.get(&hash).is_none_or(|h| h.promoted) {
-                return Err(expired());
-            }
-            let h = hash.clone();
-            self.call(&settings, move |b| b.set_upload_only(&h, false)).await?;
+            self.resume_sample(&settings, job, &item.candidate_id).await?;
             hash
         } else {
             let source = tokio::select! {
@@ -619,6 +684,7 @@ impl Manager {
                     url: r.torrent_url.clone(),
                     source,
                     hash: hash.clone(),
+                    active: true,
                     index: None,
                 },
             );
@@ -831,6 +897,70 @@ impl Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(aninest_lt)]
+    #[tokio::test]
+    async fn shared_demand_and_picker_reservations_are_independent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Manager::new(tmp.path().join("online"));
+        let settings = Settings::default();
+        let job = |owner: &str| {
+            Arc::new(Job {
+                owner: owner.into(),
+                anime: 1,
+                key: EpisodeKey::main(1),
+                all: true,
+                allow_mkv: true,
+                epoch: 0,
+                snapshot: Mutex::new(Snapshot {
+                    probe_id: "job".into(),
+                    ..Default::default()
+                }),
+                heartbeat: Mutex::new(Instant::now()),
+                cancel: CancellationToken::new(),
+                sources: Default::default(),
+            })
+        };
+        let a = job("a");
+        let b = job("b");
+        let source = |id: &str| StreamSourceOwned::Magnet(format!("magnet:?xt=urn:btih:{}", id.repeat(40)));
+        for (job, id) in [(&a, "a"), (&b, "a"), (&a, "b"), (&a, "c")] {
+            let hash = m.attach_probe(&settings, job, source(id)).await.unwrap().unwrap();
+            job.sources.lock().await.insert(
+                id.into(),
+                Held {
+                    url: String::new(),
+                    hash,
+                    source: source(id),
+                    index: None,
+                    active: true,
+                },
+            );
+        }
+        let shared = a.sources.lock().await["a"].hash.clone();
+        m.stop_sampling(&settings, &a, "a").await;
+        m.stop_sampling(&settings, &a, "a").await;
+        assert_eq!(m.probes.handles.lock().await[&shared].active, 1);
+        m.stop_sampling(&settings, &b, "a").await;
+        assert_eq!(m.probes.handles.lock().await[&shared].active, 0);
+        m.resume_sample(&settings, &b, "a").await.unwrap();
+        let loser = a.sources.lock().await["b"].hash.clone();
+        let winner = a.sources.lock().await["c"].hash.clone();
+        m.probes.handles.lock().await.get_mut(&loser).unwrap().sampling = Some((tmp.path().join("large"), CACHE_QUOTA));
+        assert!(!m.cache_fits(None, Some((tmp.path().join("selected"), 100))).await);
+        m.probes.jobs.lock().await.insert("a".into(), a.clone());
+        m.release_alternatives(&settings, "a", "job", 1, &a.key, &winner).await;
+        assert!(m.cache_fits(None, Some((tmp.path().join("selected"), 100))).await);
+        assert!(!m.probes.contains(&loser).await && m.probes.contains(&winner).await);
+        assert_eq!(m.probes.handles.lock().await[&shared].active, 1);
+        for job in [a, b] {
+            for held in std::mem::take(&mut *job.sources.lock().await).into_values() {
+                m.detach_probe(&settings, held).await;
+            }
+        }
+        assert!(m.probes.paths().await.is_empty());
+        m.shutdown().await;
+    }
+
     #[test]
     fn live_ranking_keeps_testing_and_counts_earlier_progress_during_stalls() {
         let mut snap = Snapshot {

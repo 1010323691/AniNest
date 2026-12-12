@@ -36,7 +36,9 @@ def command(cmd, arg):
     if cmd == "get_app_info":
         return dict(name="AniNest", version="0.6.3", onboarding=False)
     if cmd == "list_library_files":
-        return [file]
+        return [file, dict(file, id=13, episode=3, path="gone.mp4", missing=True)] if scenario == "bufferingNext" else [file]
+    if cmd == "local_episode_available":
+        return arg["episodeKey"] == "ep:1"
     if cmd == "get_anime":
         return dict(id=7, name="Fixture", tags=[], episodes=[], eps=3)
     if cmd == "get_play_catalog":
@@ -46,7 +48,7 @@ def command(cmd, arg):
             time.sleep(0.8)
         if arg["episodeKey"] == "ep:1":
             return dict(kind="local", mediaId=11)
-        candidate = dict(id="candidate", title="Fixture.mp4", group="Fixture Source", alsoOn=[],
+        candidate = dict(id="candidate", title="Fixture.mp4", group="Fixture Source", site="Site A", alsoOn=["Site B"], publishedAt="2026-01-01T00:00:00Z",
                          trusted=True, version=1, resolution="1080p", matchState="single")
         rows = [candidate]
         if arg["episodeKey"] == "ep:3":

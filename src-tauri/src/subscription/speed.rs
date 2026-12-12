@@ -205,7 +205,13 @@ async fn current(host: &Host, req: &Request) -> bool {
     }
 }
 
-async fn compare(host: &Host, req: &Request, trials: &mut Trials) -> AppResult<Option<Speeds>> {
+#[derive(PartialEq)]
+struct Eligible {
+    anime: i64,
+    sources: Vec<(i64, String)>,
+    skipped: Vec<(i64, i64)>,
+}
+async fn eligible_sources(host: &Host, req: &Request) -> AppResult<Option<Eligible>> {
     let svc = SubscriptionService::live(host);
     let sub = svc.get(req.sub).await?;
     let settings = host.settings.read().await.clone();
@@ -231,25 +237,37 @@ async fn compare(host: &Host, req: &Request, trials: &mut Trials) -> AppResult<O
     .bind(req.episode)
     .fetch_all(&host.db)
     .await?;
-    let sources: Vec<_> = rows
+    let mut sources: Vec<_> = rows
         .into_iter()
         .filter(|r| req.ids.binary_search(&r.release.id).is_ok())
         .filter_map(|r| {
             let c = candidate(&r.release);
-            (super::rules::passes_filters(&prefs, &c) && super::rules::subtitle_ok(&prefs, &c)).then_some((c.id, r.torrent_url))
+            super::rules::acceptable(&prefs, &c).then_some((c.id, r.torrent_url))
         })
         .collect();
+    sources.sort_unstable();
+    Ok(Some(Eligible {
+        anime: sub.anime_id,
+        sources,
+        skipped: sub.skipped_ranges(),
+    }))
+}
+
+async fn compare(host: &Host, req: &Request, trials: &mut Trials) -> AppResult<Option<Speeds>> {
+    let Some(initial) = eligible_sources(host, req).await? else { return Ok(None) };
+    let sources = &initial.sources;
+    let settings = host.settings.read().await.clone();
     let mut speeds: Speeds = req.ids.iter().map(|id| (*id, Speed::default())).collect();
     let limit = settings.general.probe_concurrency as usize;
     let cap = if limit == 0 { sources.len().max(1) } else { limit };
     for batch in sources.chunks(cap) {
-        if !current(host, req).await {
+        if eligible_sources(host, req).await?.as_ref() != Some(&initial) {
             return Ok(None);
         }
         host.library_probes.state.lock().unwrap_or_else(|e| e.into_inner()).testing = batch.iter().map(|(id, _)| *id).collect();
         host.emit(crate::scheduler::EVENT_SUBSCRIPTIONS_CHANGED);
         let cancel = CancellationToken::new();
-        let task = trials.batch(host, sub.anime_id, req.epoch, batch, cancel.clone(), sources.last() != batch.last());
+        let task = trials.batch(host, initial.anime, req.epoch, batch, cancel.clone());
         tokio::pin!(task);
         // Always join after cancellation so native handles and samples are released.
         loop {
@@ -257,7 +275,7 @@ async fn compare(host: &Host, req: &Request, trials: &mut Trials) -> AppResult<O
                 results=&mut task => { speeds.extend(results); break; }
                 _=host.cancel_token().cancelled()=> {cancel.cancel();task.await;return Ok(None);}
                 _=tokio::time::sleep(Duration::from_secs(1))=> {
-                    if !current(host,req).await || !host.settings.read().await.subscription.speed_selection
+                    if eligible_sources(host,req).await.ok().flatten().as_ref()!=Some(&initial)
                         || !super::transfer::has_space(&settings.storage.download_dir).await {
                         cancel.cancel();task.await;return Ok(None);
                     }
@@ -346,6 +364,37 @@ pub fn spawn(host: Host) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn changing_scope_or_exclusions_invalidates_queued_batches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = crate::commands::subscription::tests::host(tmp.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime(id,name,eps) VALUES(1,'Show',12);
+        INSERT INTO subscription(id,anime_id,keyword,status,range_confirmed) VALUES(1,1,'Show','active',1);
+        INSERT INTO release(id,subscription_id,guid,title,torrent_url,episode,resolution,subtitle,status,trusted)
+        VALUES(1,1,'a','[Test] Show 01','test',1,'1080p','zh-Hans','available',1);",
+        )
+        .execute(&h.db)
+        .await
+        .unwrap();
+        let req = Request {
+            sub: 1,
+            epoch: h.gate.epoch(),
+            kind: Kind::New,
+            batch: false,
+            episode: 1,
+            ids: vec![1],
+        };
+        assert_eq!(eligible_sources(&h, &req).await.unwrap().unwrap().sources.len(), 1);
+        sqlx::query("UPDATE subscription SET skipped_episodes='1'").execute(&h.db).await.unwrap();
+        assert!(eligible_sources(&h, &req).await.unwrap().is_none());
+        sqlx::query("UPDATE subscription SET skipped_episodes='',exclude_words='Test'")
+            .execute(&h.db)
+            .await
+            .unwrap();
+        assert!(eligible_sources(&h, &req).await.unwrap().unwrap().sources.is_empty());
+    }
 
     fn candidate(id: i64) -> Candidate {
         Candidate {

@@ -226,8 +226,7 @@ rust::Vec<LtTorrent> Session::torrents() const {
   return out;
 }
 
-rust::Vec<LtFile> Session::files(rust::Str hash) const {
-  auto h = find(hash);
+static rust::Vec<LtFile> file_list(lt::torrent_handle const& h) {
   rust::Vec<LtFile> out;
   auto ti = h.torrent_file();
   if (!ti) return out; // 磁力任务尚未取得元数据
@@ -247,6 +246,10 @@ rust::Vec<LtFile> Session::files(rust::Str hash) const {
     out.push_back(std::move(f));
   }
   return out;
+}
+
+rust::Vec<LtFile> Session::files(rust::Str hash) const {
+  return file_list(find(hash));
 }
 
 void Session::set_file_priorities(rust::Str hash, rust::Slice<const std::int32_t> indices,
@@ -430,13 +433,37 @@ bool Session::speculative(lt::torrent_handle const& h) const {
 void Session::probe_begin(rust::Slice<const std::uint8_t> data, rust::Str magnet, rust::Str path) const {
   auto p = parse_source(data, magnet);
   p.save_path = std::string(path);
-  p.flags |= lt::torrent_flags::duplicate_is_error;
+  // Get metadata first. Rust applies the same file plan as normal dispatch
+  // before any speculative payload can be requested.
+  p.flags |= lt::torrent_flags::duplicate_is_error | lt::torrent_flags::upload_mode;
   p.flags &= ~lt::torrent_flags::auto_managed;
   p.flags &= ~lt::torrent_flags::paused;
   std::lock_guard<std::mutex> lock(probe_mutex_);
   if (probes_.count(p.save_path)) throw std::runtime_error("测速目录已被占用");
   auto handle = std::make_shared<lt::torrent_handle>(ses_->add_torrent(std::move(p)));
   probes_.emplace(std::string(path), std::move(handle));
+}
+
+rust::Vec<LtFile> Session::probe_files(rust::Str path) const {
+  std::lock_guard<std::mutex> lock(probe_mutex_);
+  auto it = probes_.find(std::string(path));
+  if (it == probes_.end()) return {};
+  return file_list(*it->second);
+}
+
+void Session::probe_plan(rust::Str path, rust::Slice<const std::int32_t> skip) const {
+  std::lock_guard<std::mutex> lock(probe_mutex_);
+  auto it = probes_.find(std::string(path));
+  if (it == probes_.end()) return;
+  auto& h = *it->second;
+  auto ti = h.torrent_file();
+  if (!ti) throw std::runtime_error("尚未取得测速元数据");
+  if (skip.size()) {
+    std::vector<lt::download_priority_t> priorities(static_cast<std::size_t>(ti->num_files()), lt::default_priority);
+    for (auto i : skip) priorities.at(static_cast<std::size_t>(i)) = lt::dont_download;
+    h.prioritize_files(priorities);
+  }
+  h.unset_flags(lt::torrent_flags::upload_mode);
 }
 
 LtProbe Session::probe_status(rust::Str path) const {
@@ -453,18 +480,23 @@ LtProbe Session::probe_status(rust::Str path) const {
   if (auto ti = h.torrent_file()) {
     std::vector<std::int64_t> bytes;
     h.file_progress(bytes, lt::torrent_handle::piece_granularity);
+    auto const priorities = h.get_file_priorities();
     for (auto i : ti->files().file_range()) {
       auto idx = static_cast<std::size_t>(static_cast<int>(i));
-      if (!ti->files().pad_file_at(i) && idx < bytes.size()) out.verified += bytes[idx];
+      if (!ti->files().pad_file_at(i) && idx < bytes.size() && (idx >= priorities.size() || priorities[idx] != lt::dont_download)) out.verified += bytes[idx];
     }
   }
   return out;
 }
 
-void Session::probe_hold(rust::Str path) const {
+void Session::probe_hold(rust::Str path, bool blocked) const {
   std::lock_guard<std::mutex> lock(probe_mutex_);
   auto it = probes_.find(std::string(path));
-  if (it != probes_.end()) it->second->set_flags(lt::torrent_flags::upload_mode);
+  if (it == probes_.end()) return;
+  // upload_mode cancels requests and disconnects WebSeeds. Keep the socket
+  // during handoff, but stop requests outright on cancellation or disk denial.
+  if (blocked) it->second->set_flags(lt::torrent_flags::upload_mode);
+  else it->second->set_download_limit(1);
 }
 
 rust::String Session::probe_end(rust::Str path, bool promote, bool discard) const {
@@ -479,6 +511,7 @@ rust::String Session::probe_end(rust::Str path, bool promote, bool discard) cons
   auto hash = hash_str(h.info_hashes());
   if (promote) {
     // Keep the same peers, requests, piece map and storage. Never pause or re-add.
+    h.set_download_limit(0);
     h.unset_flags(lt::torrent_flags::upload_mode);
     h.set_flags(lt::torrent_flags::auto_managed);
   } else {
