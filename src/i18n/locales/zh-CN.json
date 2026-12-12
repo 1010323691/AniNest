@@ -1156,7 +1156,7 @@
     "autoHint": "打开选源列表时提前获取少量视频数据，评估流畅度并加快起播。",
     "concurrency": "同时测速数",
     "adaptive": "自动",
-    "budget": "单次测速流量预算",
+    "budget": "单次自动测速流量预算",
     "sort": "资源排序",
     "smart": "智能推荐",
     "smoothness": "流畅度",

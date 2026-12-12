@@ -1157,7 +1157,7 @@
     "autoHint": "Fetch small samples while choosing a source to estimate smoothness and speed up playback.",
     "concurrency": "Concurrent tests",
     "adaptive": "Automatic",
-    "budget": "Data budget per test run",
+    "budget": "Data budget per automatic test",
     "sort": "Sort sources",
     "smart": "Smart",
     "smoothness": "Smoothness",
