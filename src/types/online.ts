@@ -107,3 +107,22 @@ export interface LeaseView {
 }
 
 export type StreamStart = { kind: "local"; mediaId: number } | { kind: "stream"; lease: LeaseView };
+
+export interface ProbeItem {
+  candidateId: string;
+  state: "pending" | "testing" | "measured" | "timeout" | "skipped" | "history";
+  rate: number;
+  peers: number;
+  seeds: number;
+  margin: number | null;
+  ready: boolean;
+  firstMs: number | null;
+  recommended: boolean;
+  ageSecs: number | null;
+}
+
+export interface ProbeSnapshot {
+  probeId: string;
+  done: boolean;
+  items: ProbeItem[];
+}

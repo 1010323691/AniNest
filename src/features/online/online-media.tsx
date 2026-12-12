@@ -16,6 +16,7 @@ import type { SubtitleTrack } from "@/types/library";
 import type { LeaseView, PlayCatalog } from "@/types/online";
 import { isMac, remuxMkv } from "@/features/library/player-route";
 import { clientId, type OnlineSession } from "./online-store";
+import { useStreamQuality } from "./stream-quality";
 import { finishHandoff, useWebPlayer } from "../library/player-state";
 
 const SAVE_EVERY = 5;
@@ -74,6 +75,7 @@ export function OnlineMedia({ session, video, actions, subtitle, onTracks, onPla
   };
   const [expired, setExpired] = useState(false);
   const [src, setSrc] = useState<string | null>(null);
+  useStreamQuality(video, lease.playbackId, settings?.general.autoProbe != null);
   const [waiting, setWaiting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [unsupported, setUnsupported] = useState(false);

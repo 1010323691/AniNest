@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { MediaFile } from "@/types/library";
 import type { OnlineSession } from "@/features/online/online-store";
 import { clientId, useSourcePicker } from "@/features/online/online-store";
+import { flushStreamQuality } from "@/features/online/stream-quality";
 import { ipc } from "@/services/ipc";
 
 type PlayerSource = { kind: "library"; file: MediaFile } | { kind: "online"; session: OnlineSession };
@@ -23,6 +24,7 @@ export const useWebPlayer = create<PlayerState>((set, get) => ({
   open: (source) => {
     beginSelection();
     const previous = get().source;
+    if (previous?.kind === "online") flushStreamQuality(previous.session.lease.playbackId);
     set({ source, generation: get().generation + 1 });
     useSourcePicker.setState({ target: null });
     if (previous?.kind === "online") void ipc.releaseStream(previous.session.lease.playbackId, clientId).catch(() => {});

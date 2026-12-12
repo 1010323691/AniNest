@@ -21,7 +21,7 @@ import type {
 } from "@/types/app";
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaAudio, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
-import type { LeaseView, PlayCatalog, PlayTarget, StreamStart } from "@/types/online";
+import type { LeaseView, PlayCatalog, PlayTarget, ProbeSnapshot, StreamStart } from "@/types/online";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
@@ -76,7 +76,7 @@ async function post<T>(url: string, body: unknown, keepalive = false): Promise<T
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   try {
     if (isTauri) return await invoke<T>("api", { cmd, args: args ?? {} });
-    return await post<T>(`/api/invoke/${cmd}`, args ?? {}, cmd === "release_stream");
+    return await post<T>(`/api/invoke/${cmd}`, args ?? {}, ["release_stream", "cancel_source_probe", "report_stream_quality"].includes(cmd));
   } catch (err) {
     throw toAppError(err);
   }
@@ -260,8 +260,14 @@ export const ipc = {
     call<boolean>("save_episode_progress", { animeId, episodeKey, position, duration, finished, seq }),
   setEpisodeWatched: (animeId: number, episodeKeys: string[], watched: boolean) =>
     call<void>("set_episode_watched", { animeId, episodeKeys, watched }),
-  createStream: (animeId: number, episodeKey: string, candidateId: string, clientId: string, idemKey: string, fallbackMediaId?: number) =>
-    call<StreamStart>("create_stream", { animeId, episodeKey, candidateId, clientId, idemKey, fallback: fallbackMediaId == null ? null : { mediaId: fallbackMediaId } }),
+  startSourceProbe: (animeId: number, episodeKey: string, clientId: string, all: boolean, requestId: string) =>
+    call<ProbeSnapshot>("start_source_probe", { animeId, episodeKey, clientId, all, requestId }),
+  getSourceProbe: (clientId: string, probeId: string) => call<ProbeSnapshot>("get_source_probe", { clientId, probeId }),
+  cancelSourceProbe: (clientId: string, probeId: string) => call<void>("cancel_source_probe", { clientId, probeId }),
+  reportStreamQuality: (clientId: string, playbackId: string, waits: number, waitMs: number, playedMs: number) =>
+    call<void>("report_stream_quality", { clientId, playbackId, waits, waitMs, playedMs }),
+  createStream: (animeId: number, episodeKey: string, candidateId: string, clientId: string, idemKey: string, fallbackMediaId?: number, probeId?: string) =>
+    call<StreamStart>("create_stream", { animeId, episodeKey, candidateId, clientId, idemKey, probeId, fallback: fallbackMediaId == null ? null : { mediaId: fallbackMediaId } }),
   streamHeartbeat: (playbackId: string, clientId: string) => call<LeaseView>("stream_heartbeat", { playbackId, clientId }),
   confirmStreamFile: (playbackId: string, clientId: string, fileIndex: number) => call<LeaseView>("confirm_stream_file", { playbackId, clientId, fileIndex }),
   releaseStream: (playbackId: string, clientId: string) => call<void>("release_stream", { playbackId, clientId }),

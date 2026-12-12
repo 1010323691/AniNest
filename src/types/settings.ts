@@ -55,6 +55,9 @@ export interface Settings {
     minimizeToTray: boolean;
     /** 旧版服务端没有这个字段（视为资源库模式） */
     watchMode?: WatchMode;
+    autoProbe?: boolean;
+    probeConcurrency?: number;
+    probeBudgetMib?: number;
   };
   storage: {
     downloadDir: string;

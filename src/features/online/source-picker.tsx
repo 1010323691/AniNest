@@ -17,15 +17,16 @@ import { queryKeys } from "@/services/queryClient";
 import { isDesktopLocal } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
-import type { Candidate, CandidateList, PlayTarget, StreamStart } from "@/types/online";
+import type { Candidate, CandidateList, PlayTarget, ProbeItem, StreamStart } from "@/types/online";
 import { clientId, episodeLabel, newIdemKey, useSourcePicker, type OnlineSession, type EpisodeRef } from "./online-store";
 import { beginSelection, useWebPlayer } from "../library/player-state";
 import { FilePicker, browserCanPlay, streamBase } from "./online-media";
+import { ProbeDetails, ProbeToolbar, useSourceProbe } from "./source-probe";
 import { candidatesKey, localFile } from "./episode-source";
 
 /**
  * 选源面板：一集在所有启用站点与自定义 RSS 上查到、能解释为本集的 BT 版本。
- * 只列出不下载；用户选了才建在线会话。宿主创建前再查一次正式文件，期间入库了就直接本地播放
+ * 可选小流量测速；用户选了才建在线会话。宿主创建前再查一次正式文件，期间入库了就直接本地播放
  */
 export function SourcePicker() {
   const { t, i18n } = useTranslation();
@@ -81,9 +82,16 @@ export function SourcePicker() {
       play.mutate(file, { onError: () => { if (useSourcePicker.getState().target === target) close(); } });
     } else close();
   };
+  const searching = query.isPending || query.isFetching || (refresh.isPending && refresh.variables === target);
+  const data = searching || query.isError ? undefined : query.data;
+  const list: CandidateList | null = data?.kind === "candidates" ? data : null;
+  const probe = useSourceProbe(pending ? null : target, list?.candidates, settings?.general.autoProbe);
   const start = useMutation<StreamStart, AppError, Candidate, typeof target>({
     onMutate: () => target,
-    mutationFn: (c) => ipc.createStream(target?.animeId ?? 0, target?.episodeKey ?? "", c.id, clientId, newIdemKey(), target?.fallbackMediaId),
+    mutationFn: (c) => {
+      const { probeId, release } = probe.take();
+      return ipc.createStream(target?.animeId ?? 0, target?.episodeKey ?? "", c.id, clientId, newIdemKey(), target?.fallbackMediaId, probeId).finally(release);
+    },
     onSuccess: async (res, c, request) => {
       if (!target || request !== useSourcePicker.getState().target) {
         if (res.kind === "stream") void ipc.releaseStream(res.lease.playbackId, clientId).catch(() => {});
@@ -113,7 +121,8 @@ export function SourcePicker() {
         setPending(session);
       } else useWebPlayer.getState().open({ kind: "online", session });
     },
-    onError: (e) => {
+    onError: (e, _c, request) => {
+      if (request !== useSourcePicker.getState().target) return;
       if (e.key === "candidateGone") refreshSources();
       toast.error(t("online.startFailed"), e.key === "cacheFull" ? t("online.reason.cacheFull") : e.message);
     },
@@ -155,15 +164,12 @@ export function SourcePicker() {
       nativeTransfer.current = false;
     }
   };
-  const searching = query.isPending || query.isFetching || (refresh.isPending && refresh.variables === target);
-  const data = searching || query.isError ? undefined : query.data;
   // 选源期间同集入库：宿主返回的是本地目标
   const localId = data?.kind === "local" ? data.mediaId : null;
   useEffect(() => {
     if (localId != null) void openLocal(localId);
     // openLocal 每次渲染都是新函数，只随目标变化触发
   }, [localId, target]);
-  const list: CandidateList | null = data?.kind === "candidates" ? data : null;
   const title = target ? [target.animeTitle, episodeLabel(target.episodeKey, t), target.episodeTitle].filter(Boolean).join(" · ") : "";
 
   const stage = pending && document.querySelector("[data-player-stage]");
@@ -195,7 +201,7 @@ export function SourcePicker() {
               <Dialog.Title className="truncate text-base font-semibold mobile:text-[17px]">{t(localId != null ? "online.openLocal" : searching ? "online.searchTitle" : "online.pickTitle")}</Dialog.Title>
               <Dialog.Description className="mt-1 truncate text-[13px] text-fg-muted">{title}</Dialog.Description>
             </div>
-            {!searching && localId == null && <Button variant="ghost" size="sm" onClick={refreshSources} aria-label={t("online.refresh")}>
+            {!searching && localId == null && <Button variant="ghost" size="sm" disabled={start.isPending} onClick={refreshSources} aria-label={t("online.refresh")}>
               <RefreshCw className={cn(refresh.isPending && "animate-spin")} />
               <span className="mobile:hidden">{t("online.refresh")}</span>
             </Button>}
@@ -206,7 +212,10 @@ export function SourcePicker() {
               {list.sources.length > 0 && ` · ${t("online.sourcesOk", { ok: list.sources.filter((s) => s.ok).length, total: list.sources.length })}`}
             </p>
           )}
-          <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
+          {list && list.candidates.length > 0 && settings?.general.autoProbe != null && (
+            <ProbeToolbar probe={probe} auto={settings.general.autoProbe} busy={start.isPending} />
+          )}
+          <div className="mt-3 min-h-0 flex-1 overflow-y-auto" onScroll={probe.touch} onPointerDown={probe.touch} onFocus={probe.touch}>
             {searching || localId != null ? (
               <div role="status" className="flex items-center gap-3 py-6 text-sm text-fg-muted">
                 <Loader2 aria-hidden className="size-5 shrink-0 animate-spin text-accent motion-reduce:animate-none" />
@@ -231,9 +240,10 @@ export function SourcePicker() {
                   </p>
                 ) : null}
                 <ul className="flex flex-col gap-2">
-                  {list.candidates.map((c) => (
+                  {probe.ordered.map((c) => (
                     <li key={c.id}>
-                      <CandidateRow c={c} busy={start.isPending} active={start.isPending && start.variables?.id === c.id} onPick={() => start.mutate(c)} />
+                      <CandidateRow c={c} item={probe.items.get(c.id)} showPreference={probe.showPreference}
+                        busy={start.isPending} active={start.isPending && start.variables?.id === c.id} onPick={() => start.mutate(c)} />
                     </li>
                   ))}
                 </ul>
@@ -241,7 +251,7 @@ export function SourcePicker() {
             ) : null}
           </div>
           <div className={cn("mt-4 flex items-center justify-between gap-3", sheetActionsOnMobile)}>
-            <p className="text-xs text-fg-subtle mobile:hidden">{t("online.pickHint")}</p>
+            <p className="text-xs text-fg-subtle mobile:hidden">{settings?.general.autoProbe == null && t("online.pickHint")}</p>
             <Dialog.Close asChild>
               <Button variant="ghost">{t("common.cancel")}</Button>
             </Dialog.Close>
@@ -310,31 +320,36 @@ function containerOf(title: string): string | null {
   return ext ? ext.toUpperCase() : null;
 }
 
-function CandidateRow({ c, busy, active, onPick }: { c: Candidate; busy: boolean; active: boolean; onPick: () => void }) {
+function CandidateRow({ c, item, showPreference, busy, active, onPick }: { c: Candidate; item?: ProbeItem; showPreference: boolean; busy: boolean; active: boolean; onPick: () => void }) {
   const { t } = useTranslation();
   const container = containerOf(c.title);
+  const recommended = item?.recommended || (showPreference && c.recommended);
+  const badge = item?.recommended && item.state === "history" ? t("probe.historyPick")
+    : item?.recommended && item.state === "measured" ? t("probe.best") : t("probe.preference");
   const chip = "inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4";
   const neutral = cn(chip, "bg-surface-3 text-fg-muted");
   return (
-    <button
-      disabled={busy}
-      onClick={onPick}
-      title={c.title}
-      className={cn(
-        "group grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-xl whitespace-nowrap border border-border bg-surface-2 px-4 py-2 text-left transition-colors hover:border-accent/55 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent disabled:opacity-60 mobile:px-3",
-        c.recommended && "border-accent/35 bg-linear-to-r from-accent/[0.065] to-transparent",
+    <div className={cn(
+        "group relative grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-xl whitespace-nowrap border border-border bg-surface-2 px-4 py-2 text-left transition-colors hover:border-accent/55 focus-within:outline-2 focus-within:outline-accent mobile:px-3",
+        busy && "opacity-60",
+        recommended && "border-accent/35 bg-linear-to-r from-accent/[0.065] to-transparent",
       )}
     >
-      <span className="flex items-center gap-1.5 overflow-hidden">
-        <span className="truncate text-[15px] leading-5 font-semibold text-fg">{c.group || t("online.unknownGroup")}</span>
+      <span className="@container flex min-w-0 items-center gap-1.5">
+        <button disabled={busy} onClick={onPick} title={c.title}
+          className="min-w-0 flex-1 text-left after:absolute after:inset-0 after:rounded-xl">
+          <span className="block truncate text-[15px] leading-5 font-semibold text-fg">{c.group || t("online.unknownGroup")}</span>
+        </button>
         {c.matchState === "batch" && <span className={neutral}><Layers aria-hidden className="size-3" />{t("online.batch", { from: c.episode ?? "?", to: c.epTo ?? "?" })}</span>}
         {c.matchState === "needsReview" && <span className={cn(chip, "bg-warning/15 text-warning")}>{t("online.needsReview")}</span>}
         {!c.trusted && <span className={neutral}>{t("online.untrusted")}</span>}
-        {c.recommended && <span className={cn(chip, "rounded-full bg-accent text-accent-fg")}><Star aria-hidden className="size-3" />{t("online.recommended")}</span>}
+        {recommended && <span className={cn(chip, "rounded-full bg-accent text-accent-fg")}><Star aria-hidden className="size-3" /><span className="sr-only @[275px]:not-sr-only">{badge}</span></span>}
+        {item && <ProbeDetails item={item} title={c.group || t("online.unknownGroup")} />}
       </span>
       <span aria-hidden className={cn(
         "row-span-2 grid size-8 place-items-center rounded-full border border-border bg-surface-2 text-fg-muted transition-colors group-hover:border-accent/40 group-hover:text-accent",
-        c.recommended && "border-accent/20 bg-accent-soft text-accent",
+        busy && "opacity-60",
+        recommended && "border-accent/20 bg-accent-soft text-accent",
       )}>
         {active ? <Loader2 className="size-4 animate-spin" /> : <Play className="ml-0.5 size-3.5 fill-current" />}
       </span>
@@ -355,6 +370,6 @@ function CandidateRow({ c, busy, active, onPick }: { c: Candidate; busy: boolean
         {c.version > 1 && <span className={cn(neutral, "hidden @[370px]:inline-flex")}>v{c.version}</span>}
         {c.size ? <span className="shrink-0 pl-0.5 text-xs text-fg-muted tabular-nums">{formatBytes(c.size)}</span> : null}
       </span>
-    </button>
+    </div>
   );
 }

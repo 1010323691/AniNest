@@ -730,6 +730,26 @@ function useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNu
           <SettingRow label={t("settings.player.autoSkip")} hint={t("settings.player.autoSkipHint")} htmlFor="auto-skip">
             <Switch id="auto-skip" checked={s.player.autoSkip} onCheckedChange={(v) => void patch("player", { autoSkip: v })} />
           </SettingRow>
+          {s.general.autoProbe != null && (
+            <>
+              <SettingRow label={t("probe.auto")} hint={t("probe.autoHint")} htmlFor="auto-probe">
+                <Switch id="auto-probe" checked={s.general.autoProbe} onCheckedChange={(autoProbe) => void patch("general", { autoProbe })} />
+              </SettingRow>
+              <SettingRow label={t("probe.concurrency")}>
+                <Select
+                  aria-label={t("probe.concurrency")}
+                  value={String(s.general.probeConcurrency ?? 0)}
+                  options={[0, 2, 5, 10].map(n => ({ value: String(n), label: n ? String(n) : t("probe.adaptive") }))}
+                  onChange={value => void patch("general", { probeConcurrency: Number(value) })}
+                />
+              </SettingRow>
+              <SettingRow label={t("probe.budget")} hint="8–256 MiB" htmlFor="probe-budget" error={fieldError("general.probeBudgetMib")}>
+                <CommitInput id="probe-budget" type="number" min={8} max={256} className="w-24 text-right"
+                  value={s.general.probeBudgetMib ?? 80} onCommit={value => void patch("general", { probeBudgetMib: Number(value) })} />
+                <span className="text-xs text-fg-muted">MiB</span>
+              </SettingRow>
+            </>
+          )}
           {/* 硬件解码只作用于桌面本地模式的 mpv */}
           {isDesktopLocal() && (
             <SettingRow label={t("settings.player.hardwareDecoding")} hint={t("settings.player.hardwareDecodingHint")} htmlFor="hwdec">
