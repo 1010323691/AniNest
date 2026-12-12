@@ -1,3 +1,4 @@
+import { isAndroid } from "@/services/runtime";
 import { useSettingsEvents } from "@/hooks/useWatchMode";
 import { useSyncExternalStore } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -55,8 +56,8 @@ function Main() {
       <OnboardingDialog />
       <SourceAlertDialog pathname={pathname} onNavigate={(to) => void router.navigate(to)} />
       <WhatsNewDialog />
-      <UpdateDialog />
-      <FollowDowngradePrompts pathname={pathname} />
+      {!isAndroid && <UpdateDialog />}
+      {!isAndroid && <FollowDowngradePrompts pathname={pathname} />}
       {isRemoteBackend() && <DirectoryPickerHost />}
       <WebPlayer onNavigate={(to) => void router.navigate(to)} />
       <SourcePicker />

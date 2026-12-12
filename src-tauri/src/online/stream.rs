@@ -33,11 +33,22 @@ pub const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 pub const HEARTBEAT: Duration = Duration::from_secs(15);
 pub const LEASE_TTL: Duration = Duration::from_secs(90);
 /// 宿主默认的在线缓存总量与至少保留的空闲空间
+#[cfg(any(not(target_os = "android"), test))]
 pub const CACHE_QUOTA: u64 = 20 << 30;
+fn quota() -> u64 {
+    #[cfg(target_os = "android")]
+    {
+        crate::android::quota_gib() << 30
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        CACHE_QUOTA
+    }
+}
 pub const MIN_FREE: u64 = 2 << 30;
 /// 同时活跃的种子与租约上限
-const MAX_TORRENTS: usize = 4;
-const MAX_LEASES: usize = 12;
+const MAX_TORRENTS: usize = if cfg!(target_os = "android") { 2 } else { 4 };
+const MAX_LEASES: usize = if cfg!(target_os = "android") { 2 } else { 12 };
 /// 起播需要的文件头与文件尾（MP4 尾置 moov、MKV 尾置 Cues）
 const HEAD_BYTES: i64 = 4 << 20;
 const TAIL_BYTES: i64 = 4 << 20;
@@ -195,6 +206,8 @@ impl Manager {
 
     async fn backend(&self, settings: &Settings) -> AppResult<Arc<dyn StreamBackend>> {
         let mut guard = self.backend.lock().await;
+        #[cfg(target_os = "android")]
+        crate::android::check_active()?;
         if self.closed.load(std::sync::atomic::Ordering::Acquire) {
             return Err(expired());
         }
@@ -222,7 +235,7 @@ impl Manager {
     // reserve the space. Add metadata only. The file is admitted by refresh
     // after release_alternatives, with all other viewers still accounted for.
     async fn initial_estimate(&self, owner: &str, probe: Option<&str>, anime: i64, key: &EpisodeKey, size: u64) -> u64 {
-        if size <= CACHE_QUOTA
+        if size <= quota()
             && let Some(id) = probe
             && self.probes.matches_picker(owner, id, anime, key).await
         {
@@ -239,7 +252,7 @@ impl Manager {
         let path = self.cache_dir.join(source_dir(&source));
         // An existing probe already accounts for this file. Recheck the
         // chosen video and its subtitles at lease admission.
-        if estimate > CACHE_QUOTA || (!self.probes.paths().await.contains(&path) && !self.cache_fits(None, Some((path.clone(), estimate))).await) {
+        if estimate > quota() || (!self.probes.paths().await.contains(&path) && !self.cache_fits(None, Some((path.clone(), estimate))).await) {
             return Err(AppError::conflict_t("cacheFull", "在线播放缓存空间不足"));
         }
         prepare_cache(&path).await?;
@@ -437,7 +450,7 @@ impl Manager {
     }
 
     /// 把租约转交给另一个所有者（播放页 → 宿主的 mpv 会话，失败时交回）：只有当前所有者能转交，结束的租约不能转交
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(target_os = "android")))]
     pub async fn transfer(&self, id: &str, from: &str, to: &str) -> AppResult<LeaseView> {
         let mut st = self.state.lock().await;
         let l = st
@@ -823,6 +836,18 @@ impl Manager {
 
     /// 在线内核与资源库内核共享宿主带宽：有在线租约时在线内核拿限额的大头，资源库内核保底；没有时资源库照常
     async fn apply_rates(&self, host: &Host, settings: &Settings) {
+        #[cfg(target_os = "android")]
+        {
+            // No library session to split bandwidth with. Drop the DHT session after
+            // the last viewer and sample have relinquished their files.
+            let _guard = self.creating.lock().await;
+            if self.state.lock().await.torrents.is_empty()
+                && self.probes.paths().await.is_empty()
+                && let Some(engine) = self.backend.lock().await.take()
+            {
+                let _ = tokio::task::spawn_blocking(move || engine.shutdown()).await;
+            }
+        }
         let active = self.state.lock().await.leases.values().any(|l| l.phase != Phase::Ended) || !self.probes.paths().await.is_empty();
         if let Some(b) = self.backend.lock().await.clone() {
             let (down, up) = rates(settings, active);
@@ -890,6 +915,27 @@ impl Manager {
         })
         .await
         .unwrap_or(false)
+    }
+
+    #[cfg(target_os = "android")]
+    pub async fn clear_idle_cache(&self) -> AppResult<()> {
+        let _guard = self.creating.lock().await;
+        tokio::fs::create_dir_all(&self.cache_dir).await?;
+        if self.cache_fits(None, None).await {
+            Ok(())
+        } else {
+            Err(AppError::conflict_t("cacheFull", "在线播放缓存空间不足"))
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub async fn suspend(&self) {
+        let _guard = self.creating.lock().await;
+        self.revoke("").await;
+        self.state.lock().await.torrents.clear();
+        if let Some(engine) = self.backend.lock().await.take() {
+            let _ = tokio::task::spawn_blocking(move || engine.shutdown()).await;
+        }
     }
 
     /// 宿主停止：关闭准入、撤销全部租约、唤醒等待中的读取，再停止内核
@@ -1195,7 +1241,7 @@ fn clean_dir(dir: &Path, in_use: &[PathBuf], need: u64) -> Option<usize> {
         }
         total = total.saturating_add(dir_size(&path));
     }
-    (total.saturating_add(need) <= CACHE_QUOTA && fs4::available_space(dir).unwrap_or(0) >= MIN_FREE.saturating_add(need)).then_some(removed)
+    (total.saturating_add(need) <= quota() && fs4::available_space(dir).unwrap_or(0) >= MIN_FREE.saturating_add(need)).then_some(removed)
 }
 
 fn dir_size(p: &Path) -> u64 {

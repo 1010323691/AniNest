@@ -21,6 +21,10 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn resolve() -> AppResult<Self> {
+        #[cfg(target_os = "android")]
+        if let Some(paths) = crate::android::PATHS.get() {
+            return Ok(paths.clone());
+        }
         let root = match std::env::var_os(DATA_DIR_ENV) {
             Some(dir) if !dir.is_empty() => PathBuf::from(dir),
             _ => dirs::data_local_dir()
@@ -55,20 +59,20 @@ impl AppPaths {
     }
 
     /// 应用级引导配置文件（运行模式、远程连接列表、应用级通用偏好）
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(target_os = "android")))]
     pub fn bootstrap_file(&self) -> PathBuf {
         self.root.join("app-mode.json")
     }
 
     /// 远程客户端专属隔离目录：仅存客户端日志、缓存和运行时临时文件，不碰本地业务数据
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(target_os = "android")))]
     pub fn remote_paths(&self) -> RemotePaths {
         RemotePaths::from_root(self.root.join("remote"))
     }
 }
 
 /// 远程客户端模式专属数据目录（与本地模式严格隔离）
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 #[derive(Debug, Clone)]
 pub struct RemotePaths {
     pub root: PathBuf,
@@ -77,7 +81,7 @@ pub struct RemotePaths {
     pub runtime: PathBuf,
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 impl RemotePaths {
     pub fn from_root(root: impl AsRef<Path>) -> Self {
         let root = root.as_ref().to_path_buf();

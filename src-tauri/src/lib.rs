@@ -19,7 +19,7 @@ mod mkv;
 mod models;
 pub(crate) mod notify;
 mod online;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 mod platform;
 mod player;
 mod providers;
@@ -45,7 +45,7 @@ use crate::core::paths::AppPaths;
 use crate::core::state::AppState;
 use crate::core::{AppResult, logging};
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 pub use platform::desktop::run;
 
 pub(crate) async fn init_state() -> AppResult<AppState> {
@@ -58,6 +58,10 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
     let subscriptions = subscription::service::SubscriptionService::new(&db);
     let first_run = commands::data::detect_first_run(&db).await?;
     let mut settings = config::load_settings(&db).await?;
+    #[cfg(target_os = "android")]
+    {
+        settings.general.watch_mode = config::WatchMode::Online;
+    }
     if !settings.storage.dirs_confirmed && !first_run && legacy_default_dirs(&db).await? {
         // 旧版本从没保存过设置、一直用默认目录的安装：默认目录就是实际在用的目录
         settings.storage.dirs_confirmed = true;
@@ -149,3 +153,6 @@ pub(crate) fn start_background(host: &Host) {
     subscription::speed::spawn(host.clone());
     core::maintenance::spawn(host.clone());
 }
+
+#[cfg(target_os = "android")]
+mod android;

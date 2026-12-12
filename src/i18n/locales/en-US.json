@@ -1,4 +1,13 @@
 {
+  "android": {
+    "data": "Play on metered networks",
+    "dataHint": "BT uploads and downloads data. When disabled, confirm each foreground session.",
+    "probe": "Probe on metered networks",
+    "cache": "Online cache limit",
+    "clean": "Clear unused cache",
+    "cleared": "Unused cache cleared",
+    "dataWarning": "BT playback uploads and downloads data. Allow metered data for this session?"
+  },
   "app": {
     "name": "AniNest"
   },
@@ -837,6 +846,7 @@
     "seekBack": "Back {{n}}s",
     "seekForward": "Forward {{n}}s",
     "speedTitle": "Playback speed",
+    "audioTrack": "Audio track",
     "subtitleTitle": "Subtitles",
     "missingHint": "Episodes not downloaded can't be played here",
     "animeDetail": "Details",

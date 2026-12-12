@@ -4,7 +4,7 @@ import { needsMpv } from "@/features/library/player-route";
 import { beginSelection, useWebPlayer } from "@/features/library/player-state";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { isRemoteBackend } from "@/services/runtime";
+import { isAndroid, isRemoteBackend } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { MediaFile } from "@/types/library";
@@ -20,7 +20,7 @@ export interface PlayerState {
 /** 播放器事件由应用根部的 useSubscriptionEvents 统一处理 */
 export function usePlayerState(): { data: PlayerState | undefined } {
   const webFile = useWebPlayer((s) => s.source?.kind === "library" ? s.source.file : null);
-  const remote = isRemoteBackend();
+  const remote = isRemoteBackend() || isAndroid;
   const mpv = useQuery({ queryKey: ["player"], queryFn: ipc.getPlayerState, staleTime: 5_000, enabled: !remote });
   if (remote) return { data: { available: true, mpvAvailable: false, playingMediaId: webFile?.id ?? null } };
   if (!mpv.data) return { data: undefined };

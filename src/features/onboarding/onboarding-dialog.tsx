@@ -1,3 +1,4 @@
+import { isAndroid } from "@/services/runtime";
 import { useEffect, useState } from "react";
 import { Dialog } from "radix-ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -42,7 +43,7 @@ function Wizard({ settings: s, onFinish }: { settings: Settings; onFinish: () =>
   const { patch } = useUpdateSettings();
   const [step, setStep] = useState(0);
   // 旧版服务端没有业务模式：不显示模式这一步
-  const hasMode = s.general.watchMode !== undefined;
+  const hasMode = !isAndroid && s.general.watchMode !== undefined;
   const online = s.general.watchMode === "online";
   const steps: Step[] = [...(hasMode ? (["mode"] as const) : []), ...(online ? [] : (["dirs"] as const)), "sites", "network"];
   const current = steps[Math.min(step, steps.length - 1)] ?? "sites";

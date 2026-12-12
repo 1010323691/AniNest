@@ -1,3 +1,4 @@
+import { isAndroid } from "@/services/runtime";
 import { NavLink } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
@@ -19,7 +20,7 @@ const tabs: { to: string; key: TabKey; icon: LucideIcon }[] = [
 
 /** 下载 Tab 角标：进行中的任务数（下载中、排队、暂停、出错），不含做种与已完成 */
 function useActiveDownloads(): number {
-  const { data } = useQuery({ queryKey: queryKeys.downloads, queryFn: ipc.getDownloads, refetchInterval: 5000 });
+  const { data } = useQuery({ queryKey: queryKeys.downloads, queryFn: ipc.getDownloads, enabled: !isAndroid, refetchInterval: 5000 });
   return data?.tasks.filter((t) => t.state !== "completed" && t.state !== "seeding" && !t.superseded).length ?? 0;
 }
 
@@ -34,7 +35,7 @@ export function MobileTabBar() {
       aria-label="Main"
       className="fixed inset-x-0 bottom-0 z-40 flex border-t border-border bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl"
     >
-      {tabs.map(({ to, key, icon: Icon }) => (
+      {tabs.filter(tab => !isAndroid || tab.key !== "download").map(({ to, key, icon: Icon }) => (
         <NavLink
           key={key}
           to={to}

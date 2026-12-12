@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { isWeb } from "@/services/runtime";
+import { isWeb, isAndroid } from "@/services/runtime";
 
 /** 手机布局：宽度 < 768，或横屏手机（高度 ≤ 500 的触屏设备）。与 globals.css 重定义的 `mobile:` 一致 */
 export const MOBILE_QUERY = "(max-width: 767.98px), (max-height: 500px) and (hover: none) and (pointer: coarse)";
@@ -20,10 +20,10 @@ function useMediaQuery(query: string): boolean {
   );
 }
 
-/** 手机布局（仅网页版；桌面窗口最小宽 960，不会进入） */
+/** 手机布局（网页版及 Android；桌面窗口最小宽 960，不会进入） */
 export function useIsMobile(): boolean {
   const narrow = useMediaQuery(MOBILE_QUERY);
-  return isWeb && narrow;
+  return isAndroid || (isWeb && narrow);
 }
 
 /** 触屏设备：悬停才出现的操作改为常显，并启用长按与手势 */
@@ -37,4 +37,4 @@ export function useIsTabletTouch(): boolean {
 }
 
 /** 非 React 场景下判断当前是否为手机布局 */
-export const isMobileNow = () => isWeb && window.matchMedia(MOBILE_QUERY).matches;
+export const isMobileNow = () => isAndroid || isWeb && window.matchMedia(MOBILE_QUERY).matches;

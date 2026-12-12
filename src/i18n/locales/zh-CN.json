@@ -1,4 +1,13 @@
 {
+  "android": {
+    "data": "允许使用计费网络播放",
+    "dataHint": "BT 播放会下载和上传数据。关闭后，每次进入前台需单独确认。",
+    "probe": "计费网络允许测速",
+    "cache": "在线缓存上限",
+    "clean": "清理闲置缓存",
+    "cleared": "已清理闲置缓存",
+    "dataWarning": "当前网络可能产生费用，BT 播放会下载和上传数据。本次允许使用吗？"
+  },
   "app": {
     "name": "AniNest"
   },
@@ -837,6 +846,7 @@
     "seekBack": "快退 {{n}} 秒",
     "seekForward": "快进 {{n}} 秒",
     "speedTitle": "倍速",
+    "audioTrack": "音轨",
     "subtitleTitle": "字幕",
     "missingHint": "未下载的集不能在这里播放",
     "animeDetail": "番剧详情",

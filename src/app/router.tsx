@@ -1,3 +1,4 @@
+import { isAndroid } from "@/services/runtime";
 import { createHashRouter, Navigate } from "react-router";
 import { AppShell } from "./layout/app-shell";
 import { DiscoveryPage } from "@/features/discovery/discovery-page";
@@ -17,7 +18,7 @@ export const router = createHashRouter([
       { path: "schedule", element: <SchedulePage /> },
       // 追番页已并入「我的番剧」，旧地址跳过去
       { path: "subscription", element: <Navigate to="/library" replace /> },
-      { path: "download", element: <DownloadPage /> },
+      { path: "download", element: isAndroid ? <Navigate to="/library" replace /> : <DownloadPage /> },
       { path: "library", element: <LibraryPage /> },
       { path: "settings", element: <SettingsPage /> },
       // 手机设置的二级页；PC 访问时回到设置首页

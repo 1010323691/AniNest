@@ -1,3 +1,4 @@
+import { useMobilePolicy, mobilePolicy } from "@/services/mobile-policy";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Captions, Layers, Loader2, Monitor, RefreshCw, Star } from "lucide-react";
@@ -14,7 +15,7 @@ import { sheetActionsOnMobile, sheetOnMobile } from "@/lib/mobile";
 import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { isDesktopLocal } from "@/services/runtime";
+import { isAndroid, isDesktopLocal } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { Candidate, CandidateList, PlayTarget, ProbeItem, StreamStart } from "@/types/online";
@@ -85,7 +86,9 @@ export function SourcePicker() {
   const searching = query.isPending || query.isFetching || (refresh.isPending && refresh.variables === target);
   const data = searching || query.isError ? undefined : query.data;
   const list: CandidateList | null = data?.kind === "candidates" ? data : null;
-  const probe = useSourceProbe(pending ? null : target, list?.candidates, settings?.general.autoProbe);
+  const network = useMobilePolicy();
+  const allowProbe = !network.metered || (network.allowed && network.probe);
+  const probe = useSourceProbe(pending ? null : target, list?.candidates, allowProbe ? settings?.general.autoProbe : undefined);
   const start = useMutation<StreamStart, AppError, Candidate, typeof target>({
     onMutate: () => target,
     mutationFn: (c) => {
@@ -210,7 +213,7 @@ export function SourcePicker() {
               {list.sources.length > 0 && ` · ${t("online.sourcesOk", { ok: list.sources.filter((s) => s.ok).length, total: list.sources.length })}`}
             </p>
           )}
-          {list && list.candidates.length > 0 && settings?.general.autoProbe != null && (
+          {list && list.candidates.length > 0 && allowProbe && settings?.general.autoProbe != null && (
             <ProbeToolbar probe={probe} auto={settings.general.autoProbe} busy={start.isPending} />
           )}
           <div className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain py-0.5 [scrollbar-gutter:stable] [overflow-anchor:none]">
@@ -241,8 +244,14 @@ export function SourcePicker() {
                   {probe.ordered.map((c) => (
                     <li key={c.id} data-source={c.id} className="@container relative">
                       <CandidateRow c={c} item={probe.items.get(c.id)} showPreference={probe.showPreference}
-                        probing={probe.running || (!!settings?.general.autoProbe && !probe.snapshot && !probe.failed)}
-                        busy={start.isPending} active={start.isPending && start.variables?.id === c.id} onPick={() => start.mutate(c)} />
+                        probing={probe.running || (allowProbe && !!settings?.general.autoProbe && !probe.snapshot && !probe.failed)}
+                        busy={start.isPending} active={start.isPending && start.variables?.id === c.id} onPick={async () => {
+                          if (network.metered && !network.allowed) {
+                            if (!window.confirm(t("android.dataWarning"))) return;
+                            await mobilePolicy("confirm", true);
+                          }
+                          if (target === useSourcePicker.getState().target) start.mutate(c);
+                        }} />
                     </li>
                   ))}
                 </ul>
@@ -276,6 +285,7 @@ function ReplacementPreview({ session, onReady, onNative, enhance, onDiscard, on
     return <StatusBox tone="danger" text={lease.message || t("online.stalled")} action={<Button onClick={onDiscard}>{t("online.changeSource")}</Button>} />;
   }
   if (!lease.file || (lease.phase !== "ready" && lease.phase !== "complete")) return <p>{t("online.phase.buffering")}</p>;
+  if (isAndroid) return <Button onClick={onReady}>{t("player.play")}</Button>;
   if (onNative && (enhance || !browserCanPlay(lease.file.path))) {
     return <Button onClick={onNative}>{t("player.play")}</Button>;
   }

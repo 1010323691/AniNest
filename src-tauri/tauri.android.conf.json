@@ -1,0 +1,8 @@
+{
+  "identifier": "com.aninest.android",
+  "app": {
+    "windows": [{"label":"main","title":"AniNest","visible":true}],
+    "security": {"capabilities":["android"]}
+  },
+  "bundle": {"android":{"minSdkVersion":26}}
+}

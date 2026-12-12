@@ -50,13 +50,6 @@ cxx-build = "1"
 cc = { version = "1", features = ["parallel"] }
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon"], optional = true }
-tauri-plugin-dialog = { version = "2", optional = true }
-tauri-plugin-opener = { version = "2", optional = true }
-tauri-plugin-autostart = { version = "2", optional = true }
-tauri-plugin-single-instance = { version = "2", optional = true }
-tauri-plugin-updater = { version = "2", optional = true }
-tauri-plugin-notification = { version = "2", optional = true }
 axum = { version = "0.8", optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 tower-http = { version = "0.6", features = ["fs", "limit"], optional = true }
@@ -88,10 +81,8 @@ tokio-util = "0.7"
 tempfile = "3"
 fs4 = "1"
 same-file = "1"
-trash = "5"
 cxx = "1"
 percent-encoding = "2"
-keyring = { version = "3", features = ["apple-native", "windows-native"], optional = true }
 fast2s = "0.3"
 
 [target.'cfg(windows)'.dependencies]
@@ -106,6 +97,23 @@ libc = "0.2"
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # 解压插帧运行环境（只需要解压 deflate）
 zip = { version = "7.3.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-autostart = { version = "2", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-notification = { version = "2", optional = true }
+trash = "5"
+keyring = { version = "3", features = ["apple-native", "windows-native"], optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tauri = { version = "2", optional = true , features = [] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+jni = "0.22"
 
 [dev-dependencies]
 # 测试里当对照：用另一个独立实现读同一个 MKV，核对 src/mkv.rs 解出的字幕

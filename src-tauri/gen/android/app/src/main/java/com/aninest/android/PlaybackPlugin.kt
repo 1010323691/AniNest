@@ -1,0 +1,198 @@
+package com.aninest.android
+
+import android.app.Activity
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.media3.common.*
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import app.tauri.annotation.Command
+import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
+import app.tauri.plugin.Plugin
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Native video plane. React owns controls, episode selection, leases and history. */
+@TauriPlugin
+class PlaybackPlugin(private val host: Activity) : Plugin(host) {
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var web: WebView
+    private var view: PlayerView? = null
+    private var player: ExoPlayer? = null
+    private var session = ""
+    private var error = 0
+
+    override fun load(webView: WebView) {
+        web = webView
+        web.setBackgroundColor(Color.TRANSPARENT)
+    }
+
+    private fun send(state: JSONObject) {
+        state.put("id", session)
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('ani-media',{detail:$state}))", null)
+    }
+
+    private val pulse = object : Runnable {
+        override fun run() {
+            val p = player ?: return
+            send(JSONObject().put("time", p.currentPosition).put("duration", p.duration)
+                .put("buffer", p.bufferedPosition).put("state", p.playbackState)
+                .put("paused", !p.playWhenReady).put("error", error))
+            view?.keepScreenOn = p.playWhenReady && p.playbackState != Player.STATE_ENDED && error == 0
+            if (error == 0) main.postDelayed(this, if (p.isPlaying) 300 else 700)
+        }
+    }
+
+    private fun release() {
+        main.removeCallbacks(pulse)
+        view?.let { it.player = null; (it.parent as? ViewGroup)?.removeView(it) }
+        player?.release()
+        player = null
+        view = null
+        session = ""
+    }
+
+    private fun position(a: JSONObject) {
+        val v = view ?: return
+        val rotate = a.optBoolean("rotate")
+        val w = a.getInt("w")
+        val h = a.getInt("h")
+        v.layoutParams = FrameLayout.LayoutParams(if (rotate) h else w, if (rotate) w else h)
+        v.pivotX = 0f
+        v.pivotY = 0f
+        v.rotation = if (rotate) 90f else 0f
+        v.x = web.x + (a.getInt("x") + if (rotate) w else 0).toFloat()
+        v.y = web.y + a.getInt("y").toFloat()
+    }
+
+    private fun open(a: JSONObject) {
+        release()
+        session = a.getString("id")
+        error = 0
+        val http = DefaultHttpDataSource.Factory().setReadTimeoutMs(75000).setConnectTimeoutMs(10000)
+        val renderers = DefaultRenderersFactory(host).setEnableDecoderFallback(true)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val p = ExoPlayer.Builder(host, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+        player = p
+        web.setBackgroundColor(Color.TRANSPARENT)
+        val v = PlayerView(host)
+        v.useController = false
+        v.setBackgroundColor(Color.BLACK)
+        v.player = p
+        view = v
+        val parent = web.parent as ViewGroup
+        parent.addView(v, parent.indexOfChild(web))
+        position(a)
+        p.addListener(object : Player.Listener {
+            override fun onPlayerError(e: PlaybackException) {
+                error = if (e.errorCode in 2000..2999) 2 else 3
+                main.removeCallbacks(pulse)
+                main.post(pulse)
+            }
+            override fun onTracksChanged(tracks: Tracks) {
+                val list = JSONArray()
+                for ((g, group) in tracks.groups.withIndex()) {
+                    if (group.type != C.TRACK_TYPE_TEXT && group.type != C.TRACK_TYPE_AUDIO) continue
+                    for (i in 0 until group.length) {
+                        val f = group.getTrackFormat(i)
+                        if (!group.isTrackSupported(i)) continue
+                        list.put(JSONObject().put("id", "$g:$i").put("audio", group.type == C.TRACK_TYPE_AUDIO)
+                            .put("label", f.label ?: f.language ?: f.sampleMimeType ?: "#$g")
+                            .put("selected", group.isTrackSelected(i)))
+                    }
+                }
+                send(JSONObject().put("tracks", list))
+            }
+        })
+        val url = a.getString("url")
+        val subtitles = a.getJSONArray("subs")
+        val item = MediaItem.Builder().setUri(url).setSubtitleConfigurations((0 until subtitles.length()).map {
+            val sub = subtitles.getJSONObject(it)
+            val uri = android.net.Uri.parse(url).buildUpon().clearQuery().path(
+                android.net.Uri.parse(url).path!!.substringBeforeLast('/') + "/subtitles/" + sub.getString("id")).build()
+            MediaItem.SubtitleConfiguration.Builder(uri)
+                .setLabel(sub.getString("label"))
+                .setMimeType(if (sub.optString("format") == "ass") MimeTypes.TEXT_SSA else MimeTypes.TEXT_VTT).build()
+        }).build()
+        p.setAudioAttributes(AudioAttributes.DEFAULT, true)
+        p.setHandleAudioBecomingNoisy(true)
+        p.setMediaItem(item)
+        p.playWhenReady = a.optBoolean("auto")
+        p.prepare()
+        main.post(pulse)
+    }
+
+    private fun select(p: ExoPlayer, id: String, audio: Boolean) {
+        val type = if (audio) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT
+        val b = p.trackSelectionParameters.buildUpon().clearOverridesOfType(type)
+        val g = id.substringBefore(':').toIntOrNull()?.let { p.currentTracks.groups.getOrNull(it) }
+        if (g != null && g.type == type) {
+            b.setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, id.substringAfter(':').toInt()))
+        }
+        p.trackSelectionParameters = b.setTrackTypeDisabled(type, g == null && !audio).build()
+    }
+
+    @Command
+    fun openLink(call: Invoke) {
+        try {
+            val uri = android.net.Uri.parse(call.getArgs().getString("url"))
+            require(uri.scheme == "https" && uri.host in listOf("github.com", "bgm.tv"))
+            host.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject(e.message)
+        }
+    }
+
+    @Command
+    fun control(call: Invoke) {
+        val a = call.getArgs()
+        host.runOnUiThread {
+            try {
+                val action = a.getString("action")
+                if (action == "network") {
+                    val activity = host as MainActivity
+                    if (a.has("key")) activity.setPermission(a.getString("key"), a.getBoolean("value"))
+                    val state = app.tauri.plugin.JSObject()
+                    state.put("metered", activity.metered())
+                    state.put("allowed", activity.allowed())
+                    state.put("data", activity.dataEnabled())
+                    state.put("probe", activity.probing())
+                    call.resolve(state)
+                    return@runOnUiThread
+                }
+                if (action == "open") open(a)
+                else if (session == a.optString("id")) {
+                    val p = player
+                    when (action) {
+                        "close" -> release()
+                        "rect" -> position(a)
+                        "play" -> p?.play()
+                        "pause" -> p?.pause()
+                        "seek" -> p?.seekTo(a.getLong("value"))
+                        "rate" -> p?.setPlaybackSpeed(a.getDouble("value").toFloat())
+                        "volume" -> p?.volume = a.getDouble("value").toFloat()
+                        "track" -> if (p != null) select(p, a.getString("value"), a.optBoolean("audio"))
+                    }
+                }
+                call.resolve()
+            } catch (e: Exception) {
+                if (a.optString("action") == "open") release()
+                call.reject(e.message)
+            }
+        }
+    }
+
+    override fun onPause() { player?.pause() }
+    override fun onStop() { release() }
+    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) { release() }
+}

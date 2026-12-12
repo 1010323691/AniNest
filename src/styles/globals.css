@@ -292,3 +292,20 @@
     }
   }
 }
+
+/* Older Android WebViews lack individual transform properties. */
+@supports not (translate: -50% -50%) {
+  .-translate-x-1\/2.-translate-y-1\/2 { transform: translate(-50%, -50%); }
+}
+
+/* Media3 draws below the transparent Android WebView. */
+html.native-playing,
+.native-playing body,
+.native-playing [data-layout],
+.native-playing [data-layout] [data-video-slot] {
+  background: transparent !important;
+  color-scheme: normal !important;
+}
+.native-playing [data-mobile-shell] { visibility: hidden; }
+.native-playing [data-video-slot] + [data-video-info] { background: var(--bg); }
+.native-playing [data-player-stage] video, .android-shell [data-player-stage] video { opacity: 0; }

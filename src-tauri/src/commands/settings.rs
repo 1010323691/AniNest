@@ -75,7 +75,7 @@ pub(super) fn prepare(_state: &Host, guard: &Settings, next: &Settings) -> AppRe
         ("storage.libraryDir", &guard.storage.library_dir, &next.storage.library_dir),
     ] {
         if confirming || previous != dir {
-            #[cfg(feature = "desktop")]
+            #[cfg(all(feature = "desktop", not(target_os = "android")))]
             crate::core::path_guard::validate_local_business_path(field, dir, &_state.paths.root)?;
             super::app::ensure_browsable(field, dir)?;
             ensure_writable(field, dir)?;
@@ -87,6 +87,10 @@ pub(super) fn prepare(_state: &Host, guard: &Settings, next: &Settings) -> AppRe
 /// 顺序：先做不产生副作用的校验，再落库，最后应用运行时变更。
 /// 开机启动这类外部副作用失败时回滚已保存的设置，保证返回失败时系统、内存与数据库一致。
 async fn apply(state: &Host, guard: &mut Settings, mut next: Settings) -> AppResult<Settings> {
+    #[cfg(target_os = "android")]
+    {
+        next.general.watch_mode = crate::config::WatchMode::Online;
+    }
     normalize_storage(guard, &mut next);
     let network = prepare(state, guard, &next)?;
     let mode_changed = guard.general.watch_mode != next.general.watch_mode;
@@ -188,6 +192,10 @@ pub struct WatchStatus {
 pub async fn get_watch_status(state: &Host) -> AppResult<WatchStatus> {
     // 只读闸门快照：不取策略写锁、不写探测文件，免得状态查询排在整理大文件之后，并挡住后续命令。
     // 闸门由保存设置时与下载循环（目录不可用时每 30 秒）刷新
+    // Android starts the online session lazily and has no library engine.
+    #[cfg(target_os = "android")]
+    let online_supported = cfg!(all(feature = "media", aninest_lt));
+    #[cfg(not(target_os = "android"))]
     let online_supported = cfg!(feature = "media") && matches!(state.engine.status().await, crate::downloader::engine::EngineStatus::Running { .. });
     let settings = state.settings.read().await;
     Ok(WatchStatus {
@@ -201,7 +209,7 @@ pub async fn get_watch_status(state: &Host) -> AppResult<WatchStatus> {
     })
 }
 
-#[cfg(all(test, feature = "desktop"))]
+#[cfg(all(test, feature = "desktop", not(target_os = "android")))]
 #[tokio::test]
 async fn first_directory_change_checks_both_locations() {
     let tmp = tempfile::tempdir().unwrap();

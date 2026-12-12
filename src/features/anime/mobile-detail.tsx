@@ -256,7 +256,7 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
   const meta = [anime.platform, anime.airDate?.slice(0, 7).replace("-", "."), anime.eps ? t("anime.eps", { count: anime.eps }) : null].filter(Boolean).join(" · ");
   const tags = anime.tags.filter((tag) => tag !== title && tag !== anime.name && !/^\d{4}年\d{1,2}月$/.test(tag)).slice(0, 8);
 
-  const badgeOf = (x: Tile): EpisodeBadge => (x.file && !x.file.missing ? "downloaded" : !x.aired ? "unaired" : !x.special && x.n === latestAired ? "new" : "missing");
+  const badgeOf = (x: Tile): EpisodeBadge => (x.file && !x.file.missing ? "downloaded" : !x.aired ? "unaired" : !x.special && x.n === latestAired ? "new" : online ? null : "missing");
   const tap = (x: Tile) => {
     if (online && x.aired) {
       setSheet(null);

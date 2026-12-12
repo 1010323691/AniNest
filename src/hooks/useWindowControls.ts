@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
-import { isTauri } from "@/services/runtime";
+import { isDesktopShell } from "@/services/runtime";
 
 export function useWindowControls() {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
-    if (!isTauri) return;
+    if (!isDesktopShell) return;
     const win = getCurrentWindow();
     let unlisten: (() => void) | undefined;
     let disposed = false;
@@ -25,8 +25,8 @@ export function useWindowControls() {
 
   return {
     maximized,
-    minimize: () => isTauri && void getCurrentWindow().minimize(),
-    toggleMaximize: () => isTauri && void getCurrentWindow().toggleMaximize(),
-    close: () => isTauri && void getCurrentWindow().close(),
+    minimize: () => isDesktopShell && void getCurrentWindow().minimize(),
+    toggleMaximize: () => isDesktopShell && void getCurrentWindow().toggleMaximize(),
+    close: () => isDesktopShell && void getCurrentWindow().close(),
   };
 }

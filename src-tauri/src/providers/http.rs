@@ -446,6 +446,19 @@ fn build_client(network: &NetworkSettings, public_only: bool) -> AppResult<Clien
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .gzip(true);
+    // Android System Trust Manager can reject valid chains with no OCSP URL.
+    // Use Mozilla roots with rustls chain and hostname verification.
+    #[cfg(target_os = "android")]
+    {
+        let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut tls = rustls::ClientConfig::builder_with_provider(rustls::crypto::aws_lc_rs::default_provider().into())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| AppError::Network(e.to_string()))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        builder = builder.tls_backend_preconfigured(tls);
+    }
     if public_only {
         // 域名解析结果在实际连接时过滤：重定向到解析为内网的域名、或两次解析结果不同（DNS 重绑定）都会被拒绝
         builder = builder.dns_resolver(PublicResolver);

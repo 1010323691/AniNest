@@ -1,3 +1,4 @@
+import { useMobilePolicy } from "@/services/mobile-policy";
 import { PlaybackVideo } from "@/features/library/playback-video";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { externalMediaOrigin, isDesktopLocal, isRemoteBackend, isTauri, mediaUrl } from "@/services/runtime";
+import { isAndroid, externalMediaOrigin, isDesktopLocal, isRemoteBackend, isDesktopShell, mediaUrl } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import { useSettings } from "@/hooks/useSettings";
@@ -160,8 +161,9 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     enabled: catalogEnabled, staleTime: 30_000,
   }).data;
   const file = useMemo(() => library ?? (session ? catalogItem(session.ref, catalog?.episodes.find(e => e.key === session.ref.episodeKey)) : null), [library, session, catalog]);
+  const network = useMobilePolicy();
   const preload = useNextEpisode(session, catalog, video,
-    !!settings?.general.prefetchNext && settings.general.watchMode === "online" && !picker);
+    !network.metered && !!settings?.general.prefetchNext && settings.general.watchMode === "online" && !picker);
   const mediaKey = session?.lease.playbackId ?? library?.id;
   useEffect(() => { setSelected(SUB_OFF); }, [mediaKey]);
   useEffect(() => { if (tracks[0]) setSelected(tracks[0].id); }, [tracks[0]?.id, mediaKey]);
@@ -190,7 +192,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   // 原生控件的全屏只全屏 <video>，叠在上面的跳过按钮会看不到：隐藏原生全屏，改用全屏整个播放区域的按钮。
   // macOS WKWebView 不支持标准 document.fullscreenEnabled，桌面端回退到 Tauri 窗口原生全屏 + 铺满布局
   const hasDomFullscreen = typeof document !== "undefined" && document.fullscreenEnabled;
-  const useWindowFullscreen = isTauri && !hasDomFullscreen;
+  const useWindowFullscreen = isDesktopShell && !hasDomFullscreen;
   const canFullscreen = hasDomFullscreen || useWindowFullscreen;
   const wide = useMedia("(min-width: 1024px)");
   const large = useMedia("(min-width: 1680px)");
@@ -198,7 +200,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const touch = useIsTouch();
   const mobile = useIsMobile();
   const shortLandscape = useMedia("(orientation: landscape) and (max-height: 499.98px)");
-  const phoneLandscape = touch && shortLandscape;
+  const phoneLandscape = touch && (shortLandscape || (isAndroid && wide));
   // iPhone 不支持元素全屏和锁定方向：全屏时若屏幕仍是竖的（系统锁定了旋转），把整个播放器旋转 90° 铺成横屏，
   // 和 App 播放器一样不用解锁旋转、不用把手机先横过来。手势坐标由 web-player-touch 换算
   const portraitViewport = useMedia("(orientation: portrait)");
@@ -216,7 +218,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const mini = !mobile && layout !== "immersive" && outOfView && !miniOff;
   // 黑底播放（网页全屏 / 横屏铺满 / 手机竖屏）时，状态栏和页面底色跟着变黑：
   // iPad 等设备的状态栏区域取 theme-color 与页面底色，浅色主题下会在视频上方露出一条白边
-  const blackChrome = !!file && (layout === "immersive" || mobile);
+  const blackChrome = !isAndroid && !!file && (layout === "immersive" || mobile);
   useEffect(() => {
     if (!blackChrome) return;
     const meta = document.querySelector('meta[name="theme-color"]');
@@ -236,7 +238,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const files = useQuery({
     queryKey: queryKeys.libraryFiles(file?.animeId ?? null, file?.title ?? ""),
     queryFn: () => ipc.listLibraryFiles(file?.animeId ?? null, file?.title ?? ""),
-    enabled: !!file,
+    enabled: !!file && !isAndroid,
   }).data;
   const detail = useQuery({ queryKey: queryKeys.anime(file?.animeId ?? 0), queryFn: () => ipc.getAnime(file?.animeId ?? 0), enabled: !!file?.animeId, staleTime: 60 * 60 * 1000 }).data;
   const slots = useMemo(() => {
@@ -492,7 +494,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
 
   // 桌面版：窗口隐藏到托盘时暂停（不然在后台继续出声），切到后台时先存一次进度
   useEffect(() => {
-    if (!isTauri || !file) return;
+    if (!isDesktopShell || !file) return;
     const onHide = () => {
       if (document.visibilityState !== "hidden") return;
       void save(false).catch(() => {});
@@ -519,6 +521,18 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
         pausedVideo = null;
       }
     });
+  }, [source]);
+
+  useEffect(() => {
+    if (!isAndroid || !source) return;
+    const leave = () => { if (document.hidden) closeRef.current(); };
+    const networkChange = (e: Event) => { if (!(e as CustomEvent).detail.active) closeRef.current(); };
+    document.addEventListener("visibilitychange", leave);
+    window.addEventListener("ani-network", networkChange);
+    return () => {
+      document.removeEventListener("visibilitychange", leave);
+      window.removeEventListener("ani-network", networkChange);
+    };
   }, [source]);
 
   if (!file) return null;
@@ -650,7 +664,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     else if (document.pictureInPictureEnabled && v.requestPictureInPicture) void v.requestPictureInPicture().catch(() => {});
     else v.webkitSetPresentationMode?.(v.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture");
   };
-  const canPip =
+  const canPip = !isAndroid &&
     typeof document !== "undefined" &&
     (document.pictureInPictureEnabled || typeof (HTMLVideoElement.prototype as { webkitSetPresentationMode?: unknown }).webkitSetPresentationMode === "function");
   const close = () => {
@@ -745,7 +759,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
 
         {/* 播放区占位：决定网格里的尺寸；真正的播放区在里面，小窗时脱离占位浮到右下角（同一个元素，不打断播放） */}
         <div
-          ref={slot}
+          ref={slot} data-video-slot=""
           style={{ gridArea: "st" }}
           className={cn(
             "relative min-h-0 bg-black",
@@ -759,7 +773,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           ref={stage}
           className={cn(mini ? cn("fixed right-[99px] bottom-12 z-30 overflow-hidden rounded bg-black shadow-pop", large ? "h-[225px] w-[400px]" : "h-[180px] w-[320px]") : "absolute inset-0")}
         >
-          {session ? <OnlineMedia key={mediaKey} session={session} video={video} actions={stream} fullscreen={fullscreen}
+          {session ? <OnlineMedia controlsVisible={controlsVisible} key={mediaKey} session={session} video={video} actions={stream} fullscreen={fullscreen}
             style={touch && brightness !== 1 ? { filter: `brightness(${brightness})` } : undefined}
             subtitle={selected} onTracks={setTracks} onPlaying={setPlaying} onEnd={ended} changeSource={changeSource} /> : library && <PlaybackVideo
             ref={video}
@@ -944,7 +958,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
 
         {portrait && (
           // 手机竖屏：视频下方区域单独滚动；字幕、倍速、选集等面板渲染进这里，只盖住这块
-          <div ref={setLower} style={{ gridArea: "in" }} className="relative min-h-0">
+          <div ref={setLower} data-video-info="" style={{ gridArea: "in" }} className="relative min-h-0">
             <div className="absolute inset-0 overflow-y-auto overscroll-contain">
               <MobilePlayerInfo
                 video={video}

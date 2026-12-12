@@ -407,7 +407,7 @@ async fn run_events(
 }
 
 /// mpv 接管的在线租约所有者
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 pub const MPV_STREAM_OWNER: &str = "local:mpv";
 
 impl Player {
@@ -416,18 +416,18 @@ impl Player {
     /// 启动失败时把租约交回播放页，不提前关流
     pub async fn play_stream(&self, app: &Host, playback_id: &str, from_owner: &str) -> AppResult<()> {
         let _launching = self.launching.lock().await;
-        #[cfg(not(feature = "desktop"))]
+        #[cfg(not(all(feature = "desktop", not(target_os = "android"))))]
         {
             let _ = (app, playback_id, from_owner);
             Err(AppError::Platform("此版本不支持本机播放器".into()))
         }
-        #[cfg(feature = "desktop")]
+        #[cfg(all(feature = "desktop", not(target_os = "android")))]
         {
             self.play_stream_desktop(app, playback_id, from_owner).await
         }
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(target_os = "android")))]
     async fn play_stream_desktop(&self, app: &Host, playback_id: &str, from_owner: &str) -> AppResult<()> {
         let lease = app.online.transfer(playback_id, from_owner, MPV_STREAM_OWNER).await?;
         match self.launch_stream(app, &lease).await {
@@ -439,7 +439,7 @@ impl Player {
         }
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", not(target_os = "android")))]
     async fn launch_stream(&self, app: &Host, lease: &crate::online::stream::LeaseView) -> AppResult<()> {
         use crate::library::progress::{self, EpisodeKey};
         if lease.file.is_none() {
@@ -493,7 +493,7 @@ impl Player {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(target_os = "android")))]
 async fn run_stream_events(
     app: Host,
     conn: ipc::MpvConn,
