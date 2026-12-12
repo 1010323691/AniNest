@@ -9,6 +9,7 @@ import { catalogItem, type PlayerItem } from "./player-catalog";
 import { OnlineMedia, type StreamActions } from "../online/online-media";
 import { selectEpisodeSource } from "../online/episode-source";
 import { useNextEpisode } from "../online/next-episode";
+import { useAndroidFullscreen } from "../online/android-media";
 import { useSourcePicker, type EpisodeRef } from "../online/online-store";
 import type { SubtitleTrack } from "@/types/library";
 import { Button } from "@/components/ui/button";
@@ -203,7 +204,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const [isFull, setIsFull] = useState(false);
   // 原生控件的全屏只全屏 <video>，叠在上面的跳过按钮会看不到：隐藏原生全屏，改用全屏整个播放区域的按钮。
   // macOS WKWebView 不支持标准 document.fullscreenEnabled，桌面端回退到 Tauri 窗口原生全屏 + 铺满布局
-  const hasDomFullscreen = typeof document !== "undefined" && document.fullscreenEnabled;
+  const hasDomFullscreen = !isAndroid && typeof document !== "undefined" && document.fullscreenEnabled;
   const useWindowFullscreen = isDesktopShell && !hasDomFullscreen;
   const canFullscreen = hasDomFullscreen || useWindowFullscreen;
   const wide = useMedia("(min-width: 1024px)");
@@ -218,6 +219,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const portraitViewport = useMedia("(orientation: portrait)");
   const forceLandscape = touch && webFull && portraitViewport;
   const layout: PlayerLayout = webFull || phoneLandscape || (useWindowFullscreen && isFull) ? "immersive" : wide ? base : "page";
+  useAndroidFullscreen(!!file && layout === "immersive");
   const [locked, setLocked] = useState(false);
   const [brightness, setBrightness] = useBrightness();
   const markWatched = useSetWatched();
@@ -936,7 +938,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               onSubtitle={chooseSubtitle}
               fullscreen={isFull || webFull}
               onFullscreen={() => {
-                // 支持元素全屏（Android、iPad）用真全屏并锁横屏；iPhone 不支持，进入沉浸模式铺满屏幕
+                // Android 原生视频在 WebView 后面，须让两层一起进入沉浸布局。
                 if (hasDomFullscreen) fullscreen();
                 else {
                   const on = !webFull;

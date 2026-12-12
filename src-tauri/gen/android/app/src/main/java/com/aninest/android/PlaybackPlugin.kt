@@ -7,6 +7,7 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.core.view.WindowCompat
 import androidx.media3.common.*
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -29,6 +30,31 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
     private var player: ExoPlayer? = null
     private var session = ""
     private var error = 0
+    private var restoreBars: (() -> Unit)? = null
+
+    // In edge-to-edge mode the status bar is transparent. Paint the insets
+    // outside the WebView and leave the touch area inside its existing margins.
+    private fun fullscreen(enabled: Boolean) {
+        if (!enabled) {
+            restoreBars?.invoke()
+            restoreBars = null
+            return
+        }
+        if (restoreBars != null) return
+        val parent = web.parent as ViewGroup
+        val background = parent.background
+        val bars = WindowCompat.getInsetsController(host.window, web)
+        val status = bars.isAppearanceLightStatusBars
+        val navigation = bars.isAppearanceLightNavigationBars
+        restoreBars = {
+            parent.background = background
+            bars.isAppearanceLightStatusBars = status
+            bars.isAppearanceLightNavigationBars = navigation
+        }
+        parent.background = android.graphics.drawable.ColorDrawable(Color.BLACK)
+        bars.isAppearanceLightStatusBars = false
+        bars.isAppearanceLightNavigationBars = false
+    }
 
     override fun load(webView: WebView) {
         web = webView
@@ -84,12 +110,11 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
             .setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
         player = p
         web.setBackgroundColor(Color.TRANSPARENT)
-        val v = PlayerView(host)
-        v.useController = false
+        val parent = web.parent as ViewGroup
+        val v = host.layoutInflater.inflate(R.layout.playback_surface, parent, false) as PlayerView
         v.setBackgroundColor(Color.BLACK)
         v.player = p
         view = v
-        val parent = web.parent as ViewGroup
         parent.addView(v, parent.indexOfChild(web))
         position(a)
         p.addListener(object : Player.Listener {
@@ -170,7 +195,8 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
                     call.resolve(state)
                     return@runOnUiThread
                 }
-                if (action == "open") open(a)
+                if (action == "fullscreen") fullscreen(a.getBoolean("value"))
+                else if (action == "open") open(a)
                 else if (session == a.optString("id")) {
                     val p = player
                     when (action) {
@@ -196,6 +222,6 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
     }
 
     override fun onPause() { player?.pause() }
-    override fun onStop() { release() }
-    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) { release() }
+    override fun onStop() { fullscreen(false); release() }
+    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) { fullscreen(false); release() }
 }

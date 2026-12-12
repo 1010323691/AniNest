@@ -9,7 +9,29 @@ use crate::core::{AppError, AppResult};
 
 const SETTINGS_KEY: &str = "settings";
 
+// Android used to persist 2 even when the user never touched the control.
+// Only migrate once, so an explicit limit chosen afterwards survives restarts.
+#[cfg(any(target_os = "android", test))]
+async fn migrate_android_probe_limit(db: &SqlitePool) -> AppResult<()> {
+    let mut tx = db.begin().await?;
+    let mark = sqlx::query("INSERT OR IGNORE INTO app_settings(key, value) VALUES ('android.probeAll', '1')")
+        .execute(&mut *tx)
+        .await?;
+    if mark.rows_affected() == 1 {
+        sqlx::query(
+            "UPDATE app_settings SET value = json_set(value, '$.general.probeConcurrency', 0)
+             WHERE key = 'settings' AND CASE WHEN json_valid(value) THEN json_extract(value, '$.general.probeConcurrency') = 2 END",
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 pub async fn load_settings(db: &SqlitePool) -> AppResult<Settings> {
+    #[cfg(target_os = "android")]
+    migrate_android_probe_limit(db).await?;
     let row: Option<(String,)> = sqlx::query_as("SELECT value FROM app_settings WHERE key = ?")
         .bind(SETTINGS_KEY)
         .fetch_optional(db)
@@ -212,6 +234,27 @@ mod tests {
     use super::*;
     use crate::config::Theme;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn android_migrates_only_the_old_probe_default_once() {
+        for (old, expected) in [(2, 0), (5, 5), (10, 10), (0, 0)] {
+            let db = SqlitePool::connect("sqlite::memory:").await.unwrap();
+            sqlx::query("CREATE TABLE app_settings(key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+                .execute(&db)
+                .await
+                .unwrap();
+            let save = |n| json!({"general":{"probeConcurrency":n, "autoProbe":false}}).to_string();
+            for (value, limit) in [(old, expected), (2, 2)] {
+                upsert(&db, SETTINGS_KEY, &save(value)).await.unwrap();
+                migrate_android_probe_limit(&db).await.unwrap();
+                let raw: String = sqlx::query_scalar("SELECT value FROM app_settings WHERE key='settings'")
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+                assert_eq!(raw, save(limit));
+            }
+        }
+    }
 
     #[test]
     fn keeps_valid_fields_when_others_are_broken() {

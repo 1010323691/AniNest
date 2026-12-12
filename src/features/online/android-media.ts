@@ -10,6 +10,18 @@ interface Snapshot {
   state: number; paused: boolean; error: number;
 }
 
+// Fullscreen belongs to the player page, including while a stream is loading
+// or being replaced. Its lifetime is independent of the native decoder.
+export function useAndroidFullscreen(fullscreen: boolean) {
+  useLayoutEffect(() => {
+    if (!isAndroid || !fullscreen) return;
+    const set = (value: boolean) =>
+      invoke<void>("api", { cmd: "android_media", args: { action: "fullscreen", value } }).catch(() => {});
+    void set(true);
+    return () => { void set(false); };
+  }, [fullscreen]);
+}
+
 /**
  * Use the existing video node as the event target for the shared gesture,
  * controls, streaming and progress hooks. No bytes go through JS or WebView.
