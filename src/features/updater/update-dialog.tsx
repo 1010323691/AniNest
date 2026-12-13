@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Illustration } from "@/components/illustration";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
-import { isWeb } from "@/services/runtime";
+import { isAndroid, isWeb } from "@/services/runtime";
 import type { UpdateProgress } from "@/types/app";
 import { useUpdateStore } from "./update-store";
 
@@ -35,9 +35,15 @@ export function UpdateDialog() {
   useEffect(() => {
     const first = window.setTimeout(() => void check(false), FIRST_CHECK_DELAY);
     const timer = window.setInterval(() => void check(false), CHECK_INTERVAL);
+    // Android 只在前台检查：回到前台时补上错过的检查
+    const onVisible = () => {
+      if (isAndroid && document.visibilityState === "visible" && Date.now() - useUpdateStore.getState().checkedAt > CHECK_INTERVAL) void check(false);
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearTimeout(first);
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [check]);
 
@@ -96,7 +102,7 @@ export function UpdateDialog() {
                   {isWeb
                     ? t("updater.webInstalling")
                     : phase === "installing"
-                    ? t("updater.installing")
+                    ? t(isAndroid ? "updater.androidInstalling" : "updater.installing")
                     : progress?.total
                       ? t("updater.downloading", { done: formatMb(progress.downloaded), total: formatMb(progress.total) })
                       : t("updater.preparing")}
@@ -110,7 +116,11 @@ export function UpdateDialog() {
                 <code className="mt-1.5 block rounded-md bg-surface-3 px-2.5 py-1.5 font-mono text-[12px] text-fg select-all">{MANUAL_COMMAND}</code>
               </div>
             )}
-            {!busy && !manual && <p className="mb-3 text-[12px] leading-relaxed text-fg-subtle">{t(isWeb ? "updater.webRestartHint" : "updater.restartHint")}</p>}
+            {!busy && !manual && (
+              <p className="mb-3 text-[12px] leading-relaxed text-fg-subtle">
+                {isAndroid ? t("updater.androidHint", { size: info.size ? formatMb(info.size) : "?" }) : t(isWeb ? "updater.webRestartHint" : "updater.restartHint")}
+              </p>
+            )}
             {/* 手机：主按钮占满一行放在最上（拇指区），「跳过 / 稍后」各占一半 */}
             <div className="flex justify-end gap-2 mobile:flex-wrap mobile:[&>button]:h-11 mobile:[&>button]:flex-1">
               <Button variant="ghost" className="mr-auto text-fg-subtle mobile:mr-0" disabled={busy} onClick={skip}>

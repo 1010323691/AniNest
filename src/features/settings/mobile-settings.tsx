@@ -1,4 +1,3 @@
-import { invoke } from "@tauri-apps/api/core";
 import { isAndroid } from "@/services/runtime";
 import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -140,23 +139,7 @@ function AppCard() {
   const appInfo = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity });
   const version = info?.currentVersion ?? appInfo.data?.version;
   const available = !!info && info.version !== skipped;
-  const androidUpdate = useQuery({
-    queryKey: ["android-release"], enabled: false, retry: false,
-    queryFn: () => invoke<string | null>("api", {cmd: "android_update", args: {}}),
-  });
   const onCheck = () => {
-    if (isAndroid) {
-      if (androidUpdate.data) {
-        void invoke("api", {cmd: "open_android_release", args: {tag: androidUpdate.data}})
-          .catch((e: AppError) => toast.error(t("updater.checkFailed"), e.message));
-      } else {
-        void androidUpdate.refetch().then(r => {
-          if (r.error) toast.error(t("updater.checkFailed"), r.error.message);
-          else if (!r.data) toast.success(t("updater.upToDate"), version ? "v" + version : undefined);
-        });
-      }
-      return;
-    }
     if (available) return useUpdateStore.setState({ open: true });
     void check(true)
       .then((found) => !found && toast.success(t("updater.upToDate"), version ? `v${version}` : undefined))
@@ -169,12 +152,9 @@ function AppCard() {
         <div className="text-base font-semibold">AniNest{version ? ` v${version}` : ""}</div>
         <div className="mt-0.5 truncate text-xs text-fg-muted">{available ? t("settings.about.available", { version: info.version }) : t("settings.about.credit")}</div>
       </div>
-      {isAndroid && <Button size="sm" className="h-10 rounded-full" variant="outline" disabled={androidUpdate.isFetching} onClick={onCheck}>
-        {androidUpdate.data ? "↓ " + androidUpdate.data : t("updater.check")}
-      </Button>}
-      {!isAndroid && <Button size="sm" className="h-10 shrink-0 rounded-full px-3.5" variant={available ? "primary" : "outline"} disabled={phase === "checking"} onClick={onCheck}>
+      <Button size="sm" className="h-10 shrink-0 rounded-full px-3.5" variant={available ? "primary" : "outline"} disabled={phase === "checking"} onClick={onCheck}>
         {available ? t("updater.install") : t("updater.check")}
-      </Button>}
+      </Button>
     </div>
   );
 }

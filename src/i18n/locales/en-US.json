@@ -575,6 +575,8 @@
     "preparing": "Connecting…",
     "downloading": "Downloading {{done}} / {{total}} MB",
     "installing": "Downloaded. Installing — AniNest will restart shortly…",
+    "androidInstalling": "Downloaded. Opening the system installer…",
+    "androidHint": "The package is about {{size}} MB. It downloads in the foreground, is verified, then opens the system installer. The first update asks you to allow AniNest to install apps; your progress and settings are kept.",
     "restartHint": "The update is downloaded and verified automatically. AniNest will briefly close and restart; your playback progress and downloads are kept.",
     "failed": "Update failed: {{message}}",
     "check": "Check for updates",
