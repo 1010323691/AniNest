@@ -56,6 +56,8 @@ export interface Candidate {
   matchState: MatchState;
   recommended: boolean;
   hasHash: boolean;
+  /** 同一字幕组在本次查询里能找到的正篇集数区间；旧版服务端没有此字段 */
+  groupEpisodes?: [number, number][];
 }
 
 export type CandidateStatus = "ok" | "partial" | "allFailed" | "empty";

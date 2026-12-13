@@ -23,6 +23,9 @@ use crate::core::{AppError, AppResult};
 use crate::models::anime::{AnimeDetail, AnimeSummary, CalendarDay, Episode, Page};
 
 const API: &str = "https://api.bgm.tv";
+/// 连通检测用的接口：单个条目，官方与备用源都在 1 秒内返回。
+/// 放送日历要汇总整周数据，官方高峰时需要十几秒，不能用来判断能否连上
+pub const HEALTH_PATH: &str = "/v0/subjects/1";
 /// 新版站点接口（p1）：v0 搜索接口出故障时改用它的搜索
 const NEXT_API: &str = "https://next.bgm.tv";
 /// 官方图片域名：缓存与数据库里统一存这个，显示时再按需换成备用源
@@ -855,12 +858,12 @@ impl Bangumi {
         self.search_down_at.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
-    /// 试连一次官方接口（放送日历，一次小请求）并据此更新连通状态，返回是否仍连不上。
+    /// 试连一次官方接口（单个条目，一次小请求）并据此更新连通状态，返回是否仍连不上。
     /// 「连不上」弹窗点「确定」时用：页面数据可能全在缓存里，单靠重取页面不会访问官方
     pub async fn probe_official(&self) -> bool {
         self.throttle().await;
         let unreachable = matches!(
-            self.http.try_get_text(&format!("{}/calendar", self.official_api)).await,
+            self.http.try_get_text(&format!("{}{HEALTH_PATH}", self.official_api)).await,
             Err(f) if f.kind == FailKind::Unreachable
         );
         self.mark_official(!unreachable);

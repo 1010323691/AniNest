@@ -1242,6 +1242,7 @@
     "customFeed": "Custom RSS",
     "recommended": "Recommended",
     "batch": "Batch {{from}}–{{to}}",
+    "groupEpisodes": "Has ep. {{list}}",
     "needsReview": "Check episode number",
     "untrusted": "Title unconfirmed",
     "peers": "{{peers}} peers · {{speed}}",

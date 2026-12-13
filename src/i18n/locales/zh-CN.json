@@ -1241,6 +1241,7 @@
     "customFeed": "自定义 RSS",
     "recommended": "推荐",
     "batch": "合集 {{from}}–{{to}}",
+    "groupEpisodes": "已有第 {{list}} 集",
     "needsReview": "集号待核对",
     "untrusted": "番名未确认",
     "peers": "{{peers}} 个节点 · {{speed}}",

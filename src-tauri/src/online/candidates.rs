@@ -61,6 +61,8 @@ pub struct Candidate {
     pub recommended: bool,
     /// 有 info hash（磁力或站点给出）；没有时选择后再解析种子
     pub has_hash: bool,
+    /// 同一字幕组在这次查询里能找到的正篇集数，合并成连续区间（如 `[[1, 9]]`）
+    pub group_episodes: Vec<[i64; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -150,6 +152,12 @@ pub async fn episode_candidates(host: &Host, anime_id: i64, key: &EpisodeKey, re
         .iter()
         .filter_map(|r| match_state(r, key).map(|m| to_candidate(anime_id, r, m)))
         .collect();
+    let coverage = group_coverage(&search.releases);
+    for c in &mut candidates {
+        if let Some(ranges) = c.group.as_deref().and_then(|g| coverage.get(&group_key(g))) {
+            c.group_episodes.clone_from(ranges);
+        }
+    }
     rank(&mut candidates, &settings);
     let any_ok = search.sources.iter().any(|s| s.ok);
     let all_ok = search.sources.iter().all(|s| s.ok);
@@ -267,7 +275,39 @@ fn to_candidate(anime_id: i64, r: &FoundRelease, m: MatchState) -> Candidate {
         match_state: m,
         recommended: false,
         has_hash: r.info_hash.is_some(),
+        group_episodes: Vec::new(),
     }
+}
+
+/// 字幕组名比较时忽略大小写与首尾空白，与前端的同组判断一致
+fn group_key(group: &str) -> String {
+    group.trim().to_lowercase()
+}
+
+/// 按字幕组汇总这次查询里能确认的正篇集数：只算番名已确认、集号无歧义的资源，合集按范围计入
+fn group_coverage(releases: &[FoundRelease]) -> HashMap<String, Vec<[i64; 2]>> {
+    let mut spans: HashMap<String, Vec<[i64; 2]>> = HashMap::new();
+    for r in releases.iter().filter(|r| r.trusted && !r.episode_pending) {
+        let (Some(group), Some(from)) = (r.group.as_deref().map(group_key).filter(|g| !g.is_empty()), r.episode) else {
+            continue;
+        };
+        let to = r.ep_to.unwrap_or(from);
+        if from >= 0 && to >= from {
+            spans.entry(group).or_default().push([from, to]);
+        }
+    }
+    for list in spans.values_mut() {
+        list.sort_unstable();
+        let mut merged: Vec<[i64; 2]> = Vec::with_capacity(list.len());
+        for &[a, b] in list.iter() {
+            match merged.last_mut() {
+                Some(last) if a <= last[1] + 1 => last[1] = last[1].max(b),
+                _ => merged.push([a, b]),
+            }
+        }
+        *list = merged;
+    }
+    spans
 }
 
 /// 稳定排序：可信、单集、接近偏好（清晰度、字幕语言）、版本新、发布时间新；第一条标为推荐
@@ -322,6 +362,30 @@ fn rank(list: &mut [Candidate], settings: &Settings) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_coverage_merges_episodes_and_batches_per_group() {
+        let grp = |g: &str, mut r: FoundRelease| {
+            r.group = Some(g.into());
+            r
+        };
+        let mut untrusted = grp("A", release("u", Some(20), None, false, false, None));
+        untrusted.trusted = false;
+        let releases = vec![
+            grp("Sub", release("1", Some(1), None, false, false, None)),
+            grp(" sub ", release("2", Some(2), None, false, false, None)),
+            grp("SUB", release("3", Some(5), Some(7), true, false, None)),
+            grp("Sub", release("4", Some(3), None, false, false, None)),
+            grp("Sub", release("5", Some(9), None, false, false, None)),
+            grp("A", release("p", Some(4), None, false, true, None)),
+            untrusted,
+            release("nogroup", Some(1), None, false, false, None),
+        ];
+        let map = group_coverage(&releases);
+        assert_eq!(map.get("sub"), Some(&vec![[1, 3], [5, 7], [9, 9]]));
+        assert!(!map.contains_key("a"), "待核对与番名未确认的资源不计入");
+        assert_eq!(map.len(), 1);
+    }
 
     fn release(title: &str, ep: Option<i64>, to: Option<i64>, batch: bool, pending: bool, hash: Option<&str>) -> FoundRelease {
         FoundRelease {

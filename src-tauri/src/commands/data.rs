@@ -475,14 +475,16 @@ pub struct Probe {
 
 /// 网络检测：分别请求官方 Bangumi 与两个预设备用源（走当前代理），引导页据此推荐
 pub async fn test_network(state: &Host) -> AppResult<Vec<Probe>> {
+    use crate::providers::bangumi::HEALTH_PATH;
     const TARGETS: [(&str, &str); 3] = [
-        ("off", "https://api.bgm.tv/calendar"),
-        ("bgmLat", "https://api.bgm.lat/calendar"),
-        ("anibt", "https://bgmapi.anibt.net/calendar"),
+        ("off", "https://api.bgm.tv"),
+        ("bgmLat", "https://api.bgm.lat"),
+        ("anibt", "https://bgmapi.anibt.net"),
     ];
-    let probe = |(mirror, url): (&'static str, &'static str)| async move {
+    let probe = |(mirror, host): (&'static str, &'static str)| async move {
         let started = Instant::now();
-        let result = tokio::time::timeout(Duration::from_secs(8), state.http.try_get_text(url)).await;
+        let url = format!("{host}{HEALTH_PATH}");
+        let result = tokio::time::timeout(Duration::from_secs(8), state.http.try_get_text(&url)).await;
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let unreachable = matches!(
             &result,
@@ -493,7 +495,7 @@ pub async fn test_network(state: &Host) -> AppResult<Vec<Probe>> {
                 }))
         );
         let error = match result {
-            Ok(Ok(body)) if body.trim_start().starts_with('[') => None,
+            Ok(Ok(body)) if serde_json::from_str::<serde_json::Value>(&body).is_ok_and(|v| v["id"].is_i64()) => None,
             Ok(Ok(_)) => Some("unexpected response".to_owned()),
             Ok(Err(f)) => Some(f.error.to_string()),
             Err(_) => Some("timeout".to_owned()),
