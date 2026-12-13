@@ -1365,12 +1365,20 @@ mod tests {
             buffered_ahead: 0,
             cancel: CancellationToken::new(),
         };
-        let mut t = Torrent { save_path: PathBuf::new(), meta: Some(meta(&[("a.mkv", 5 << 20)])), files_sig: Vec::new(), deadline_sig: Vec::new() };
+        let mut t = Torrent {
+            save_path: PathBuf::new(),
+            meta: Some(meta(&[("a.mkv", 5 << 20)])),
+            files_sig: Vec::new(),
+            deadline_sig: Vec::new(),
+        };
         fault(&mut l, &t);
         assert_eq!((l.phase, l.reason.as_deref()), (Phase::Buffering, None), "healthy torrent keeps buffering");
         t.meta.as_mut().unwrap().error = Some("file too short".into());
         fault(&mut l, &t);
-        assert_eq!((l.phase, l.reason.as_deref(), l.message.as_deref()), (Phase::Failed, Some("badTorrent"), Some("file too short")));
+        assert_eq!(
+            (l.phase, l.reason.as_deref(), l.message.as_deref()),
+            (Phase::Failed, Some("badTorrent"), Some("file too short"))
+        );
     }
 
     #[test]
