@@ -14,6 +14,9 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import androidx.activity.result.ActivityResult
+import androidx.core.content.FileProvider
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
@@ -176,6 +179,56 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
         } catch (e: Exception) {
             call.reject(e.message)
         }
+    }
+
+    private var pendingApk: java.io.File? = null
+
+    /** Hand a verified APK from the private update cache to the system installer. */
+    @Command
+    fun installApk(call: Invoke) {
+        try {
+            val file = java.io.File(call.getArgs().getString("path")).canonicalFile
+            val dir = java.io.File(host.cacheDir, "updates").canonicalFile
+            require(file.parentFile == dir && file.name.endsWith(".apk") && file.isFile) { "更新包不存在，请重新下载" }
+            if (!host.packageManager.canRequestPackageInstalls()) {
+                pendingApk = file
+                val settings = android.content.Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:" + host.packageName)
+                )
+                startActivityForResult(call, settings, "installPermission")
+                return
+            }
+            launchInstaller(file)
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject(e.message)
+        }
+    }
+
+    @ActivityCallback
+    fun installPermission(call: Invoke, result: ActivityResult) {
+        val file = pendingApk
+        pendingApk = null
+        try {
+            if (file == null || !host.packageManager.canRequestPackageInstalls()) {
+                call.reject("需要允许 AniNest 安装未知应用才能更新")
+                return
+            }
+            launchInstaller(file)
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject(e.message)
+        }
+    }
+
+    private fun launchInstaller(file: java.io.File) {
+        val uri = FileProvider.getUriForFile(host, host.packageName + ".fileprovider", file)
+        host.startActivity(
+            android.content.Intent(android.content.Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        )
     }
 
     @Command

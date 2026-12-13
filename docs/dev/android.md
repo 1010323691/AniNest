@@ -28,7 +28,7 @@ npm run build:android
 
 Android 工程在 `src-tauri/gen/android`，包含手写插件，请勿重新初始化。首次构建自动获取、校验 Media3 和 FFmpeg 源码并编译音频库。升级 Media3 时同步更新 Gradle 依赖、源码目录和 `scripts/android-audio.sh` 的版本与校验值。
 
-签名产物在 `src-tauri/target/AniNest-<版本>-android-arm64.apk`。脚本使用 apksigner 验签、检查 16 KB 对齐并打印 SHA-256。首次运行自动创建 `~/.android/aninest/`，请加密备份其中的 `aninest.p12` 和 `password`，勿提交或随包分发。换构建机时将这两个文件恢复到同一目录，或指定 ANINEST_ANDROID_SIGNING_DIR。覆盖升级需保持包名和签名一致，发布新版时同步递增 Cargo 和 npm 版本。检查更新依赖 GitHub Release 提供对应文件，构建不会自动上传。
+签名产物在 `src-tauri/target/AniNest-<版本>-android-arm64.apk`。脚本使用 apksigner 验签、检查 16 KB 对齐并打印 SHA-256。首次运行自动创建 `~/.android/aninest/`，请加密备份其中的 `aninest.p12` 和 `password`，勿提交或随包分发。换构建机时将这两个文件恢复到同一目录，或指定 ANINEST_ANDROID_SIGNING_DIR。覆盖升级需保持包名和签名一致，发布新版时同步递增 Cargo 和 npm 版本。应用启动约 15 秒后在前台自动检查 GitHub Release，此后每 6 小时检查一次，发现新版本就弹出更新窗口。用户确认后，应用在前台下载 APK，按 Release 资源的大小和 SHA-256 校验，再打开系统安装界面覆盖安装。离开前台会中断下载，计费网络需先允许使用移动数据。首次更新需允许 AniNest 安装未知应用。只有正式 Release 附带 `AniNest-<版本>-android-arm64.apk` 时才会提示更新。构建不会自动上传，发版时需手动上传 APK。
 
 ## 回归清单
 

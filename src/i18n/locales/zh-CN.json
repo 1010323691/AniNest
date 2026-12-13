@@ -575,6 +575,8 @@
     "preparing": "正在连接下载…",
     "downloading": "正在下载 {{done}} / {{total}} MB",
     "installing": "下载完成，正在安装，应用将自动重启…",
+    "androidInstalling": "下载完成，正在打开系统安装界面…",
+    "androidHint": "安装包约 {{size}} MB，在前台下载并校验后打开系统安装界面。首次更新需允许 AniNest 安装应用，追番记录和设置都会保留。",
     "restartHint": "更新会自动下载并校验，安装时应用将短暂关闭并自动重启，播放进度和下载任务都会保留。",
     "failed": "更新失败：{{message}}",
     "check": "检查更新",

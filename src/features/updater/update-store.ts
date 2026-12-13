@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { ipc } from "@/services/ipc";
 import i18n from "@/i18n";
-import { isWeb } from "@/services/runtime";
+import { isAndroid, isWeb } from "@/services/runtime";
 import type { AppError, UpdateInfo, UpdateProgress } from "@/types/app";
 
 /** 网页版：更新器拉镜像、重建容器后页面会自动刷新；这么久还没刷新就当作失败 */
@@ -53,6 +53,8 @@ interface UpdateState {
   dismissed: string | null;
   /** 持久化的「跳过此版本」 */
   skipped: string | null;
+  /** 最近一次检查成功的时间（毫秒），0 表示本次运行还没成功检查过 */
+  checkedAt: number;
   /** 检查新版本；manual 为用户主动点的，返回结果交给调用方提示 */
   check: (manual: boolean) => Promise<UpdateInfo | null>;
   install: () => Promise<void>;
@@ -70,6 +72,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
   error: null,
   dismissed: null,
   skipped: readSkipped(),
+  checkedAt: 0,
 
   check: async (manual) => {
     // 正在下载或安装时不打断
@@ -78,7 +81,7 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     try {
       const info = await ipc.checkUpdate();
       const show = !!info && (manual || (info.version !== get().dismissed && info.version !== get().skipped));
-      set({ info, phase: "idle", open: show || (get().open && !!info) });
+      set({ info, phase: "idle", open: show || (get().open && !!info), checkedAt: Date.now() });
       return info;
     } catch (e) {
       set({ phase: "idle" });
@@ -93,6 +96,8 @@ export const useUpdateStore = create<UpdateState>((set, get) => ({
     try {
       // 桌面版成功时应用会重启，这个调用不会正常返回；网页版返回表示更新器已开始更新，等服务恢复后页面自动刷新
       await ipc.installUpdate();
+      // Android：系统安装界面已打开；用户取消安装回到应用时可再点一次，已下好的包会直接复用
+      if (isAndroid) return set({ phase: "idle", progress: null });
       set({ phase: "installing" });
       const current = get().info?.currentVersion;
       if (isWeb && current) {

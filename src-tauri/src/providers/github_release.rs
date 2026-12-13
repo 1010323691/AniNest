@@ -115,9 +115,22 @@ pub fn parse_notes(body: &str) -> Notes {
     }
 }
 
-/// Offer only published APKs following the packaging script's filename convention.
+/// 可供 Android 覆盖安装的新版本：GitHub 上正式发布、附带打包脚本命名的 APK
 #[cfg(target_os = "android")]
-pub async fn android_version(http: &Http) -> AppResult<Option<String>> {
+#[derive(Debug, Clone)]
+pub struct AndroidRelease {
+    pub version: String,
+    pub url: String,
+    pub size: u64,
+    /// GitHub 为资源计算的 `sha256:<hex>`，旧 Release 可能没有
+    pub sha256: Option<String>,
+    pub date: Option<String>,
+}
+
+/// 只认本仓库 Release 下载地址，资源名沿用打包脚本的命名规则。
+#[cfg(target_os = "android")]
+pub async fn android_release(http: &Http) -> AppResult<Option<AndroidRelease>> {
+    const PREFIX: &str = "https://github.com/1010323691/AniNest/releases/download/";
     let body = http.get_text(RELEASES_URL).await?;
     let list: Vec<serde_json::Value> = serde_json::from_str(&body)?;
     Ok(list
@@ -126,15 +139,26 @@ pub async fn android_version(http: &Http) -> AppResult<Option<String>> {
             if release["draft"] != false || release["prerelease"] != false {
                 return None;
             }
-            let tag = release["tag_name"].as_str()?;
-            let v = tag.trim_start_matches('v');
+            let v = release["tag_name"].as_str()?.trim_start_matches('v');
             if !v.bytes().all(|b| b.is_ascii_digit() || b == b'.') || !cmp(v, env!("CARGO_PKG_VERSION")).is_gt() {
                 return None;
             }
             let name = format!("AniNest-{v}-android-arm64.apk");
-            release["assets"].as_array()?.iter().any(|a| a["name"] == name).then(|| tag.to_owned())
+            let asset = release["assets"].as_array()?.iter().find(|a| a["name"] == name.as_str())?;
+            let url = asset["browser_download_url"].as_str().filter(|u| u.starts_with(PREFIX))?;
+            Some(AndroidRelease {
+                version: v.to_owned(),
+                url: url.to_owned(),
+                size: asset["size"].as_u64().filter(|n| *n > 0)?,
+                sha256: asset["digest"]
+                    .as_str()
+                    .and_then(|d| d.strip_prefix("sha256:"))
+                    .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .map(str::to_ascii_lowercase),
+                date: release["published_at"].as_str().map(str::to_owned),
+            })
         })
-        .max_by_key(|v| version_key(v)))
+        .max_by_key(|r| version_key(&r.version)))
 }
 
 /// 正式发布（非草稿、非预发布）且写了更新内容的版本，新版本在前

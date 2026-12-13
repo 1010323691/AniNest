@@ -45,6 +45,8 @@ export interface UpdateInfo {
   date: string | null;
   /** 网页版：配置了更新器，可以一键更新；否则提示手动更新命令。桌面版不返回 */
   canInstall?: boolean;
+  /** Android：APK 大小（字节） */
+  size?: number;
 }
 
 /** 某个版本的 Release 更新说明（升级后的「更新内容」弹窗用），英文没写时只有 zh-CN */

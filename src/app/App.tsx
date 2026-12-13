@@ -56,7 +56,7 @@ function Main() {
       <OnboardingDialog />
       <SourceAlertDialog pathname={pathname} onNavigate={(to) => void router.navigate(to)} />
       <WhatsNewDialog />
-      {!isAndroid && <UpdateDialog />}
+      <UpdateDialog />
       {!isAndroid && <FollowDowngradePrompts pathname={pathname} />}
       {isRemoteBackend() && <DirectoryPickerHost />}
       <WebPlayer onNavigate={(to) => void router.navigate(to)} />

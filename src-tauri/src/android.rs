@@ -12,6 +12,8 @@ use std::sync::{
 };
 use tauri::{AppHandle, Emitter, Manager};
 
+mod update;
+
 pub static PATHS: OnceLock<AppPaths> = OnceLock::new();
 static HOST: OnceLock<Host> = OnceLock::new();
 static FOREGROUND: AtomicBool = AtomicBool::new(false);
@@ -57,23 +59,12 @@ impl Platform for Android {
 #[tauri::command]
 async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Value) -> AppResult<Value> {
     match cmd.as_str() {
-        "android_update" => {
-            return Ok(json!(crate::providers::github_release::android_version(&host.http).await?));
-        }
-        "open_bangumi" | "open_repo" | "open_android_release" => {
+        "check_update" => return update::check(&host).await,
+        "install_update" => return update::install(&app, &host).await.map(|_| Value::Null),
+        "open_bangumi" | "open_repo" => {
             let link = match cmd.as_str() {
                 "open_bangumi" => format!("https://bgm.tv/subject/{}", args["id"].as_i64().filter(|n| *n > 0).ok_or(AppError::NotFound)?),
-                "open_repo" => "https://github.com/1010323691/AniNest".to_owned(),
-                _ => {
-                    let tag = args["tag"]
-                        .as_str()
-                        .filter(|s| s.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b'v'))
-                        .ok_or(AppError::NotFound)?;
-                    format!(
-                        "https://github.com/1010323691/AniNest/releases/download/{tag}/AniNest-{}-android-arm64.apk",
-                        tag.trim_start_matches('v')
-                    )
-                }
+                _ => "https://github.com/1010323691/AniNest".to_owned(),
             };
             return app
                 .state::<tauri::plugin::PluginHandle<tauri::Wry>>()
@@ -202,6 +193,8 @@ pub fn run() {
             crate::media_http::spawn_local(&host)?;
             let _ = HOST.set(host.clone());
             crate::scheduler::spawn(host.clone());
+            let cleanup = host.clone();
+            Host::spawn(async move { update::cleanup(&cleanup).await });
             app.manage(host);
             Ok(())
         })
