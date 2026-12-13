@@ -220,11 +220,11 @@ impl BootstrapConfig {
         }
         // Windows 上 rename 不能直接覆盖已存在文件时先处理，Unix 上 rename 原子覆盖
         #[cfg(windows)]
-        if path.exists() {
-            if let Err(e) = std::fs::remove_file(path) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(e.into());
-            }
+        if path.exists()
+            && let Err(e) = std::fs::remove_file(path)
+        {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
         }
         if let Err(e) = std::fs::rename(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
