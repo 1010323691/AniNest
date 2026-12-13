@@ -328,6 +328,16 @@ function containerOf(title: string): string | null {
   return ext ? ext.toUpperCase() : null;
 }
 
+/** 字幕组集数区间：最多列三段，更多时只显示首尾 */
+function episodeRanges(ranges: [number, number][] | undefined) {
+  if (!ranges?.length) return null;
+  const part = ([a, b]: [number, number]) => (a === b ? `${a}` : `${a}–${b}`);
+  const full = ranges.map(part).join(", ");
+  const first = ranges[0]![0], last = ranges.at(-1)![1];
+  const short = ranges.length <= 3 ? full : `${first}–${last}…`;
+  return { full, short };
+}
+
 function CandidateRow({ c, item, showPreference, probing, busy, active, onPick }: { c: Candidate; item?: ProbeItem; showPreference: boolean; probing: boolean; busy: boolean; active: boolean; onPick: () => void }) {
   const { t, i18n } = useTranslation();
   const settings = useSettings().data;
@@ -340,6 +350,7 @@ function CandidateRow({ c, item, showPreference, probing, busy, active, onPick }
   const chip = "inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4";
   const neutral = cn(chip, "bg-surface-3 text-fg-muted");
   const fallback = probing ? c.trusted && c.matchState !== "needsReview" ? "pending" : "skipped" : undefined;
+  const episodes = episodeRanges(c.groupEpisodes);
   return (
     <div className={cn(
         "relative flex w-full min-w-0 flex-col gap-1 rounded-xl border border-border bg-surface-2 px-3 py-2 text-left transition-colors hover:border-accent/55",
@@ -353,6 +364,7 @@ function CandidateRow({ c, item, showPreference, probing, busy, active, onPick }
           aria-busy={active} className="min-w-0 max-w-full cursor-pointer text-left after:absolute after:inset-0 after:rounded-xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-accent">
           <span className="block truncate text-[15px] leading-5 font-semibold text-fg">{c.group || t("online.unknownGroup")}</span>
         </button>
+        {episodes && <span className={neutral} title={t("online.groupEpisodes", { list: episodes.full })}>{t("online.groupEpisodes", { list: episodes.short })}</span>}
         {c.matchState === "batch" && <span className={neutral}><Layers aria-hidden className="size-3" />{t("online.batch", { from: c.episode ?? "?", to: c.epTo ?? "?" })}</span>}
         {c.matchState === "needsReview" && <span className={cn(chip, "bg-warning/15 text-warning")}>{t("online.needsReview")}</span>}
         {!c.trusted && <span className={neutral}>{t("online.untrusted")}</span>}

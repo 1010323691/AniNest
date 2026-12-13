@@ -49,7 +49,7 @@ def command(cmd, arg):
         if arg["episodeKey"] == "ep:1":
             return dict(kind="local", mediaId=11)
         candidate = dict(id="candidate", title="Fixture.mp4", group="Fixture Source", site="Site A", alsoOn=["Site B"], publishedAt="2026-01-01T00:00:00Z",
-                         trusted=True, version=1, resolution="1080p", matchState="single")
+                         trusted=True, version=1, resolution="1080p", matchState="single", groupEpisodes=[[1, 3]])
         rows = [candidate]
         if scenario == "bufferingFirst" and arg["episodeKey"] == "ep:2":
             rows.append(dict(candidate, id="other", group="Other Source"))

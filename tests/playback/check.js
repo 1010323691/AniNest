@@ -74,6 +74,7 @@ async function run() {
   await wait("ranking changes during the same test", () => firstGroup()?.textContent === "Other Source");
   assert(picker().textContent.includes("16/24 s"), "rank updated only on completion");
   await wait("final ranking", () => picker()?.textContent.includes("Average speeds"));
+  assert(picker().textContent.includes("Has ep. 1–3"), "group episode range chip");
   const row = firstGroup().closest("li");
   const originalWidth = row.style.width;
   if (row.offsetWidth >= 450) {
