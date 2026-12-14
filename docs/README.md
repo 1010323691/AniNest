@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[返回项目首页](../README.md)
+[返回项目首页](../README.zh-CN.md)
 
 > 本文介绍 `main` 分支。**在线追番和 Android 独立版尚未随正式版发布**。使用已发布的桌面版或 Docker 镜像时，请按资源库模式上手。
 

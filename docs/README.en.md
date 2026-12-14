@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[Project home](../README.en.md)
+[Project home](../README.md)
 
 > This guide covers `main`. **Online mode and the standalone Android app are not in the stable release yet.** For released desktop builds and Docker images, start with Library mode.
 
