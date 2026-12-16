@@ -13,6 +13,15 @@ function saveBoot(values: { theme?: string; language?: string }) {
   }
 }
 
+/** 播放器与主题共用一个顶栏颜色来源，系统切换外观时也保留播放黑底。 */
+export function syncBrowserChrome() {
+  const root = document.documentElement;
+  const dark = root.classList.contains("dark");
+  const playing = root.hasAttribute("data-player-black");
+  root.style.colorScheme = dark || playing ? "dark" : "light";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", playing ? "#000000" : dark ? "#10131a" : "#ffffff");
+}
+
 /** 将主题与语言设置应用到界面。 */
 export function useApplyPreferences(theme: "dark" | "light" | "system" | undefined, language: "zh-CN" | "en-US" | undefined) {
   const applied = useRef(false);
@@ -31,9 +40,7 @@ export function useApplyPreferences(theme: "dark" | "light" | "system" | undefin
       }
       applied.current = true;
       root.classList.toggle("dark", dark);
-      root.style.colorScheme = dark ? "dark" : "light";
-      // 手机浏览器状态栏 / 主屏 App 顶栏颜色跟随主题
-      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#10131a" : "#ffffff");
+      syncBrowserChrome();
       saveBoot({ theme });
     };
     apply();

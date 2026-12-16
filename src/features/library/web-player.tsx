@@ -20,6 +20,7 @@ import { isAndroid, externalMediaOrigin, isDesktopLocal, isRemoteBackend, isDesk
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import { useSettings } from "@/hooks/useSettings";
+import { syncBrowserChrome } from "@/hooks/useApplyPreferences";
 import type { MediaFile, SkipTimes } from "@/types/library";
 import { SUB_OFF, rememberSubtitle, subtitleUrl, useAssRenderer, useSubtitleTracks } from "./web-subtitles";
 import { PlayerControls, useControlsVisible } from "./web-player-controls";
@@ -263,20 +264,18 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   // 黑底播放（网页全屏 / 横屏铺满 / 手机竖屏）时，状态栏和页面底色跟着变黑：
   // iPad 等设备的状态栏区域取 theme-color 与页面底色，浅色主题下会在视频上方露出一条白边
   const blackChrome = !isAndroid && !!file && (layout === "immersive" || mobile);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!blackChrome) return;
-    const meta = document.querySelector('meta[name="theme-color"]');
     const html = document.documentElement;
-    const prevHtml = html.style.backgroundColor;
-    const prevBody = document.body.style.backgroundColor;
-    meta?.setAttribute("content", "#000000");
-    html.style.backgroundColor = "#000";
-    document.body.style.backgroundColor = "#000";
+    const status = document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-status-bar-style"]');
+    const previous = status?.content;
+    html.setAttribute("data-player-black", "");
+    if (status) status.content = "black";
+    syncBrowserChrome();
     return () => {
-      // 按当前主题恢复（播放期间可能切过主题）
-      meta?.setAttribute("content", html.classList.contains("dark") ? "#10131a" : "#ffffff");
-      html.style.backgroundColor = prevHtml;
-      document.body.style.backgroundColor = prevBody;
+      html.removeAttribute("data-player-black");
+      if (status && previous !== undefined) status.content = previous;
+      syncBrowserChrome();
     };
   }, [blackChrome]);
   const files = useQuery({

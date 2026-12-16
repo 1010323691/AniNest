@@ -311,6 +311,21 @@
   max-height: 90vw;
 }
 
+/* iOS 主屏幕模式下，状态栏底色要固定在物理屏幕顶部，不跟播放区旋转。 */
+html[data-player-black],
+html[data-player-black] body {
+  background-color: #000;
+}
+html[data-player-black]::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  height: env(safe-area-inset-top, 0px);
+  background: #000;
+  z-index: 51;
+  pointer-events: none;
+}
+
 /* Media3 draws below the transparent Android WebView. */
 html.native-playing,
 .native-playing body,
