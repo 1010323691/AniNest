@@ -298,6 +298,19 @@
   .-translate-x-1\/2.-translate-y-1\/2 { transform: translate(-50%, -50%); }
 }
 
+/* 旋转后的可用高度是屏幕短边。浮层库按未旋转的屏幕定位，测速详情在播放区内居中。 */
+[data-player-stage][data-rotated] [data-source-picker] {
+  max-height: 100%;
+}
+[data-player-stage][data-rotated] [data-radix-popper-content-wrapper] {
+  top: 50% !important;
+  left: 50% !important;
+  transform: translate(-50%, -50%) !important;
+}
+[data-player-stage][data-rotated] [data-probe-details] {
+  max-height: 90vw;
+}
+
 /* Media3 draws below the transparent Android WebView. */
 html.native-playing,
 .native-playing body,

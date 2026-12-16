@@ -22,7 +22,7 @@ import type { Candidate, CandidateList, PlayTarget, ProbeItem, StreamStart } fro
 import { clientId, episodeLabel, newIdemKey, useSourcePicker, type OnlineSession, type EpisodeRef } from "./online-store";
 import { beginSelection, useWebPlayer } from "../library/player-state";
 import { FilePicker, browserCanPlay, streamBase } from "./online-media";
-import { ProbeDetails, ProbeToolbar, useSourceProbe } from "./source-probe";
+import { ProbeDetails, ProbeToolbar, useSourcePortal, useSourceProbe } from "./source-probe";
 import { candidatesKey, localFile } from "./episode-source";
 
 /**
@@ -33,6 +33,7 @@ export function SourcePicker() {
   const { t, i18n } = useTranslation();
   const qc = useQueryClient();
   const target = useSourcePicker((s) => s.target);
+  const portal = useSourcePortal();
   const play = usePlay();
   const settings = useSettings().data;
   const nativeTransfer = useRef(false);
@@ -188,11 +189,12 @@ export function SourcePicker() {
 
   return (
     <Dialog.Root open={!!target} onOpenChange={(v) => !v && close()}>
-      <Dialog.Portal container={document.fullscreenElement ?? undefined}>
+      <Dialog.Portal container={portal}>
         <Dialog.Overlay className="fixed inset-0 z-[60] animate-fade-in bg-black/50" />
         <Dialog.Content
+          data-source-picker=""
           className={cn(
-            "fixed top-1/2 left-1/2 z-[60] flex max-h-[min(84dvh,48rem)] w-[min(680px,94vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col rounded-xl border border-border-strong bg-surface-2 px-5 pt-5 pb-3 shadow-pop",
+            "fixed top-1/2 left-1/2 z-[60] flex max-h-[min(84dvh,48rem)] w-[min(680px,94vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in flex-col rounded-xl border border-border-strong bg-surface-2 px-5 pt-5 pb-3 text-fg shadow-pop",
             sheetOnMobile,
             "mobile:overflow-hidden mobile:px-4 mobile:pt-5",
           )}
