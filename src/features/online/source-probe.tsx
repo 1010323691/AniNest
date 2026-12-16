@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowDownToLine, Info, Loader2 } from "lucide-react";
 import { Popover } from "radix-ui";
 import { useTranslation } from "react-i18next";
@@ -10,6 +10,21 @@ import { remuxMkv } from "@/features/library/player-route";
 import { ipc } from "@/services/ipc";
 import type { Candidate, ProbeItem, ProbeSnapshot } from "@/types/online";
 import { clientId, newIdemKey, type EpisodeRef } from "./online-store";
+
+function watchFullscreen(change: () => void) {
+  document.addEventListener("fullscreenchange", change);
+  return () => document.removeEventListener("fullscreenchange", change);
+}
+
+// 触屏浏览器全屏的是外层容器，内部播放区才会随方向旋转。
+export function useSourcePortal() {
+  return useSyncExternalStore(watchFullscreen, sourcePortal, () => undefined);
+}
+
+function sourcePortal() {
+  const full = document.fullscreenElement;
+  return full?.querySelector("[data-player-stage]") ?? full ?? undefined;
+}
 
 const sortModes = ["smart", "smoothness", "speed", "size"] as const;
 type SortMode = (typeof sortModes)[number];
@@ -233,8 +248,8 @@ export function ProbeDetails({ item, fallback, title }: { item?: ProbeItem; fall
           {label}<Info className="size-3 shrink-0" aria-hidden />
         </button>
       </Popover.Trigger>
-      <Popover.Portal container={document.fullscreenElement ?? undefined}>
-        <Popover.Content aria-label={t("probe.details", { title })} align="end" sideOffset={6} collisionPadding={8}
+      <Popover.Portal container={sourcePortal()}>
+        <Popover.Content data-probe-details="" aria-label={t("probe.details", { title })} align="end" sideOffset={6} collisionPadding={8}
           className="z-[70] max-h-[var(--radix-popover-content-available-height)] w-60 max-w-[90vw] overflow-auto rounded-xl border border-border bg-surface-2 p-4 text-[13px] text-fg shadow-pop">
           <p className="mb-2 truncate font-medium">{title}</p>
           <dl className="grid grid-cols-[1fr_auto] gap-x-2 gap-y-1 tabular-nums">
