@@ -41,7 +41,8 @@ const ROTATED_STYLE = {
   inset: "auto",
   top: 0,
   left: "100vw",
-  width: "100dvh",
+  // 旧 Android WebView 会忽略 100dvh，导致旋转后播放区宽度为零。
+  width: typeof CSS !== "undefined" && CSS.supports("width", "100dvh") ? "100dvh" : "100vh",
   height: "100vw",
   transform: "rotate(90deg)",
   transformOrigin: "top left",
@@ -218,7 +219,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   // 和 App 播放器一样不用解锁旋转、不用把手机先横过来。手势坐标由 web-player-touch 换算
   const portraitViewport = useMedia("(orientation: portrait)");
   const forceLandscape = touch && webFull && portraitViewport;
-  const layout: PlayerLayout = webFull || phoneLandscape || (useWindowFullscreen && isFull) ? "immersive" : wide ? base : "page";
+  // 浏览器允许全屏却未切到横屏时，旋转全屏容器内的播放区，视频、手势和控件共用坐标。
+  const touchFullscreen = touch && hasDomFullscreen && isFull;
+  const rotateStage = touchFullscreen && portraitViewport;
+  const layout: PlayerLayout = webFull || phoneLandscape || touchFullscreen || (useWindowFullscreen && isFull) ? "immersive" : wide ? base : "page";
   useAndroidFullscreen(!!file && layout === "immersive");
   const [locked, setLocked] = useState(false);
   const [brightness, setBrightness] = useBrightness();
@@ -326,13 +330,12 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
 
   const fullscreen = () => {
     if (hasDomFullscreen) {
-      // 触屏：进入全屏后锁定横屏（浏览器不支持就忽略），退出时解锁
+      // 全屏元素本身的 transform 受浏览器限制，触屏改为让外层占位进入全屏。
       const orientation = screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined;
       if (document.fullscreenElement) {
-        if (touch) orientation?.unlock?.();
         void document.exitFullscreen().catch(() => {});
       } else
-        void stage.current
+        void (touch ? slot.current : stage.current)
           ?.requestFullscreen()
           .then(() => {
             if (touch) void orientation?.lock?.("landscape").catch(() => {});
@@ -393,7 +396,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   // 浏览器全屏或 macOS 窗口原生全屏状态同步
   useEffect(() => {
     if (hasDomFullscreen) {
-      const on = () => setIsFull(!!document.fullscreenElement && document.fullscreenElement === stage.current);
+      const on = () => {
+        const el = document.fullscreenElement;
+        setIsFull(!!el && (el === stage.current || el === slot.current));
+      };
       document.addEventListener("fullscreenchange", on);
       return () => document.removeEventListener("fullscreenchange", on);
     }
@@ -417,6 +423,15 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       unlisten?.();
     };
   }, [hasDomFullscreen, useWindowFullscreen, file]);
+
+  // 系统返回键也能退出浏览器全屏。
+  useEffect(() => {
+    if (!touchFullscreen) return;
+    return () => {
+      try { screen.orientation?.unlock?.(); } catch { /* 有些浏览器限制方向控制 */ }
+    };
+  }, [touchFullscreen]);
+
   const pcControlsVisible = useControlsVisible(stage, video, mediaKey);
   const touchControls = useTouchControls(video, mediaKey);
   const controlsVisible = touch ? touchControls.visible && !locked : pcControlsVisible;
@@ -810,6 +825,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
         {mini && <p className="absolute inset-0 flex items-center justify-center text-[13px] text-white/50">{t("player.miniPlaying")}</p>}
         <div
           data-player-stage
+          data-rotated={rotateStage || undefined}
+          style={rotateStage ? ROTATED_STYLE : undefined}
           ref={stage}
           className={cn(mini ? cn("fixed right-[99px] bottom-12 z-30 overflow-hidden rounded bg-black shadow-pop", large ? "h-[225px] w-[400px]" : "h-[180px] w-[320px]") : "absolute inset-0")}
         >

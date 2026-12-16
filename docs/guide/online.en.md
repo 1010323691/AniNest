@@ -8,7 +8,7 @@ For library files jump to [platform limits](#platform-limits). Streaming current
 
 ## Streaming
 
-On an anime page, click an aired episode that isn't downloaded (tap the episode card on phones). AniNest lists every release on [your enabled sites and custom RSS feed](sources.en.md) that matches the episode — group, resolution, subtitles, size and source — with the recommended one first.
+On an anime page, click an aired episode that isn't downloaded (tap the episode card on phones). AniNest queries [your enabled sites and custom RSS feed](sources.en.md) in parallel and waits up to 3 seconds. It combines the matches received by then and lists the recommended release first. Refresh to retry timed-out sources.
 
 With automatic probing enabled, trusted matches are tested continuously for 24 seconds. The order updates about once a second. Speeds average newly verified bytes over the elapsed test time. After five seconds without another piece, the previous data still counts toward the average. A concurrency limit splits testing into 24-second batches. Select a row anytime to play, or select the speed to see details.
 
