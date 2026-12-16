@@ -36,6 +36,13 @@ async function run() {
   await click("open library file", () => byText(/(?:Play|Resume).*?(?:1|episode)/i));
   await wait("decode library file", () => video()?.readyState >= 2 && video().currentTime >= 5);
   const page = root();
+  const themeColor = () => document.querySelector('meta[name="theme-color"]').content;
+  const statusStyle = () => document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content;
+  const checkBlack = () => {
+    assert(themeColor() === "#000000" && statusStyle() === "black", "playback status bar");
+    assert(getComputedStyle(document.documentElement).backgroundColor === "rgb(0, 0, 0)", "playback background");
+  };
+  if (matchMedia("(max-width: 767.98px)").matches) checkBlack();
   const wide = matchMedia("(min-width: 1024px)").matches;
   if (wide) {
     await click("theater", () => root().querySelector('[aria-label="Theater mode"]'));
@@ -44,6 +51,7 @@ async function run() {
   if (wide) {
     await click("web fullscreen", () => root().querySelector('[aria-label="Fill window"]'));
     await wait("immersive", () => root().dataset.layout === "immersive");
+    checkBlack();
     window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
     await wait("restore theater", () => root().dataset.layout === "theater");
   }
@@ -229,6 +237,9 @@ async function run() {
   });
   await post("mode", {mode:"ok"});
   passed.push("close during pending selection");
+  const dark = document.documentElement.classList.contains("dark");
+  assert(statusStyle() === "default" && themeColor() === (dark ? "#10131a" : "#ffffff"), "restore status bar");
+  passed.push("black playback status bar and theme restoration");
 }
 run().then(() => post("result", {passed, browser:navigator.userAgent, viewport:[innerWidth, innerHeight]}))
   .catch(e => post("result", {passed, failed:String(e), step, page:document.body.innerText.slice(-1500), browser:navigator.userAgent}));
