@@ -281,14 +281,17 @@ export function OnlineMedia({ controlsVisible, session, video, actions, subtitle
             }}
             onError={(e) => {
               const code = e.currentTarget.error?.code;
-              // 2：网络（暂缺、503、连接中止）——先看会话是否还在
+              // 2：网络（暂缺、503、连接中止）——先看会话是否还在；网络抖动走退避重连，只有明确过期才结束播放
               if (code === 2 || code === 1) {
                 void ipc.streamHeartbeat(lease.playbackId, clientId).then(
                   (v) => {
                     setLease(v);
                     reconnect();
                   },
-                  () => setExpired(true),
+                  (err: AppError) => {
+                    if (err?.key === "streamExpired") setExpired(true);
+                    else reconnect();
+                  },
                 );
                 return;
               }

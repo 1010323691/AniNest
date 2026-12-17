@@ -178,9 +178,14 @@ export function useUnsubscribe() {
   const online = useIsOnlineMode();
   const { t } = useTranslation();
   const invalidate = useInvalidateSubscriptionData();
-  return useMutation<void, AppError, Subscription>({
-    mutationFn: (sub) => ipc.unsubscribe(sub.id, online ? "online" : "library"),
-    onSuccess: (_, sub) => {
+  return useMutation<void, AppError, Subscription | { sub: Subscription; deleteLibrary?: boolean }>({
+    mutationFn: (input) => {
+      const sub = "sub" in input ? input.sub : input;
+      const deleteLibrary = "sub" in input ? input.deleteLibrary : undefined;
+      return ipc.unsubscribe(sub.id, online ? "online" : "library", deleteLibrary);
+    },
+    onSuccess: (_, input) => {
+      const sub = "sub" in input ? input.sub : input;
       invalidate(sub.animeId, null);
       toast.info(t("follow.unfollowed", { name: displayName(sub.anime) }));
     },

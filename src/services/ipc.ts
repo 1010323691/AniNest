@@ -194,8 +194,9 @@ export const ipc = {
   acceptDowngrade: (id: number, tiers: string[]) => call<Subscription>("accept_downgrade", { id, tiers }),
   /** 中途换字幕组：已下载完成的集保留，其余集按新字幕组重新选；group 为 null 回到自动选种 */
   switchGroup: (id: number, group: string | null, version: string | null) => call<Subscription>("switch_group", { id, group, version }),
-  /** 同时删除已下载的文件与媒体库里的番剧目录 */
-  unsubscribe: (id: number, expectedMode: "online" | "library") => call<void>("unsubscribe", { id, expectedMode }),
+  /** 取消追番（资源库模式默认同时删除下载与媒体库文件；在线模式可选 deleteLibrary） */
+  unsubscribe: (id: number, expectedMode: "online" | "library", deleteLibrary?: boolean) =>
+    call<void>("unsubscribe", { id, expectedMode, ...(deleteLibrary != null ? { deleteLibrary } : {}) }),
   exportSubscriptions: () => call<unknown>("export_subscriptions"),
   /** 保存文本文件：桌面版弹出「另存为」（取消时返回 false），网页版交给浏览器下载 */
   saveTextFile: async (title: string, fileName: string, contents: string): Promise<boolean> => {
@@ -228,7 +229,7 @@ export const ipc = {
   importFolder: (path: string) => call<ScanReport>("import_folder", { path }),
   savePlayback: (id: number, position: number, duration: number | null, finished: boolean) =>
     call<void>("save_playback", { id, position, duration, finished }),
-  deleteMediaFile: (id: number, resumeOnly?: boolean) => call<void>("delete_media_file", { id, resumeOnly }),
+  deleteMediaFile: (id: number, resumeOnly?: boolean) => call<string | null>("delete_media_file", { id, resumeOnly }),
   /** 手动标记已看 / 未看（未看会清除播放进度） */
   setWatched: (ids: number[], watched: boolean, allVersions?: boolean) => call<void>("set_watched", { ids, watched, allVersions }),
   /** 同一部番的上一集 / 下一集 */

@@ -151,7 +151,13 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
                 .setLabel(sub.getString("label"))
                 .setMimeType(if (sub.optString("format") == "ass") MimeTypes.TEXT_SSA else MimeTypes.TEXT_VTT).build()
         }).build()
-        p.setAudioAttributes(AudioAttributes.DEFAULT, true)
+        p.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            true
+        )
         p.setHandleAudioBecomingNoisy(true)
         p.setMediaItem(item)
         p.playWhenReady = a.optBoolean("auto")

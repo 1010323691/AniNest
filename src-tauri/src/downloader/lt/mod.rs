@@ -555,9 +555,20 @@ fn save_tags(dir: &Path, tags: &HashMap<String, String>) {
 
 /// 先写临时文件再改名，避免中途断电留下半个文件
 fn write_atomic(path: &Path, data: &[u8]) -> AppResult<()> {
+    use std::io::Write;
     let tmp = path.with_extension("tmp");
-    fs::write(&tmp, data)?;
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+    }
     fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    if let Some(parent) = path.parent()
+        && let Ok(dir) = fs::File::open(parent)
+    {
+        let _ = dir.sync_all();
+    }
     Ok(())
 }
 

@@ -332,7 +332,15 @@ pub(super) const RELEASE_COLUMNS: &str = "id, title, group_name, episode, resolu
 const SITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// 在线选源的所有请求共用一个截止时间，包括番剧页定位和补搜。
-const ONLINE_SOURCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// 默认 3 秒，可通过 `ANINEST_ONLINE_SOURCE_TIMEOUT_SECS`（1..=60）调整以适应慢速网络或 NAS。
+fn online_source_timeout() -> std::time::Duration {
+    let secs = std::env::var("ANINEST_ONLINE_SOURCE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|s| s.clamp(1, 60))
+        .unwrap_or(3);
+    std::time::Duration::from_secs(secs)
+}
 
 async fn fetch_until<T>(deadline: Instant, request: impl Future<Output = AppResult<T>>) -> AppResult<T> {
     timeout_at(deadline, request).await.map_err(|_| AppError::Network("请求超时".into()))?
@@ -2127,7 +2135,7 @@ impl<'svc> SubscriptionService<'svc> {
         let mut reports = Vec::new();
         let mut batches = Vec::new();
         let feed_url = sub.custom_feed_url.clone();
-        let deadline = Instant::now() + ONLINE_SOURCE_TIMEOUT;
+        let deadline = Instant::now() + online_source_timeout();
         let (found, feed, chapters) = tokio::join!(
             self.fetch_sources(sites, &enabled, &mut sub, (&name, &name_cn), &hints, Some(deadline)),
             async {
@@ -3520,7 +3528,7 @@ mod tests {
             &mut sub,
             ("", "Fixture"),
             &hints,
-            Some(Instant::now() + ONLINE_SOURCE_TIMEOUT),
+            Some(Instant::now() + online_source_timeout()),
         );
         let (batches, failed) = tokio::time::timeout(std::time::Duration::from_secs(1), request).await.unwrap().unwrap();
         assert!(failed.is_empty());

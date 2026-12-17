@@ -380,13 +380,17 @@ export function FileList({ files, action }: { files: MediaFile[]; action?: React
 export function useDeleteMediaFile() {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  return useMutation<void, AppError, { id: number; resumeOnly?: boolean }>({
+  return useMutation<string | null, AppError, { id: number; resumeOnly?: boolean }>({
     mutationFn: ({ id, resumeOnly }) => ipc.deleteMediaFile(id, resumeOnly),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ["library-files"] });
       void qc.invalidateQueries({ queryKey: queryKeys.library });
+      void qc.invalidateQueries({ queryKey: queryKeys.subscriptions });
     },
-    onSuccess: () => toast.info(t("library.deleted")),
+    onSuccess: (unfollowError) => {
+      if (unfollowError) toast.error(t("library.deletedUnfollowFailed"), unfollowError);
+      else toast.info(t("library.deleted"));
+    },
     onError: (e) => toast.error(t("common.errorTitle"), e.message),
   });
 }

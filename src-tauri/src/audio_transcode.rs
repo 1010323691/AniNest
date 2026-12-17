@@ -266,11 +266,15 @@ impl Transcoder {
         }
         cmd.arg("-i").arg(&self.source);
         cmd.args(["-map", &format!("0:a:{}", self.audio_index), "-vn", "-sn", "-dn"]);
-        // 补齐或裁掉开头、补齐中间的缺口，输出的第一个采样正好落在格子的起点上，后面不漂移
-        cmd.args(["-af", &format!("aresample=async=1:first_pts={}", start * FRAME_SAMPLES)]);
+        // 先重采样到输出采样率（使输入流时间基与输出一致），再按输出网格的 first_pts 补齐或裁掉开头、补齐中间缺口，
+        // 避免源采样率与输出采样率不同时（如 96k/22.05k/32k）first_pts 按源时间基解释导致音画不同步
+        cmd.args([
+            "-af",
+            &aresample_filter(self.output.sample_rate, start),
+        ]);
         cmd.args(["-ac", &self.output.channels.to_string(), "-ar", &self.output.sample_rate.to_string()]);
         cmd.args(["-c:a", "aac", "-b:a", self.output.bitrate(), "-f", "adts", "pipe:1"]);
-        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -278,6 +282,26 @@ impl Transcoder {
         }
         let mut child = cmd.spawn().map_err(|e| Error::Failed(format!("无法启动 ffmpeg：{e}")))?;
         let stdout = child.stdout.take().ok_or_else(|| Error::Failed("拿不到 ffmpeg 的输出".into()))?;
+        let stderr = child.stderr.take();
+        let stderr_tail = Arc::new(Mutex::new(Vec::<u8>::new()));
+        if let Some(mut err_pipe) = stderr {
+            let tail = stderr_tail.clone();
+            let _ = std::thread::Builder::new().name("audio-transcode-stderr".into()).spawn(move || {
+                const MAX_STDERR: usize = 4096;
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = err_pipe.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut guard = tail.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.extend_from_slice(&buf[..n]);
+                    if guard.len() > MAX_STDERR {
+                        let drop_n = guard.len() - MAX_STDERR;
+                        guard.drain(..drop_n);
+                    }
+                }
+            });
+        }
         let buf = Arc::new(Buffer {
             state: Mutex::new(Frames {
                 file: tempfile::tempfile()?,
@@ -292,6 +316,7 @@ impl Transcoder {
         });
         let sink = buf.clone();
         let ahead = AHEAD_SECS * u64::from(self.output.sample_rate) / FRAME_SAMPLES;
+        let source_display = self.source.display().to_string();
         std::thread::Builder::new()
             .name("audio-transcode".into())
             .spawn(move || {
@@ -299,15 +324,30 @@ impl Transcoder {
                     .inspect_err(|e| tracing::warn!(error = %e, "读取 ffmpeg 输出失败"))
                     .is_err();
                 let mut st = sink.state.lock().unwrap_or_else(|e| e.into_inner());
+                let empty = st.ends.is_empty();
+                let cancelled = st.cancelled;
                 st.done = true;
                 // 出错时已有的帧还能用，但后面不是音轨的结尾：之后的请求从那里重新转
                 st.stopped |= failed;
                 drop(st);
+                if (failed || empty) && !cancelled {
+                    let msg = String::from_utf8_lossy(&stderr_tail.lock().unwrap_or_else(|e| e.into_inner()))
+                        .trim()
+                        .to_owned();
+                    if !msg.is_empty() {
+                        tracing::warn!(source = %source_display, stderr = %msg, "ffmpeg 音频转码异常");
+                    }
+                }
                 sink.ready.notify_all();
             })
             .map_err(|e| Error::Failed(format!("无法启动转码线程：{e}")))?;
         Ok(Job { start, child, buf })
     }
+}
+
+/// 构造两段式 aresample 滤镜：先统一采样率与时间基，再按输出网格对齐 first_pts
+fn aresample_filter(sample_rate: u32, start: u64) -> String {
+    format!("aresample={sample_rate},aresample=async=1:first_pts={}", start * FRAME_SAMPLES)
 }
 
 /// 读 ffmpeg 输出的 ADTS 流，拆成帧写进缓冲。第 0 个包（编码器的起始延迟）丢掉。
@@ -485,5 +525,52 @@ mod tests {
         // LC、48 kHz、5.1
         assert_eq!(Output::for_source(48_000.0, 6).asc(), vec![0x11, 0xB0]);
         assert_eq!(Output::for_source(44_100.0, 2).asc(), vec![0x12, 0x10]);
+    }
+
+    #[test]
+    fn aresample_filter_resamples_before_first_pts() {
+        assert_eq!(aresample_filter(48_000, 0), "aresample=48000,aresample=async=1:first_pts=0");
+        assert_eq!(aresample_filter(48_000, 469), "aresample=48000,aresample=async=1:first_pts=480256");
+        assert_eq!(aresample_filter(44_100, 431), "aresample=44100,aresample=async=1:first_pts=441344");
+    }
+
+    #[test]
+    fn transcode_mismatched_sample_rate_seek_alignment() {
+        let Some(bin) = ffmpeg() else {
+            return;
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (src_rate, out_rate) in [(96_000u32, 48_000u32), (22_050, 44_100), (48_000, 48_000)] {
+            let path = dir.path().join(format!("sine_{src_rate}.mkv"));
+            let ok = Command::new(bin)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("sine=frequency=440:sample_rate={src_rate}:duration=12"),
+                    "-c:a",
+                    "flac",
+                    "-y",
+                ])
+                .arg(&path)
+                .status()
+                .expect("gen")
+                .success();
+            assert!(ok, "generate {src_rate} Hz fixture");
+            let out = Output::for_source(f64::from(src_rate), 1);
+            assert_eq!(out.sample_rate, out_rate);
+            let tc = Transcoder::new(bin, &path, 0, out);
+            // 从第 10 秒开始转到结尾（应约 2 秒的帧数，不能因采样率不同多补几秒静音）
+            let start = (10 * u64::from(out_rate)) / FRAME_SAMPLES;
+            let frames = tc.frames(start, None).expect("frames from 10s");
+            let expected = (2 * u64::from(out_rate)) / FRAME_SAMPLES;
+            let got = frames.len() as u64;
+            assert!(
+                got.abs_diff(expected) <= 4,
+                "src={src_rate} out={out_rate}: expected ~{expected} frames, got {got}"
+            );
+        }
     }
 }

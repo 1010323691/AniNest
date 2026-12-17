@@ -207,9 +207,22 @@ impl Auth {
     }
 
     pub async fn login(&self, password: &str) -> AppResult<Option<String>> {
+        let stored = match &*self.source.read().await {
+            Source::Db(Some(stored)) => stored.clone(),
+            _ => return Ok(None),
+        };
+        let pw = password.to_owned();
+        let generation = stored.generation;
+        let ok = tokio::task::spawn_blocking(move || verify_stored(&stored, &pw))
+            .await
+            .map_err(|e| AppError::Platform(e.to_string()))?;
+        if !ok {
+            return Ok(None);
+        }
+        // 持读锁复核代次并写入会话，防止并发修改密码在窗口期与旧代次会话删除交错（与 issue_session 一致）
         let source = self.source.read().await;
         match &*source {
-            Source::Db(Some(stored)) if verify_stored(stored, password) => self.store_session(stored.generation).await.map(Some),
+            Source::Db(Some(s)) if s.generation == generation => self.store_session(generation).await.map(Some),
             _ => Ok(None),
         }
     }
@@ -283,11 +296,17 @@ impl Auth {
     /// 首次设置密码（只在待设置状态可用）
     pub async fn setup(&self, password: &str) -> AppResult<()> {
         check_strength(password)?;
+        if !matches!(&*self.source.read().await, Source::Db(None)) {
+            return Err(AppError::conflict_t("authAlreadySet", "访问密码已设置，请登录"));
+        }
+        let pw = password.to_owned();
+        let stored = tokio::task::spawn_blocking(move || hash_password(&pw, 1))
+            .await
+            .map_err(|e| AppError::Platform(e.to_string()))??;
         let mut source = self.source.write().await;
         if !matches!(&*source, Source::Db(None)) {
             return Err(AppError::conflict_t("authAlreadySet", "访问密码已设置，请登录"));
         }
-        let stored = hash_password(password, 1)?;
         put(&self.db, KEY_PASSWORD, &serde_json::to_string(&stored)?).await?;
         *source = Source::Db(Some(stored));
         Ok(())
@@ -296,14 +315,27 @@ impl Auth {
     /// 修改访问密码
     pub async fn change(&self, current: &str, next: &str) -> AppResult<()> {
         check_strength(next)?;
-        let mut source = self.source.write().await;
-        let Source::Db(Some(old)) = &*source else {
-            return Err(AppError::conflict_t("authNotSet", "尚未设置访问密码"));
+        let old = match &*self.source.read().await {
+            Source::Db(Some(old)) => old.clone(),
+            _ => return Err(AppError::conflict_t("authNotSet", "尚未设置访问密码")),
         };
-        if !verify_stored(old, current) {
-            return Err(AppError::validation_t("current", "authWrongPassword", &[], "当前密码不正确"));
+        let old_gen = old.generation;
+        let cur = current.to_owned();
+        let nxt = next.to_owned();
+        let stored = tokio::task::spawn_blocking(move || -> AppResult<StoredPassword> {
+            if !verify_stored(&old, &cur) {
+                return Err(AppError::validation_t("current", "authWrongPassword", &[], "当前密码不正确"));
+            }
+            hash_password(&nxt, old.generation + 1)
+        })
+        .await
+        .map_err(|e| AppError::Platform(e.to_string()))??;
+        let mut source = self.source.write().await;
+        match &*source {
+            Source::Db(Some(now)) if now.generation == old_gen => {}
+            Source::Db(Some(_)) => return Err(AppError::conflict_t("authPasswordChanged", "访问密码刚刚已被修改，请重试")),
+            _ => return Err(AppError::conflict_t("authNotSet", "尚未设置访问密码")),
         }
-        let stored = hash_password(next, old.generation + 1)?;
         put(&self.db, KEY_PASSWORD, &serde_json::to_string(&stored)?).await?;
         *source = Source::Db(Some(stored));
         Ok(())

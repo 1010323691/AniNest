@@ -191,7 +191,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const subTrack = subs.tracks.find((t) => t.id === subs.selected) ?? null;
   const assState = useAssRenderer(video, library, subTrack);
   const playback = usePlayback(library);
-  useHlsJs(video, playback.hlsJs, playback.hlsFailed);
+  useHlsJs(video, playback.hlsJs, () => {
+    playback.hlsFailed();
+    toast.info(t("player.hlsFallback"));
+  });
   // 外部播放器用带签名、有时效的链接，不需要输入密码；打开时先取好，复制时不用再等网络（剪贴板要求在点击时同步写入）
   const remoteBackend = !!library && isRemoteBackend();
   const link = useQuery({ queryKey: ["media-link", library?.id], queryFn: () => ipc.mediaLink(library?.id ?? 0), enabled: !!file && remoteBackend, staleTime: 60 * 60 * 1000 }).data;

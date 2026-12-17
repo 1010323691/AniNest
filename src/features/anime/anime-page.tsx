@@ -390,12 +390,23 @@ export function SubscriptionMenu({ anime, className }: { anime: AnimeDetail; cla
           </MenuItem>
         )}
         <MenuSeparator />
-        <MenuItem danger onSelect={() => setConfirming(true)}>
+        <MenuItem danger disabled={unsubscribe.isPending} onSelect={() => setConfirming(true)}>
           <Trash2 />
-          {t("follow.unfollow")}…
+          {unsubscribe.isPending ? t("follow.unfollowing") : `${t("follow.unfollow")}…`}
         </MenuItem>
       </Menu>
-      <UnfollowDialog name={displayName(anime)} open={confirming} onOpenChange={setConfirming} onConfirm={() => unsubscribe.mutate(sub)} />
+      <UnfollowDialog
+        name={displayName(anime)}
+        open={confirming}
+        onOpenChange={setConfirming}
+        pending={unsubscribe.isPending}
+        onConfirm={(opts) => {
+          void unsubscribe.mutateAsync({ sub, deleteLibrary: opts?.deleteLibrary }).then(
+            () => setConfirming(false),
+            () => {},
+          );
+        }}
+      />
     </>
   );
 }

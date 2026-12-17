@@ -137,12 +137,43 @@ impl Player {
         .envs(enhance.env.iter().map(|(k, v)| (*k, v)))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-        let child = cmd.spawn().map_err(|e| AppError::Platform(format!("无法启动播放器：{e}")))?;
+        let mut child = cmd.spawn().map_err(|e| AppError::Platform(format!("无法启动播放器：{e}")))?;
+        let stderr_tail = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        if let Some(mut err_pipe) = child.stderr.take() {
+            let tail = stderr_tail.clone();
+            tokio::spawn(async move {
+                use tokio::io::AsyncReadExt;
+                const MAX_STDERR: usize = 4096;
+                let mut buf = [0u8; 1024];
+                while let Ok(n) = err_pipe.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut guard = tail.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.extend_from_slice(&buf[..n]);
+                    if guard.len() > MAX_STDERR {
+                        let drop_n = guard.len() - MAX_STDERR;
+                        guard.drain(..drop_n);
+                    }
+                }
+            });
+        }
 
         let (etx, erx) = mpsc::unbounded_channel();
-        let conn = ipc::connect(&ipc_path, etx).await?;
+        let conn = match ipc::connect(&ipc_path, etx).await {
+            Ok(conn) => conn,
+            Err(e) => {
+                let msg = String::from_utf8_lossy(&stderr_tail.lock().unwrap_or_else(|e| e.into_inner()))
+                    .trim()
+                    .to_owned();
+                if !msg.is_empty() {
+                    tracing::warn!(stderr = %msg, "mpv 启动或连接 IPC 失败");
+                }
+                return Err(e);
+            }
+        };
         if let Some(text) = enhance.notice {
             let _ = conn.command(json!(["show-text", text, 5000]));
         }

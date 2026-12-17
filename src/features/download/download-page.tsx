@@ -462,7 +462,7 @@ function GroupRow({ primary, sources }: { primary: DownloadTask; sources: Downlo
           <span aria-hidden className="size-9" />
         )}
         <ResetSlot task={primary} />
-        <RemoveDialog onConfirm={(deleteFiles) => act.mutate(() => ipc.removeDownload(primary.id, deleteFiles))} />
+        <RemoveDialog animeId={primary.animeId} onConfirm={(deleteFiles) => act.mutate(() => ipc.removeDownload(primary.id, deleteFiles))} />
       </div>
     </li>
   );
@@ -640,7 +640,7 @@ function TaskRow({ task }: { task: DownloadTask }) {
           <span aria-hidden className="size-9" />
         )}
         <ResetSlot task={task} />
-        <RemoveDialog onConfirm={(deleteFiles) => act.mutate(() => ipc.removeDownload(task.id, deleteFiles))} />
+        <RemoveDialog animeId={task.animeId} onConfirm={(deleteFiles) => act.mutate(() => ipc.removeDownload(task.id, deleteFiles))} />
       </div>
     </li>
   );
@@ -707,9 +707,21 @@ function IconAction({ label, onClick, children }: { label: string; onClick: () =
   );
 }
 
-function RemoveDialog({ onConfirm }: { onConfirm: (deleteFiles: boolean) => void }) {
+function useLibraryEpisodeCount(animeId: number | null): number {
+  const { data } = useQuery({
+    queryKey: queryKeys.library,
+    queryFn: ipc.listLibrary,
+    enabled: animeId != null,
+    staleTime: 60_000,
+  });
+  if (animeId == null || !data) return 0;
+  return data.find((e) => e.animeId === animeId)?.episodes ?? 0;
+}
+
+function RemoveDialog({ animeId, onConfirm }: { animeId: number | null; onConfirm: (deleteFiles: boolean) => void }) {
   const { t } = useTranslation();
   const [deleteFiles, setDeleteFiles] = useState(false);
+  const libraryCount = useLibraryEpisodeCount(animeId);
   return (
     <AlertDialog.Root onOpenChange={(o) => o && setDeleteFiles(false)}>
       <Tooltip content={t("download.remove")} side="top">
@@ -725,7 +737,10 @@ function RemoveDialog({ onConfirm }: { onConfirm: (deleteFiles: boolean) => void
           className={cn("fixed top-1/2 left-1/2 z-50 w-[min(440px,90vw)] -translate-x-1/2 -translate-y-1/2 animate-pop-in rounded-xl border border-border-strong bg-surface-2 p-6 shadow-pop", sheetOnMobile)}
         >
           <AlertDialog.Title className="text-base font-semibold">{t("download.removeTitle")}</AlertDialog.Title>
-          <AlertDialog.Description className="mt-2 text-[13px] text-fg-muted">{t("download.removeDesc")}</AlertDialog.Description>
+          <AlertDialog.Description className="mt-2 text-[13px] text-fg-muted">
+            {t("download.removeDesc")}
+            {libraryCount > 0 && ` ${t("download.removeLibraryHint", { count: libraryCount })}`}
+          </AlertDialog.Description>
           <label className="mt-4 flex cursor-pointer items-center gap-2.5 text-[13px]">
             <input type="checkbox" checked={deleteFiles} onChange={(e) => setDeleteFiles(e.target.checked)} className="size-4 accent-[var(--danger)]" />
             {t("download.removeFiles")}
@@ -792,9 +807,10 @@ function ConfirmSheet({ confirm, onClose }: { confirm: PendingConfirm; onClose: 
 }
 
 /** 删除任务抽屉：可勾选同时删除已下载的文件 */
-function RemoveSheet({ onConfirm, onClose }: { onConfirm: (deleteFiles: boolean) => void; onClose: () => void }) {
+function RemoveSheet({ animeId, onConfirm, onClose }: { animeId: number | null; onConfirm: (deleteFiles: boolean) => void; onClose: () => void }) {
   const { t } = useTranslation();
   const [deleteFiles, setDeleteFiles] = useState(false);
+  const libraryCount = useLibraryEpisodeCount(animeId);
   return (
     <Sheet
       open
@@ -819,7 +835,10 @@ function RemoveSheet({ onConfirm, onClose }: { onConfirm: (deleteFiles: boolean)
         </>
       }
     >
-      <p className="text-sm leading-relaxed text-fg-muted">{t("download.removeDesc")}</p>
+      <p className="text-sm leading-relaxed text-fg-muted">
+        {t("download.removeDesc")}
+        {libraryCount > 0 && ` ${t("download.removeLibraryHint", { count: libraryCount })}`}
+      </p>
       <label className="mt-3 flex min-h-11 items-center gap-3 text-[15px]">
         <input type="checkbox" checked={deleteFiles} onChange={(e) => setDeleteFiles(e.target.checked)} className="size-5 accent-[var(--danger)]" />
         {t("download.removeFiles")}
@@ -1001,7 +1020,7 @@ function MobileTaskCard({ task }: { task: DownloadTask }) {
         )}
       </Sheet>
       {sheet?.kind === "confirm" && <ConfirmSheet confirm={sheet.confirm} onClose={close} />}
-      {sheet?.kind === "remove" && <RemoveSheet onClose={close} onConfirm={(deleteFiles) => run(() => ipc.removeDownload(task.id, deleteFiles))} />}
+      {sheet?.kind === "remove" && <RemoveSheet animeId={task.animeId} onClose={close} onConfirm={(deleteFiles) => run(() => ipc.removeDownload(task.id, deleteFiles))} />}
     </li>
   );
 }
@@ -1125,7 +1144,7 @@ function MobileGroupCard({ primary, sources }: { primary: DownloadTask; sources:
         </div>
       </Sheet>
       {sheet?.kind === "confirm" && <ConfirmSheet confirm={sheet.confirm} onClose={close} />}
-      {sheet?.kind === "remove" && <RemoveSheet onClose={close} onConfirm={(deleteFiles) => run(() => ipc.removeDownload(primary.id, deleteFiles))} />}
+      {sheet?.kind === "remove" && <RemoveSheet animeId={primary.animeId} onClose={close} onConfirm={(deleteFiles) => run(() => ipc.removeDownload(primary.id, deleteFiles))} />}
     </li>
   );
 }

@@ -90,8 +90,8 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 # 托盘按 DPI 加载 exe 内嵌图标（tray_icon::Icon::from_resource）；版本须与 tauri 依赖的一致，否则类型对不上会编译失败
 tray-icon = { version = "0.24", default-features = false, optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# 本地路径隔离校验：通过 statfs 识别 SMB/NFS/AFP/WebDAV 等远程挂载卷
+[target.'cfg(unix)'.dependencies]
+# 本地路径隔离校验（macOS statfs）与目录写权限预检（Unix access）
 libc = "0.2"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]

@@ -316,8 +316,12 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
     }
     if (cur.mode === "seek") {
       const fb = feedback;
-      if (v && fb?.kind === "seek") v.currentTime = fb.target;
-      flash(fb, 300);
+      if (e.type !== "pointercancel") {
+        if (v && fb?.kind === "seek") v.currentTime = fb.target;
+        flash(fb, 300);
+      } else {
+        flash(null, 0);
+      }
       return;
     }
     if (cur.mode === "brightness" || cur.mode === "volume") {
@@ -543,7 +547,7 @@ export function TouchControls(p: TouchControlsProps) {
       };
       const up = (ev: PointerEvent) => {
         const v = p.video.current;
-        if (v && Number.isFinite(v.duration)) v.currentTime = at(ev) * v.duration;
+        if (ev.type !== "pointercancel" && v && Number.isFinite(v.duration)) v.currentTime = at(ev) * v.duration;
         setScrub(null);
         el.removeEventListener("pointermove", move);
         el.removeEventListener("pointerup", up);
