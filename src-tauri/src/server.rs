@@ -204,18 +204,22 @@ fn resolve_client_ip(peer: IpAddr, headers: &axum::http::HeaderMap, trust_proxy:
     if !trust_all && !trusted_ips.contains(&peer) {
         return peer;
     }
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        let chain: Vec<IpAddr> = xff.split(',').filter_map(|s| s.trim().parse::<IpAddr>().ok()).collect();
-        if !chain.is_empty() {
-            if trust_all {
-                return chain[0];
-            }
-            // 从右往左跳过受信任的代理，取最右侧的真实客户端 IP
-            if let Some(&ip) = chain.iter().rev().find(|ip| !trusted_ips.contains(ip)) {
-                return ip;
-            }
+    let chain: Vec<IpAddr> = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+        .collect();
+    if !chain.is_empty() {
+        if trust_all {
             return chain[0];
         }
+        // 从右往左跳过受信任的代理，取最右侧的真实客户端 IP
+        if let Some(&ip) = chain.iter().rev().find(|ip| !trusted_ips.contains(ip)) {
+            return ip;
+        }
+        return chain[0];
     }
     if let Some(ip) = headers
         .get("x-real-ip")
@@ -644,6 +648,12 @@ mod tests {
         assert_eq!(
             resolve_client_ip(peer, &h, Some("127.0.0.1, 10.0.0.2")),
             "203.0.113.9".parse::<IpAddr>().unwrap()
+        );
+        // 多个 X-Forwarded-For 头按顺序合并，从右往左跳过受信任代理
+        h.append("x-forwarded-for", HeaderValue::from_static("198.51.100.9, 10.0.0.2"));
+        assert_eq!(
+            resolve_client_ip(peer, &h, Some("127.0.0.1, 10.0.0.2")),
+            "198.51.100.9".parse::<IpAddr>().unwrap()
         );
         // 没有 X-Forwarded-For 时回退 X-Real-IP
         h.remove("x-forwarded-for");

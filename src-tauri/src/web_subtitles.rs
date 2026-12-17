@@ -256,7 +256,8 @@ pub async fn load(cache: &Path, media_id: i64, video: &Path, id: &str) -> AppRes
     }
     let done_marker = dir.join(DONE_MARKER);
     if tokio::fs::try_exists(&done_marker).await.unwrap_or(false) {
-        return Err(AppError::NotFound);
+        // extract_all 先落盘各轨道文件再原子写入 .done；若 .done 刚出现，复查缓存即可避免与并发抽取竞态
+        return read_cached(&dir, number).await.ok_or(AppError::NotFound);
     }
     let file_lock = extract_lock_for(&dir);
     let _lock = file_lock.lock().await;
@@ -265,7 +266,7 @@ pub async fn load(cache: &Path, media_id: i64, video: &Path, id: &str) -> AppRes
         return Ok(hit);
     }
     if tokio::fs::try_exists(&done_marker).await.unwrap_or(false) {
-        return Err(AppError::NotFound);
+        return read_cached(&dir, number).await.ok_or(AppError::NotFound);
     }
     let (v, d) = (video.to_path_buf(), dir.clone());
     extract(move || extract_all(&v, &d)).await?;

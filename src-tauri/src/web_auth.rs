@@ -219,15 +219,12 @@ impl Auth {
         if !ok {
             return Ok(None);
         }
-        // 确认验证期间密码没有被修改
-        let current_gen = match &*self.source.read().await {
-            Source::Db(Some(s)) => Some(s.generation),
-            _ => None,
-        };
-        if current_gen != Some(generation) {
-            return Ok(None);
+        // 持读锁复核代次并写入会话，防止并发修改密码在窗口期与旧代次会话删除交错（与 issue_session 一致）
+        let source = self.source.read().await;
+        match &*source {
+            Source::Db(Some(s)) if s.generation == generation => self.store_session(generation).await.map(Some),
+            _ => Ok(None),
         }
-        self.store_session(generation).await.map(Some)
     }
 
     pub async fn issue_session(&self) -> AppResult<String> {
