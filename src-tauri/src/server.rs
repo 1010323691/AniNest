@@ -175,10 +175,56 @@ fn sse_event(name: &'static str) -> Event {
     Event::default().event(name).data(name)
 }
 
+const TRUST_PROXY_ENV: &str = "ANINEST_TRUST_PROXY";
+
 fn client_ip(req: &Request) -> IpAddr {
-    req.extensions()
+    let peer = req
+        .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map_or(IpAddr::from([0, 0, 0, 0]), |c| c.0.ip())
+        .map_or(IpAddr::from([0, 0, 0, 0]), |c| c.0.ip());
+    let trusted = std::env::var(TRUST_PROXY_ENV).ok();
+    resolve_client_ip(peer, req.headers(), trusted.as_deref())
+}
+
+/// 解析客户端 IP：仅在配置了 `ANINEST_TRUST_PROXY` 且直连来源受信任时读取 `X-Forwarded-For` / `X-Real-IP`。
+/// `ANINEST_TRUST_PROXY` 支持 `1`/`true`/`*`（信任所有反代来源）或逗号分隔的代理 IP 列表（如 `127.0.0.1,::1,172.17.0.1`）。
+fn resolve_client_ip(peer: IpAddr, headers: &axum::http::HeaderMap, trust_proxy: Option<&str>) -> IpAddr {
+    let Some(raw) = trust_proxy.map(str::trim).filter(|v| !v.is_empty()) else {
+        return peer;
+    };
+    if raw.eq_ignore_ascii_case("0") || raw.eq_ignore_ascii_case("false") || raw.eq_ignore_ascii_case("off") {
+        return peer;
+    }
+    let trust_all = raw == "1" || raw == "*" || raw.eq_ignore_ascii_case("true");
+    let trusted_ips: Vec<IpAddr> = if trust_all {
+        Vec::new()
+    } else {
+        raw.split(',').filter_map(|s| s.trim().parse::<IpAddr>().ok()).collect()
+    };
+    if !trust_all && !trusted_ips.contains(&peer) {
+        return peer;
+    }
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        let chain: Vec<IpAddr> = xff.split(',').filter_map(|s| s.trim().parse::<IpAddr>().ok()).collect();
+        if !chain.is_empty() {
+            if trust_all {
+                return chain[0];
+            }
+            // 从右往左跳过受信任的代理，取最右侧的真实客户端 IP
+            if let Some(&ip) = chain.iter().rev().find(|ip| !trusted_ips.contains(ip)) {
+                return ip;
+            }
+            return chain[0];
+        }
+    }
+    if let Some(ip) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<IpAddr>().ok())
+    {
+        return ip;
+    }
+    peer
 }
 
 fn cookie<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
@@ -578,5 +624,29 @@ mod tests {
         h.insert(header::COOKIE, HeaderValue::from_static("a=1; aninest_session=x.y; b=2"));
         assert_eq!(cookie(&h, COOKIE), Some("x.y"));
         assert_eq!(cookie(&h, "c"), None);
+    }
+
+    #[test]
+    fn resolves_client_ip_only_for_trusted_proxies() {
+        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9, 10.0.0.2"));
+        h.insert("x-real-ip", HeaderValue::from_static("198.51.100.4"));
+
+        // 默认不信任代理头，防伪造
+        assert_eq!(resolve_client_ip(peer, &h, None), peer);
+        assert_eq!(resolve_client_ip(peer, &h, Some("false")), peer);
+        // 信任所有反代时取最左客户端 IP
+        assert_eq!(resolve_client_ip(peer, &h, Some("true")), "203.0.113.9".parse::<IpAddr>().unwrap());
+        // 信任指定代理列表时，直连非受信任代理则忽略代理头
+        assert_eq!(resolve_client_ip(peer, &h, Some("10.0.0.2")), peer);
+        // 直连和末跳均在受信任列表时跳过受信任代理取真实 IP
+        assert_eq!(
+            resolve_client_ip(peer, &h, Some("127.0.0.1, 10.0.0.2")),
+            "203.0.113.9".parse::<IpAddr>().unwrap()
+        );
+        // 没有 X-Forwarded-For 时回退 X-Real-IP
+        h.remove("x-forwarded-for");
+        assert_eq!(resolve_client_ip(peer, &h, Some("127.0.0.1")), "198.51.100.4".parse::<IpAddr>().unwrap());
     }
 }

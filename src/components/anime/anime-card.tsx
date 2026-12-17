@@ -1,4 +1,3 @@
-import { useIsOnlineMode } from "@/hooks/useWatchMode";
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { ExternalLink, Heart, Info, Pause, Play, Star, Trash2 } from "lucide-react";
 import { Link, useNavigate } from "react-router";
@@ -8,7 +7,7 @@ import { Cover } from "./cover";
 import { FollowButton } from "./follow-button";
 import { useFollowAction } from "./follow-action";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { UnfollowDialog } from "./unfollow-dialog";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
 import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
 import { useLongPress } from "@/hooks/useLongPress";
@@ -202,13 +201,13 @@ type FollowAction = ReturnType<typeof useFollowAction>;
 
 /** 长按卡片（或点已追番的爱心）弹出的操作表 */
 function CardActions({ anime, followed, follow, open, onOpenChange }: { anime: AnimeSummary; followed: boolean; follow: FollowAction; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const online = useIsOnlineMode();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { data: subs } = useSubscriptions();
   const sub = followed ? subs?.find((s) => s.animeId === anime.id) : undefined;
   const update = useUpdateSubscription();
   const unsubscribe = useUnsubscribe();
+  const [confirming, setConfirming] = useState(false);
   const title = displayName(anime);
   const close = () => onOpenChange(false);
   const meta = [anime.score != null ? `★ ${anime.score.toFixed(1)}` : null, anime.airDate?.slice(0, 7).replace("-", ".")].filter(Boolean).join(" · ");
@@ -269,26 +268,34 @@ function CardActions({ anime, followed, follow, open, onOpenChange }: { anime: A
             {t("player.openBangumi")}
           </SheetItem>
           {sub && (
-            <ConfirmDialog
-              trigger={
-                // 作为 Radix 触发器需要原生按钮接收 onClick / ref，外观与 SheetItem 一致
-                <button type="button" className="flex min-h-[52px] w-full items-center gap-3 text-left text-base text-danger active:bg-surface-3 [&_svg]:size-5">
-                  <Trash2 />
-                  {t("follow.unfollow")}
-                </button>
-              }
-              title={t("follow.unfollowConfirmTitle", { name: title })}
-              description={t(online ? "follow.unfollowOnlineDesc" : "follow.unfollowDeleteDesc")}
-              confirmLabel={t(online ? "follow.unfollow" : "follow.unfollowConfirm")}
+            <SheetItem
               danger
-              onConfirm={() => {
+              disabled={unsubscribe.isPending}
+              onSelect={() => {
                 close();
-                unsubscribe.mutate(sub);
+                setConfirming(true);
               }}
-            />
+            >
+              <Trash2 />
+              {unsubscribe.isPending ? t("follow.unfollowing") : t("follow.unfollow")}
+            </SheetItem>
           )}
         </div>
       </Sheet>
+      {sub && (
+        <UnfollowDialog
+          name={title}
+          open={confirming}
+          onOpenChange={setConfirming}
+          pending={unsubscribe.isPending}
+          onConfirm={(opts) => {
+            void unsubscribe.mutateAsync({ sub, deleteLibrary: opts?.deleteLibrary }).then(
+              () => setConfirming(false),
+              () => {},
+            );
+          }}
+        />
+      )}
     </>
   );
 }

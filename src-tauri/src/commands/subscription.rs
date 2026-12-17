@@ -234,7 +234,12 @@ pub async fn switch_group(state: &Host, id: i64, group: Option<String>, version:
 
 /// 取消追番：移除这部番的下载任务并删除已下载的文件，清理媒体库已登记的该番视频及外挂字幕，最后删除订阅。
 /// 任一下载任务删不掉（例如下载内核未运行）时整体中止，订阅保留，可以稍后重试。
-pub async fn unsubscribe(state: &Host, id: i64, expected_mode: Option<crate::config::WatchMode>) -> AppResult<()> {
+pub async fn unsubscribe(
+    state: &Host,
+    id: i64,
+    expected_mode: Option<crate::config::WatchMode>,
+    delete_library: Option<bool>,
+) -> AppResult<()> {
     let _effects = state.gate.effects.read().await;
     // 先等正在进行的入库结束，避免等大文件复制时占用刷新锁
     let _downloads_guard = state.download_cleanup_lock.lock().await;
@@ -245,14 +250,15 @@ pub async fn unsubscribe(state: &Host, id: i64, expected_mode: Option<crate::con
     {
         return Err(crate::core::AppError::conflict_t("watchModeChanged", "追番模式已切换，请重新确认取消追番"));
     }
-    unsubscribe_locked(state, id).await
+    unsubscribe_locked(state, id, delete_library.unwrap_or(false)).await
 }
 
-pub(super) async fn unsubscribe_locked(state: &Host, id: i64) -> AppResult<()> {
+pub(super) async fn unsubscribe_locked(state: &Host, id: i64, delete_library: bool) -> AppResult<()> {
     let svc = SubscriptionService::live(state);
     let anime_id = svc.get(id).await?.anime_id;
+    let library_dir = state.settings.read().await.storage.library_dir.clone();
     if state.settings.read().await.general.watch_mode == crate::config::WatchMode::Online {
-        return unsubscribe_only(state, &svc, id).await;
+        return unsubscribe_only(state, &svc, id, anime_id, delete_library, &library_dir).await;
     }
     let tasks: Vec<(i64, bool)> =
         sqlx::query_as("SELECT id, attempts > 0 AND info_hash IS NOT NULL FROM download_task WHERE subscription_id = ? OR anime_id = ?")
@@ -266,11 +272,19 @@ pub(super) async fn unsubscribe_locked(state: &Host, id: i64) -> AppResult<()> {
             "下载内核未运行，暂时无法删除这部番已下载的文件，请稍后再取消追番".into(),
         ));
     }
+    // 预检媒体库目录写权限：删不掉时直接中止，避免先删掉下载任务留下无法清理的库文件
+    Library { db: &state.db }.check_delete_anime(anime_id, &library_dir).await?;
     for (task, _) in tasks {
         remove_task(state, task, true).await?;
     }
-    let library_dir = state.settings.read().await.storage.library_dir.clone();
-    let removed = Library { db: &state.db }.delete_anime(anime_id, &library_dir).await?;
+    let removed = match (Library { db: &state.db }).delete_anime(anime_id, &library_dir).await {
+        Ok(n) => n,
+        Err(e) => {
+            state.emit(EVENT_DOWNLOADS_CHANGED);
+            state.emit(EVENT_LIBRARY_CHANGED);
+            return Err(e);
+        }
+    };
     svc.unsubscribe(id).await?;
     tracing::info!(id, anime_id, removed, "已取消追番并清理文件");
     state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
@@ -280,9 +294,20 @@ pub(super) async fn unsubscribe_locked(state: &Host, id: i64) -> AppResult<()> {
 }
 
 /// 修改订阅设置；改了选源偏好时，尚未开始下载的集按新偏好重新选择。
-/// 在线追番模式的取消追番：只解除订阅。正式库文件、观看记录与正在进行的在线播放保留；
+/// 在线追番模式的取消追番：默认只解除订阅。正式库文件、观看记录与正在进行的在线播放保留；
+/// 若用户勾选了同时删除媒体库文件（`delete_library`），则预检并清理已登记的库内文件。
 /// 未派发的自动任务撤销，已派发未完成的任务停止传输并解除自动调度归属（下载页仍可手动管理），切回资源库模式也不会补下
-async fn unsubscribe_only(state: &Host, svc: &SubscriptionService<'_>, id: i64) -> AppResult<()> {
+async fn unsubscribe_only(
+    state: &Host,
+    svc: &SubscriptionService<'_>,
+    id: i64,
+    anime_id: i64,
+    delete_library: bool,
+    library_dir: &std::path::Path,
+) -> AppResult<()> {
+    if delete_library {
+        Library { db: &state.db }.check_delete_anime(anime_id, library_dir).await?;
+    }
     let tasks: Vec<(i64, Option<String>, bool, bool)> =
         sqlx::query_as("SELECT id, info_hash, attempts > 0 AND (state <> 'queued' OR dispatched_at IS NOT NULL), completed_at IS NOT NULL FROM download_task WHERE subscription_id = ?")
             .bind(id)
@@ -309,11 +334,25 @@ async fn unsubscribe_only(state: &Host, svc: &SubscriptionService<'_>, id: i64) 
             .execute(&state.db)
             .await?;
     }
+    let mut removed = 0;
+    if delete_library {
+        removed = match (Library { db: &state.db }).delete_anime(anime_id, library_dir).await {
+            Ok(n) => n,
+            Err(e) => {
+                state.emit(EVENT_DOWNLOADS_CHANGED);
+                state.emit(EVENT_LIBRARY_CHANGED);
+                return Err(e);
+            }
+        };
+    }
     // 任务的订阅与资源引用随订阅删除置空（外键 ON DELETE SET NULL），detached 防止按番剧回退查询时再被调度
     svc.unsubscribe(id).await?;
-    tracing::info!(id, "在线追番模式：已取消追番，保留文件与观看记录");
+    tracing::info!(id, anime_id, removed, delete_library, "在线追番模式：已取消追番");
     state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
     state.emit(EVENT_DOWNLOADS_CHANGED);
+    if delete_library {
+        state.emit(EVENT_LIBRARY_CHANGED);
+    }
     Ok(())
 }
 
@@ -655,7 +694,7 @@ pub(crate) mod tests {
         let cleanup = host.download_cleanup_lock.lock().await;
         let task = tokio::spawn({
             let host = host.clone();
-            async move { unsubscribe(&host, 1, None).await }
+            async move { unsubscribe(&host, 1, None, None).await }
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!task.is_finished(), "整理未结束时取消追番不应完成");
@@ -693,7 +732,7 @@ pub(crate) mod tests {
             .expect("media");
 
         host.settings.write().await.storage.library_dir = tmp.path().join("lib");
-        unsubscribe(&host, 1, None).await.expect("unsubscribe");
+        unsubscribe(&host, 1, None, None).await.expect("unsubscribe");
         let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription")
             .fetch_one(&host.db)
             .await
@@ -701,6 +740,76 @@ pub(crate) mod tests {
         let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_file").fetch_one(&host.db).await.expect("count");
         assert_eq!((subs, files), (0, 0));
         assert!(!file.exists(), "取消追番时清理媒体库文件");
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_online_can_optionally_delete_library_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let host = host(tmp.path()).await;
+        let file = tmp.path().join("lib").join("番").join("01.mkv");
+        std::fs::create_dir_all(file.parent().expect("dir")).expect("mkdir");
+        std::fs::write(&file, b"x").expect("write");
+        sqlx::raw_sql("INSERT INTO anime (id, name, name_cn) VALUES (1, 'n', '番'); INSERT INTO subscription (id, anime_id, keyword) VALUES (1, 1, '番');")
+            .execute(&host.db)
+            .await
+            .expect("seed");
+        sqlx::query("INSERT INTO media_file (anime_id, title, episode, path, size, source) VALUES (1, '番', 1, ?, 1, 'download')")
+            .bind(file.to_string_lossy().to_string())
+            .execute(&host.db)
+            .await
+            .expect("media");
+
+        {
+            let mut s = host.settings.write().await;
+            s.general.watch_mode = crate::config::WatchMode::Online;
+            s.storage.library_dir = tmp.path().join("lib");
+        }
+        unsubscribe(&host, 1, Some(crate::config::WatchMode::Online), Some(true))
+            .await
+            .expect("unsubscribe online with library delete");
+        let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription").fetch_one(&host.db).await.expect("count");
+        let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_file").fetch_one(&host.db).await.expect("count");
+        assert_eq!((subs, files), (0, 0));
+        assert!(!file.exists(), "在线模式勾选删除库文件时应清理媒体库文件");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unsubscribe_prechecks_unwritable_library_before_removing_downloads() {
+        use std::os::unix::fs::PermissionsExt;
+        // root 用户绕过目录权限检查，跳过此权限测试
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let host = host(tmp.path()).await;
+        let dir = tmp.path().join("lib").join("番");
+        let file = dir.join("01.mkv");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(&file, b"x").expect("write");
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, name_cn) VALUES (1, 'n', '番');
+             INSERT INTO subscription (id, anime_id, keyword) VALUES (1, 1, '番');
+             INSERT INTO download_task (id, subscription_id, anime_id, title, torrent_url, tag, save_path, state, attempts) VALUES (10, 1, 1, 'ep1', 'magnet:?xt=urn:btih:0000000000000000000000000000000000000001', 't10', '/tmp', 'queued', 0);",
+        )
+        .execute(&host.db)
+        .await
+        .expect("seed");
+        sqlx::query("INSERT INTO media_file (anime_id, title, episode, path, size, source) VALUES (1, '番', 1, ?, 1, 'download')")
+            .bind(file.to_string_lossy().to_string())
+            .execute(&host.db)
+            .await
+            .expect("media");
+        host.settings.write().await.storage.library_dir = tmp.path().join("lib");
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod 555");
+        let err = unsubscribe(&host, 1, None, None).await.expect_err("should fail precheck");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("restore perms");
+
+        assert!(err.to_string().contains("PUID/PGID"), "报错应提示 PUID/PGID: {err}");
+        let tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_task").fetch_one(&host.db).await.expect("tasks");
+        let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription").fetch_one(&host.db).await.expect("subs");
+        assert_eq!((tasks, subs), (1, 1), "预检失败时不得删除下载任务或订阅");
     }
 
     #[tokio::test]

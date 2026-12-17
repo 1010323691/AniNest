@@ -587,7 +587,13 @@ rust::Vec<std::uint8_t> Session::stream_have(rust::Str hash, std::int32_t first,
   int const n = ti->num_pieces();
   if (first < 0) first = 0;
   if (last >= n) last = n - 1;
-  for (int i = first; i <= last; ++i) out.push_back(h.have_piece(lt::piece_index_t{i}) ? 1 : 0);
+  if (first > last) return out;
+  auto const st = h.status(lt::torrent_handle::query_pieces);
+  int const bits = st.pieces.size();
+  out.reserve(static_cast<std::size_t>(last - first + 1));
+  for (int i = first; i <= last; ++i) {
+    out.push_back(i < bits && st.pieces.get_bit(lt::piece_index_t{i}) ? 1 : 0);
+  }
   return out;
 }
 

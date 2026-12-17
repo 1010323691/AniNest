@@ -63,7 +63,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_anime" => discovery::get_anime, id: i64;
         "list_subscriptions" => subscription::list_subscriptions;
         "subscribe" => subscription::subscribe, anime_id: i64, range: Option<crate::subscription::service::EpisodeRange>;
-        "unsubscribe" => subscription::unsubscribe, id: i64, expected_mode: Option<crate::config::WatchMode>;
+        "unsubscribe" => subscription::unsubscribe, id: i64, expected_mode: Option<crate::config::WatchMode>, delete_library: Option<bool>;
         "prepare_subscribe" => subscription::prepare_subscribe, anime_id: i64;
         "draft_status" => subscription::draft_status, draft_id: i64;
         "confirm_subscribe" => subscription::confirm_subscribe, draft_id: i64, group: Option<String>, version: Option<String>, range: Option<crate::subscription::service::EpisodeRange>;

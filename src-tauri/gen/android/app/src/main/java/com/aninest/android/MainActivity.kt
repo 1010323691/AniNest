@@ -57,6 +57,7 @@ class MainActivity : TauriActivity() {
         confirmed = false
         connectivity.unregisterNetworkCallback(networks)
         setActive(false, false)
+        web?.evaluateJavascript("window.dispatchEvent(new CustomEvent('ani-network',{detail:{metered:${metered()},active:false}}))", null)
         super.onStop()
     }
     override fun onWebViewCreate(webView: WebView) {

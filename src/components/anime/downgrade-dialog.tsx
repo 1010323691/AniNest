@@ -93,9 +93,15 @@ export function DowngradePrompt({ sub }: { sub: Subscription | null }) {
         name={displayName(sub.anime)}
         open={confirming}
         onOpenChange={setConfirming}
-        onConfirm={() => {
-          setDismissed(true);
-          unsubscribe.mutate(sub);
+        pending={unsubscribe.isPending}
+        onConfirm={(opts) => {
+          void unsubscribe.mutateAsync({ sub, deleteLibrary: opts?.deleteLibrary }).then(
+            () => {
+              setDismissed(true);
+              setConfirming(false);
+            },
+            () => {},
+          );
         }}
       />
     </>

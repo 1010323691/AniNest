@@ -14,7 +14,7 @@ The image is published on GHCR: `ghcr.io/1010323691/aninest` (linux/amd64), so t
    |---|---|---|
    | `WEB_PORT` | 8686 | Web port |
    | `BT_PORT` | 6881 | BT listening port (tcp + udp), the same inside and outside the container; forwarding it on your router speeds up downloads, and the Downloads page shows whether the port is reachable from the internet |
-   | `PUID` / `PGID` | 1000 / 100 | User to run as; generated files are owned by this user |
+   | `PUID` / `PGID` | 1000 / 100 | User to run as; generated files are owned by this user. **Must match the owner of `MEDIA_DIR`**, otherwise organizing or deleting library files on unfollow will fail with permission denied |
    | `CONFIG_DIR` | `./config` | Database, settings, logs |
    | `MEDIA_DIR` | `./media` | Media root; `Downloads` (in progress) and `Anime` (organized shows) are created under it automatically |
    | `IMAGE` | `ghcr.io/1010323691/aninest:latest` | Image; use a versioned tag (e.g. `:0.2.0`) to pin that version |

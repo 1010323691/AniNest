@@ -5,8 +5,9 @@
 //!   一次扫描取出全部文字字幕轨；扫描时视频、音频数据只读块头就跳过
 //! - ASS 原样交给网页端的 JASSUB（libass）渲染；SRT/VTT 转成 WebVTT 交给原生 `<track>`
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Weak};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -18,11 +19,27 @@ use crate::mkv;
 
 const TEXT_SUBTITLE_EXTS: &[&str] = &["ass", "ssa", "srt", "vtt"];
 const FONT_EXTS: &[&str] = &["ttf", "otf", "ttc", "woff", "woff2"];
+/// 抽取完成标记（含「无此轨道」的情况），避免缺失轨道反复全盘扫描
+const DONE_MARKER: &str = ".done";
 
-/// 同时只跑一个抽取任务，免得 NAS 上多个扫描一起读盘
-static EXTRACT_LOCK: Mutex<()> = Mutex::const_new(());
+/// 按文件缓存目录加锁：不同视频可并行抽取字幕，同一视频的并发请求只扫描一次
+static EXTRACT_LOCKS: LazyLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 /// 一次抽取的上限：网络盘卡住时读取不会返回，超时后放开锁（阻塞线程无法取消），其他视频的字幕照常可用
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(180);
+
+fn extract_lock_for(dir: &Path) -> Arc<Mutex<()>> {
+    let mut map = EXTRACT_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(lock) = map.get(dir).and_then(Weak::upgrade) {
+        return lock;
+    }
+    if map.len() > 256 {
+        map.retain(|_, v| v.strong_count() > 0);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    map.insert(dir.to_path_buf(), Arc::downgrade(&lock));
+    lock
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -237,37 +254,47 @@ pub async fn load(cache: &Path, media_id: i64, video: &Path, id: &str) -> AppRes
     if let Some(hit) = read_cached(&dir, number).await {
         return Ok(hit);
     }
-    let _lock = EXTRACT_LOCK.lock().await;
-    // 排队期间别的请求可能已经抽好了
+    let done_marker = dir.join(DONE_MARKER);
+    if tokio::fs::try_exists(&done_marker).await.unwrap_or(false) {
+        return Err(AppError::NotFound);
+    }
+    let file_lock = extract_lock_for(&dir);
+    let _lock = file_lock.lock().await;
+    // 排队期间别的请求可能已经抽好了（或确认该轨道不存在）
     if let Some(hit) = read_cached(&dir, number).await {
         return Ok(hit);
+    }
+    if tokio::fs::try_exists(&done_marker).await.unwrap_or(false) {
+        return Err(AppError::NotFound);
     }
     let (v, d) = (video.to_path_buf(), dir.clone());
     extract(move || extract_all(&v, &d)).await?;
     read_cached(&dir, number).await.ok_or(AppError::NotFound)
 }
 
-/// 扫描一遍文件，把全部文字字幕轨写进缓存
+/// 扫描一遍文件，把全部文字字幕轨写进缓存，并写入完成标记
 fn extract_all(video: &Path, dir: &Path) -> AppResult<()> {
     let info = probe(video).ok_or(AppError::NotFound)?;
-    if info.subtitles.is_empty() {
-        return Ok(());
-    }
-    let numbers: Vec<u64> = info.subtitles.iter().map(|t| t.number).collect();
-    let started = std::time::Instant::now();
-    let mut cues = mkv::read_subtitles(&long_path(video), &info, &numbers)?;
-    tracing::info!(tracks = numbers.len(), ms = started.elapsed().as_millis() as u64, "已抽取内封字幕");
     std::fs::create_dir_all(dir)?;
-    for t in &info.subtitles {
-        let list = cues.remove(&t.number).unwrap_or_default();
-        let (text, format) = match t.codec {
-            mkv::TextCodec::Ass => (to_ass(&t.private, &list), Format::Ass),
-            mkv::TextCodec::Plain => (to_vtt(&list), Format::Vtt),
-        };
-        let tmp = dir.join(format!(".t{}.part", t.number));
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, track_file(dir, t.number, format))?;
+    if !info.subtitles.is_empty() {
+        let numbers: Vec<u64> = info.subtitles.iter().map(|t| t.number).collect();
+        let started = std::time::Instant::now();
+        let mut cues = mkv::read_subtitles(&long_path(video), &info, &numbers)?;
+        tracing::info!(tracks = numbers.len(), ms = started.elapsed().as_millis() as u64, "已抽取内封字幕");
+        for t in &info.subtitles {
+            let list = cues.remove(&t.number).unwrap_or_default();
+            let (text, format) = match t.codec {
+                mkv::TextCodec::Ass => (to_ass(&t.private, &list), Format::Ass),
+                mkv::TextCodec::Plain => (to_vtt(&list), Format::Vtt),
+            };
+            let tmp = dir.join(format!(".t{}.part", t.number));
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, track_file(dir, t.number, format))?;
+        }
     }
+    let tmp_done = dir.join(".done.part");
+    std::fs::write(&tmp_done, b"ok")?;
+    std::fs::rename(&tmp_done, dir.join(DONE_MARKER))?;
     Ok(())
 }
 
@@ -357,7 +384,8 @@ pub async fn attachments(cache: &Path, media_id: i64, video: &Path) -> AppResult
     let dir = cache_dir(cache, media_id, video).join("fonts");
     let done = dir.join(".done");
     if !done.exists() {
-        let _lock = EXTRACT_LOCK.lock().await;
+        let file_lock = extract_lock_for(&dir);
+        let _lock = file_lock.lock().await;
         if !done.exists() {
             let (v, d) = (video.to_path_buf(), dir.clone());
             extract(move || extract_fonts(&v, &d)).await?;

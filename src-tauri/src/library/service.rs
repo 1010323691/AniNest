@@ -684,7 +684,76 @@ impl Library<'_> {
         self.forget(id).await
     }
 
+    /// 预检取消追番时要删除的媒体库文件是否可删（父目录可写）。任一文件不可删时立刻报错，避免先删下载任务后半途失败。
+    pub async fn check_delete_anime(&self, anime_id: i64, library_dir: &Path) -> AppResult<()> {
+        let own: Vec<(String, bool)> = sqlx::query_as("SELECT path, trash_pending FROM media_file WHERE anime_id = ? AND deleted = 0")
+            .bind(anime_id)
+            .fetch_all(self.db)
+            .await?;
+        if own.is_empty() {
+            return Ok(());
+        }
+        let others: Vec<(String,)> = sqlx::query_as("SELECT path FROM media_file WHERE anime_id IS NOT ? AND deleted = 0")
+            .bind(anime_id)
+            .fetch_all(self.db)
+            .await?;
+        let root = library_dir.to_path_buf();
+        tokio::task::spawn_blocking(move || -> AppResult<()> {
+            let root = match std::fs::canonicalize(long_path(&root)) {
+                Ok(root) => root,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => {
+                    return Err(AppError::Platform(format!(
+                        "无法访问媒体库目录 {}：{e}。请检查目录权限或 Docker 的 PUID/PGID 配置",
+                        root.display()
+                    )));
+                }
+            };
+            let protected: HashSet<_> = others.iter().filter_map(|(p,)| std::fs::canonicalize(long_path(Path::new(p))).ok()).collect();
+            let mut checked_dirs = HashSet::new();
+            let mut unwritable = Vec::new();
+            for (original, was_pending) in own {
+                if was_pending {
+                    continue;
+                }
+                let path = long_path(Path::new(&original));
+                match std::fs::symlink_metadata(&path) {
+                    Ok(m) if m.is_file() => {}
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(e) => {
+                        unwritable.push(format!("{original}（{e}）"));
+                        continue;
+                    }
+                }
+                let file = match std::fs::canonicalize(&path) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        unwritable.push(format!("{original}（{e}）"));
+                        continue;
+                    }
+                };
+                if !file.starts_with(&root) || protected.contains(&file) {
+                    continue;
+                }
+                if let Some(parent) = file.parent() {
+                    let parent_buf = parent.to_path_buf();
+                    if checked_dirs.insert(parent_buf) && !dir_writable(parent) {
+                        unwritable.push(format!("{original}（所在目录 {} 无写权限）", parent.display()));
+                    }
+                }
+            }
+            if !unwritable.is_empty() {
+                return Err(AppError::Platform(format_delete_failures(&unwritable)));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| AppError::Platform(e.to_string()))?
+    }
+
     /// 取消追番时清理已登记的库内文件与直属字幕。库外文件只移除登记。
+    /// 逐个删除并收集失败项：已删文件照常移除登记，删不掉的保留登记并在最后统一报错。
     pub async fn delete_anime(&self, anime_id: i64, library_dir: &Path) -> AppResult<usize> {
         let own: Vec<(i64, String, bool)> = sqlx::query_as("SELECT id, path, trash_pending FROM media_file WHERE anime_id = ? AND deleted = 0")
             .bind(anime_id)
@@ -695,7 +764,7 @@ impl Library<'_> {
             .fetch_all(self.db)
             .await?;
         let root = library_dir.to_path_buf();
-        let (removed, observations) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        let (removed, deleted_ids, observations, failed) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
             let root = match std::fs::canonicalize(long_path(&root)) {
                 Ok(root) => Some(root),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -703,7 +772,9 @@ impl Library<'_> {
             };
             let protected: HashSet<_> = others.iter().filter_map(|(p,)| std::fs::canonicalize(long_path(Path::new(p))).ok()).collect();
             let mut removed = 0;
+            let mut deleted_ids = Vec::new();
             let mut observations = Vec::new();
+            let mut failed = Vec::new();
             for (id, original, was_pending) in own {
                 let observation = FileObservation::read(Path::new(&original), was_pending);
                 let pending = observation.trash_pending;
@@ -713,23 +784,50 @@ impl Library<'_> {
                 if pending {
                     continue;
                 }
-                let Some(root) = &root else { continue };
+                let Some(root) = &root else {
+                    deleted_ids.push(id);
+                    continue;
+                };
                 let path = long_path(Path::new(&original));
                 // 目录符号链接可以指向库外；登记路径变成符号链接或目录时也不删除其目标。
                 match std::fs::symlink_metadata(&path) {
                     Ok(m) if m.is_file() => {}
-                    Ok(_) => continue,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(e),
+                    Ok(_) => {
+                        deleted_ids.push(id);
+                        continue;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        deleted_ids.push(id);
+                        continue;
+                    }
+                    Err(e) => {
+                        failed.push(format!("{original}（{e}）"));
+                        continue;
+                    }
                 }
-                let file = std::fs::canonicalize(&path)?;
+                let file = match std::fs::canonicalize(&path) {
+                    Ok(file) => file,
+                    Err(e) => {
+                        failed.push(format!("{original}（{e}）"));
+                        continue;
+                    }
+                };
                 if file.starts_with(root) && !protected.contains(&file) {
-                    remove_with_subtitles(&file)?;
-                    removed += 1;
-                    prune_empty_dirs(file.parent(), root);
+                    match remove_with_subtitles(&file) {
+                        Ok(()) => {
+                            removed += 1;
+                            deleted_ids.push(id);
+                            prune_empty_dirs(file.parent(), root);
+                        }
+                        Err(e) => {
+                            failed.push(format!("{original}（{e}）"));
+                        }
+                    }
+                } else {
+                    deleted_ids.push(id);
                 }
             }
-            Ok((removed, observations))
+            Ok((removed, deleted_ids, observations, failed))
         })
         .await
         .map_err(|e| AppError::Platform(e.to_string()))??;
@@ -737,11 +835,16 @@ impl Library<'_> {
         for (id, path, observation) in observations {
             observation.save(&mut tx, id, &path).await?;
         }
-        sqlx::query("DELETE FROM media_file WHERE anime_id = ? AND trash_pending = 0")
-            .bind(anime_id)
-            .execute(&mut *tx)
-            .await?;
+        for id in deleted_ids {
+            sqlx::query("DELETE FROM media_file WHERE id = ? AND trash_pending = 0")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
+        if !failed.is_empty() {
+            return Err(AppError::Platform(format_delete_failures(&failed)));
+        }
         Ok(removed)
     }
 
@@ -1384,6 +1487,32 @@ fn remove_with_subtitles(file: &Path) -> std::io::Result<()> {
         }
     }
     std::fs::remove_file(long_path(file))
+}
+
+/// 检查目录是否可写（用于取消追番前预检能否删除目录内文件）
+fn dir_writable(dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(cstr) = std::ffi::CString::new(dir.as_os_str().as_bytes()) else {
+            return false;
+        };
+        unsafe { libc::access(cstr.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(long_path(dir)).map(|m| !m.permissions().readonly()).unwrap_or(false)
+    }
+}
+
+fn format_delete_failures(failed: &[String]) -> String {
+    let preview = failed.iter().take(3).cloned().collect::<Vec<_>>().join("；");
+    let more = if failed.len() > 3 {
+        format!(" 等共 {} 个文件", failed.len())
+    } else {
+        String::new()
+    };
+    format!("无法删除媒体库文件：{preview}{more}。请检查目录写权限或 Docker 的 PUID/PGID 配置")
 }
 
 /// 向上删除空目录，直到媒体库根目录（不含）

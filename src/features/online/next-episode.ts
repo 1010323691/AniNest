@@ -85,7 +85,10 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
       const target = await ipc.getEpisodeTarget(animeId, key);
       if (!live || target.kind !== "candidates") return;
       const chosen = sameRelease(candidate, target.candidates);
-      if (!chosen) return;
+      if (!chosen) {
+        if (!taking?.()) retry();
+        return;
+      }
       const result = await ipc.createStream(animeId, key, chosen.id, clientId, newIdemKey());
       if (result.kind !== "stream") return;
       if (!live) return release(result.lease);
