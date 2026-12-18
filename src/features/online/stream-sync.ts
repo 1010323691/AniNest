@@ -79,7 +79,18 @@ export function useStreamSync(video: RefObject<HTMLVideoElement | null>, src: st
       }, 1000);
     };
     const hold = (seek: boolean) => {
-      if (v.error || v.ended || playbackPaused(v)) return;
+      if (v.error || playbackPaused(v)) return;
+      // 片尾不再有后续帧，暂停会阻止浏览器发出 ended。若上次跳转仍在等帧，
+      // 从最后一帧前恢复，避免在精确终点调用 play() 导致从头重播。
+      if (v.currentTime >= v.duration - 0.05) {
+        if (recovering.has(v)) {
+          cancel();
+          if (v.currentTime >= v.duration) v.currentTime = Math.max(0, v.duration - 0.04);
+          void v.play().catch(() => {});
+        }
+        return;
+      }
+      if (v.ended) return;
       clear();
       const id = generation;
       const target = v.currentTime;

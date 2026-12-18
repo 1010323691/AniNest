@@ -319,8 +319,7 @@ async function run() {
   await post("mode", {mode:"noPeersOnce"});
   await click("revisit episode 2 for an empty swarm", () => episodeButton(2));
   await candidate();
-  await wait("episode 2 resumes before empty swarm", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12);
-  await video().play();
+  await wait("episode 2 resumes before empty swarm", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12 && !video().seeking && !video().paused && video().played.length);
   await wait("empty swarm preload dropped", async () => {
     const s = await state();
     return s.stalled.length && s.released.includes(s.stalled[0]);
@@ -335,8 +334,7 @@ async function run() {
   await post("mode", {mode:"bufferingNext"});
   await click("return to episode 2", () => episodeButton(2));
   await candidate();
-  await wait("episode 2 resumes", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12);
-  await video().play();
+  await wait("episode 2 resumes", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12 && !video().seeking && !video().paused && video().played.length);
   const nextButton = await wait("yellow next indicator", () => root().querySelector('[title="Buffering next episode"]'));
   const warming = await state();
   const held = Object.values(warming.leases).find(l => l.episodeKey === "ep:3" && !warming.released.includes(l.playbackId));

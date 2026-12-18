@@ -1,3 +1,4 @@
+import { playbackPaused } from "./stream-sync";
 import { useEffect, type RefObject } from "react";
 import { ipc } from "@/services/ipc";
 import { clientId } from "./online-store";
@@ -38,7 +39,7 @@ export function useStreamQuality(video: RefObject<HTMLVideoElement | null>, play
     };
     const waiting = () => {
       // Loading the first frame, paused buffering and seeks are not stalls.
-      if (phase !== "playing" || el.paused || el.seeking || el.ended) return;
+      if (phase !== "playing" || playbackPaused(el) || el.seeking || el.ended) return;
       account();
       waits++;
       phase = "waiting";
@@ -55,7 +56,10 @@ export function useStreamQuality(video: RefObject<HTMLVideoElement | null>, play
     el.addEventListener("playing", playing);
     el.addEventListener("waiting", waiting);
     el.addEventListener("seeking", idle);
-    const stops = ["pause", "ended", "error", "emptied"];
+    // 同步画面的内部暂停不结束等待计时，用户暂停仍立即结算。
+    const pause = () => { if (playbackPaused(el)) stop(); };
+    el.addEventListener("pause", pause);
+    const stops = ["ended", "error", "emptied"];
     for (const event of stops) el.addEventListener(event, stop);
     reporters.set(playbackId, stop);
     const timer = window.setInterval(report, 15_000);
@@ -63,6 +67,7 @@ export function useStreamQuality(video: RefObject<HTMLVideoElement | null>, play
       stop();
       reporters.delete(playbackId);
       window.clearInterval(timer);
+      el.removeEventListener("pause", pause);
       el.removeEventListener("playing", playing);
       el.removeEventListener("waiting", waiting);
       el.removeEventListener("seeking", idle);

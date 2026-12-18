@@ -1,3 +1,4 @@
+import { playbackPaused } from "./stream-sync";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { ipc } from "@/services/ipc";
 import type { Candidate, LeaseView, PlayCatalog } from "@/types/online";
@@ -111,7 +112,7 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
       }
       // Never drop a lease that the user is actively transferring to the foreground.
       if (taking?.()) return schedule(1500);
-      if (v && !v.paused && !v.ended && !v.seeking && ahead(v) < 2 && v.duration - v.currentTime > 4 && held.lease.phase !== "complete") {
+      if (v && !playbackPaused(v) && !v.ended && !v.seeking && ahead(v) < 2 && v.duration - v.currentTime > 4 && held.lease.phase !== "complete") {
         void discard();
         need = Math.min(60, need * 2);
         return retry();
