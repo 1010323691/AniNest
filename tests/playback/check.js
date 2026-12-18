@@ -137,6 +137,38 @@ async function checkOnlineSeek() {
 }
 
 async function run() {
+  const themeColor = () => document.querySelector('meta[name="theme-color"]').content;
+  const statusStyle = () => document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content;
+  const checkBlack = () => {
+    assert(themeColor() === "#000000" && statusStyle() === "black", "playback status bar");
+    assert(getComputedStyle(document.documentElement).backgroundColor === "rgb(0, 0, 0)", "playback background");
+  };
+  // 从主屏幕打开 /?picker=1#/anime/7。先从浅色详情页选源，不能从已有播放器换集代替。
+  if (new URLSearchParams(location.search).has("picker")) {
+    assert(navigator.standalone && matchMedia("(max-width: 767.98px)").matches, "iPhone standalone");
+    const select = async () => {
+      await click("episode on detail", () => byText(/Fixture EP2/));
+      await wait("picker on detail", () => document.querySelector("[data-source-picker]"));
+      assert(!root(), "no player before selection");
+      assert(themeColor() === "#ffffff" && statusStyle() === "default" &&
+        !document.documentElement.hasAttribute("data-player-black"), "picker keeps the light theme");
+      const overlay = document.querySelector("[data-source-overlay]");
+      assert(overlay?.classList.contains("bg-black/50"), "picker keeps its scrim");
+    };
+    await select();
+    await click("cancel picker", () => byText(/^Cancel$/));
+    await wait("cancel restores theme", () => !document.querySelector("[data-source-picker]") &&
+      themeColor() === "#ffffff" && statusStyle() === "default" && !history.state?.aninestPicker);
+    await select();
+    await candidate();
+    await wait("source opens player", () => video()?.readyState >= 2 && !document.querySelector("[data-source-picker]"));
+    checkBlack();
+    await click("enter fullscreen", () => root().querySelector('[aria-label="Full screen"]'));
+    await wait("immersive layout", () => root().dataset.layout === "immersive");
+    checkBlack();
+    passed.push("standalone picker, cancellation, first playback and fullscreen");
+    return;
+  }
   await click("open library file", () => byText(/(?:Play|Resume).*?(?:1|episode)/i));
   await wait("decode library file", () => video()?.readyState >= 2 && video().currentTime >= 5);
   if (new URLSearchParams(location.search).has("hold")) return checkHold();
@@ -150,18 +182,50 @@ async function run() {
     return;
   }
   const page = root();
-  const themeColor = () => document.querySelector('meta[name="theme-color"]').content;
-  const statusStyle = () => document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content;
-  const checkBlack = () => {
-    assert(themeColor() === "#000000" && statusStyle() === "black", "playback status bar");
-    assert(getComputedStyle(document.documentElement).backgroundColor === "rgb(0, 0, 0)", "playback background");
-  };
   if (matchMedia("(max-width: 767.98px)").matches) checkBlack();
   const wide = matchMedia("(min-width: 1024px)").matches;
   const thinBar = () => root().querySelector('[data-player-stage] [class~="h-0.5"][class~="bg-white/20"]');
   const checkSeek = () => assert(!thinBar() && root().querySelector('[data-player-stage] [role=slider]'), "progress only in controls");
   checkSeek();
   const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
+  // 触屏浏览器打开 /?fullscreen=1#/library/item?title=Fixture，模拟权限拒绝和页面缓存恢复。
+  if (new URLSearchParams(location.search).has("fullscreen")) {
+    assert(touch && page.dataset.layout === "page", "start in touch page layout");
+    const slot = root().querySelector("[data-video-slot]");
+    let requests = 0;
+    slot.requestFullscreen = async () => {
+      requests++;
+      throw new TypeError("fullscreen denied");
+    };
+    const enter = async () => {
+      await click("enter web fullscreen", () => root().querySelector('[aria-label="Full screen"]'));
+      await wait("web fallback", () => root().dataset.layout === "immersive" && history.state?.aninestPlayerFull);
+      checkBlack();
+    };
+    await enter();
+    if (document.fullscreenEnabled) assert(requests === 1, "native fullscreen attempted");
+    await click("exit fallback", () => root().querySelector('[aria-label="Exit fullscreen"]'));
+    await wait("exit without retry", () => root().dataset.layout === "page" && history.state?.aninestPlayer);
+    await enter();
+    window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
+    await wait("escape unwinds fullscreen", () => root().dataset.layout === "page" && history.state?.aninestPlayer);
+    history.back();
+    await wait("single back closes player", () => !root());
+    passed.push("fullscreen fallback, exit and escape history");
+    const reopen = async () => {
+      await click("reopen player", () => byText(/(?:Play|Resume).*?(?:1|episode)/i));
+      await wait("reopened inline", () => video()?.readyState >= 2 && root().dataset.layout === "page");
+    };
+    await reopen();
+    root().querySelector("[data-video-slot]").requestFullscreen = slot.requestFullscreen;
+    await enter();
+    window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:true}));
+    await wait("page hidden", () => !root());
+    window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted:true}));
+    await reopen();
+    passed.push("fullscreen reset after interruption");
+    return;
+  }
   if (touch && !document.fullscreenEnabled && page.dataset.layout !== "immersive") {
     const initialLayout = page.dataset.layout;
     await click("touch web fullscreen", () => root().querySelector('[aria-label="Full screen"]'));
@@ -170,11 +234,12 @@ async function run() {
     checkSeek();
     const stage = root().querySelector("[data-player-stage]").getBoundingClientRect();
     const screenHeight = innerWidth > innerHeight ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
-    const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
-    const status = standalone ? screenHeight - innerHeight : 0;
-    if (status >= 0 && status <= 80) {
-      assert(Math.abs(stage.top + status - (innerHeight - stage.bottom)) <= 1, "center on physical screen");
-    }
+    const screenWidth = innerWidth > innerHeight ? Math.max(screen.width, screen.height) : Math.min(screen.width, screen.height);
+    const apple = !/Android/i.test(navigator.userAgent) && (navigator.standalone ||
+      (CSS.supports("-webkit-touch-callout", "none") && matchMedia("(display-mode: standalone)").matches));
+    const gap = screenHeight - innerHeight;
+    const status = apple && Math.abs(screenWidth - innerWidth) <= 1 && gap > 0 && gap <= 80 ? gap : 0;
+    assert(Math.abs(stage.top + status - (innerHeight - stage.bottom)) <= 1, "center on physical screen");
     await click("leave touch fullscreen", () => root().querySelector('[aria-label="Exit fullscreen"]'));
     await wait("restore touch layout", () => root().dataset.layout === initialLayout);
     checkSeek();

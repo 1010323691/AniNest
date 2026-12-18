@@ -16,6 +16,7 @@ class MainActivity : TauriActivity() {
     private val prefs by lazy { getSharedPreferences("online", MODE_PRIVATE) }
     private var foreground = false
     private var web: WebView? = null
+    private var playbackFullscreen = false
     private var previous = false
     private var confirmed = false
     private val networks = object : ConnectivityManager.NetworkCallback() {
@@ -60,11 +61,24 @@ class MainActivity : TauriActivity() {
         web?.evaluateJavascript("window.dispatchEvent(new CustomEvent('ani-network',{detail:{metered:${metered()},active:false}}))", null)
         super.onStop()
     }
+    fun setPlaybackFullscreen(enabled: Boolean) {
+        if (playbackFullscreen == enabled) return
+        playbackFullscreen = enabled
+        web?.let { ViewCompat.requestApplyInsets(it) }
+    }
+
     override fun onWebViewCreate(webView: WebView) {
         super.onWebViewCreate(webView)
         web = webView
         ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            // Keep the controls and Media3 on the same centered viewport, even when
+            // portrait playback rotates 90° and the status bar becomes the left edge.
+            val bars = if (playbackFullscreen) {
+                val x = maxOf(safe.left, safe.right)
+                val y = maxOf(safe.top, safe.bottom)
+                androidx.core.graphics.Insets.of(x, y, x, y)
+            } else safe
             val params = v.layoutParams as? android.view.ViewGroup.MarginLayoutParams
             if (params != null && (params.topMargin != bars.top || params.bottomMargin != bars.bottom ||
                     params.leftMargin != bars.left || params.rightMargin != bars.right)) {

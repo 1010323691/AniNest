@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpToLine, ChevronsRight, Link2, PictureInPicture2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { androidPixelLimit, playerHost, playerPresentation, standaloneStatusBar } from "./player-presentation";
 import { beginSelection, useWebPlayer } from "./player-state";
 import { catalogItem, type PlayerItem } from "./player-catalog";
 import { OnlineMedia, type StreamActions } from "../online/online-media";
@@ -209,48 +210,40 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const [base, setBase] = usePlayerLayout();
   const [webFull, setWebFull] = useState(false);
   const [isFull, setIsFull] = useState(false);
-  // 原生控件的全屏只全屏 <video>，叠在上面的跳过按钮会看不到：隐藏原生全屏，改用全屏整个播放区域的按钮。
-  // macOS WKWebView 不支持标准 document.fullscreenEnabled，桌面端回退到 Tauri 窗口原生全屏 + 铺满布局
-  const hasDomFullscreen = !isAndroid && typeof document !== "undefined" && document.fullscreenEnabled;
-  const useWindowFullscreen = isDesktopShell && !hasDomFullscreen;
-  const canFullscreen = hasDomFullscreen || useWindowFullscreen;
   const wide = useMedia("(min-width: 1024px)");
   const large = useMedia("(min-width: 1680px)");
   // 触屏（手机、平板）：手势层 + 点击打开的控制层；手机竖屏另有通栏布局，横屏手机直接铺满
   const touch = useIsTouch();
   const mobile = useIsMobile();
   const shortLandscape = useMedia("(orientation: landscape) and (max-height: 499.98px)");
-  const phoneLandscape = touch && (shortLandscape || (isAndroid && wide));
-  // iPhone 不支持元素全屏和锁定方向：全屏时若屏幕仍是竖的（系统锁定了旋转），把整个播放器旋转 90° 铺成横屏，
-  // 和 App 播放器一样不用解锁旋转、不用把手机先横过来。手势坐标由 web-player-touch 换算
   const portraitViewport = useMedia("(orientation: portrait)");
-  const forceLandscape = touch && webFull && portraitViewport;
-  // 浏览器允许全屏却未切到横屏时，旋转全屏容器内的播放区，视频、手势和控件共用坐标。
-  const touchFullscreen = touch && hasDomFullscreen && isFull;
-  const rotateStage = touchFullscreen && portraitViewport;
-  const layout: PlayerLayout = webFull || phoneLandscape || touchFullscreen || (useWindowFullscreen && isFull) ? "immersive" : wide ? base : "page";
-  useAndroidFullscreen(!!file && layout === "immersive");
+  const host = playerHost(isAndroid, isDesktopShell, navigator.userAgent);
+  const {
+    hasDomFullscreen, useWindowFullscreen, touchFullscreen, immersive, rotateStage, forceLandscape,
+    measureWebFull, nativeFullscreen, fitAndroidPixels, blackChrome,
+  } = playerPresentation({
+    host, domEnabled: !!document.fullscreenEnabled, touch, mobile, wide, shortLandscape,
+    portrait: portraitViewport, open: !!file, webFull, isFull,
+  });
+  const canFullscreen = hasDomFullscreen || useWindowFullscreen;
+  const layout: PlayerLayout = immersive ? "immersive" : wide ? base : "page";
+  useAndroidFullscreen(nativeFullscreen);
   const [locked, setLocked] = useState(false);
   const [brightness, setBrightness] = useBrightness();
   const markWatched = useSetWatched();
   // 小窗：播放区滚出视口后浮到右下角继续播放；关掉后回到播放区再滚出去才会重新出现
   const scroller = useRef<HTMLDivElement>(null);
   const rotatedPhone = forceLandscape && mobile && !isAndroid;
-  const measureWebFull = touch && !isAndroid && !isFull && layout === "immersive" && !!file;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!measureWebFull || !el) return;
     const measure = () => {
       const { innerWidth, innerHeight } = window;
-      const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true
-        || window.matchMedia("(display-mode: standalone)").matches;
-      // iOS 主屏幕模式的状态栏在视口外。按物理屏幕方向取尺寸，排除分屏、窗口缩小等差值。
-      const { width, height } = window.screen;
-      const [screenWidth, screenHeight] = innerWidth > innerHeight
-        ? [Math.max(width, height), Math.min(width, height)]
-        : [Math.min(width, height), Math.max(width, height)];
-      const gap = screenHeight - innerHeight;
-      const statusBar = standalone && Math.abs(screenWidth - innerWidth) <= 1 && gap > 0 && gap <= 80 ? gap : 0;
+      const appleStandalone = host === "browser" && (
+        (navigator as Navigator & { standalone?: boolean }).standalone === true ||
+        (CSS.supports("-webkit-touch-callout", "none") && window.matchMedia("(display-mode: standalone)").matches)
+      );
+      const statusBar = standaloneStatusBar(appleStandalone, window.screen, innerWidth, innerHeight);
       el.style.setProperty("--player-short", `${innerWidth}px`);
       el.style.setProperty("--player-long", `${innerHeight}px`);
       el.style.setProperty("--player-status-bar", `${statusBar}px`);
@@ -265,7 +258,30 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       el.style.removeProperty("--player-long");
       el.style.removeProperty("--player-status-bar");
     };
-  }, [measureWebFull]);
+  }, [measureWebFull, host]);
+  // Android Chrome 会把全屏尺寸先向上取整为 CSS 像素，再向上取整为设备像素。
+  // 例如 2240×1080 @2.75 变为 2242×1081。用屏幕尺寸估算偶数像素边界，
+  // 只收紧与屏幕相符的全屏播放区，不改变分屏、缩放和原生 Android 的布局。
+  useLayoutEffect(() => {
+    const el = stage.current;
+    if (!fitAndroidPixels || !el) return;
+    const fit = () => {
+      const dpr = window.devicePixelRatio;
+      const viewport = window.visualViewport;
+      const width = androidPixelLimit(screen.width, viewport?.width ?? innerWidth, dpr, viewport?.scale);
+      const height = androidPixelLimit(screen.height, viewport?.height ?? innerHeight, dpr, viewport?.scale);
+      el.style.maxWidth = rotateStage ? height : width;
+      el.style.maxHeight = rotateStage ? width : height;
+      if (rotateStage) el.style.left = width || "100vw";
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => {
+      window.removeEventListener("resize", fit);
+      el.style.maxWidth = el.style.maxHeight = "";
+      if (rotateStage) el.style.left = "";
+    };
+  }, [fitAndroidPixels, rotateStage]);
   const slot = useRef<HTMLDivElement>(null);
   const [outOfView, setOutOfView] = useState(false);
   const [miniOff, setMiniOff] = useState(false);
@@ -273,7 +289,6 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const mini = !mobile && layout !== "immersive" && outOfView && !miniOff;
   // 黑底播放（网页全屏 / 横屏铺满 / 手机竖屏）时，状态栏和页面底色跟着变黑：
   // iPad 等设备的状态栏区域取 theme-color 与页面底色，浅色主题下会在视频上方露出一条白边
-  const blackChrome = !isAndroid && !!file && (layout === "immersive" || mobile);
   useLayoutEffect(() => {
     if (!blackChrome) return;
     const html = document.documentElement;
@@ -338,21 +353,33 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   }, [layout, file]);
 
   const fullscreen = () => {
+    if (touch && webFull && !document.fullscreenElement) {
+      leaveWebFull();
+      return;
+    }
     if (hasDomFullscreen) {
       // 全屏元素本身的 transform 受浏览器限制，触屏改为让外层占位进入全屏。
       const orientation = screen.orientation as (ScreenOrientation & { lock?: (o: string) => Promise<void> }) | undefined;
       if (document.fullscreenElement) {
         void document.exitFullscreen().catch(() => {});
-      } else
-        void (touch ? slot.current : stage.current)
-          ?.requestFullscreen()
+      } else {
+        const target = touch ? slot.current : stage.current;
+        if (!target) return;
+        void target.requestFullscreen()
           .then(() => {
-            if (touch) void orientation?.lock?.("landscape").catch(() => {});
+            if (touch && document.fullscreenElement === target) void orientation?.lock?.("landscape").catch(() => {});
           })
-          .catch(() => {});
+          .catch(() => {
+            // 浏览器声明支持全屏仍可能拒绝请求，旧会话的失败不能影响新播放。
+            if (target.isConnected && !document.fullscreenElement && useWebPlayer.getState().generation === generation) enterWebFull();
+          });
+      }
       return;
     }
-    if (!useWindowFullscreen) return;
+    if (!useWindowFullscreen) {
+      if (touch) enterWebFull();
+      return;
+    }
     void import("@tauri-apps/api/window")
       .then(async ({ getCurrentWindow }) => {
         const win = getCurrentWindow();
@@ -375,7 +402,9 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           .catch(() => {});
         return;
       }
-      if (!document.fullscreenElement) setWebFull(false);
+      if (document.fullscreenElement || useSourcePicker.getState().target) return;
+      if (panelPushed.current) setPanel(null);
+      else leaveWebFull();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -480,6 +509,20 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     );
     window.history.go(-n);
   };
+  const enterWebFull = () => {
+    if (touch && !fullPushed.current) {
+      window.history.pushState({ aninestPlayerFull: true }, "");
+      fullPushed.current = true;
+    }
+    setWebFull(true);
+  };
+  const leaveWebFull = () => {
+    if (fullPushed.current) {
+      fullPushed.current = false;
+      goBack(1);
+    }
+    setWebFull(false);
+  };
   const setPanel = (next: TouchPanel | null) => {
     if (next && touch && !panelPushed.current) {
       window.history.pushState({ aninestPlayerPanel: true }, "");
@@ -494,6 +537,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const [lower, setLower] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!open_) {
+      setWebFull(false);
       setPanelState(null);
       panelPushed.current = false;
       fullPushed.current = false;
@@ -799,7 +843,6 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     }
     useSourcePicker.setState({ target });
   };
-  const immersive = layout === "immersive";
   const portrait = mobile && !immersive;
   const subtitleOptions = subs.tracks.length
     ? [{ value: SUB_OFF, label: t("player.subtitlesOff") }, ...subs.tracks.map((s) => ({ value: s.id, label: s.embedded ? t("player.subtitleEmbedded", { label: s.label }) : s.label }))]
@@ -977,21 +1020,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               subtitle={subs.selected}
               onSubtitle={chooseSubtitle}
               fullscreen={isFull || webFull}
-              onFullscreen={() => {
-                // Android 原生视频在 WebView 后面，须让两层一起进入沉浸布局。
-                if (hasDomFullscreen) fullscreen();
-                else {
-                  const on = !webFull;
-                  if (on && !fullPushed.current) {
-                    window.history.pushState({ aninestPlayerFull: true }, "");
-                    fullPushed.current = true;
-                  } else if (!on && fullPushed.current) {
-                    fullPushed.current = false;
-                    goBack(1);
-                  }
-                  setWebFull(on);
-                }
-              }}
+              onFullscreen={fullscreen}
               episodes={slots}
               currentId={file.id}
               onPlayEpisode={playFile}

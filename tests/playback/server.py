@@ -40,7 +40,7 @@ def command(cmd, arg):
     if cmd == "local_episode_available":
         return arg["episodeKey"] == "ep:1"
     if cmd == "get_anime":
-        return dict(id=7, name="Fixture", tags=[], episodes=[], eps=3)
+        return dict(id=7, name="Fixture", nameCn="Fixture", tags=[], episodes=[], eps=3)
     if cmd == "get_play_catalog":
         return dict(animeId=7, episodes=episodes)
     if cmd == "get_episode_target":

@@ -311,6 +311,22 @@
   max-height: 90vw;
 }
 
+/* iOS 主屏幕会把 fixed 遮罩的颜色保留到播放页。让遮罩只覆盖页面，
+   状态栏单独从页面底色取相同的 50% 黑色，播放器打开时交回黑底。 */
+@media (display-mode: standalone) {
+  @supports (-webkit-touch-callout: none) {
+    body > [data-source-overlay] {
+      position: absolute;
+    }
+    html:not([data-player-black]) body:has(> [data-source-overlay]) {
+      background-color: color-mix(in srgb, var(--bg) 50%, black);
+    }
+    body:has(> [data-source-overlay]) > #root {
+      background-color: var(--bg);
+    }
+  }
+}
+
 /* iOS 主屏幕模式下，状态栏底色要固定在物理屏幕顶部，不跟播放区旋转。 */
 html[data-player-black],
 html[data-player-black] body {
