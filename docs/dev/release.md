@@ -130,9 +130,15 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
 
    客户端发现新版本时就把说明存进本地缓存，升级后离线也能显示；从没取到过（如跳过更新提示、离线手动安装）时，等下次联网启动再弹。发布后再改正文，没看过的用户会看到新内容。
 
-5. Docker 镜像（服务端版）：在 Mac 上执行 `bash scripts/docker-release.sh`。脚本把源码同步到 NAS（`ssh nas`，目录 `/volume1/docker/aninest/build`），在 NAS 上仅以版本号标签构建 linux/amd64 镜像，推送 `ghcr.io/1010323691/aninest:<版本>`，再通过 `docker buildx imagetools create` 在远端直接更新 `:latest` 标签，最后删掉 NAS 上的版本号本地标签。这样不会覆盖或删掉构建机上运行中 `aninest` 容器的本地 `:latest` 及其 `RepoDigest`；运行中的 AniNest 不会被直接替换，而是和其他用户一样在网页上看到新版本弹窗，点「立即更新」后由更新器从 GHCR 拉取（见 [NAS / Docker 部署](../guide/deploy.md#更新)）。若构建机上曾因手工构建导致运行镜像缺少 `RepoDigest`、更新器提示找不到新镜像，执行一次 `docker compose pull aninest && docker compose up -d aninest` 切回 GHCR 镜像即可恢复。网页版按 GHCR 上 `latest` 镜像的版本标签判断新版本（推送即提示），更新说明同样取 Release 正文，Release 还没发时弹窗不带说明，所以最好先发 Release 再推镜像（可先跑 `--no-push` 预构建，发完 Release 后再推送）。
+5. Docker 镜像（服务端版）
 
-   首次使用前在 NAS 上登录 GHCR（token 只勾 `write:packages`）：`ssh -t nas 'docker login ghcr.io -u 1010323691'`；首次推送后到 GitHub 个人主页「Packages → aninest → Package settings」把可见性改为 Public。
+   在 Mac 上确认工作区干净，`src-tauri/Cargo.toml` 的版本与待发布的 GitHub Release 一致。脚本会同步工作区改动和未忽略的新文件到 NAS（`ssh nas`，目录 `/volume1/docker/aninest/build`）。**不要在旧版本上执行默认发布命令**，它会把 GHCR 的 `:latest` 指回旧版。
+
+   - 预构建（可选）运行 `/bin/bash scripts/docker-release.sh --no-push`。NAS 只构建并保留本地 linux/amd64 版本标签，不推送、不清理，也不验证 GHCR 写权限或 Buildx 改标能力。
+   - 首次发布前运行 `ssh -t nas 'docker login ghcr.io -u 1010323691'`（token 勾选 `write:packages`）。先发布 GitHub Release，网页更新弹窗才能读取更新说明。
+   - 正式发布运行 `/bin/bash scripts/docker-release.sh`。脚本检查 NAS 上的 `docker buildx imagetools create`，重新同步并构建，推送 `ghcr.io/1010323691/aninest:<版本>`，再在 GHCR 更新 `:latest`，成功后尝试删除 NAS 上的本地版本标签。若改标失败，版本标签可能已推送，需核对两个远端标签。首次推送后到 GitHub「Packages → aninest → Package settings」把可见性改为 Public。
+   - 验收时核对两个远端标签的 linux/amd64 镜像配置与版本，确认 NAS 上运行中的容器、本地 `:latest` 和 `RepoDigest` 未变。旧版网页应提示更新，点击「立即更新」后才由更新器拉取镜像（见 [NAS / Docker 部署](../guide/deploy.md#更新)）。若以前手工构建导致运行镜像缺少 `RepoDigest`，可执行 `docker compose pull aninest && docker compose up -d aninest` 切回 GHCR 镜像。
+   - 单独测试更新流程时，`/bin/bash scripts/docker-release.sh --tag test` **会推送** `:test`。不能与 `--no-push` 混用，测试标签不能用 `latest` 或当前版本号。
 
 `latest.json` 的 `url` 指向 `releases/download/v<版本>/<文件名>`，上传的文件名不能改。清单里不放更新说明；手写时格式如下：
 

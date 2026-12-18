@@ -9,7 +9,7 @@
 #         测试时让服务器跟随 :test，先推当前版本，再临时把 Cargo.toml 的 version 调高（不提交）推第二次
 #
 # 首次使用前在构建机上登录 GHCR（token 只需 write:packages 权限）：
-#   ssh nas 'docker login ghcr.io -u <GitHub 用户名>'
+#   ssh -t nas 'docker login ghcr.io -u <GitHub 用户名>'
 # 首次推送后到 GitHub「Packages → aninest → Package settings」把可见性改为 Public，别人才能免登录拉取。
 #
 # 可用环境变量覆盖：
@@ -23,23 +23,39 @@ BUILD_DIR=${BUILD_DIR:-/volume1/docker/aninest/build}
 IMAGE_REPO=${IMAGE_REPO:-ghcr.io/1010323691/aninest}
 PUSH=1
 ONLY_TAG=
-case ${1:-} in
-  --no-push) PUSH=0 ;;
-  --tag) ONLY_TAG=${2:?--tag 需要标签名} ;;
-  "") ;;
-  *) echo "未知参数：$1" >&2; exit 1 ;;
-esac
+if [[ $# == 1 && ${1:-} == --no-push ]]; then
+  PUSH=0
+elif [[ $# == 2 && ${1:-} == --tag ]]; then
+  ONLY_TAG=$2
+  if [[ ! $ONLY_TAG =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ || $ONLY_TAG == latest ]]; then
+    echo "请指定有效的测试标签，不能使用 latest。" >&2
+    exit 1
+  fi
+elif [[ $# != 0 ]]; then
+  echo "用法：bash scripts/docker-release.sh [--no-push | --tag <测试标签>]" >&2
+  exit 1
+fi
 
 cd "$(dirname "$0")/.."
 # 版本号以 Cargo.toml 为准（与桌面版一致）
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+if [[ -z $VERSION || $ONLY_TAG == "$VERSION" ]]; then
+  echo "请检查 Cargo.toml 版本号，测试标签不能与发布版本相同。" >&2
+  exit 1
+fi
 if [[ -n $(git status --porcelain) ]]; then
   echo "提醒：工作区有未提交的改动，镜像会包含这些改动。" >&2
 fi
 REVISION=$(git rev-parse --short HEAD)
 
 if [[ $PUSH == 1 ]] && ! ssh "$BUILD_HOST" 'grep -q "ghcr.io" ~/.docker/config.json 2>/dev/null'; then
-  echo "构建机还没登录 GHCR，请先执行：ssh $BUILD_HOST 'docker login ghcr.io -u <GitHub 用户名>'" >&2
+  echo "构建机还没登录 GHCR，请先执行：ssh -t ${BUILD_HOST} 'docker login ghcr.io -u <GitHub 用户名>'" >&2
+  exit 1
+fi
+
+# 在推送版本标签前检查远端改标所需的插件，避免只发布一半。
+if [[ $PUSH == 1 && -z $ONLY_TAG ]] && ! ssh "$BUILD_HOST" 'docker buildx imagetools create --help >/dev/null'; then
+  echo "请检查构建机是否支持 docker buildx imagetools create。" >&2
   exit 1
 fi
 
@@ -47,9 +63,14 @@ echo "==> 同步源码到 ${BUILD_HOST}:${BUILD_DIR}（v${VERSION}，${REVISION}
 # 只传入库的文件（含未提交的改动与未忽略的新文件），解到新目录后整体替换，构建机上不会残留已删除的文件。
 # third-party/（下载内核源码，不入库）沿用构建机上次的；fetch-deps.sh 变了就作废，缺了从本机补传或构建时下载。
 DEPS_SUM=$(shasum scripts/fetch-deps.sh | cut -d' ' -f1)
-git ls-files -z -c -o --exclude-standard | while IFS= read -r -d '' f; do [[ -e $f ]] && printf '%s\0' "$f"; done \
-  | COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -czf - | ssh "$BUILD_HOST" "set -e
-  rm -rf '$BUILD_DIR.new' && mkdir -p '$BUILD_DIR.new' && tar -xzf - -C '$BUILD_DIR.new'
+git ls-files -z -c -o --exclude-standard |
+  while IFS= read -r -d '' f; do
+    if [[ -e $f ]]; then printf '%s\0' "$f"; fi
+  done |
+  COPYFILE_DISABLE=1 tar --no-xattrs --null -T - -czf - | ssh "$BUILD_HOST" "set -e
+  rm -rf '$BUILD_DIR.new'
+  mkdir -p '$BUILD_DIR.new'
+  tar -xzf - -C '$BUILD_DIR.new'
   if [ -d '$BUILD_DIR/third-party' ] && [ \"\$(cat '$BUILD_DIR/third-party/.fetch-deps.sum' 2>/dev/null)\" = '$DEPS_SUM' ]; then
     mv '$BUILD_DIR/third-party' '$BUILD_DIR.new/'
   fi
@@ -79,10 +100,14 @@ fi
 
 echo "==> 推送 $BUILD_REF"
 ssh "$BUILD_HOST" "docker push '$BUILD_REF'"
+PUBLISHED=$BUILD_REF
 if [[ -z $ONLY_TAG ]]; then
   echo "==> 远端更新 $IMAGE_REPO:latest"
   ssh "$BUILD_HOST" "docker buildx imagetools create -t '$IMAGE_REPO:latest' '$BUILD_REF'"
+  PUBLISHED="${BUILD_REF} 与 ${IMAGE_REPO}:latest"
 fi
-# 只去掉版本号标签：运行中的容器及其 :latest（含 RepoDigest）不受影响，构建缓存保留；之后由更新器从 GHCR 拉取
-ssh "$BUILD_HOST" "docker image rm '$BUILD_REF' >/dev/null" || true
-echo "==> 完成：已推送 ${BUILD_REF}${ONLY_TAG:+ }${ONLY_TAG:- 与 ${IMAGE_REPO}:latest}（v${VERSION}）。跟随该标签的服务器打开网页时会弹窗提示更新。"
+# 只去掉本次构建标签：运行中的容器及其 :latest（含 RepoDigest）不受影响，构建缓存保留；之后由更新器从 GHCR 拉取
+if ! ssh "$BUILD_HOST" "docker image rm '$BUILD_REF' >/dev/null"; then
+  echo "警告：请检查构建机是否仍保留本地标签 ${BUILD_REF}。" >&2
+fi
+echo "==> 完成：已推送 ${PUBLISHED}（v${VERSION}）。"
