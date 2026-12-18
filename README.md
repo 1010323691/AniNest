@@ -27,15 +27,18 @@
 
 </div>
 
-**AniNest 番栖，一站式开源追番工具。**
-
-在放送时间表里发现新番，追番后可以逐集选源、边下边播，也可以让 AniNest 自动下载、整理入库。支持 Windows、macOS、Android 和 NAS / Docker 部署。
-
-> [v1.0.6](https://github.com/1010323691/AniNest/releases/tag/v1.0.6) 修复了移动端全屏画面偏移，以及从 iPhone 主屏幕打开后播放页状态栏残留灰色遮罩的问题。
->
-> 从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版或 Android 安装包。远程播放时，请同步更新桌面客户端和 Docker 服务端。
+**AniNest 番栖** 是开源追番工具，支持 Windows、macOS、Android 和 NAS / Docker。
 
 ## 选择追番方式
+
+**[在线追番](docs/guide/online.md)** 适合想马上看一集的时候。选集后比较字幕、清晰度和实测速度，选好来源就能边下边播。可提前缓冲下一集，换源时保留观看进度。
+
+**[资源库模式](docs/guide/subscription.md)** 适合收藏整季。设置目录和选版偏好后，订阅的番剧会自动下载新集、补齐缺集，按系列和季归档，剧场版单独整理。
+
+Android 独立版仅支持在线追番，进度保存在手机。桌面客户端和浏览器连接同一台 NAS 时可共享进度。
+
+<details>
+<summary>对比两种模式的功能、存储和平台支持</summary>
 
 | 能力 | 在线追番模式 | 资源库模式 |
 | --- | --- | --- |
@@ -48,62 +51,25 @@
 | 存储 | 临时缓存 | 下载目录与媒体库 |
 | Android 独立版 | ✓ | — |
 
-**在线追番**适合想直接看一集的用户。选好已播出的剧集后，查看可用版本和测速结果，点选即可缓冲。
-
-**资源库模式**适合持续收藏。配好目录和偏好后，AniNest 按以下流程处理新集。
-
-<p align="center"><img src="docs/images/workflow.webp" alt="发现番剧 → 一键追番 → 自动下载 → 整理入库 → 原生播放" width="100%"></p>
+</details>
 
 ## 功能亮点
 
-<img src="docs/images/feature-discover.webp" alt="" width="36" align="left">
-
-**发现番剧**<br>
-按季度浏览新番、查放送时间表，搜索番名查看详情。
-
-<img src="docs/images/feature-follow.webp" alt="" width="36" align="left">
-
-**追番订阅**<br>
-在「我的番剧」管理订阅，给长篇限定下载范围，查看缺集提示。
-
-**在线播放** · [选源指南](docs/guide/online.md)<br>
-逐集选源，连续测速，预缓冲下一集，换源时保留观看进度。
-
-<img src="docs/images/feature-pick.webp" alt="" width="36" align="left">
-
-**智能选种**<br>
-按字幕组、字幕和清晰度筛选，设置降级顺序、自动洗版和停滞换源。
-
-<img src="docs/images/feature-engine.webp" alt="" width="36" align="left">
-
-**自动下载**<br>
-内置 libtorrent，管理任务、限制速度和做种量，无需另装下载器。
-
-<img src="docs/images/feature-library.webp" alt="" width="36" align="left">
-
-**整理入库**<br>
-按系列和季度归档，单独整理剧场版，同一文件系统可用硬链接节省空间。
-
-<img src="docs/images/feature-play.webp" alt="" width="36" align="left">
-
-**播放体验**<br>
-统一播放页支持续播。字幕、音轨、跳过片头片尾和桌面画质增强的可用性取决于平台与片源。
-
-<img src="docs/images/feature-dualmode.webp" alt="" width="36" align="left">
-
-**多平台使用**<br>
-桌面可独立运行或连接 NAS，浏览器共享服务端数据，Android 独立版在手机保存记录。
+- **发现与订阅**　按季度浏览新番、查放送时间表或搜索番名。在「我的番剧」限定下载集数，查看缺集提示。
+- **自动选版**　按字幕组、字幕和清晰度筛选，设置降级顺序、自动洗版和停滞换源。
+- **下载与整理**　内置 libtorrent，可限制速度和做种量。同一文件系统可用[硬链接](docs/guide/library.md)节省空间。
+- **播放与续看**　从上次的进度继续播放。字幕、音轨、跳过片头片尾和桌面画质增强的支持情况取决于[平台与片源](docs/guide/online.md#平台限制)。
 
 ## 快速开始
 
-| 平台 | 安装与使用 |
-| --- | --- |
-| [Windows](docs/guide/windows.md) | Windows 10 / 11 x64，下载 `-setup.exe`，本机运行或连接 NAS |
-| [macOS](docs/guide/getting-started.md#安装) | Apple 芯片，下载 `.dmg`，本机运行或连接 NAS |
-| [Android](docs/guide/android.md) | ARM64、Android 8.0+，独立在线追番 |
-| [NAS / Docker](docs/guide/deploy.md) | 集中下载和管理，手机、电脑通过浏览器或桌面客户端共享服务端数据 |
+> [v1.0.6](https://github.com/1010323691/AniNest/releases/tag/v1.0.6) 修复了移动端全屏画面偏移，以及从 iPhone 主屏幕打开后播放页状态栏残留灰色遮罩的问题。
 
-从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版，按[首次引导](docs/guide/getting-started.md#首次启动引导)选择本地运行或连接 NAS。手机浏览器可共享 NAS 进度，Android 独立版保留自己的记录。
+- **[Windows](docs/guide/windows.md)**　Windows 10 / 11 x64，下载 `-setup.exe`，本机运行或连接 NAS
+- **[macOS](docs/guide/getting-started.md#安装)**　Apple 芯片，下载 `.dmg`，本机运行或连接 NAS
+- **[Android](docs/guide/android.md)**　ARM64、Android 8.0+，独立在线追番
+- **[NAS / Docker](docs/guide/deploy.md)**　用 [Docker 镜像](https://github.com/1010323691/AniNest/pkgs/container/aninest)部署，集中下载和管理，手机和电脑可共享服务端数据
+
+从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版，按[首次引导](docs/guide/getting-started.md#首次启动引导)选择本地运行或连接 NAS。远程播放时，请同步更新桌面客户端和 Docker 服务端。
 
 首次使用请[添加资源站并检测网络](docs/guide/sources.md)。在线追番从详情页选集、选源。资源库模式先确认目录，点「追番」，等入库后从「我的番剧」播放。
 
@@ -131,15 +97,13 @@ AniNest 只是在本地运行的工具软件，**不提供、不托管、不分�
 
 ## 鸣谢
 
-| 项目 | 用途 |
-| --- | --- |
-| [libtorrent-rasterbar](https://github.com/arvidn/libtorrent) | BT 下载内核 |
-| [mpv](https://mpv.io/) | 桌面版播放器（含 [FFmpeg](https://ffmpeg.org/)、[libass](https://github.com/libass/libass)） |
-| [AndroidX Media3](https://github.com/androidx/media) | Android 播放器，使用 FFmpeg 扩展补充音频解码 |
-| [Tauri](https://tauri.app/) | 桌面与 Android 应用框架 |
-| [Bangumi 番组计划](https://bgm.tv/) | 番剧资料 API |
-| [bangumi-data](https://github.com/bangumi-data/bangumi-data) | 放送时刻、完结时间、译名等补充数据（CC BY 4.0） |
-| [AniSkip](https://api.aniskip.com) | 片头片尾时间 |
+- **[libtorrent-rasterbar](https://github.com/arvidn/libtorrent)**　BT 下载内核
+- **[mpv](https://mpv.io/)**　桌面版播放器（含 [FFmpeg](https://ffmpeg.org/)、[libass](https://github.com/libass/libass)）
+- **[AndroidX Media3](https://github.com/androidx/media)**　Android 播放器，使用 FFmpeg 扩展补充音频解码
+- **[Tauri](https://tauri.app/)**　桌面与 Android 应用框架
+- **[Bangumi 番组计划](https://bgm.tv/)**　番剧资料 API
+- **[bangumi-data](https://github.com/bangumi-data/bangumi-data)**　放送时刻、完结时间、译名等补充数据（CC BY 4.0）
+- **[AniSkip](https://api.aniskip.com)**　片头片尾时间
 
 以及 Tokio、axum、SQLx、React、Vite 等众多开源库。第三方组件的许可证全文随安装包与 Docker 镜像分发，说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 

@@ -27,83 +27,49 @@
 
 </div>
 
-**AniNest (番栖) is an open-source app for following and watching anime.**
-
-Find a show on the airing calendar, then pick a source for each episode or let AniNest download and organize new releases. Use it on Windows, macOS, Android or a NAS running Docker.
-
-> [v1.0.6](https://github.com/1010323691/AniNest/releases/tag/v1.0.6) fixes fullscreen alignment on mobile and a gray status bar when launching AniNest from the iPhone Home Screen.
->
-> Download the desktop app or Android APK from [Releases](https://github.com/1010323691/AniNest/releases/latest). For remote playback, update the desktop app and Docker server together.
+**AniNest (番栖)** is an open-source app for following and watching anime on Windows, macOS, Android and NAS devices running Docker.
 
 ## Choose how to watch
+
+**[Online mode](docs/guide/online.en.md)** lets you watch an episode on demand. Compare subtitles, resolution and download speeds, then start streaming. AniNest can prebuffer the next episode and keep your place when you switch sources.
+
+**[Library mode](docs/guide/subscription.en.md)** keeps your collection up to date. Choose folders and release preferences, then follow a show. AniNest downloads new and missing episodes, sorts them by series and season, and files movies separately.
+
+The standalone Android app supports Online mode only and keeps progress on your phone. Desktop clients and browsers connected to the same NAS share progress.
+
+<details>
+<summary>Compare features, storage and platform support</summary>
 
 | Feature | Online | Library |
 | --- | --- | --- |
 | Discover and follow | ✓ | ✓ |
 | Pick a source and stream per episode | ✓ | — |
-| Download new and missing episodes automatically | — | ✓ |
-| Organize files automatically | — | ✓ |
-| Play existing library files | Preferred when available | ✓ |
+| Auto-download new and missing episodes | — | ✓ |
+| Auto-sort files | — | ✓ |
+| Play existing library files | First choice | ✓ |
 | Prepare new files for media servers | — | ✓ |
-| Storage | Temporary cache | Download and library folders |
-| Standalone Android app | ✓ | — |
+| Storage | Cache | Download and library folders |
+| Android app | ✓ | — |
 
-**Online mode** lets you watch an aired episode on demand. Compare releases and measured speeds, then select one to start buffering.
-
-**Library mode** builds a collection. Set your folders and preferences once and AniNest handles each new episode as shown below.
-
-<p align="center"><img src="docs/images/workflow-en.webp" alt="Discover → Subscribe → Auto-download → Organize → Play" width="100%"></p>
+</details>
 
 ## Highlights
 
-<img src="docs/images/feature-discover.webp" alt="" width="36" align="left">
-
-**Discover**<br>
-Browse seasons and airing schedules or search for a show to see its details.
-
-<img src="docs/images/feature-follow.webp" alt="" width="36" align="left">
-
-**Follow**<br>
-Manage subscriptions in My Anime, set download ranges for long series and spot missing episodes.
-
-**Stream** · [Streaming guide](docs/guide/online.en.md)<br>
-Compare live speeds per episode, prebuffer the next episode and resume after switching sources.
-
-<img src="docs/images/feature-pick.webp" alt="" width="36" align="left">
-
-**Choose releases**<br>
-Filter by group, subtitles and resolution. Set fallbacks, upgrade releases and replace stalled downloads.
-
-<img src="docs/images/feature-engine.webp" alt="" width="36" align="left">
-
-**Download**<br>
-Manage tasks, speed and seeding limits with the built-in libtorrent engine.
-
-<img src="docs/images/feature-library.webp" alt="" width="36" align="left">
-
-**Organize**<br>
-Group seasons by series, file movies separately and save space with hard links on the same filesystem.
-
-<img src="docs/images/feature-play.webp" alt="" width="36" align="left">
-
-**Watch**<br>
-Resume in the shared player. Subtitle and audio options, intro skips and desktop enhancements depend on the platform and source.
-
-<img src="docs/images/feature-dualmode.webp" alt="" width="36" align="left">
-
-**Connect**<br>
-Use desktop locally or connect to a NAS. Browsers share server data. Android keeps its own history.
+- **Find and follow shows.** Browse by season, check the airing calendar or search by title. In My Anime, set episode ranges and check for gaps.
+- **Choose releases.** Filter by group, subtitles and resolution. Set fallback preferences, upgrade releases automatically and switch sources if a download stalls.
+- **Manage downloads.** The built-in libtorrent engine supports speed and seeding limits. [Hard links](docs/guide/library.en.md) save space on the same filesystem.
+- **Resume playback.** Subtitle and audio tracks, intro skipping and desktop video enhancements depend on the [platform and source](docs/guide/online.en.md#platform-limits).
 
 ## Quick start
 
-| Platform | Installation and use |
-| --- | --- |
-| [Windows](docs/guide/windows.en.md) | Windows 10 / 11 x64. Get the `-setup.exe` installer and run locally or connect to a NAS. |
-| [macOS](docs/guide/getting-started.en.md#installation) | Apple silicon. Get the `.dmg` and run locally or connect to a NAS. |
-| [Android](docs/guide/android.en.md) | ARM64, Android 8.0+. Standalone streaming. |
-| [NAS / Docker](docs/guide/deploy.en.md) | Centralize downloads and share server data across browsers and desktop clients. |
+> [v1.0.6](https://github.com/1010323691/AniNest/releases/tag/v1.0.6) fixes fullscreen alignment on mobile and a gray status bar when launching AniNest from the iPhone Home Screen.
 
-Get the desktop app from [Releases](https://github.com/1010323691/AniNest/releases/latest). During [setup](docs/guide/getting-started.en.md#first-launch-setup), run locally or connect to a NAS. A phone browser shares NAS progress. Standalone Android keeps its own records.
+- **[Windows](docs/guide/windows.en.md)** — Windows 10 / 11 x64. Get the `-setup.exe` installer and run locally or connect to a NAS.
+- **[macOS](docs/guide/getting-started.en.md#installation)** — Apple silicon. Get the `.dmg` and run locally or connect to a NAS.
+- **[Android](docs/guide/android.en.md)** — ARM64, Android 8.0+. Standalone streaming.
+- **[NAS / Docker](docs/guide/deploy.en.md)** — Use the [Docker image](https://github.com/1010323691/AniNest/pkgs/container/aninest) to centralize downloads and share server data across browsers and desktop clients.
+
+Download the desktop app or Android APK from [Releases](https://github.com/1010323691/AniNest/releases/latest). During [desktop setup](docs/guide/getting-started.en.md#first-launch-setup), run locally or connect to a NAS. For remote playback, update the desktop app and Docker server together.
 
 [Add a source and test connectivity](docs/guide/sources.en.md). In Online mode, pick an episode and a source. In Library mode, confirm folders, follow a show and play it from My Anime after import.
 
@@ -131,15 +97,13 @@ AniNest is a tool that runs locally. It **does not provide, host or distribute a
 
 ## Acknowledgements
 
-| Project | Used for |
-| --- | --- |
-| [libtorrent-rasterbar](https://github.com/arvidn/libtorrent) | BT download engine |
-| [mpv](https://mpv.io/) | Desktop player (including [FFmpeg](https://ffmpeg.org/) and [libass](https://github.com/libass/libass)) |
-| [AndroidX Media3](https://github.com/androidx/media) | Android playback with the FFmpeg audio decoder extension |
-| [Tauri](https://tauri.app/) | Desktop and Android app framework |
-| [Bangumi](https://bgm.tv/) | Show information API |
-| [bangumi-data](https://github.com/bangumi-data/bangumi-data) | Air times, end dates, translated titles and other supplementary data (CC BY 4.0) |
-| [AniSkip](https://api.aniskip.com) | Opening and ending times |
+- **[libtorrent-rasterbar](https://github.com/arvidn/libtorrent)** — BT download engine
+- **[mpv](https://mpv.io/)** — Desktop player (including [FFmpeg](https://ffmpeg.org/) and [libass](https://github.com/libass/libass))
+- **[AndroidX Media3](https://github.com/androidx/media)** — Android playback with the FFmpeg audio decoder extension
+- **[Tauri](https://tauri.app/)** — Desktop and Android app framework
+- **[Bangumi](https://bgm.tv/)** — Show information API
+- **[bangumi-data](https://github.com/bangumi-data/bangumi-data)** — Air times, end dates, translated titles and other supplementary data (CC BY 4.0)
+- **[AniSkip](https://api.aniskip.com)** — Opening and ending times
 
 And many other open-source libraries such as Tokio, axum, SQLx, React and Vite. Full license texts for third-party components ship with the installers and the Docker image; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
