@@ -43,7 +43,7 @@ if [[ $PUSH == 1 ]] && ! ssh "$BUILD_HOST" 'grep -q "ghcr.io" ~/.docker/config.j
   exit 1
 fi
 
-echo "==> 同步源码到 $BUILD_HOST:${BUILD_DIR}（v$VERSION，$REVISION）"
+echo "==> 同步源码到 ${BUILD_HOST}:${BUILD_DIR}（v${VERSION}，${REVISION}）"
 # 只传入库的文件（含未提交的改动与未忽略的新文件），解到新目录后整体替换，构建机上不会残留已删除的文件。
 # third-party/（下载内核源码，不入库）沿用构建机上次的；fetch-deps.sh 变了就作废，缺了从本机补传或构建时下载。
 DEPS_SUM=$(shasum scripts/fetch-deps.sh | cut -d' ' -f1)
@@ -85,4 +85,4 @@ if [[ -z $ONLY_TAG ]]; then
 fi
 # 只去掉版本号标签：运行中的容器及其 :latest（含 RepoDigest）不受影响，构建缓存保留；之后由更新器从 GHCR 拉取
 ssh "$BUILD_HOST" "docker image rm '$BUILD_REF' >/dev/null" || true
-echo "==> 完成：已推送 $BUILD_REF${ONLY_TAG:+ }${ONLY_TAG:- 与 $IMAGE_REPO:latest}（v$VERSION）。跟随该标签的服务器打开网页时会弹窗提示更新。"
+echo "==> 完成：已推送 ${BUILD_REF}${ONLY_TAG:+ }${ONLY_TAG:- 与 ${IMAGE_REPO}:latest}（v${VERSION}）。跟随该标签的服务器打开网页时会弹窗提示更新。"
