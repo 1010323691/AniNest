@@ -35,14 +35,16 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
     private var session = ""
     private var error = 0
     private var seekId = 0
+    private data class VideoRect(val x: Int, val y: Int, val w: Int, val h: Int, val rotate: Boolean)
+    private var videoRect: VideoRect? = null
     private var restoreBars: (() -> Unit)? = null
 
-    // In edge-to-edge mode the status bar is transparent. Paint the insets
-    // outside the WebView and leave the touch area inside its existing margins.
+    // Paint the area outside the fullscreen WebView, including transparent system bars.
     private fun fullscreen(enabled: Boolean) {
         if (!enabled) {
             restoreBars?.invoke()
             restoreBars = null
+            positionVideo()
             return
         }
         if (restoreBars != null) return
@@ -52,17 +54,23 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
         val status = bars.isAppearanceLightStatusBars
         val navigation = bars.isAppearanceLightNavigationBars
         restoreBars = {
+            (host as MainActivity).setPlaybackFullscreen(false)
             parent.background = background
             bars.isAppearanceLightStatusBars = status
             bars.isAppearanceLightNavigationBars = navigation
         }
+        (host as MainActivity).setPlaybackFullscreen(true)
         parent.background = android.graphics.drawable.ColorDrawable(Color.BLACK)
         bars.isAppearanceLightStatusBars = false
         bars.isAppearanceLightNavigationBars = false
+        positionVideo()
     }
 
     override fun load(webView: WebView) {
         web = webView
+        web.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (l != oldL || t != oldT || r != oldR || b != oldB) positionVideo()
+        }
         web.setBackgroundColor(Color.TRANSPARENT)
     }
 
@@ -88,20 +96,30 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
         player?.release()
         player = null
         view = null
+        videoRect = null
         session = ""
     }
 
     private fun position(a: JSONObject) {
+        videoRect = VideoRect(a.getInt("x"), a.getInt("y"), a.getInt("w"), a.getInt("h"), a.optBoolean("rotate"))
+        positionVideo()
+    }
+
+    private fun positionVideo() {
         val v = view ?: return
-        val rotate = a.optBoolean("rotate")
-        val w = a.getInt("w")
-        val h = a.getInt("h")
+        val rect = videoRect ?: return
+        val rotate = rect.rotate
+        // The fullscreen stage fills the WebView. CSS viewport rounding can add
+        // 1–2 physical pixels, so use the measured native bounds after layout.
+        val full = restoreBars != null
+        val w = if (full) web.width else rect.w
+        val h = if (full) web.height else rect.h
         v.layoutParams = FrameLayout.LayoutParams(if (rotate) h else w, if (rotate) w else h)
         v.pivotX = 0f
         v.pivotY = 0f
         v.rotation = if (rotate) 90f else 0f
-        v.x = web.x + (a.getInt("x") + if (rotate) w else 0).toFloat()
-        v.y = web.y + a.getInt("y").toFloat()
+        v.x = web.x + (if (full) 0 else rect.x) + (if (rotate) w else 0)
+        v.y = web.y + (if (full) 0 else rect.y)
     }
 
     private fun open(a: JSONObject) {

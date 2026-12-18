@@ -238,7 +238,7 @@ export function SourcePicker() {
   return (
     <Dialog.Root open={!!target} onOpenChange={(v) => !v && close()}>
       <Dialog.Portal container={portal}>
-        <Dialog.Overlay className="fixed inset-0 z-[60] animate-fade-in bg-black/50" />
+        <Dialog.Overlay data-source-overlay="" className="fixed inset-0 z-[60] animate-fade-in bg-black/50" />
         <Dialog.Content
           data-source-picker=""
           className={cn(

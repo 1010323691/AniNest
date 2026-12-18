@@ -7,6 +7,10 @@
 - 保持单机运行、仅在线播放、仅前台活动、离开暂停并保存进度。涉及播放或网络时还要检查计费网络、缓存与后台取消。
 - 按 [Android 开发指南](docs/dev/android.md) 验证受影响路径。运行 `npm run build:android`，在设备或模拟器从正常入口验证，并回归受影响的网页、桌面和服务端行为。环境受限时注明未验证项和风险。
 
+## 播放器跨端隔离
+
+修改播放页、选源遮罩、全屏、手势、状态栏、主题或原生视频层前，先核对[播放宿主与回归矩阵](docs/dev/player-presentation.md)。显示差异集中在 `player-presentation.ts` 和宿主适配层。Android 独立版、Android 网页、iOS 主屏幕的居中补偿互斥。运行 `npm run test:playback`，按矩阵验证受影响入口，保留系统栏截图并注明未实测项。
+
 ## 数据库迁移
 
 - `src-tauri/migrations/*.sql` 统一使用 UTF-8、LF。已发布脚本逐字节冻结，包括注释、空格和换行。变更只能追加编号唯一且递增的新迁移。
