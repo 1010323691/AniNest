@@ -17,6 +17,7 @@ import type { SubtitleTrack } from "@/types/library";
 import type { LeaseView, PlayCatalog } from "@/types/online";
 import { isMac, remuxMkv } from "@/features/library/player-route";
 import { clientId, type OnlineSession } from "./online-store";
+import { playbackPaused, useStreamSync } from "./stream-sync";
 import { useStreamQuality } from "./stream-quality";
 import { finishHandoff, useWebPlayer } from "../library/player-state";
 
@@ -81,6 +82,7 @@ export function OnlineMedia({ controlsVisible, session, video, actions, subtitle
   useStreamQuality(video, lease.playbackId, settings?.general.autoProbe != null);
   const [waiting, setWaiting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
+  useStreamSync(video, src, setWaiting, () => setFailure(t("online.stalled")));
   const [unsupported, setUnsupported] = useState(false);
   const lastSaved = useRef(0);
   const retries = useRef(0);
@@ -247,6 +249,7 @@ export function OnlineMedia({ controlsVisible, session, video, actions, subtitle
           <PlaybackVideo
             ref={video}
             src={isAndroid ? undefined : src ?? undefined}
+            preload="auto"
             autoPlay={!ref.startPaused || reload.current > 0}
             style={style}
             onDoubleClick={fullscreen}
@@ -263,16 +266,23 @@ export function OnlineMedia({ controlsVisible, session, video, actions, subtitle
             }}
             onPlay={() => onPlaying(true)}
             onWaiting={() => setWaiting(true)}
-            onPlaying={() => {
+            onPlaying={(e) => {
+              if (e.currentTarget.paused || e.currentTarget.seeking) return;
               setWaiting(false);
               retries.current = 0;
             }}
-            onCanPlay={() => setWaiting(false)}
+            onCanPlay={(e) => {
+              if (playbackPaused(e.currentTarget) || isAndroid) setWaiting(false);
+            }}
             onTimeUpdate={(e) => {
               const now = e.currentTarget.currentTime;
               if (Math.abs(now - lastSaved.current) >= SAVE_EVERY) void save(false);
             }}
-            onPause={() => { onPlaying(false); if (!video.current?.ended) void save(false); }}
+            onPause={(e) => {
+              if (!playbackPaused(e.currentTarget)) return;
+              onPlaying(false);
+              if (!e.currentTarget.ended) void save(false);
+            }}
             onEnded={(e) => {
               // 数据中断时浏览器可能误报结束：离时长还远就当作暂缺重连
               const el = e.currentTarget;

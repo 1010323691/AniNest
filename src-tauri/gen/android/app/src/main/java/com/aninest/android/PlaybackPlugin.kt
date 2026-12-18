@@ -10,6 +10,7 @@ import android.widget.FrameLayout
 import androidx.core.view.WindowCompat
 import androidx.media3.common.*
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -33,6 +34,7 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
     private var player: ExoPlayer? = null
     private var session = ""
     private var error = 0
+    private var seekId = 0
     private var restoreBars: (() -> Unit)? = null
 
     // In edge-to-edge mode the status bar is transparent. Paint the insets
@@ -72,7 +74,7 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
     private val pulse = object : Runnable {
         override fun run() {
             val p = player ?: return
-            send(JSONObject().put("time", p.currentPosition).put("duration", p.duration)
+            send(JSONObject().put("seekId", seekId).put("time", p.currentPosition).put("duration", p.duration)
                 .put("buffer", p.bufferedPosition).put("state", p.playbackState)
                 .put("paused", !p.playWhenReady).put("error", error))
             view?.keepScreenOn = p.playWhenReady && p.playbackState != Player.STATE_ENDED && error == 0
@@ -106,10 +108,18 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
         release()
         session = a.getString("id")
         error = 0
+        seekId = 0
         val http = DefaultHttpDataSource.Factory().setReadTimeoutMs(75000).setConnectTimeoutMs(10000)
         val renderers = DefaultRenderersFactory(host).setEnableDecoderFallback(true)
+            // Wait for the first video frame instead of letting audio run while video joins.
+            .setAllowedVideoJoiningTimeMs(0)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val loadControl = DefaultLoadControl.Builder().setBufferDurationsMs(
+            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+            1500, 2500
+        ).build()
         val p = ExoPlayer.Builder(host, renderers)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
         player = p
         web.setBackgroundColor(Color.TRANSPARENT)
@@ -266,7 +276,12 @@ class PlaybackPlugin(private val host: Activity) : Plugin(host) {
                             it.play()
                         }
                         "pause" -> p?.pause()
-                        "seek" -> p?.seekTo(a.getLong("value"))
+                        "seek" -> p?.let {
+                            seekId = a.getInt("seekId")
+                            it.seekTo(a.getLong("value"))
+                            main.removeCallbacks(pulse)
+                            main.post(pulse)
+                        }
                         "rate" -> p?.setPlaybackSpeed(a.getDouble("value").toFloat())
                         "volume" -> p?.volume = a.getDouble("value").toFloat()
                         "track" -> if (p != null) select(p, a.getString("value"), a.optBoolean("audio"))

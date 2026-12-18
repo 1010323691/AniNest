@@ -101,4 +101,12 @@ Chrome / Edge 直接读 MKV 原文件，主音轨是 DTS、TrueHD、AC-3、E-AC-
 - 桌面本地版不走这条路：播不了时转到 mpv，mpv 播的是原始音轨。桌面远程模式（WebView2 连 Docker 服务端）走这条路，本机媒体代理加了对应的转发。
 - 验证：本机起服务端，在 Chromium 里实测 DTS 5.1、TrueHD、AC-3 5.1 三种样片都经 hls.js 播放，音频有解码输出，拖动后继续播放；MP3 的样片照旧直接读原文件。
 
-已知限制（不再优化）：iPhone Safari 上长按 2× 倍速，切换瞬间画面会停 250–470ms。这是 WebKit 的平台问题（[Bug 163433](https://bugs.webkit.org/show_bug.cgi?id=163433)，2016 年至今未修），只要视频带声音在播，改 `playbackRate` 就会让音频重新对齐、画面跟着停。2026-12 真机实测：原生 HLS、MP4 直连、hls.js（ManagedMediaSource）都一样；切换时临时静音、关保音调也没用；只有从开播起就静音才不卡。西瓜播放器、ArtPlayer 的长按倍速同样只是改 `playbackRate`。唯一可能绕开的「视频静音 + 独立音频元素」要下两份流并自己维持音画同步，代价过高，决定不做。
+历史记录（下节已更新）：iPhone Safari 上长按 2× 倍速，切换瞬间画面会停 250–470ms。这是 WebKit 的平台问题（[Bug 163433](https://bugs.webkit.org/show_bug.cgi?id=163433)，2016 年至今未修），只要视频带声音在播，改 `playbackRate` 就会让音频重新对齐、画面跟着停。2026-12 真机实测：原生 HLS、MP4 直连、hls.js（ManagedMediaSource）都一样；切换时临时静音、关保音调也没用；只有从开播起就静音才不卡。西瓜播放器、ArtPlayer 的长按倍速同样只是改 `playbackRate`。唯一可能绕开的「视频静音 + 独立音频元素」要下两份流并自己维持音画同步，代价过高，决定不做。
+
+## 修订（2026-12-18）：减少 iOS 网页长按变速的停顿
+
+[WebKit 的音频算法选择](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/audio/cocoa/MediaSessionManagerCocoa.mm)在精确 1× 时使用 Varispeed，在其他倍速开启保音调时使用另一种算法。[AVFoundation 播放器](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/graphics/avfoundation/objc/MediaPlayerPrivateAVFoundationObjC.mm)会在变速时重新设置它。长按、松手都可能切换算法。
+
+仅在 iPhone 和 iPad 的 WebKit 网页中，给视频元素设置 1.000001 的默认和实际常速，避免跨过这个分支。每小时理论差 3.6 毫秒，界面仍显示 1×。倍速菜单和长按恢复共用同一换算，不关闭保音调，不额外加载音视频。保留 500 ms 长按判定。
+
+用带 AAC 音轨的 30 fps H.264 样片在 iPhone 模拟器的 WKWebView 里从第 12 秒附近开始，连续两次加速再恢复，四次切换的最大视频帧间隔在 MP4 上从 200 ms 降至 66 ms，原生 fMP4 HLS 从 200 ms 降至 67 ms。模拟器数值受负载影响，不能代表真机。回归时可用 tests/playback/server.py 加载带声音的样片，在触屏浏览器打开 /?hold=1#/library/item?title=Fixture，查看终端输出的长按、取消和非 1× 恢复结果。WebKit 修改算法后应重新对比。

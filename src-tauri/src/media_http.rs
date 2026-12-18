@@ -26,6 +26,7 @@ use crate::core::host::Host;
 use crate::core::{AppError, AppResult};
 use crate::hls;
 use crate::library::service::Library;
+use crate::online::stream::STREAM_CHUNK;
 use crate::web_subtitles;
 
 /// 桌面版本机媒体服务的地址（`http://127.0.0.1:{端口}/{令牌}`），服务端版为空
@@ -146,7 +147,6 @@ async fn fallback_font(req: Request) -> Result<Response, AppError> {
     Ok(serve_file(&path, req).await)
 }
 
-const STREAM_CHUNK: i64 = 512 << 10;
 /// 首段只等这么多字节：拿到就发响应头，其余边下边发
 const STREAM_FIRST: i64 = 256 << 10;
 
