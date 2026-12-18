@@ -4,7 +4,7 @@
 
 ## 正式版与主分支
 
-[最新正式版](https://github.com/1010323691/AniNest/releases/latest) 的安装包以发布页为准。v1.0.5 改善在线播放跳转后的音画同步、iOS 网页长按变速和 iPad 全屏布局。
+[最新正式版](https://github.com/1010323691/AniNest/releases/latest) 的安装包以发布页为准。v1.0.6 修复 Android 独立版和移动网页全屏居中偏差、iPhone 主屏幕模式下的状态栏遮罩残留，以及退出全屏后的返回异常。
 
 | 功能 | 进度 | 使用与验证 |
 | --- | --- | --- |

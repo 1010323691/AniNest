@@ -31,6 +31,8 @@
 
 Find a show on the airing calendar, then pick a source for each episode or let AniNest download and organize new releases. Use it on Windows, macOS, Android or a NAS running Docker.
 
+> [v1.0.6](https://github.com/1010323691/AniNest/releases/tag/v1.0.6) fixes fullscreen alignment on mobile and a gray status bar when launching AniNest from the iPhone Home Screen.
+>
 > Download the desktop app or Android APK from [Releases](https://github.com/1010323691/AniNest/releases/latest). For remote playback, update the desktop app and Docker server together.
 
 ## Choose how to watch

@@ -31,6 +31,8 @@
 
 在放送时间表里发现新番，追番后可以逐集选源、边下边播，也可以让 AniNest 自动下载、整理入库。支持 Windows、macOS、Android 和 NAS / Docker 部署。
 
+> [v1.0.6](https://github.com/1010323691/AniNest/releases/tag/v1.0.6) 修复了移动端全屏画面偏移，以及从 iPhone 主屏幕打开后播放页状态栏残留灰色遮罩的问题。
+>
 > 从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版或 Android 安装包。远程播放时，请同步更新桌面客户端和 Docker 服务端。
 
 ## 选择追番方式
