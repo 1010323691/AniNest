@@ -11,6 +11,7 @@
   <a href="docs/guide/windows.md"><img src="https://img.shields.io/badge/Windows-x64-a9cdf2?style=flat-square" height="18" alt="Windows x64"></a>
   <a href="docs/guide/getting-started.md#安装"><img src="https://img.shields.io/badge/macOS-arm64-a9cdf2?style=flat-square" height="18" alt="macOS arm64"></a>
   <a href="docs/guide/android.md"><img src="https://img.shields.io/badge/Android-arm64-a9cdf2?style=flat-square" height="18" alt="Android arm64"></a>
+  <a href="docs/guide/deploy.md"><img src="https://img.shields.io/badge/Docker-amd64-a9cdf2?style=flat-square" height="18" alt="Docker amd64"></a>
 </p>
 
 <p>
