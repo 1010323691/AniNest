@@ -182,53 +182,117 @@ fn client_ip(req: &Request) -> IpAddr {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map_or(IpAddr::from([0, 0, 0, 0]), |c| c.0.ip());
-    let trusted = std::env::var(TRUST_PROXY_ENV).ok();
-    resolve_client_ip(peer, req.headers(), trusted.as_deref())
+    resolve_client_ip(peer, req.headers(), trusted_proxies())
 }
 
-/// 解析客户端 IP：仅在配置了 `ANINEST_TRUST_PROXY` 且直连来源受信任时读取 `X-Forwarded-For` / `X-Real-IP`。
-/// `ANINEST_TRUST_PROXY` 支持 `1`/`true`/`*`（信任所有反代来源）或逗号分隔的代理 IP 列表（如 `127.0.0.1,::1,172.17.0.1`）。
-fn resolve_client_ip(peer: IpAddr, headers: &axum::http::HeaderMap, trust_proxy: Option<&str>) -> IpAddr {
-    let Some(raw) = trust_proxy.map(str::trim).filter(|v| !v.is_empty()) else {
-        return peer;
-    };
-    if raw.eq_ignore_ascii_case("0") || raw.eq_ignore_ascii_case("false") || raw.eq_ignore_ascii_case("off") {
+/// 受信任代理列表只在第一次用到时读一次环境变量，无法识别的项只警告一次
+fn trusted_proxies() -> &'static [(IpAddr, u8)] {
+    static TRUSTED: std::sync::OnceLock<Vec<(IpAddr, u8)>> = std::sync::OnceLock::new();
+    TRUSTED.get_or_init(|| std::env::var(TRUST_PROXY_ENV).map(|raw| parse_trust_list(&raw)).unwrap_or_default())
+}
+
+fn parse_trust_list(raw: &str) -> Vec<(IpAddr, u8)> {
+    let raw = raw.trim();
+    if raw.is_empty() || ["0", "false", "off"].iter().any(|v| raw.eq_ignore_ascii_case(v)) {
+        return Vec::new();
+    }
+    if ["1", "true", "*"].iter().any(|v| raw.eq_ignore_ascii_case(v)) {
+        tracing::error!(
+            value = raw,
+            "{TRUST_PROXY_ENV} 不再支持「信任所有来源」，请改填反向代理的 IP 或网段（如 172.17.0.1），否则登录锁定按代理 IP 计算"
+        );
+        return Vec::new();
+    }
+    raw.split(',').filter_map(parse_trusted).collect()
+}
+
+/// 解析客户端 IP：仅在配置了 `ANINEST_TRUST_PROXY` 且直连来源在其中时读取 `X-Forwarded-For`。
+/// `ANINEST_TRUST_PROXY` 是逗号分隔的代理地址或网段（如 `127.0.0.1,::1,172.17.0.1`）。
+/// 不提供「信任所有来源」：那样局域网里任何直连 8686 的设备都能自填代理头，绕过登录锁定。
+/// 代理必须追加或覆盖 `X-Forwarded-For`（如 Nginx 的 `$proxy_add_x_forwarded_for`）。不读 `X-Real-IP`：
+/// 只设它的代理会原样透传客户端自带的 XFF，两者混用无法分辨真假，只认 XFF 时这类代理按代理 IP 计算，不会被绕过。
+/// 从右往左跳过受信任代理取第一跳；某一跳解析不出（如 `unknown`）或全部是受信任代理时回退直连地址，绝不采用客户端可写的最左值。
+fn resolve_client_ip(peer: IpAddr, headers: &axum::http::HeaderMap, trusted: &[(IpAddr, u8)]) -> IpAddr {
+    let peer = peer.to_canonical();
+    let is_trusted = |ip: IpAddr| trusted.iter().any(|&(net, bits)| in_network(ip, net, bits));
+    if !is_trusted(peer) {
         return peer;
     }
-    let trust_all = raw == "1" || raw == "*" || raw.eq_ignore_ascii_case("true");
-    let trusted_ips: Vec<IpAddr> = if trust_all {
-        Vec::new()
-    } else {
-        raw.split(',').filter_map(|s| s.trim().parse::<IpAddr>().ok()).collect()
-    };
-    if !trust_all && !trusted_ips.contains(&peer) {
-        return peer;
-    }
-    let chain: Vec<IpAddr> = headers
+    let forwarded: Vec<String> = headers
         .get_all("x-forwarded-for")
         .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(','))
-        .filter_map(|s| s.trim().parse::<IpAddr>().ok())
+        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
         .collect();
-    if !chain.is_empty() {
-        if trust_all {
-            return chain[0];
-        }
-        // 从右往左跳过受信任的代理，取最右侧的真实客户端 IP
-        if let Some(&ip) = chain.iter().rev().find(|ip| !trusted_ips.contains(ip)) {
+    // 按字节宽松解码：客户端塞非 ASCII 字节也不会让代理追加的那一跳丢掉
+    let hops: Vec<&str> = forwarded.iter().flat_map(|v| v.split(',')).map(str::trim).filter(|s| !s.is_empty()).collect();
+    for hop in hops.iter().rev() {
+        // 解析不出的一跳无法判断是否为代理写入，不再往左看，避免落到客户端伪造的值上
+        let Some(ip) = parse_forwarded_ip(hop) else {
+            return peer;
+        };
+        if !is_trusted(ip) {
             return ip;
         }
-        return chain[0];
-    }
-    if let Some(ip) = headers
-        .get("x-real-ip")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<IpAddr>().ok())
-    {
-        return ip;
     }
     peer
+}
+
+/// 解析 `ANINEST_TRUST_PROXY` 的一项：单个地址或 `地址/前缀长度`。解析不出或网段太宽（IPv4 短于 /8、IPv6 短于 /16）的项记警告后忽略
+fn parse_trusted(entry: &str) -> Option<(IpAddr, u8)> {
+    let entry = entry.trim();
+    if entry.is_empty() {
+        return None;
+    }
+    let parsed = match entry.split_once('/') {
+        Some((ip, bits)) => ip.trim().parse::<IpAddr>().ok().zip(bits.trim().parse::<u8>().ok()).and_then(|(raw_ip, bits)| {
+            let ip = raw_ip.to_canonical();
+            // `::ffff:a.b.c.d/n` 按 IPv4 匹配，前缀长度也换算成 IPv4 的
+            let bits = if raw_ip.is_ipv6() && ip.is_ipv4() { bits.checked_sub(96)? } else { bits };
+            let (min, max) = if ip.is_ipv4() { (8, 32) } else { (16, 128) };
+            // 太宽的网段（如 0.0.0.0/0）等于信任所有来源，拒绝
+            (min..=max).contains(&bits).then_some((ip, bits))
+        }),
+        None => entry.parse::<IpAddr>().ok().map(|ip| {
+            let ip = ip.to_canonical();
+            (ip, if ip.is_ipv4() { 32 } else { 128 })
+        }),
+    };
+    if parsed.is_none() {
+        tracing::warn!(
+            entry,
+            "ANINEST_TRUST_PROXY 里有无法识别或网段过宽的项，已忽略（只接受 IP 或 IP/前缀长度，IPv4 至少 /8、IPv6 至少 /16）"
+        );
+    }
+    parsed
+}
+
+fn in_network(ip: IpAddr, net: IpAddr, bits: u8) -> bool {
+    match (ip, net) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => {
+            let mask = if bits == 0 { 0 } else { u32::MAX << (32 - u32::from(bits)) };
+            u32::from(a) & mask == u32::from(b) & mask
+        }
+        (IpAddr::V6(a), IpAddr::V6(b)) => {
+            let mask = if bits == 0 { 0 } else { u128::MAX << (128 - u32::from(bits)) };
+            u128::from(a) & mask == u128::from(b) & mask
+        }
+        _ => false,
+    }
+}
+
+/// 解析代理头里的一跳：接受 `1.2.3.4`、`1.2.3.4:443`、`2001:db8::1`、`[2001:db8::1]:443`
+fn parse_forwarded_ip(raw: &str) -> Option<IpAddr> {
+    let s = raw.trim().trim_matches('"');
+    if let Ok(ip) = s.parse::<IpAddr>() {
+        return Some(ip.to_canonical());
+    }
+    if let Ok(sa) = s.parse::<SocketAddr>() {
+        return Some(sa.ip().to_canonical());
+    }
+    s.strip_prefix('[')
+        .and_then(|r| r.split_once(']'))
+        .and_then(|(ip, _)| ip.parse::<IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
 }
 
 fn cookie<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
@@ -531,6 +595,11 @@ pub async fn run() -> AppResult<()> {
         .await
         .map_err(|e| AppError::Platform(format!("无法监听 {bind}：{e}")))?;
     tracing::info!(%bind, web_dir = %web_dir.display(), "网页服务已启动");
+    // 启动时就解析受信任代理列表，配置有误时立刻在日志里报出来
+    let trusted = trusted_proxies();
+    if !trusted.is_empty() {
+        tracing::info!(count = trusted.len(), "已启用受信任反向代理");
+    }
     axum::serve(listener, router(app, web_dir).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown({
             let host = host.clone();
@@ -632,31 +701,71 @@ mod tests {
 
     #[test]
     fn resolves_client_ip_only_for_trusted_proxies() {
-        let peer: IpAddr = "127.0.0.1".parse().unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let peer = ip("127.0.0.1");
         let mut h = axum::http::HeaderMap::new();
         h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9, 10.0.0.2"));
         h.insert("x-real-ip", HeaderValue::from_static("198.51.100.4"));
 
         // 默认不信任代理头，防伪造
-        assert_eq!(resolve_client_ip(peer, &h, None), peer);
-        assert_eq!(resolve_client_ip(peer, &h, Some("false")), peer);
-        // 信任所有反代时取最左客户端 IP
-        assert_eq!(resolve_client_ip(peer, &h, Some("true")), "203.0.113.9".parse::<IpAddr>().unwrap());
-        // 信任指定代理列表时，直连非受信任代理则忽略代理头
-        assert_eq!(resolve_client_ip(peer, &h, Some("10.0.0.2")), peer);
-        // 直连和末跳均在受信任列表时跳过受信任代理取真实 IP
-        assert_eq!(
-            resolve_client_ip(peer, &h, Some("127.0.0.1, 10.0.0.2")),
-            "203.0.113.9".parse::<IpAddr>().unwrap()
-        );
+        assert_eq!(resolve_client_ip(peer, &h, &[]), peer);
+        // 不再支持「信任所有来源」：1/true/* 不是地址，等同没有配置
+        assert_eq!(resolve_client_ip(peer, &h, &parse_trust_list("1")), peer);
+        assert_eq!(resolve_client_ip(peer, &h, &parse_trust_list("true")), peer);
+        // 直连不在受信任列表时忽略代理头
+        assert_eq!(resolve_client_ip(peer, &h, &parse_trust_list("10.0.0.2")), peer);
+        // 直连和末跳均受信任时跳过受信任代理取真实 IP
+        assert_eq!(resolve_client_ip(peer, &h, &parse_trust_list("127.0.0.1, 10.0.0.2")), ip("203.0.113.9"));
+        // 网段写法
+        assert_eq!(resolve_client_ip(peer, &h, &parse_trust_list("127.0.0.0/8, 10.0.0.0/8")), ip("203.0.113.9"));
         // 多个 X-Forwarded-For 头按顺序合并，从右往左跳过受信任代理
         h.append("x-forwarded-for", HeaderValue::from_static("198.51.100.9, 10.0.0.2"));
-        assert_eq!(
-            resolve_client_ip(peer, &h, Some("127.0.0.1, 10.0.0.2")),
-            "198.51.100.9".parse::<IpAddr>().unwrap()
-        );
-        // 没有 X-Forwarded-For 时回退 X-Real-IP
+        assert_eq!(resolve_client_ip(peer, &h, &parse_trust_list("127.0.0.1, 10.0.0.2")), ip("198.51.100.9"));
+        // 不读 X-Real-IP：只设它的代理会透传客户端自带的 XFF，无法分辨真假，按直连地址计算
         h.remove("x-forwarded-for");
-        assert_eq!(resolve_client_ip(peer, &h, Some("127.0.0.1")), "198.51.100.4".parse::<IpAddr>().unwrap());
+        assert_eq!(resolve_client_ip(peer, &h, &parse_trust_list("127.0.0.1")), peer);
+    }
+
+    #[test]
+    fn forwarded_ip_never_falls_back_to_client_written_hops() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let peer = ip("172.17.0.1");
+        let trust = &parse_trust_list("172.17.0.1");
+        let xff = |v: &'static str| {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert("x-forwarded-for", HeaderValue::from_static(v));
+            h
+        };
+        // 最近一跳带端口：照常解析，不会跳过它落到伪造的值上
+        assert_eq!(resolve_client_ip(peer, &xff("1.2.3.4, 198.51.100.7:51234"), trust), ip("198.51.100.7"));
+        assert_eq!(resolve_client_ip(peer, &xff("1.2.3.4, [2001:db8::1]:443"), trust), ip("2001:db8::1"));
+        // 最近一跳解析不出、或全部是受信任代理：不取最左值，回退直连地址
+        assert_eq!(resolve_client_ip(peer, &xff("1.2.3.4, unknown"), trust), peer);
+        assert_eq!(resolve_client_ip(peer, &xff("172.17.0.1"), trust), peer);
+        // 有 X-Forwarded-For 时不读客户端可透传的 X-Real-IP
+        let mut h = xff("1.2.3.4, unknown");
+        h.insert("x-real-ip", HeaderValue::from_static("198.51.100.4"));
+        assert_eq!(resolve_client_ip(peer, &h, trust), peer);
+        let mut h = xff("172.17.0.1");
+        h.insert("x-real-ip", HeaderValue::from_static("198.51.100.4"));
+        assert_eq!(resolve_client_ip(peer, &h, trust), peer);
+        // IPv4 映射地址与列表里的 IPv4 视为同一个代理
+        assert_eq!(resolve_client_ip(ip("::ffff:172.17.0.1"), &xff("203.0.113.9"), trust), ip("203.0.113.9"));
+        // 网段匹配边界
+        assert!(in_network(ip("172.31.255.1"), ip("172.16.0.0"), 12));
+        assert!(!in_network(ip("172.32.0.1"), ip("172.16.0.0"), 12));
+        assert!(in_network(ip("fd00::1"), ip("fc00::"), 7));
+        assert_eq!(parse_trusted("not-an-ip"), None);
+        assert_eq!(parse_trusted("10.0.0.0/33"), None);
+        // 太宽的网段等于信任所有来源，拒绝
+        assert_eq!(parse_trusted("0.0.0.0/0"), None);
+        assert_eq!(parse_trusted("::/0"), None);
+        assert_eq!(parse_trusted("::ffff:0:0/96"), None);
+        assert!(parse_trust_list("off").is_empty());
+        // XFF 里混了非 ASCII 字节：代理追加的那一跳照样能读到，不会退到客户端写的 X-Real-IP
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("x-forwarded-for", HeaderValue::from_bytes(b"\x80, 198.51.100.7").unwrap());
+        h.insert("x-real-ip", HeaderValue::from_static("1.2.3.4"));
+        assert_eq!(resolve_client_ip(peer, &h, trust), ip("198.51.100.7"));
     }
 }

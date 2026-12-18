@@ -10,7 +10,7 @@ import { OnlineMedia, type StreamActions } from "../online/online-media";
 import { selectEpisodeSource } from "../online/episode-source";
 import { useNextEpisode } from "../online/next-episode";
 import { useAndroidFullscreen } from "../online/android-media";
-import { useSourcePicker, type EpisodeRef } from "../online/online-store";
+import { pickerHistory, useSourcePicker, type EpisodeRef } from "../online/online-store";
 import type { SubtitleTrack } from "@/types/library";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -459,10 +459,14 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   /** 后退 n 条自己压入的记录。播放页可能随即卸载、onPop 不在了，所以另挂一个一次性监听复位标志 */
   const goBack = (n: number, then?: () => void) => {
     ignorePop.current = true;
+    pickerHistory.playerUnwinding = true;
+    const fallback = setTimeout(() => { pickerHistory.playerUnwinding = false; }, 1000);
     window.addEventListener(
       "popstate",
       () => {
         ignorePop.current = false;
+        pickerHistory.playerUnwinding = false;
+        clearTimeout(fallback);
         then?.();
       },
       { once: true },
@@ -489,8 +493,17 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     }
   }, [open_]);
   useEffect(() => {
-    if (!open_ || !touch) return;
-    window.history.pushState({ aninestPlayer: true }, "");
+    if (!open_) return;
+    // 从详情页选源进来时，选源面板已经在窗口画出来之前压好了记录，直接接管
+    // 只接管确实还在的那条记录：选源后、播放页挂上前若已右滑撤掉，就自己重新压
+    const adopted = pickerHistory.pushed && (window.history.state as { aninestPicker?: boolean } | null)?.aninestPicker === true;
+    pickerHistory.pushed = false;
+    if (!touch) {
+      // 触屏判定在选源后变了（如 iPad 接上了触控板）：这里不管返回，把那条记录撤掉
+      if (adopted) goBack(1);
+      return;
+    }
+    if (!adopted) window.history.pushState({ aninestPlayer: true }, "");
     historyPushed.current = true;
     const onPop = () => {
       if (ignorePop.current) {
