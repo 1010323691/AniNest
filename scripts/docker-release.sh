@@ -43,7 +43,7 @@ if [[ $PUSH == 1 ]] && ! ssh "$BUILD_HOST" 'grep -q "ghcr.io" ~/.docker/config.j
   exit 1
 fi
 
-echo "==> 同步源码到 $BUILD_HOST:$BUILD_DIR（v$VERSION，$REVISION）"
+echo "==> 同步源码到 $BUILD_HOST:${BUILD_DIR}（v$VERSION，$REVISION）"
 # 只传入库的文件（含未提交的改动与未忽略的新文件），解到新目录后整体替换，构建机上不会残留已删除的文件。
 # third-party/（下载内核源码，不入库）沿用构建机上次的；fetch-deps.sh 变了就作废，缺了从本机补传或构建时下载。
 DEPS_SUM=$(shasum scripts/fetch-deps.sh | cut -d' ' -f1)
@@ -60,25 +60,29 @@ if ! ssh "$BUILD_HOST" "[ -d '$BUILD_DIR/third-party' ]" && [[ -d third-party/bo
 fi
 
 if [[ -n $ONLY_TAG ]]; then
-  REFS="$IMAGE_REPO:$ONLY_TAG"
+  BUILD_REF="$IMAGE_REPO:$ONLY_TAG"
 else
-  REFS="$IMAGE_REPO:$VERSION $IMAGE_REPO:latest"
+  # 不在本地打 :latest，避免顶掉同机运行中容器的 :latest 标签导致 Watchtower 报 No such image
+  BUILD_REF="$IMAGE_REPO:$VERSION"
 fi
-TAGS=$(for r in $REFS; do printf -- '-t %s ' "$r"; done)
 echo "==> 在 $BUILD_HOST 上构建 linux/amd64 镜像（首次约 10–20 分钟）"
 ssh "$BUILD_HOST" "cd '$BUILD_DIR' && DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
   --label org.opencontainers.image.source=https://github.com/1010323691/AniNest \
   --label org.opencontainers.image.version=$VERSION \
   --label org.opencontainers.image.revision=$REVISION \
-  $TAGS ."
+  -t '$BUILD_REF' ."
 
 if [[ $PUSH == 0 ]]; then
-  echo "==> 已构建 $REFS（未推送）"
+  echo "==> 已构建 $BUILD_REF（未推送）"
   exit 0
 fi
 
-echo "==> 推送 $REFS"
-for r in $REFS; do ssh "$BUILD_HOST" "docker push $r"; done
-# 只去掉标签：运行中的容器不受影响，构建缓存保留；之后由更新器从 GHCR 拉取
-ssh "$BUILD_HOST" "docker image rm $REFS >/dev/null" || true
-echo "==> 完成：已推送 $REFS（v$VERSION）。跟随该标签的服务器打开网页时会弹窗提示更新。"
+echo "==> 推送 $BUILD_REF"
+ssh "$BUILD_HOST" "docker push '$BUILD_REF'"
+if [[ -z $ONLY_TAG ]]; then
+  echo "==> 远端更新 $IMAGE_REPO:latest"
+  ssh "$BUILD_HOST" "docker buildx imagetools create -t '$IMAGE_REPO:latest' '$BUILD_REF'"
+fi
+# 只去掉版本号标签：运行中的容器及其 :latest（含 RepoDigest）不受影响，构建缓存保留；之后由更新器从 GHCR 拉取
+ssh "$BUILD_HOST" "docker image rm '$BUILD_REF' >/dev/null" || true
+echo "==> 完成：已推送 $BUILD_REF${ONLY_TAG:+ }${ONLY_TAG:- 与 $IMAGE_REPO:latest}（v$VERSION）。跟随该标签的服务器打开网页时会弹窗提示更新。"

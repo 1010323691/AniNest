@@ -62,8 +62,18 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
 
 桌面客户端启动 15 秒后、之后每 6 小时检查一次更新（左侧导航栏底部的「检查更新」也能手动检查），读的是 `https://github.com/1010323691/AniNest/releases/latest/download/latest.json`，即标为 Latest 的 Release 里的 `latest.json`。发现新版本会弹窗，用户点「立即更新」后下载、校验签名、安装并自动重启；Windows 安装前会先保存播放断点、关闭下载内核与数据库。
 
-1. 同步递增 `src-tauri/Cargo.toml`、`package.json` 版本并更新锁文件。桌面打包读取 Cargo 版本，Android APK 文件名读取 npm 版本。发布 Android 时按上文构建、验签并验证覆盖安装。
-2. Windows：`npm run build:win`。结束时自动生成 `bundle/nsis/latest.json`（签名、下载地址都已填好），产物共四个：`AniNest_<版本>_x64-setup.exe` 及其 `.sha256`、`.sig`，和 `latest.json`。
+1. 同步递增 `src-tauri/Cargo.toml`、`package.json` 版本并更新锁文件，提交并推送到 `main`：
+
+   ```bash
+   npm install --package-lock-only --ignore-scripts
+   cargo update --manifest-path src-tauri/Cargo.toml -p aninest --offline
+   git add package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+   git commit -m "版本升至 <版本> [skip ci]"
+   git push origin main
+   ```
+
+   桌面打包读取 Cargo 版本，Android APK 文件名读取 npm 版本。发布 Android 时按上文构建、验签并验证覆盖安装。
+2. Windows：在 Windows 构建机拉取最新 `main` 后执行 `npm run build:win`（也可在 Mac 上通过 `cli-win-ssh` 远程触发并 `pull` 回产物）。结束时自动生成 `bundle/nsis/latest.json`（签名、下载地址都已填好），产物共四个：`AniNest_<版本>_x64-setup.exe` 及其 `.sha256`、`.sig`，和 `latest.json`。
 3. macOS（要同时发 Mac 版时）：把 Windows 生成的 `latest.json` 拷到 Mac 的 `src-tauri/target/release/bundle/macos/`，按上文构建后合并进去：
 
    ```bash
@@ -73,7 +83,30 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
    脚本会在同目录复制出带版本与架构的 `AniNest_<版本>_aarch64.app.tar.gz` 及其 `.sig`（Tauri 生成的 `AniNest.app.tar.gz` 不分架构，Apple 芯片与 Intel 同名会在 Release 里互相覆盖），上传的是这两个文件。Mac 版只提供 Apple 芯片（aarch64），不出 Intel 版。
 
    先在 Mac 上打包也行，顺序反过来：把 Mac 的 `latest.json` 拷到 Windows 的 `bundle/nsis/` 再跑一键打包，同版本会自动合并。
-4. 新建 Release（标签 `v<版本>`），上传 Windows 安装包、`.sha256`、`.sig`（Mac 另传 `AniNest_<版本>_aarch64.app.tar.gz`、其 `.sig` 与 `.dmg`）和 `latest.json`。发布 Android 时另附同版本签名 APK，保留原文件名。发布为 **Latest**。草稿或预发布不会被客户端看到。
+4. 新建 Release（标签 `v<版本>`）并设为 **Latest**，上传全部 8 个文件（保留原文件名，不可改名）：
+
+   | 平台 | 文件 |
+   |---|---|
+   | Windows x64 | `AniNest_<版本>_x64-setup.exe`、`AniNest_<版本>_x64-setup.exe.sha256`、`AniNest_<版本>_x64-setup.exe.sig` |
+   | macOS (arm64) | `AniNest_<版本>_aarch64.dmg`、`AniNest_<版本>_aarch64.app.tar.gz`、`AniNest_<版本>_aarch64.app.tar.gz.sig` |
+   | Android (arm64) | `AniNest-<版本>-android-arm64.apk` |
+   | 桌面自动更新清单 | `latest.json`（含 `windows-x86_64` 与 `darwin-aarch64`） |
+
+   示例命令：
+
+   ```bash
+   gh release create "v<版本>" --repo 1010323691/AniNest --target main --title "AniNest <版本>" --latest --notes-file release-notes.md \
+     "src-tauri/target/AniNest-<版本>-android-arm64.apk" \
+     "src-tauri/target/release/bundle/dmg/AniNest_<版本>_aarch64.dmg" \
+     "src-tauri/target/release/bundle/macos/AniNest_<版本>_aarch64.app.tar.gz" \
+     "src-tauri/target/release/bundle/macos/AniNest_<版本>_aarch64.app.tar.gz.sig" \
+     "src-tauri/target/release/bundle/macos/latest.json" \
+     "<win产物目录>/AniNest_<版本>_x64-setup.exe" \
+     "<win产物目录>/AniNest_<版本>_x64-setup.exe.sha256" \
+     "<win产物目录>/AniNest_<版本>_x64-setup.exe.sig"
+   ```
+
+   草稿或预发布不会被客户端看到。
 
    **更新说明写在 Release 正文里**，客户端「发现新版本」与升级后的「更新内容」弹窗都读它（GitHub API `releases?per_page=30`），发版不用改代码。格式：二级标题 `## 更新内容` 下的列表条目，每条一句话，面向用户写「能做什么了」；同时写 `## What's New` 英文版（必写；界面按语言自动选择，漏写时英文界面回退显示中文）。其他段落（下载、安装提示等）不会进弹窗。
 
@@ -89,7 +122,7 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
 
    客户端发现新版本时就把说明存进本地缓存，升级后离线也能显示；从没取到过（如跳过更新提示、离线手动安装）时，等下次联网启动再弹。发布后再改正文，没看过的用户会看到新内容。
 
-5. Docker 镜像（服务端版）：在 Mac 上执行 `scripts/docker-release.sh`。脚本把源码同步到 NAS（`ssh nas`，目录 `/volume1/docker/aninest/build`），在 NAS 上构建 linux/amd64 镜像，推送 `ghcr.io/1010323691/aninest:<版本>` 与 `:latest`，再删掉 NAS 上的本地标签。运行中的 AniNest 不会被直接替换，而是和其他用户一样在网页上看到新版本弹窗，点「立即更新」后由更新器从 GHCR 拉取（见 [NAS / Docker 部署](../guide/deploy.md#更新)）。网页版按 GHCR 上 `latest` 镜像的版本标签判断新版本（推送即提示），更新说明同样取 Release 正文，Release 还没发时弹窗不带说明，所以最好先发 Release 再推镜像。只想验证 Dockerfile 加 `--no-push`。
+5. Docker 镜像（服务端版）：在 Mac 上执行 `bash scripts/docker-release.sh`。脚本把源码同步到 NAS（`ssh nas`，目录 `/volume1/docker/aninest/build`），在 NAS 上仅以版本号标签构建 linux/amd64 镜像，推送 `ghcr.io/1010323691/aninest:<版本>`，再通过 `docker buildx imagetools create` 在远端直接更新 `:latest` 标签，最后删掉 NAS 上的版本号本地标签。这样不会覆盖或删掉构建机上运行中 `aninest` 容器的本地 `:latest` 及其 `RepoDigest`；运行中的 AniNest 不会被直接替换，而是和其他用户一样在网页上看到新版本弹窗，点「立即更新」后由更新器从 GHCR 拉取（见 [NAS / Docker 部署](../guide/deploy.md#更新)）。若构建机上曾因手工构建导致运行镜像缺少 `RepoDigest`、更新器提示找不到新镜像，执行一次 `docker compose pull aninest && docker compose up -d aninest` 切回 GHCR 镜像即可恢复。网页版按 GHCR 上 `latest` 镜像的版本标签判断新版本（推送即提示），更新说明同样取 Release 正文，Release 还没发时弹窗不带说明，所以最好先发 Release 再推镜像（可先跑 `--no-push` 预构建，发完 Release 后再推送）。
 
    首次使用前在 NAS 上登录 GHCR（token 只勾 `write:packages`）：`ssh -t nas 'docker login ghcr.io -u 1010323691'`；首次推送后到 GitHub 个人主页「Packages → aninest → Package settings」把可见性改为 Public。
 

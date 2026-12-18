@@ -268,10 +268,7 @@ impl Transcoder {
         cmd.args(["-map", &format!("0:a:{}", self.audio_index), "-vn", "-sn", "-dn"]);
         // 先重采样到输出采样率（使输入流时间基与输出一致），再按输出网格的 first_pts 补齐或裁掉开头、补齐中间缺口，
         // 避免源采样率与输出采样率不同时（如 96k/22.05k/32k）first_pts 按源时间基解释导致音画不同步
-        cmd.args([
-            "-af",
-            &aresample_filter(self.output.sample_rate, start),
-        ]);
+        cmd.args(["-af", &aresample_filter(self.output.sample_rate, start)]);
         cmd.args(["-ac", &self.output.channels.to_string(), "-ar", &self.output.sample_rate.to_string()]);
         cmd.args(["-c:a", "aac", "-b:a", self.output.bitrate(), "-f", "adts", "pipe:1"]);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());

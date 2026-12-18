@@ -4,7 +4,7 @@
 
 [Project home](../README.md)
 
-> This guide covers `main`. **Online mode and the standalone Android app are not in the stable release yet.** For released desktop builds and Docker images, start with Library mode.
+> This documentation covers the latest stable release and `main` (Online mode and the standalone Android app have been included since v1.0.0).
 
 ## Start here
 

@@ -23,8 +23,7 @@ const FONT_EXTS: &[&str] = &["ttf", "otf", "ttc", "woff", "woff2"];
 const DONE_MARKER: &str = ".done";
 
 /// 按文件缓存目录加锁：不同视频可并行抽取字幕，同一视频的并发请求只扫描一次
-static EXTRACT_LOCKS: LazyLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> =
-    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+static EXTRACT_LOCKS: LazyLock<std::sync::Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 /// 一次抽取的上限：网络盘卡住时读取不会返回，超时后放开锁（阻塞线程无法取消），其他视频的字幕照常可用
 const EXTRACT_TIMEOUT: Duration = Duration::from_secs(180);
 

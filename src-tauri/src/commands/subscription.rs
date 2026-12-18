@@ -234,12 +234,7 @@ pub async fn switch_group(state: &Host, id: i64, group: Option<String>, version:
 
 /// 取消追番：移除这部番的下载任务并删除已下载的文件，清理媒体库已登记的该番视频及外挂字幕，最后删除订阅。
 /// 任一下载任务删不掉（例如下载内核未运行）时整体中止，订阅保留，可以稍后重试。
-pub async fn unsubscribe(
-    state: &Host,
-    id: i64,
-    expected_mode: Option<crate::config::WatchMode>,
-    delete_library: Option<bool>,
-) -> AppResult<()> {
+pub async fn unsubscribe(state: &Host, id: i64, expected_mode: Option<crate::config::WatchMode>, delete_library: Option<bool>) -> AppResult<()> {
     let _effects = state.gate.effects.read().await;
     // 先等正在进行的入库结束，避免等大文件复制时占用刷新锁
     let _downloads_guard = state.download_cleanup_lock.lock().await;
@@ -767,7 +762,10 @@ pub(crate) mod tests {
         unsubscribe(&host, 1, Some(crate::config::WatchMode::Online), Some(true))
             .await
             .expect("unsubscribe online with library delete");
-        let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription").fetch_one(&host.db).await.expect("count");
+        let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription")
+            .fetch_one(&host.db)
+            .await
+            .expect("count");
         let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_file").fetch_one(&host.db).await.expect("count");
         assert_eq!((subs, files), (0, 0));
         assert!(!file.exists(), "在线模式勾选删除库文件时应清理媒体库文件");
@@ -807,7 +805,10 @@ pub(crate) mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("restore perms");
 
         assert!(err.to_string().contains("PUID/PGID"), "报错应提示 PUID/PGID: {err}");
-        let tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_task").fetch_one(&host.db).await.expect("tasks");
+        let tasks: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM download_task")
+            .fetch_one(&host.db)
+            .await
+            .expect("tasks");
         let subs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM subscription").fetch_one(&host.db).await.expect("subs");
         assert_eq!((tasks, subs), (1, 1), "预检失败时不得删除下载任务或订阅");
     }
