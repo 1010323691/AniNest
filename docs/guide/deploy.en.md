@@ -28,7 +28,7 @@ The image is published on GHCR: `ghcr.io/1010323691/aninest` (linux/amd64), so t
 
 3. Open `http://<host-address>:8686`, set a password and follow [first-launch setup](getting-started.en.md#first-launch-setup) for folders, sources and networking.
 
-The default image tracks stable releases. To try [Online mode](online.en.md), [build from main](#building-from-source) and select Online during setup to skip folder configuration. Switching from web or remote desktop changes the entire server and pauses library downloads. Confirm `MEDIA_DIR` is writable before switching back.
+The default image tracks stable releases. Select [Online mode](online.en.md) during setup to skip folder configuration. Switching from web or remote desktop changes the entire server and pauses library downloads. Confirm `MEDIA_DIR` is writable before switching back.
 
 > [!WARNING]
 > For access from outside your home network, prefer a VPN or a reverse proxy; do not expose the port directly to the internet.

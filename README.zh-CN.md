@@ -29,7 +29,7 @@
 
 在放送时间表里发现新番，追番后可以逐集选源、边下边播，也可以让 AniNest 自动下载、整理入库。支持 Windows、macOS、Android 和 NAS / Docker 部署。
 
-> 本文介绍 `main` 分支。**在线追番和 Android 独立版尚未随正式版发布**。使用已发布的桌面版或 Docker 镜像时，请按资源库模式上手。
+> 从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版或 Android 安装包。远程播放时，请同步更新桌面客户端和 Docker 服务端。
 
 ## 选择追番方式
 
@@ -96,7 +96,7 @@
 | --- | --- |
 | [Windows](docs/guide/windows.md) | Windows 10 / 11 x64，下载 `-setup.exe`，本机运行或连接 NAS |
 | [macOS](docs/guide/getting-started.md#安装) | Apple 芯片，下载 `.dmg`，本机运行或连接 NAS |
-| [Android](docs/guide/android.md) | ARM64、Android 8.0+，独立在线追番，目前需从源码构建 |
+| [Android](docs/guide/android.md) | ARM64、Android 8.0+，独立在线追番 |
 | [NAS / Docker](docs/guide/deploy.md) | 集中下载和管理，手机、电脑通过浏览器或桌面客户端共享服务端数据 |
 
 从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版，按[首次引导](docs/guide/getting-started.md#首次启动引导)选择本地运行或连接 NAS。手机浏览器可共享 NAS 进度，Android 独立版保留自己的记录。

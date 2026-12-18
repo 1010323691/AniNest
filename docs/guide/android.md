@@ -6,7 +6,7 @@
 
 ## 安装与更新
 
-`main` 已支持 ARM64 手机，最低 Android 8.0（API 26）。请更新系统 WebView。当前正式版尚未提供 APK。自行构建请按 [Android 开发指南](../dev/android.md) 准备环境，在仓库根目录执行 `npm run build:android`，将 `src-tauri/target/AniNest-<版本>-android-arm64.apk` 传到手机，打开文件按系统提示安装。
+支持 Android 8.0（API 26）及以上的 ARM64 手机。请更新系统 WebView，从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载 `AniNest-<版本>-android-arm64.apk`，打开文件按提示安装。自行构建见 [Android 开发指南](../dev/android.md)。
 
 「设置」里的「检查更新」会查找附有对应 APK 的发布页。覆盖安装需保持包名和签名一致，自行构建请保留原签名密钥。卸载或清除应用数据会删除手机上的订阅、设置和进度。
 

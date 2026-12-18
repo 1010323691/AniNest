@@ -6,7 +6,7 @@ The phone retrieves metadata and BT pieces itself and keeps follows and progress
 
 ## Install and update
 
-`main` supports ARM64 phones running Android 8.0 (API 26) or newer. Keep Android System WebView updated. The stable release has no APK yet. Follow the [Android build guide (Chinese)](../dev/android.md) to set up dependencies, run `npm run build:android` at the repository root, transfer `src-tauri/target/AniNest-<version>-android-arm64.apk` to the phone and open it to install.
+On ARM64 phones running Android 8.0 (API 26) or later, download `AniNest-<version>-android-arm64.apk` from [Releases](https://github.com/1010323691/AniNest/releases/latest) and open it to install. Keep Android System WebView updated. For source builds see the [Android build guide (Chinese)](../dev/android.md).
 
 Check for updates in Settings looks for a release with the matching APK. In-place upgrades require the same package name and signing key. Keep your key for self-built apps. Uninstalling or clearing app data removes local follows, settings and progress.
 

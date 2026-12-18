@@ -29,7 +29,7 @@
 
 Find a show on the airing calendar, then pick a source for each episode or let AniNest download and organize new releases. Use it on Windows, macOS, Android or a NAS running Docker.
 
-> This guide covers `main`. **Online mode and the standalone Android app are not in the stable release yet.** For released desktop builds and Docker images, start with Library mode.
+> Download the desktop app or Android APK from [Releases](https://github.com/1010323691/AniNest/releases/latest). For remote playback, update the desktop app and Docker server together.
 
 ## Choose how to watch
 
@@ -96,7 +96,7 @@ Use desktop locally or connect to a NAS. Browsers share server data. Android kee
 | --- | --- |
 | [Windows](docs/guide/windows.en.md) | Windows 10 / 11 x64. Get the `-setup.exe` installer and run locally or connect to a NAS. |
 | [macOS](docs/guide/getting-started.en.md#installation) | Apple silicon. Get the `.dmg` and run locally or connect to a NAS. |
-| [Android](docs/guide/android.en.md) | ARM64, Android 8.0+. Standalone streaming, currently built from source. |
+| [Android](docs/guide/android.en.md) | ARM64, Android 8.0+. Standalone streaming. |
 | [NAS / Docker](docs/guide/deploy.en.md) | Centralize downloads and share server data across browsers and desktop clients. |
 
 Get the desktop app from [Releases](https://github.com/1010323691/AniNest/releases/latest). During [setup](docs/guide/getting-started.en.md#first-launch-setup), run locally or connect to a NAS. A phone browser shares NAS progress. Standalone Android keeps its own records.

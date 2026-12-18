@@ -8,7 +8,7 @@
 
 ### Why is Online mode or the APK missing?
 
-Stable releases do not yet include Online mode or the APK. A desktop build from `main` also needs a compatible server in Remote Mode. [Standalone Android](android.en.md) is always online-only.
+Download the desktop app or Android APK from [Releases](https://github.com/1010323691/AniNest/releases/latest). For remote playback, update the desktop app and Docker server together. [Standalone Android](android.en.md) always runs in Online mode.
 
 ### macOS says the app can't be opened (developer cannot be verified)
 

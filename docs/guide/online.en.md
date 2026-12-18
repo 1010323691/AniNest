@@ -4,7 +4,7 @@
 
 [Select an episode](#streaming) · [Switch modes](#when-switching-modes) · [Compatibility](#platform-limits) · [Sound and subtitles](#missing-sound-or-subtitles) · [Cache](#cache)
 
-For library files jump to [platform limits](#platform-limits). Streaming currently requires `main`. Use Settings → Current mode on desktop or web. Switching affects all clients of that host and keeps its follows and progress. [Standalone Android](android.en.md) streams only and keeps separate records.
+For library files jump to [platform limits](#platform-limits). Use Settings → Current mode on desktop or web. Switching affects all clients of that host and keeps its follows and progress. [Standalone Android](android.en.md) streams only and keeps separate records.
 
 ## Streaming
 
@@ -26,7 +26,7 @@ With automatic probing enabled, trusted matches are tested continuously for 24 s
 
 ## Platform limits
 
-Check whether the episode is already in the library. Existing files use the complete-file player even in Online mode. Streaming below means watching a partial download on `main`.
+Check whether the episode is already in the library. Existing files use the complete-file player even in Online mode. Streaming below means watching a partial download.
 
 | Client | Library file | Streaming |
 | --- | --- | --- |

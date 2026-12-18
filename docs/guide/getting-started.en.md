@@ -2,7 +2,7 @@
 
 [简体中文](getting-started.md) · **English** · [All guides](../README.en.md)
 
-> This page covers `main`. Use Library mode on stable releases. Online mode and Android currently require source builds.
+> Download the desktop app or Android APK from [Releases](https://github.com/1010323691/AniNest/releases/latest). For remote playback, update the desktop app and Docker server together.
 
 ## Installation
 
@@ -13,7 +13,7 @@
 | Windows 10 / 11 (x64) | Desktop | Download `AniNest_<version>_x64-setup.exe` from [Releases](https://github.com/1010323691/AniNest/releases) and double-click to install; the mpv player is bundled. See [Windows desktop](windows.en.md) |
 | macOS (Apple silicon) | Desktop | Download `AniNest_<version>_aarch64.dmg` from [Releases](https://github.com/1010323691/AniNest/releases) and drag it into "Applications" (mpv bundled on macOS 15+) |
 | NAS / Docker (linux/amd64) | Server | Deploy the server using the linked guide, then open `http://<host>:8686` in a browser. See [NAS / Docker deployment](deploy.en.md) |
-| Android 8.0+ (ARM64) | Standalone | [Build and install the APK](android.en.md). No always-on computer or NAS required. |
+| Android 8.0+ (ARM64) | Standalone | [Install the APK](android.en.md). No always-on computer or NAS required. |
 
 Use the matching `.sha256` file to verify the Windows installer.
 

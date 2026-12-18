@@ -2,7 +2,7 @@
 
 **简体中文** · [English](getting-started.en.md) · [文档首页](../README.md)
 
-> 本文按 `main` 编写。当前正式版请走资源库流程。在线追番、Android 需使用源码构建。
+> 从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版或 Android 安装包。远程播放时，请同步更新桌面客户端和 Docker 服务端。
 
 ## 安装
 
@@ -13,7 +13,7 @@
 | Windows 10 / 11（x64） | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_x64-setup.exe` 双击安装，自带 mpv 播放器。详见 [Windows 桌面版](windows.md) |
 | macOS（Apple 芯片） | 桌面版 | 从 [Releases](https://github.com/1010323691/AniNest/releases) 下载 `AniNest_<版本>_aarch64.dmg`，拖进「应用程序」（macOS 15+ 自带 mpv） |
 | NAS / Docker（linux/amd64） | 服务端版 | 按部署指南启动容器，浏览器打开 `http://<主机地址>:8686`。详见 [NAS / Docker 部署](deploy.md) |
-| Android 8.0+（ARM64） | 独立版 | [构建与安装 APK](android.md)，无需电脑或 NAS 常驻 |
+| Android 8.0+（ARM64） | 独立版 | [安装 APK](android.md)，无需电脑或 NAS 常驻 |
 
 Windows 安装包可用同版本的 `.sha256` 文件核对。
 

@@ -8,7 +8,7 @@
 
 ### 为什么没有在线追番或找不到 APK
 
-当前正式版尚未包含在线追番或 Android 安装包。使用 `main` 的桌面客户端连接旧服务端时，需同时更新服务端。[Android 独立版](android.md) 固定在线，无需切换。
+从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版或 Android 安装包。远程播放时，请同步更新桌面客户端和 Docker 服务端。[Android 独立版](android.md) 固定在线，无需切换。
 
 ### macOS 提示无法打开（无法验证开发者）
 
