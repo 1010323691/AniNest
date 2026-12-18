@@ -20,6 +20,15 @@ export interface EpisodeRef {
 /** 选源面板：打开时是哪一集 */
 export const useSourcePicker = create<{ target: EpisodeRef | null }>(() => ({ target: null }));
 
+/**
+ * 触屏网页从详情页打开选源时压的历史记录。
+ * iOS Safari 右滑返回显示的是压记录那一刻拍下的页面截图：等播放页打开再压，截图里会留着选源窗口，
+ * 返回后要过几秒才撤。所以在选源窗口画出来之前先压，选好源后由播放页接管这条记录，不再另压。
+ * pushed：记录还在且归选源面板（或等播放页接管）；ignorePop：选源面板自己撤记录引起的那次 popstate；
+ * playerUnwinding：播放页关闭时撤记录的后退还没落地，这时压记录会被那次后退吃掉。
+ */
+export const pickerHistory = { pushed: false, ignorePop: false, playerUnwinding: false };
+
 export interface OnlineSession {
   ref: EpisodeRef;
   candidateId: string;

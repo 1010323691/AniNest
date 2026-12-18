@@ -19,11 +19,19 @@ import { isAndroid, isDesktopLocal } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { Candidate, CandidateList, PlayTarget, ProbeItem, StreamStart } from "@/types/online";
-import { clientId, episodeLabel, newIdemKey, useSourcePicker, type OnlineSession, type EpisodeRef } from "./online-store";
+import { clientId, episodeLabel, newIdemKey, pickerHistory, useSourcePicker, type OnlineSession, type EpisodeRef } from "./online-store";
 import { beginSelection, useWebPlayer } from "../library/player-state";
 import { FilePicker, browserCanPlay, streamBase } from "./online-media";
 import { ProbeDetails, ProbeToolbar, useSourcePortal, useSourceProbe } from "./source-probe";
 import { candidatesKey, localFile } from "./episode-source";
+
+// 页面卸载（刷新、离开）时播放页会 open(null) 连带关掉选源，这时不要再后退。
+// 在模块加载时就挂上，保证排在播放页的 pagehide 监听之前。
+let leaving = false;
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", () => { leaving = true; });
+  window.addEventListener("pageshow", () => { leaving = false; });
+}
 
 /**
  * 选源面板：一集在所有启用站点与自定义 RSS 上查到、能解释为本集的 BT 版本。
@@ -50,6 +58,46 @@ export function SourcePicker() {
       if (next.target !== prev.target) discard();
     });
     return () => { unsubscribe(); discard(); };
+  }, []);
+  // 详情页打开选源时压的历史记录：取消或关掉选源就撤掉；打开了播放页就留给播放页接管；右滑返回则关掉选源
+  useEffect(() => {
+    let unwinding: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = useSourcePicker.subscribe((next, prev) => {
+      if (next.target || !prev.target || !pickerHistory.pushed || useWebPlayer.getState().source) return;
+      pickerHistory.pushed = false;
+      // 页面正在卸载（刷新、离开）时不再后退
+      if (leaving) return;
+      pickerHistory.ignorePop = true;
+      // 那次 popstate 万一没来，也别让标志一直挡住之后的压记录
+      clearTimeout(unwinding);
+      unwinding = setTimeout(() => { pickerHistory.ignorePop = false; }, 1000);
+      window.history.back();
+    });
+    const onShow = () => {
+      pickerHistory.pushed = false;
+      pickerHistory.ignorePop = false;
+    };
+    const onPop = () => {
+      if (pickerHistory.ignorePop) {
+        pickerHistory.ignorePop = false;
+        clearTimeout(unwinding);
+        return;
+      }
+      if (!pickerHistory.pushed) return;
+      pickerHistory.pushed = false;
+      // 已选好源、播放页还没接管时被撤掉：交给播放页自己再压
+      if (useWebPlayer.getState().source) return;
+      beginSelection();
+      useSourcePicker.setState({ target: null });
+    };
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      unsubscribe();
+      clearTimeout(unwinding);
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("pageshow", onShow);
+    };
   }, []);
   const close = () => {
     if (nativeTransfer.current) return;

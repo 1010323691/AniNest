@@ -18,6 +18,11 @@ services:
       ANINEST_UPDATER_URL: http://aninest-updater:8080
       # 请在 .env 里把 UPDATER_TOKEN 改成随机字符串（两处取同一个值）
       ANINEST_UPDATER_TOKEN: ${UPDATER_TOKEN:-aninest-updater}
+      # 放在反向代理后面时填代理的 IP 或网段（逗号分隔），登录锁定才按真实客户端 IP 计算；留空则按直连 IP。
+      # 填了之后要让网页端口只有代理能连：代理在宿主机上就改成 "127.0.0.1:8686:8686"，代理在别的容器里就让它加入本网络并去掉端口映射
+      ANINEST_TRUST_PROXY: ${TRUST_PROXY:-}
+      # 在线选源超时秒数（1 到 60，默认 3）
+      ANINEST_ONLINE_SOURCE_TIMEOUT_SECS: ${ONLINE_SOURCE_TIMEOUT_SECS:-}
     ports:
       - "${WEB_PORT:-8686}:8686"
       # BT 监听端口：路由器转发这个端口可提升下载速度（可选）
