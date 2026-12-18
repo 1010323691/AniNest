@@ -8,6 +8,14 @@
 
 仓库只放源码，安装包与许可证清单都在打包时生成，不入库。桌面端打包时必须带上 `--config src-tauri/tauri.release.conf.json`：它会先生成 `THIRD_PARTY_LICENSES.txt`（`npm run licenses`），再把它与 `LICENSE` 放进安装包。Docker 镜像构建时同样会生成并放到 `/usr/share/doc/aninest/`。
 
+## 数据库升级检查
+
+SQLx 按脚本原始字节计算 SHA-384。Windows 1.0.2、1.0.3 的第 1–39 号迁移曾使用 CRLF。其余构建统一使用 LF。兼容逻辑仅在内存中匹配这两种校验值。
+
+1. 每台构建机运行 `git ls-files --eol -- 'src-tauri/migrations/*.sql'`，确认全部为 `i/lf`、`w/lf` 和 `eol=lf`。旧工作区若仍为 CRLF，先保留本地改动，再在干净工作区重新检出并构建。禁止关闭构建检查。
+2. 在仓库根目录执行 `cargo test --manifest-path src-tauri/Cargo.toml --lib database::tests`。保留第 1–39 号迁移的固定摘要，后续发布新增迁移时为新批次追加摘要测试。历史摘要变化时检查脚本，禁止用更新预期值消除失败。
+3. 用 Windows 1.0.1 和 1.0.2 或 1.0.3 分别新建测试库并写入记录，退出后覆盖安装候选版本。每个库启动两次，核对设置、追番和进度。已因校验失败退出的用户需手动覆盖安装，保留数据目录。
+
 ## Android 安装包
 
 按 [Android 开发指南](android.md) 准备 SDK、NDK 和签名密钥。执行 `npm run build:android` 构建并验签，在设备上覆盖安装，验证本次迭代受影响的入口、订阅和进度。发布时保持原签名，确保 npm 和 Cargo 版本一致，将 `src-tauri/target/AniNest-<版本>-android-arm64.apk` 按原名附在对应版本的 GitHub Release，供应用检查更新。密钥和密码仅保存在构建机或安全备份中。

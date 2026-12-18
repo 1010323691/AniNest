@@ -6,6 +6,17 @@ use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 fn main() {
+    println!("cargo:rerun-if-changed=migrations");
+    for entry in fs::read_dir("migrations").expect("读取迁移目录失败") {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "sql") {
+            assert!(
+                !fs::read(&path).unwrap().contains(&b'\r'),
+                "{} 必须使用 LF 换行，请重新检出迁移文件",
+                path.display()
+            );
+        }
+    }
     println!("cargo::rustc-check-cfg=cfg(aninest_lt)");
     build_libtorrent();
     #[cfg(feature = "desktop")]

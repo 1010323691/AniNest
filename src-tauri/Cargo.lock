@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "aninest"
-version = "1.0.3"
+version = "1.0.4"
 dependencies = [
  "async-trait",
  "axum",

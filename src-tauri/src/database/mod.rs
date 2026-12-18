@@ -87,9 +87,43 @@ pub async fn connect(file: &Path) -> AppResult<SqlitePool> {
         .connect_with(options)
         .await?;
 
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    run_migrations(&pool).await?;
     migrate_bangumi_titles(&pool).await?;
     Ok(pool)
+}
+
+async fn run_migrations(pool: &SqlitePool) -> AppResult<()> {
+    use sha2::{Digest, Sha384};
+    use sqlx::migrate::{MigrateError, Migrator};
+
+    let migrator = sqlx::migrate!("./migrations");
+    match migrator.run(pool).await {
+        Err(MigrateError::VersionMismatch(1..=39)) => {}
+        result => return Ok(result?),
+    }
+
+    // Windows 1.0.2/1.0.3 将 1–39 号 SQL 以 CRLF 打包。只在内存中匹配已执行的
+    // 同版脚本，保留原库校验值以便回退。未执行的迁移一律使用 LF。
+    let applied: std::collections::HashMap<i64, Vec<u8>> =
+        sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations WHERE success = 1 AND version BETWEEN 1 AND 39")
+            .fetch_all(pool)
+            .await?
+            .into_iter()
+            .collect();
+    let mut migrations: Vec<_> = migrator.iter().cloned().collect();
+    for migration in &mut migrations {
+        let Some(saved) = applied.get(&migration.version) else { continue };
+        if saved.as_slice() == migration.checksum.as_ref() {
+            continue;
+        }
+        let legacy = Sha384::digest(migration.sql.as_str().replace('\n', "\r\n"));
+        if saved.as_slice() != legacy.as_slice() {
+            return Err(MigrateError::VersionMismatch(migration.version).into());
+        }
+        migration.checksum = legacy.to_vec().into();
+    }
+    Migrator::with_migrations(migrations).run(pool).await?;
+    Ok(())
 }
 
 async fn migrate_bangumi_titles(pool: &SqlitePool) -> AppResult<()> {
@@ -153,6 +187,75 @@ mod tests {
         assert_eq!(versions.len(), total, "迁移编号重复");
     }
     use crate::config::{Settings, Theme, load_settings, save_settings};
+
+    #[test]
+    fn released_migrations_are_immutable() {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        for m in sqlx::migrate!("./migrations").iter().filter(|m| m.version <= 39) {
+            digest.update(&m.checksum);
+        }
+        assert_eq!(
+            digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+            "fec7de26daaefa44914348c2fdc3247ffb0bf5d6a267e8bc2e2cc06a36253d64"
+        );
+    }
+
+    #[tokio::test]
+    async fn windows_crlf_upgrade_preserves_data_and_rejects_unknown_checksums() {
+        use sqlx::SqlSafeStr;
+        use sqlx::migrate::{MigrateError, Migration, Migrator};
+
+        for last in [38, 39] {
+            let tmp = tempfile::tempdir().unwrap();
+            let db = tmp.path().join("aninest.db");
+            let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&db).create_if_missing(true))
+                .await
+                .unwrap();
+            let current = sqlx::migrate!("./migrations");
+            let old = Migrator::with_migrations(
+                current
+                    .iter()
+                    .filter(|m| m.version <= last)
+                    .map(|m| {
+                        let sql = sqlx::AssertSqlSafe(m.sql.as_str().replace('\n', "\r\n")).into_sql_str();
+                        Migration::new(m.version, m.description.clone(), m.migration_type, sql, m.no_tx)
+                    })
+                    .collect(),
+            );
+            old.run(&pool).await.unwrap();
+            sqlx::query("INSERT INTO anime (id, name) VALUES (7, '保留')").execute(&pool).await.unwrap();
+            assert!(matches!(current.run(&pool).await, Err(MigrateError::VersionMismatch(1))));
+            pool.close().await;
+
+            for _ in 0..2 {
+                let pool = connect_with_backup(&db, &tmp.path().join("backups")).await.unwrap();
+                let name: String = sqlx::query_scalar("SELECT name FROM anime WHERE id = 7").fetch_one(&pool).await.unwrap();
+                assert_eq!(name, "保留");
+                let checks: Vec<Vec<u8>> = sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations ORDER BY version")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+                let expected: Vec<_> = old
+                    .iter()
+                    .chain(current.iter().filter(|m| m.version > last))
+                    .map(|m| m.checksum.to_vec())
+                    .collect();
+                assert_eq!(checks, expected);
+                pool.close().await;
+            }
+            let pool = connect(&db).await.unwrap();
+            sqlx::query("UPDATE _sqlx_migrations SET checksum = zeroblob(48) WHERE version = 2")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert!(matches!(
+                run_migrations(&pool).await,
+                Err(crate::core::AppError::Migrate(MigrateError::VersionMismatch(2)))
+            ));
+            pool.close().await;
+        }
+    }
 
     #[tokio::test]
     async fn snapshots_only_when_migrations_are_pending() {
