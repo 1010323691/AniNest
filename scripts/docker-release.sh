@@ -73,7 +73,7 @@ ssh "$BUILD_HOST" "cd '$BUILD_DIR' && DOCKER_BUILDKIT=1 docker build --platform 
   -t '$BUILD_REF' ."
 
 if [[ $PUSH == 0 ]]; then
-  echo "==> 已构建 $BUILD_REF（未推送）"
+  echo "==> 已构建 ${BUILD_REF}（未推送）"
   exit 0
 fi
 
