@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-[Project home](../README.md)
+[Project home](../README.en.md)
 
 > This documentation covers the latest stable release and `main` (Online mode and the standalone Android app have been included since v1.0.0).
 

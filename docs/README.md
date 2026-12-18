@@ -2,7 +2,7 @@
 
 **简体中文** · [English](README.en.md)
 
-[返回项目首页](../README.zh-CN.md)
+[返回项目首页](../README.md)
 
 > 本文介绍当前正式版与 `main` 分支（v1.0.0 起已包含在线追番模式与 Android 独立版）。
 
