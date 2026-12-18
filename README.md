@@ -3,11 +3,10 @@
 <img src="docs/images/banner-en.webp" alt="AniNest: track anime in one click, watch at ease" width="100%">
 
 <p>
-  <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/github/v/release/1010323691/AniNest?style=flat-square&color=e8578a&label=release" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-e8578a?style=flat-square" alt="GPL-3.0"></a>
-  <br>
-  <a href="https://github.com/1010323691/AniNest/releases"><img src="https://img.shields.io/github/downloads/1010323691/AniNest/total?style=flat-square&amp;color=e8578a&amp;label=downloads" alt="Total release asset downloads"></a>
-  <a href="https://github.com/1010323691/AniNest/pkgs/container/aninest"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fghcr-badge.elias.eu.org%2Fapi%2F1010323691%2FAniNest%2Faninest&amp;query=%24.downloadCountRaw&amp;label=Docker%20pulls&amp;style=flat-square&amp;color=e8578a" alt="Docker pulls (GHCR)"></a>
+  <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/github/v/release/1010323691/AniNest?style=flat-square&amp;color=e8578a&amp;label=&amp;logo=github" height="18" alt="Latest release"></a>
+  <a href="https://github.com/1010323691/AniNest/releases"><img src="https://img.shields.io/github/downloads/1010323691/AniNest/total?style=flat-square&amp;color=e8578a&amp;label=downloads" height="18" alt="Total release asset downloads"></a>
+  <a href="https://github.com/1010323691/AniNest/pkgs/container/aninest"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fghcr-badge.elias.eu.org%2Fapi%2F1010323691%2FAniNest%2Faninest&amp;query=%24.downloadCountRaw&amp;label=pulls&amp;logo=docker&amp;logoColor=white&amp;style=flat-square&amp;color=e8578a" height="18" alt="Docker pulls (GHCR)"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/GPL--3.0-e8578a?style=flat-square" height="18" alt="GPL-3.0"></a>
   <br>
   <a href="docs/guide/windows.en.md"><img src="https://img.shields.io/badge/Windows-x64-a9cdf2?style=flat-square" height="18" alt="Windows x64"></a>
   <a href="docs/guide/getting-started.en.md#installation"><img src="https://img.shields.io/badge/macOS-arm64-a9cdf2?style=flat-square" height="18" alt="macOS arm64"></a>
