@@ -499,6 +499,10 @@ impl Player {
             "--network-timeout=90".to_owned(),
             "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=503,reconnect_delay_max=15".to_owned(),
             "--cache=yes".to_owned(),
+            "--cache-pause=yes".to_owned(),
+            "--cache-pause-initial=yes".to_owned(),
+            "--cache-pause-wait=1".to_owned(),
+            "--initial-audio-sync=yes".to_owned(),
         ];
         for t in &lease.subtitles {
             network.push(format!("--sub-files-append={prefix}/subtitles/{}", t.id));

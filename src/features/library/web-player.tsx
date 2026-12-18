@@ -1,3 +1,4 @@
+import { pausePlayback, playbackPaused, togglePlayback } from "../online/stream-sync";
 import { useMobilePolicy } from "@/services/mobile-policy";
 import { PlaybackVideo } from "@/features/library/playback-video";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -54,11 +55,12 @@ const ROTATED_STYLE = {
 } as CSSProperties;
 
 const ROTATED_INSET = "max(env(safe-area-inset-top), env(safe-area-inset-bottom))";
-const ROTATED_PHONE_STYLE = {
+const ROTATED_WEB_STYLE = {
   ...ROTATED_STYLE,
   left: "var(--player-short)",
   width: "var(--player-long)",
   height: "var(--player-short)",
+  // 旋转后右侧对应物理屏幕底部。
   paddingRight: "var(--player-status-bar)",
   backgroundColor: "#000",
   "--sa-l": ROTATED_INSET,
@@ -234,16 +236,21 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   // 小窗：播放区滚出视口后浮到右下角继续播放；关掉后回到播放区再滚出去才会重新出现
   const scroller = useRef<HTMLDivElement>(null);
   const rotatedPhone = forceLandscape && mobile && !isAndroid;
-  const measureRotation = rotatedPhone && !!file;
+  const measureWebFull = touch && !isAndroid && !isFull && layout === "immersive" && !!file;
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!measureRotation || !el) return;
+    if (!measureWebFull || !el) return;
     const measure = () => {
       const { innerWidth, innerHeight } = window;
       const standalone = (navigator as Navigator & { standalone?: boolean }).standalone === true
         || window.matchMedia("(display-mode: standalone)").matches;
-      // 主屏幕的不透明状态栏占据屏幕顶部，在底部留出等高黑边。旋转原点仍是 (innerWidth, 0)。
-      const statusBar = standalone ? Math.min(80, Math.max(0, window.screen.height - innerHeight)) : 0;
+      // iOS 主屏幕模式的状态栏在视口外。按物理屏幕方向取尺寸，排除分屏、窗口缩小等差值。
+      const { width, height } = window.screen;
+      const [screenWidth, screenHeight] = innerWidth > innerHeight
+        ? [Math.max(width, height), Math.min(width, height)]
+        : [Math.min(width, height), Math.max(width, height)];
+      const gap = screenHeight - innerHeight;
+      const statusBar = standalone && Math.abs(screenWidth - innerWidth) <= 1 && gap > 0 && gap <= 80 ? gap : 0;
       el.style.setProperty("--player-short", `${innerWidth}px`);
       el.style.setProperty("--player-long", `${innerHeight}px`);
       el.style.setProperty("--player-status-bar", `${statusBar}px`);
@@ -258,7 +265,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       el.style.removeProperty("--player-long");
       el.style.removeProperty("--player-status-bar");
     };
-  }, [measureRotation]);
+  }, [measureWebFull]);
   const slot = useRef<HTMLDivElement>(null);
   const [outOfView, setOutOfView] = useState(false);
   const [miniOff, setMiniOff] = useState(false);
@@ -544,8 +551,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       if (!v || e.altKey || e.ctrlKey || e.metaKey || typing) return;
       if (e.key === " " || e.key === "k") {
         e.preventDefault();
-        if (v.paused || v.ended) void v.play().catch(() => {});
-        else v.pause();
+        togglePlayback(v);
       } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         e.preventDefault();
         v.currentTime = Math.max(0, Math.min(Number.isFinite(v.duration) ? v.duration : Infinity, v.currentTime + (e.key === "ArrowRight" ? 5 : -5)));
@@ -570,7 +576,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       void save(false).catch(() => {});
       void import("@tauri-apps/api/window")
         .then(({ getCurrentWindow }) => getCurrentWindow().isVisible())
-        .then((visible) => !visible && video.current?.pause())
+        .then((visible) => !visible && pausePlayback(video.current))
         .catch(() => {});
     };
     document.addEventListener("visibilitychange", onHide);
@@ -584,8 +590,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     return useSourcePicker.subscribe(({ target }, previous) => {
       if (!previous.target && target) {
         pausedVideo = video.current;
-        resumeAfterCancel = !!pausedVideo && !pausedVideo.paused;
-        pausedVideo?.pause();
+        resumeAfterCancel = !!pausedVideo && !playbackPaused(pausedVideo);
+        pausePlayback(pausedVideo);
       } else if (!target && pausedVideo) {
         if (resumeAfterCancel && useWebPlayer.getState().source === source) void pausedVideo.play().catch(() => {});
         pausedVideo = null;
@@ -789,7 +795,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     // 起播前的 0 秒和默认暂停不代表用户选择，保留原断点和播放意图。
     if (v && v.readyState >= HTMLMediaElement.HAVE_METADATA) {
       target.resumeAt = v.currentTime;
-      if (!v.paused || v.played.length > 0) target.startPaused = v.paused;
+      if (!playbackPaused(v) || v.played.length > 0) target.startPaused = playbackPaused(v);
     }
     useSourcePicker.setState({ target });
   };
@@ -807,7 +813,9 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       data-layout={layout}
       data-rotated={forceLandscape || undefined}
       ref={scroller}
-      style={rotatedPhone ? ROTATED_PHONE_STYLE : forceLandscape ? ROTATED_STYLE : undefined}
+      style={forceLandscape
+        ? (measureWebFull ? ROTATED_WEB_STYLE : ROTATED_STYLE)
+        : measureWebFull ? { paddingBottom: "var(--player-status-bar)" } : undefined}
       className={cn(
         "fixed inset-0 z-50",
         immersive ? "dark flex flex-col overflow-hidden bg-black" : portrait ? "flex flex-col overflow-hidden bg-bg pt-[env(safe-area-inset-top)]" : "overflow-y-auto bg-bg",

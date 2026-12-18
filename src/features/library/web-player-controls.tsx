@@ -1,6 +1,8 @@
+import { playbackPaused, togglePlayback } from "../online/stream-sync";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { ChevronLeft, Expand, Maximize, Minimize, Pause, Play, RectangleHorizontal, Shrink, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { displayedRate, setPlaybackRate } from "./playback-video";
 import { cn } from "@/lib/utils";
 import type { PlayerItem } from "./player-catalog";
 import { freshIds, type EpisodeSlot } from "./web-player-parts";
@@ -56,7 +58,7 @@ function useVideoState(video: RefObject<HTMLVideoElement | null>, mediaKey: unkn
     const read = () => {
       let buffered = 0;
       for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 0.5) buffered = Math.max(buffered, v.buffered.end(i));
-      setS({ playing: !v.paused && !v.ended, time: v.currentTime, duration: Number.isFinite(v.duration) ? v.duration : 0, buffered, volume: v.volume, muted: v.muted, rate: v.playbackRate });
+      setS({ playing: !playbackPaused(v) && !v.ended, time: v.currentTime, duration: Number.isFinite(v.duration) ? v.duration : 0, buffered, volume: v.volume, muted: v.muted, rate: displayedRate(v) });
     };
     const events = ["play", "pause", "ended", "timeupdate", "durationchange", "loadedmetadata", "progress", "volumechange", "ratechange", "seeking"];
     events.forEach((e) => v.addEventListener(e, read));
@@ -87,7 +89,7 @@ export function useControlsVisible(stage: RefObject<HTMLElement | null>, video: 
       clearTimeout(timer.current);
       setActive(false);
     };
-    const onPlay = () => setPaused(v.paused);
+    const onPlay = () => setPaused(playbackPaused(v));
     el.addEventListener("pointermove", poke);
     el.addEventListener("pointerdown", poke);
     el.addEventListener("pointerleave", leave);
@@ -305,8 +307,7 @@ export function PlayerControls(p: PlayerControlsProps) {
   const toggle = () => {
     const el = v();
     if (!el) return;
-    if (el.paused || el.ended) void el.play().catch(() => {});
-    else el.pause();
+    togglePlayback(el);
   };
   const vol = s.muted ? 0 : s.volume;
   const VolIcon = vol === 0 ? VolumeX : vol < 0.5 ? Volume1 : Volume2;
@@ -317,11 +318,6 @@ export function PlayerControls(p: PlayerControlsProps) {
 
   return (
     <div className={cn("pointer-events-none absolute inset-0 select-none", !p.visible && "cursor-none")}>
-      {/* 隐藏时底边 2px 进度 */}
-      <div className={cn("absolute inset-x-0 bottom-0 h-0.5 bg-white/20 transition-opacity duration-200", p.visible ? "opacity-0" : "opacity-100")}>
-        <div className="h-full bg-accent" style={{ width: `${ratio * 100}%` }} />
-      </div>
-
       {/* 顶部标题 */}
       {!p.compact && (
         <div className={cn("absolute inset-x-0 top-0 transition-opacity duration-200", p.visible ? "opacity-100" : "opacity-0")}>
@@ -419,7 +415,7 @@ export function PlayerControls(p: PlayerControlsProps) {
               )}
               <HoverMenu className={cn(big && "h-8")} trigger={<button className={cn(textBtn, big ? "w-[66px]" : "w-[50px]")}>{s.rate === 1 ? t("player.speed") : `${s.rate}x`}</button>}>
                 {RATES.map((r) => (
-                  <button key={r} className={cn("block h-9 w-full px-4 hover:bg-white/10", r === s.rate && "text-accent")} onClick={() => v() && (v()!.playbackRate = r)}>
+                  <button key={r} className={cn("block h-9 w-full px-4 hover:bg-white/10", r === s.rate && "text-accent")} onClick={() => setPlaybackRate(v(), r)}>
                     {r === 1 ? "1.0x" : `${r}x`}
                   </button>
                 ))}

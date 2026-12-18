@@ -7,7 +7,7 @@ import { newIdemKey } from "./online-store";
 interface Track { id: string; label: string; audio: boolean; selected: boolean }
 interface Snapshot {
   id: string; tracks?: Track[]; time: number; duration: number; buffer: number;
-  state: number; paused: boolean; error: number;
+  state: number; seekId: number; paused: boolean; error: number;
 }
 
 // Fullscreen belongs to the player page, including while a stream is loading
@@ -38,7 +38,7 @@ export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: 
     const id = newIdemKey();
     let live = true, paused = true, ended = false, ready = 0, time = 0, buffer = 0;
     let duration = NaN, rate = el.playbackRate, volume = el.volume, muted = el.muted;
-    let error = 0, seeking = false;
+    let error = 0, seeking = false, seekId = 0;
     let trackIds = "";
     const emit = (name: string) => el.dispatchEvent(new Event(name));
     const fail = (code: number) => {
@@ -58,7 +58,14 @@ export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: 
       play: { value: () => send("play") },
       pause: { value: () => void send("pause") },
       currentTime: { get: () => time, set: (value: number) => {
-        time = value; ended = false; seeking = true; emit("seeking"); void send("seek", { value: Math.round(value * 1000) });
+        time = buffer = value;
+        ended = false;
+        seeking = true;
+        ready = 1;
+        const next = ++seekId;
+        emit("seeking");
+        emit("waiting");
+        void send("seek", { value: Math.round(value * 1000), seekId: next });
       } },
       paused: { get: () => paused },
       ended: { get: () => ended },
@@ -86,6 +93,8 @@ export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: 
         return;
       }
       if (s.error) return fail(s.error);
+      // A queued snapshot from before the last seek must not finish it or roll back the clock.
+      if (s.seekId !== seekId) return;
       const wasReady = ready;
       ready = s.state === 3 || s.state === 4 ? 4 : 1;
       time = s.time / 1000;
@@ -96,6 +105,7 @@ export function useAndroidMedia(video: RefObject<HTMLVideoElement | null>, url: 
         duration = s.duration / 1000;
         emit("durationchange");
         if (first) emit("loadedmetadata");
+        if (s.seekId !== seekId) return;
       }
       const justEnded = !ended && s.state === 4;
       ended = s.state === 4;

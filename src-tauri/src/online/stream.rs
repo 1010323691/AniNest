@@ -10,7 +10,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -54,6 +55,7 @@ const HEAD_BYTES: i64 = 4 << 20;
 const TAIL_BYTES: i64 = 4 << 20;
 /// 当前读取位置往后优先下载的窗口
 const WINDOW_BYTES: i64 = 48 << 20;
+pub const STREAM_CHUNK: i64 = 512 << 10;
 /// 一个种子同时设置截止时间的分片数上限（避免多次拖动形成无界 deadline）
 const MAX_DEADLINE_PIECES: usize = 160;
 /// 一次 HTTP 读取等待数据：发头前与发头后的预算
@@ -118,6 +120,32 @@ pub struct LeaseView {
     pub subtitles: Vec<crate::web_subtitles::Track>,
 }
 
+/// 每条媒体 Range 响应持有自己的读头。旧连接继续吐数据时不能覆盖新拖动的预读窗口。
+/// 响应被取消时弱引用自动失效，短暂的索引请求结束后回到仍在读取的连接。
+#[derive(Default)]
+struct ReadWindows {
+    active: Vec<Weak<AtomicI64>>,
+    last: i64,
+}
+
+impl ReadWindows {
+    fn touch(&mut self, reader: &Arc<AtomicI64>, pos: i64) {
+        self.active.retain(|r| r.strong_count() > 0);
+        if reader.swap(pos, Ordering::Relaxed) < 0 {
+            self.active.push(Arc::downgrade(reader));
+        }
+        self.last = self.cursor();
+    }
+
+    fn positions(&self) -> impl Iterator<Item = i64> + '_ {
+        self.active.iter().rev().filter_map(Weak::upgrade).map(|r| r.load(Ordering::Relaxed))
+    }
+
+    fn cursor(&self) -> i64 {
+        self.positions().next().unwrap_or(self.last)
+    }
+}
+
 struct Lease {
     id: String,
     token: String,
@@ -135,10 +163,7 @@ struct Lease {
     message: Option<String>,
     created: Instant,
     heartbeat: Instant,
-    /// 播放器最近一次请求的字节位置
-    cursor: i64,
-    /// 拖动序列号：新的拖动替换旧窗口
-    seek_seq: u64,
+    reads: ReadWindows,
     last_progress: Instant,
     verified: i64,
     buffered_ahead: i64,
@@ -384,8 +409,7 @@ impl Manager {
             message: None,
             created: now,
             heartbeat: now,
-            cursor: 0,
-            seek_seq: 0,
+            reads: ReadWindows::default(),
             last_progress: now,
             verified: 0,
             buffered_ahead: 0,
@@ -506,6 +530,7 @@ impl Manager {
         let file = meta.files.iter().find(|f| f.index == index).cloned().ok_or(AppError::NotFound)?;
         let path = safe_join(&t.save_path, &file.path).ok_or(AppError::NotFound)?;
         Ok(ReadHandle {
+            reader: Arc::new(AtomicI64::new(-1)),
             lease: l.id.clone(),
             hash: l.hash.clone(),
             file,
@@ -516,21 +541,12 @@ impl Manager {
         })
     }
 
-    /// 播放器请求了这个位置：作为该租约的读取窗口（拖动替换旧窗口）
-    pub async fn touch(&self, lease: &str, pos: i64) {
-        let mut st = self.state.lock().await;
-        if let Some(l) = st.leases.get_mut(lease) {
-            if (pos - l.cursor).abs() > WINDOW_BYTES / 4 {
-                l.seek_seq += 1;
-            }
-            l.cursor = pos;
-            l.heartbeat = l.heartbeat.max(Instant::now() - HEARTBEAT);
-        }
-    }
-
     /// 等待文件内 [start, end) 全部校验通过，返回 false 表示超时
     pub async fn wait_range(&self, h: &ReadHandle, start: i64, end: i64, budget: Duration, settings: &Settings) -> AppResult<bool> {
-        self.touch(&h.lease, start).await;
+        if let Some(l) = self.state.lock().await.leases.get_mut(&h.lease) {
+            l.reads.touch(&h.reader, start);
+            l.heartbeat = l.heartbeat.max(Instant::now() - HEARTBEAT);
+        }
         self.wait_range_quiet(h, start, end, budget, settings).await
     }
 
@@ -617,7 +633,7 @@ impl Manager {
             st.leases
                 .values()
                 .filter(|l| selected(l) && l.admitted && matches!(l.phase, Phase::Buffering | Phase::Ready))
-                .filter_map(|l| l.file.map(|f| (l.id.clone(), l.hash.clone(), f, l.cursor)))
+                .filter_map(|l| l.file.map(|f| (l.id.clone(), l.hash.clone(), f, l.reads.cursor())))
                 .collect()
         };
         for (id, hash, index, cursor) in active {
@@ -776,7 +792,12 @@ impl Manager {
                     push(0, HEAD_BYTES);
                     push(file.size - TAIL_BYTES, file.size);
                 } else {
-                    push(l.cursor, l.cursor + WINDOW_BYTES);
+                    // 先满足并发音视频读取当前块，再把大窗口留给最新请求。
+                    for pos in l.reads.positions().take(8) {
+                        push(pos, pos + STREAM_CHUNK);
+                    }
+                    let cursor = l.reads.cursor();
+                    push(cursor, cursor + WINDOW_BYTES);
                 }
                 queues.push(q);
             }
@@ -988,6 +1009,7 @@ fn source_dir(s: &StreamSourceOwned) -> String {
 
 /// 读取请求持有的租约信息
 pub struct ReadHandle {
+    reader: Arc<AtomicI64>,
     pub lease: String,
     pub hash: String,
     pub file: StreamFile,
@@ -1073,6 +1095,7 @@ pub async fn read_subtitle(manager: &Manager, h: &ReadHandle, track: &str, setti
     }
     let sub = h.meta.files.iter().find(|f| f.index == index).cloned().ok_or(AppError::NotFound)?;
     let sub_handle = ReadHandle {
+        reader: Arc::new(AtomicI64::new(-1)),
         lease: h.lease.clone(),
         hash: h.hash.clone(),
         file: sub.clone(),
@@ -1339,6 +1362,26 @@ mod tests {
     }
 
     #[test]
+    fn old_range_cannot_steal_seek_window() {
+        let mut reads = ReadWindows::default();
+        let old = Arc::new(AtomicI64::new(-1));
+        let seek = Arc::new(AtomicI64::new(-1));
+        reads.touch(&old, 0);
+        reads.touch(&seek, 90 << 20);
+        reads.touch(&old, 1 << 20);
+        assert_eq!(reads.positions().collect::<Vec<_>>(), [90 << 20, 1 << 20]);
+        assert_eq!(reads.cursor(), 90 << 20);
+        let index = Arc::new(AtomicI64::new(-1));
+        reads.touch(&index, 200 << 20);
+        drop(index);
+        assert_eq!(reads.cursor(), 90 << 20);
+        drop(old);
+        reads.touch(&seek, 91 << 20);
+        drop(seek);
+        assert_eq!(reads.cursor(), 91 << 20);
+    }
+
+    #[test]
     fn torrent_error_after_metadata_fails_the_lease() {
         let now = Instant::now();
         let mut l = Lease {
@@ -1358,8 +1401,7 @@ mod tests {
             message: None,
             created: now,
             heartbeat: now,
-            cursor: 0,
-            seek_seq: 0,
+            reads: ReadWindows::default(),
             last_progress: now,
             verified: 0,
             buffered_ahead: 0,

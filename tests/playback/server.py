@@ -131,6 +131,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         try:
+            if scenario == "slowRange" and self.path.startswith("/api/stream/") and mime == "video/mp4":
+                # Leave a cold gap beyond the initial window. A seek gets its own delayed response.
+                if self.headers.get("Range", "").startswith("bytes=0-") or not self.headers.get("Range"):
+                    self.wfile.write(body[:1 << 20])
+                    body = body[1 << 20:]
+                if body:
+                    time.sleep(1.2)
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass

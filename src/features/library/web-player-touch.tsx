@@ -1,9 +1,11 @@
+import { playbackPaused, togglePlayback } from "../online/stream-sync";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, ChevronLeft, ChevronRight, Ellipsis, EllipsisVertical, Info, Link2, Lock, LockOpen, Maximize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
 import { isAndroid } from "@/services/runtime";
 import { useTranslation } from "react-i18next";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
+import { displayedRate, setPlaybackRate } from "./playback-video";
 import { cn } from "@/lib/utils";
 import type { PlayerItem } from "./player-catalog";
 import { NextButton, type NextStatus, type SubtitleOption } from "./web-player-controls";
@@ -110,9 +112,9 @@ export function useTouchControls(video: RefObject<HTMLVideoElement | null>, medi
     const v = video.current;
     if (!v) return;
     const on = () => {
-      setPaused(v.paused);
+      setPaused(playbackPaused(v));
       // 开始播放（含自动播放）后按 3 秒无操作隐藏
-      if (!v.paused) arm();
+      if (!playbackPaused(v)) arm();
     };
     v.addEventListener("play", on);
     v.addEventListener("pause", on);
@@ -170,7 +172,7 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
     mode: "none" | "seek" | "brightness" | "volume" | "hold";
     startTime: number;
     startValue: number;
-    rate: number;
+    speed?: { video: HTMLVideoElement; rate: number };
     holdTimer?: ReturnType<typeof setTimeout>;
   } | null>(null);
   const lastTap = useRef<{ at: number; x: number; zone: "back" | "mid" | "forward" } | null>(null);
@@ -188,6 +190,8 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
       clearTimeout(fbTimer.current);
       clearTimeout(tapTimer.current);
       clearTimeout(g.current?.holdTimer);
+      const speed = g.current?.speed;
+      if (speed && speed.video.isConnected) setPlaybackRate(speed.video, speed.rate);
     },
     [],
   );
@@ -211,8 +215,7 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
   const togglePlay = () => {
     const v = video.current;
     if (!v) return;
-    if (v.paused || v.ended) void v.play().catch(() => {});
-    else v.pause();
+    togglePlayback(v);
   };
 
   const onDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -232,19 +235,19 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
       mode: "none" as const,
       startTime: v?.currentTime ?? 0,
       startValue: 0,
-      rate: v?.playbackRate ?? 1,
       holdTimer: undefined as ReturnType<typeof setTimeout> | undefined,
     };
     g.current = state;
     if (locked) return;
-    // 长按 2×：iPhone Safari 切倍速瞬间会停 250–470ms，是 WebKit 平台问题，已评估不再优化（见 docs/dev/adr/0008-unified-player.md 已知限制）
     state.holdTimer = setTimeout(() => {
       const cur = g.current;
       const el = video.current;
-      if (!cur || cur.mode !== "none" || !el || el.paused) return;
+      if (!cur || cur !== state || cur.mode !== "none" || !el || el.paused) return;
       cur.mode = "hold";
-      cur.rate = el.playbackRate;
-      el.playbackRate = 2;
+      if (el.playbackRate !== 2) {
+        cur.speed = { video: el, rate: el.playbackRate };
+        setPlaybackRate(el, 2);
+      }
       setSpeeding(true);
       navigator.vibrate?.(10);
     }, LONG_PRESS);
@@ -310,7 +313,7 @@ export function GestureLayer({ video, locked, brightness, onBrightness, onTap, o
     g.current = null;
     const v = video.current;
     if (cur.mode === "hold") {
-      if (v && speeding) v.playbackRate = cur.rate;
+      if (cur.speed && cur.speed.video === v) setPlaybackRate(v, cur.speed.rate);
       setSpeeding(false);
       return;
     }
@@ -502,7 +505,7 @@ export function useVideoState(video: RefObject<HTMLVideoElement | null>, mediaKe
     const read = () => {
       let buffered = 0;
       for (let i = 0; i < v.buffered.length; i++) if (v.buffered.start(i) <= v.currentTime + 0.5) buffered = Math.max(buffered, v.buffered.end(i));
-      setS({ playing: !v.paused && !v.ended, time: v.currentTime, duration: Number.isFinite(v.duration) ? v.duration : 0, buffered, rate: v.playbackRate });
+      setS({ playing: !playbackPaused(v) && !v.ended, time: v.currentTime, duration: Number.isFinite(v.duration) ? v.duration : 0, buffered, rate: displayedRate(v) });
     };
     const events = ["play", "pause", "ended", "timeupdate", "durationchange", "loadedmetadata", "progress", "ratechange", "seeking"];
     events.forEach((e) => v.addEventListener(e, read));
@@ -529,8 +532,7 @@ export function TouchControls(p: TouchControlsProps) {
   const toggle = () => {
     const el = p.video.current;
     if (!el) return;
-    if (el.paused || el.ended) void el.play().catch(() => {});
-    else el.pause();
+    togglePlayback(el);
     p.onActivity();
   };
 
@@ -562,8 +564,7 @@ export function TouchControls(p: TouchControlsProps) {
 
   const rateOptions = useMemo(() => RATES.map((r) => ({ value: r, label: r === 1 ? "1.0×" : `${r}×` })), []);
   const pickRate = (r: number) => {
-    const v = p.video.current;
-    if (v) v.playbackRate = r;
+    setPlaybackRate(p.video.current, r);
     setPanel(null);
   };
   const pickSubtitle = (v: string) => {
@@ -648,12 +649,6 @@ export function TouchControls(p: TouchControlsProps) {
 
   return (
     <div className="pointer-events-none absolute inset-0 z-[2] select-none">
-      {!p.rotatedPhone && (
-        <div className={cn("absolute inset-x-0 bottom-0 h-0.5 bg-white/20 transition-opacity duration-200", show ? "opacity-0" : "opacity-100")}>
-          <div className="h-full bg-accent" style={{ width: `${ratio * 100}%` }} />
-        </div>
-      )}
-
       {/* 锁定：只显示解锁按钮（横屏右侧中间，左边缘留给系统返回手势） */}
       {p.expanded && (p.locked || show) && (
         <button

@@ -32,9 +32,123 @@ async function change() {
 async function candidate() {
   await click("choose source", () => byText(/Fixture Source/));
 }
+// 在触屏设备上用带音轨的样片打开 /?hold=1#/library/item?title=Fixture。
+// 帧间隔只作诊断，不以模拟器的调度延迟作为通过条件。
+async function checkHold() {
+  const v = video();
+  v.currentTime = 7;
+  await v.play();
+  await wait("settle before rate test", () => !v.seeking && v.currentTime > 8 && v.currentTime < 12);
+  const layer = root().querySelector("[data-player-stage] .touch-none.select-none");
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const normal = v.playbackRate;
+  assert(ios ? normal > 1 && normal < 1.00001 : normal === 1, "initial playback rate");
+  assert(v.defaultPlaybackRate === normal, "rate after source reload");
+  const send = type => layer.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, pointerId: 77, pointerType: "touch", isPrimary: true, clientX: 140, clientY: 120,
+  }));
+  // 合成事件没有浏览器的活动指针。
+  layer.setPointerCapture = () => {};
+  let last, gap = 0, frame;
+  const measure = now => {
+    if (last) gap = Math.max(gap, now - last);
+    last = now;
+    frame = v.requestVideoFrameCallback(measure);
+  };
+  frame = v.requestVideoFrameCallback(measure);
+  try {
+    for (const [rate, end] of [[normal, "pointerup"], [normal, "pointercancel"], [1.5, "pointerup"]]) {
+      if (v.playbackRate !== rate) v.playbackRate = rate;
+      await delay(700);
+      const start = v.currentTime;
+      gap = 0;
+      send("pointerdown");
+      await wait("hold at 2x", () => v.playbackRate === 2);
+      await delay(800);
+      const enter = gap;
+      gap = 0;
+      send(end);
+      await wait("restore original speed", () => v.playbackRate === rate);
+      await delay(800);
+      assert(!v.paused && !v.seeking && v.currentTime > start, "playback continued");
+      passed.push({ rate, end, maxFrameGapMs: [Math.round(enter), Math.round(gap)] });
+    }
+  } finally {
+    v.pause();
+    v.cancelVideoFrameCallback(frame);
+    delete layer.setPointerCapture;
+    v.playbackRate = normal;
+  }
+}
+
+// /?seek=1#/library/item?title=Fixture，使用带音轨、索引前置、至少 30 秒且大于 8 MiB 的 MP4。
+async function checkOnlineSeek() {
+  await post("mode", {mode:"slowRange"});
+  await click("select episode 2", () => buttons(root()).find(b => b.title?.includes("Fixture EP2") || b.textContent.includes("Fixture EP2")));
+  await candidate();
+  await wait("start online stream", () => video()?.src.includes("/api/stream/") && video().currentTime > 0.1 && !video().paused);
+  const v = video();
+  const slider = root().querySelector('[data-player-stage] [role=slider]');
+  const drag = ratio => {
+    const rect = slider.getBoundingClientRect();
+    const point = { bubbles:true, pointerId:77, isPrimary:true, clientX:rect.left + rect.width*ratio, clientY:rect.top + rect.height/2 };
+    slider.setPointerCapture = () => {};
+    slider.dispatchEvent(new PointerEvent("pointerdown", point));
+    slider.dispatchEvent(new PointerEvent("pointerup", point));
+    delete slider.setPointerCapture;
+  };
+  let lastFrame = -1;
+  const frame = (_, meta) => {
+    lastFrame = meta.mediaTime;
+    if (v.isConnected) v.requestVideoFrameCallback(frame);
+  };
+  v.requestVideoFrameCallback(frame);
+  drag(0.8);
+  await wait("pause clock on cold seek", () => v.seeking && v.paused, 2000);
+  drag(0.55);
+  await delay(250);
+  assert(v.paused || (!v.seeking && Math.abs(v.currentTime - 0.55 * v.duration) < 0.5), "clock restarted on stale seek");
+  await wait("resume at last target", () => !v.paused && !v.seeking && lastFrame >= v.duration*0.55);
+  assert(Math.abs(lastFrame - v.currentTime) < 0.3 && lastFrame < v.duration*0.6, "frame out of sync after seek");
+  v.pause();
+  drag(0.25);
+  await wait("paused target frame", () => !v.seeking && Math.abs(v.currentTime - v.duration*0.25) < 0.2);
+  await delay(600);
+  assert(v.paused, "paused seek resumed");
+  passed.push("delayed ranges, latest seek frame and paused seek");
+  await post("mode", {mode:"ok"});
+
+  // 模拟音频时钟前进但合成器没有交付视频帧。应只尝试一次对齐，随后停播提示重试。
+  await v.play();
+  const seeks = [];
+  const count = () => seeks.push(v.currentTime);
+  v.addEventListener("seeking", count);
+  v.requestVideoFrameCallback = () => 0;
+  try {
+    drag(0.4);
+    await wait("stop when video frames never arrive", () => v.paused && root().querySelector('[role=alert]'));
+    await delay(350);
+    assert(seeks.length === 3 && seeks.every(t => Math.abs(t - v.currentTime) < 0.1), `bounded seek recovery ${seeks} at ${v.currentTime}`);
+    passed.push("missing video frame stops audio after one retry");
+  } finally {
+    delete v.requestVideoFrameCallback;
+    v.removeEventListener("seeking", count);
+  }
+}
+
 async function run() {
   await click("open library file", () => byText(/(?:Play|Resume).*?(?:1|episode)/i));
   await wait("decode library file", () => video()?.readyState >= 2 && video().currentTime >= 5);
+  if (new URLSearchParams(location.search).has("hold")) return checkHold();
+  if (new URLSearchParams(location.search).has("seek")) {
+    try {
+      await checkOnlineSeek();
+    } finally {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:false}));
+      await post("mode", {mode:"ok"});
+    }
+    return;
+  }
   const page = root();
   const themeColor = () => document.querySelector('meta[name="theme-color"]').content;
   const statusStyle = () => document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content;
@@ -44,6 +158,29 @@ async function run() {
   };
   if (matchMedia("(max-width: 767.98px)").matches) checkBlack();
   const wide = matchMedia("(min-width: 1024px)").matches;
+  const thinBar = () => root().querySelector('[data-player-stage] [class~="h-0.5"][class~="bg-white/20"]');
+  const checkSeek = () => assert(!thinBar() && root().querySelector('[data-player-stage] [role=slider]'), "progress only in controls");
+  checkSeek();
+  const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
+  if (touch && !document.fullscreenEnabled && page.dataset.layout !== "immersive") {
+    const initialLayout = page.dataset.layout;
+    await click("touch web fullscreen", () => root().querySelector('[aria-label="Full screen"]'));
+    await wait("touch immersive", () => root().dataset.layout === "immersive");
+    checkBlack();
+    checkSeek();
+    const stage = root().querySelector("[data-player-stage]").getBoundingClientRect();
+    const screenHeight = innerWidth > innerHeight ? Math.min(screen.width, screen.height) : Math.max(screen.width, screen.height);
+    const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
+    const status = standalone ? screenHeight - innerHeight : 0;
+    if (status >= 0 && status <= 80) {
+      assert(Math.abs(stage.top + status - (innerHeight - stage.bottom)) <= 1, "center on physical screen");
+    }
+    await click("leave touch fullscreen", () => root().querySelector('[aria-label="Exit fullscreen"]'));
+    await wait("restore touch layout", () => root().dataset.layout === initialLayout);
+    checkSeek();
+    passed.push("touch fullscreen centering and progress");
+    if (wide) return; // 宽屏触控没有下方桌面测试使用的剧场模式按钮。
+  }
   if (wide) {
     await click("theater", () => root().querySelector('[aria-label="Theater mode"]'));
     await wait("theater layout", () => root().dataset.layout === "theater");
@@ -52,8 +189,10 @@ async function run() {
     await click("web fullscreen", () => root().querySelector('[aria-label="Fill window"]'));
     await wait("immersive", () => root().dataset.layout === "immersive");
     checkBlack();
+    checkSeek();
     window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}));
     await wait("restore theater", () => root().dataset.layout === "theater");
+    checkSeek();
   }
   passed.push("library playback and standard layout");
   await post("mode", {mode:"slowLookup"});
@@ -180,8 +319,7 @@ async function run() {
   await post("mode", {mode:"noPeersOnce"});
   await click("revisit episode 2 for an empty swarm", () => episodeButton(2));
   await candidate();
-  await wait("episode 2 resumes before empty swarm", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12);
-  await video().play();
+  await wait("episode 2 resumes before empty swarm", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12 && !video().seeking && !video().paused && video().played.length);
   await wait("empty swarm preload dropped", async () => {
     const s = await state();
     return s.stalled.length && s.released.includes(s.stalled[0]);
@@ -196,8 +334,7 @@ async function run() {
   await post("mode", {mode:"bufferingNext"});
   await click("return to episode 2", () => episodeButton(2));
   await candidate();
-  await wait("episode 2 resumes", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12);
-  await video().play();
+  await wait("episode 2 resumes", () => video()?.src.includes("/api/stream/") && video().currentTime >= 12 && !video().seeking && !video().paused && video().played.length);
   const nextButton = await wait("yellow next indicator", () => root().querySelector('[title="Buffering next episode"]'));
   const warming = await state();
   const held = Object.values(warming.leases).find(l => l.episodeKey === "ep:3" && !warming.released.includes(l.playbackId));

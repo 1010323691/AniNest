@@ -1,4 +1,21 @@
 import { useCallback, useEffect, useRef, type ComponentPropsWithRef } from "react";
+import { togglePlayback } from "../online/stream-sync";
+import { isWeb } from "@/services/runtime";
+
+// iOS WebKit 在精确 1× 与其他倍速间切换时会更换音频算法，导致音画停顿。
+// 让常速也走保音调路径。百万分之一的差异每小时约 3.6 ms，见 ADR 0008。
+const iosWeb = isWeb && typeof navigator !== "undefined" && /AppleWebKit/.test(navigator.userAgent)
+  && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+const normalPlaybackRate = iosWeb ? 1.000001 : 1;
+
+export function setPlaybackRate(video: HTMLVideoElement | null, rate: number) {
+  const target = rate === 1 ? normalPlaybackRate : rate;
+  if (video && video.playbackRate !== target) video.playbackRate = target;
+}
+
+export function displayedRate(video: HTMLVideoElement) {
+  return video.playbackRate === normalPlaybackRate ? 1 : video.playbackRate;
+}
 
 interface AudioTrackLike {
   enabled: boolean;
@@ -59,6 +76,11 @@ export function PlaybackVideo({ children, ref, onLoadedMetadata, onLoadedData, o
   const innerRef = useRef<HTMLVideoElement | null>(null);
   const setRef = useCallback((node: HTMLVideoElement | null) => {
     innerRef.current = node;
+    if (node && iosWeb && node.defaultPlaybackRate !== normalPlaybackRate) {
+      // 换源时浏览器会从 defaultPlaybackRate 恢复实际倍速。
+      node.defaultPlaybackRate = normalPlaybackRate;
+      if (node.playbackRate === 1) node.playbackRate = normalPlaybackRate;
+    }
     if (typeof ref === "function") ref(node);
     else if (ref) ref.current = node;
   }, [ref]);
@@ -100,11 +122,7 @@ export function PlaybackVideo({ children, ref, onLoadedMetadata, onLoadedData, o
         ensureSingleAudioTrack(event.currentTarget);
         onPlay?.(event);
       }}
-      onClick={(event) => {
-        const video = event.currentTarget;
-        if (video.paused || video.ended) void video.play().catch(() => {});
-        else video.pause();
-      }}
+      onClick={(event) => togglePlayback(event.currentTarget)}
     >
       {children}
     </video>
