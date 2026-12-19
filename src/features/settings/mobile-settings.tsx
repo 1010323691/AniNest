@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Link, useLocation, useNavigate } from "react-router";
-import { Bell, ChevronLeft, ChevronRight, Database, Download, HardDrive, Heart, KeyRound, MonitorPlay, Palette, Play, Rss, SlidersHorizontal, Sparkles, Wifi, type LucideIcon } from "lucide-react";
+import { Bell, ChevronLeft, ChevronRight, CircleUserRound, Database, Download, HardDrive, Heart, KeyRound, MonitorPlay, Palette, Play, Rss, SlidersHorizontal, Sparkles, Wifi, type LucideIcon } from "lucide-react";
 import { LogoMark } from "@/components/logo";
 import { Button } from "@/components/ui/button";
 import { useUpdateStore } from "@/features/updater/update-store";
@@ -15,6 +15,7 @@ import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { Settings } from "@/types/settings";
 import type { MobileSection } from "./settings-page";
+import { useCloudStatus } from "./account-section";
 
 interface Entry {
   key: MobileSection;
@@ -30,6 +31,7 @@ export function useSectionTitle() {
   const { t } = useTranslation();
   return (key: MobileSection): string =>
     ({
+      account: t("settings.account.title"),
       watchMode: t("watchMode.title"),
       general: t("settings.mobile.appearance"),
       security: t("settings.security.title"),
@@ -46,10 +48,12 @@ export function useSectionTitle() {
     })[key];
 }
 
-export const MOBILE_SECTIONS: MobileSection[] = ["watchMode", "general", "security", "storage", "sites", "preference", "selection", "download", "player", "enhance", "network", "notification", "data"];
+export const MOBILE_SECTIONS: MobileSection[] = ["account", "watchMode", "general", "security", "storage", "sites", "preference", "selection", "download", "player", "enhance", "network", "notification", "data"];
 
 /** 当前环境下有内容的二级页（访问密码只在网页服务端，画质增强只在桌面本地） */
 export function sectionAvailable(key: MobileSection): boolean {
+  // 账号页总是可进（从播放页引导过来）；没接入云服务时首页不列出、页面为空
+  if (key === "account") return true;
   if (isAndroid) return ["general", "sites", "preference", "player", "network"].includes(key);
   if (key === "security") return isRemoteBackend();
   if (key === "enhance") return isDesktopLocal();
@@ -67,8 +71,12 @@ export function MobileSettingsHome({ settings: s }: { settings: Settings }) {
   const sites = s.subscription.sites;
   const enabled = sites.filter((x) => x.enabled).length;
 
+  const cloud = useCloudStatus().data;
   const entry = (key: MobileSection, icon: LucideIcon, color: string, extra: Partial<Entry> = {}): Entry => ({ key, icon, color, label: title(key), ...extra });
   const groups: { title: string; items: Entry[] }[] = [
+    ...(cloud?.available
+      ? [{ title: t("settings.account.group"), items: [entry("account", CircleUserRound, "#e5406a", { value: cloud.account?.displayName ?? t("settings.account.notSignedIn") })] }]
+      : []),
     {
       title: t("settings.sections.general"),
       items: [

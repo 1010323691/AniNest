@@ -22,7 +22,7 @@ import type {
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaAudio, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
 import type { LeaseView, PlayCatalog, PlayTarget, ProbeSnapshot, StreamStart } from "@/types/online";
-import type { DanmakuList } from "@/types/danmaku";
+import type { CloudAccount, CloudStatus, DanmakuList } from "@/types/danmaku";
 import type { DanmakuComment } from "@/features/danmaku/danmaku-layout";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
@@ -280,11 +280,16 @@ export const ipc = {
   /** 桌面本地：在线播放交给 mpv（租约原子转交） */
   playStreamExternal: (playbackId: string, clientId: string) => call<void>("play_stream_external", { playbackId, clientId }),
 
-  /** 一集的弹幕：远端（弹弹play）与本地发的合并，按时间排序 */
+  /** 一集的弹幕：远端（云服务 / 弹弹play）与本机发的合并，按时间排序 */
   getDanmaku: (animeId: number, episodeKey: string) => call<DanmakuList>("get_danmaku", { animeId, episodeKey }),
-  /** 发弹幕：只存本地 */
+  /** 发弹幕：接入云服务时以登录账号发送（所有人可见，未登录返回 field=cloudAccount），否则只存本机 */
   sendDanmaku: (animeId: number, episodeKey: string, c: Omit<DanmakuComment, "own">) =>
     call<DanmakuComment>("send_danmaku", { animeId, episodeKey, time: c.time, mode: c.mode, color: c.color, text: c.text }),
+
+  cloudStatus: () => call<CloudStatus>("cloud_status"),
+  cloudLogin: (email: string, password: string) => call<CloudAccount>("cloud_login", { email, password }),
+  cloudRegister: (email: string, password: string, displayName: string) => call<CloudAccount>("cloud_register", { email, password, displayName }),
+  cloudLogout: () => call<void>("cloud_logout"),
 
   playMedia: (id: number) => call<void>("play_media", { id }),
   stopPlayer: () => call<void>("stop_player"),

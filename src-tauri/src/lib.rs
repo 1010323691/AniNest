@@ -155,6 +155,7 @@ pub(crate) fn start_background(host: &Host) {
     downloader::runner::spawn(host.clone());
     subscription::speed::spawn(host.clone());
     core::maintenance::spawn(host.clone());
+    cloud::spawn_heartbeat(host.clone());
 }
 
 #[cfg(target_os = "android")]

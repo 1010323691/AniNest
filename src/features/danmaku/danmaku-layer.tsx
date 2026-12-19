@@ -18,6 +18,9 @@ interface Props {
  * 弹幕层：播放舞台里一层不接收点击的 canvas，全屏、旋转、小窗都随舞台变化。
  * 所有经网页播放页的端（桌面、网页、手机、Android 独立版）共用；mpv 接管时另由后端生成 ASS。
  */
+/** 平台用户弹幕标识色（品牌粉） */
+const PLATFORM_MARK = "#ff5c7f";
+
 export function DanmakuLayer({ video, mediaKey, comments, prefs }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -80,6 +83,11 @@ export function DanmakuLayer({ video, mediaKey, comments, prefs }: Props) {
         ctx.strokeText(c.text, x, y);
         ctx.fillStyle = `#${(c.color & 0xffffff).toString(16).padStart(6, "0")}`;
         ctx.fillText(c.text, x, y);
+        // AniNest 平台用户发的弹幕：文字下方一条品牌色细线作标识
+        if (c.source === "aninest" && !c.own) {
+          ctx.fillStyle = PLATFORM_MARK;
+          ctx.fillRect(x, y + fontSize + 1, item.width, Math.max(2, fontSize / 12));
+        }
         if (c.own) {
           ctx.save();
           ctx.lineWidth = 1.5;

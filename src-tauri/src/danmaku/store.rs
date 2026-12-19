@@ -83,6 +83,13 @@ async fn touch(db: &SqlitePool, key: &str, at: i64) -> AppResult<()> {
 }
 
 /// 清掉一周没看过的远端缓存；只动缓存表，不碰用户自己发的弹幕
+/// 让缓存立即过期（下次重新请求），但保留旧副本供请求失败时回退
+pub async fn expire(db: &SqlitePool, key: &str) {
+    if let Err(e) = sqlx::query("UPDATE danmaku_cache SET fetched_at = 0 WHERE key = ?").bind(key).execute(db).await {
+        tracing::warn!(key, error = %e, "弹幕缓存标记过期失败");
+    }
+}
+
 pub async fn prune(db: &SqlitePool) {
     if let Err(e) = sqlx::query("DELETE FROM danmaku_cache WHERE viewed_at < ?")
         .bind(now() - KEEP_UNVIEWED_SECS)

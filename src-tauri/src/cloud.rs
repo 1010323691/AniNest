@@ -3,12 +3,14 @@
 //! - 地址：运行时环境变量 `ANINEST_CLOUD_URL` 优先（设为空字符串即关闭），其次是构建时注入的同名变量；
 //!   都没有时不使用云服务
 //! - 首次用到时匿名登记本设备，令牌存在 `app_settings`（不随导出备份）；服务端不认令牌时重新登记一次
+//! - 账号可选：在设置里登录，登录状态不过期，只有退出或服务端吊销才失效；目前只有发弹幕需要登录
 //! - 只发一次请求、不重试：云服务不可达时调用方立即降级，任何原有功能都不受影响
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
 use crate::core::host::Host;
@@ -18,9 +20,14 @@ use crate::library::progress::EpisodeKey;
 
 const ENV: &str = "ANINEST_CLOUD_URL";
 const DEVICE_KEY: &str = "cloud_device";
-const REGISTER_TIMEOUT: Duration = Duration::from_secs(8);
+const ACCOUNT_KEY: &str = "cloud_account";
+const SHORT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 整集弹幕可能有几 MB
 const DANMAKU_TIMEOUT: Duration = Duration::from_secs(15);
+/// 前台时的心跳间隔；服务端把 5 分钟内有请求的设备算作在线
+const HEARTBEAT: Duration = Duration::from_secs(120);
+/// 界面多久没调用命令就不算在前台
+const ACTIVE_WINDOW_SECS: i64 = 180;
 
 /// 同一时刻只登记一次设备
 static REGISTERING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -43,6 +50,42 @@ fn platform() -> String {
     if cfg!(feature = "server") { format!("server-{os}") } else { os.to_owned() }
 }
 
+/// 需要登录时的错误：界面据 `field` 引导用户去设置页登录
+pub fn login_required() -> AppError {
+    AppError::Validation {
+        field: "cloudAccount".into(),
+        message: "登录 AniNest 账号后才能发弹幕".into(),
+        key: Some("cloudLoginRequired"),
+        params: Vec::new(),
+    }
+}
+
+// ---------- 本机记录 ----------
+
+async fn load<T: for<'de> Deserialize<'de>>(db: &SqlitePool, key: &str) -> Option<T> {
+    let value: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
+        .bind(key)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten();
+    serde_json::from_str(&value?).ok()
+}
+
+async fn save(db: &SqlitePool, key: &str, value: &impl Serialize) -> AppResult<()> {
+    sqlx::query("INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP")
+        .bind(key)
+        .bind(serde_json::to_string(value)?)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+async fn remove(db: &SqlitePool, key: &str) -> AppResult<()> {
+    sqlx::query("DELETE FROM app_settings WHERE key = ?").bind(key).execute(db).await?;
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DeviceRecord {
@@ -50,29 +93,41 @@ struct DeviceRecord {
     token: String,
 }
 
-async fn stored_token(db: &SqlitePool, base: &str) -> Option<String> {
-    let value: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
-        .bind(DEVICE_KEY)
-        .fetch_optional(db)
-        .await
-        .ok()
-        .flatten();
-    let record: DeviceRecord = serde_json::from_str(&value?).ok()?;
-    (record.base_url == base).then_some(record.token)
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountView {
+    pub email: String,
+    pub display_name: String,
 }
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountRecord {
+    base_url: String,
+    token: String,
+    user: AccountView,
+}
+
+/// 当前服务地址下登录的账号
+async fn account(db: &SqlitePool, base: &str) -> Option<AccountRecord> {
+    load::<AccountRecord>(db, ACCOUNT_KEY).await.filter(|a| a.base_url == base)
+}
+
+// ---------- 请求 ----------
 
 /// 本设备的令牌；`stale` 是服务端刚拒绝的旧令牌，此时重新登记
 async fn device_token(host: &Host, base: &str, stale: Option<&str>) -> AppResult<String> {
     let _guard = REGISTERING.lock().await;
-    if let Some(token) = stored_token(&host.db, base).await
-        && Some(token.as_str()) != stale
+    if let Some(record) = load::<DeviceRecord>(&host.db, DEVICE_KEY).await
+        && record.base_url == base
+        && Some(record.token.as_str()) != stale
     {
-        return Ok(token);
+        return Ok(record.token);
     }
     let body = json!({ "platform": platform(), "appVersion": env!("CARGO_PKG_VERSION") });
     let (status, text) = host
         .http
-        .send_once(|c| c.post(format!("{base}/v1/devices")).json(&body).timeout(REGISTER_TIMEOUT))
+        .send_once(|c| c.post(format!("{base}/v1/devices")).json(&body).timeout(SHORT_TIMEOUT))
         .await?;
     if status != 200 {
         return Err(AppError::Network(format!("云服务登记设备失败（{status}）")));
@@ -82,40 +137,216 @@ async fn device_token(host: &Host, base: &str, stale: Option<&str>) -> AppResult
         token: String,
     }
     let registered: Registered = serde_json::from_str(&text).map_err(|_| AppError::Network("云服务返回的内容无效".into()))?;
-    let record = serde_json::to_string(&DeviceRecord {
-        base_url: base.to_owned(),
-        token: registered.token.clone(),
-    })?;
-    sqlx::query("INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP")
-        .bind(DEVICE_KEY)
-        .bind(record)
-        .execute(&host.db)
-        .await?;
+    save(
+        &host.db,
+        DEVICE_KEY,
+        &DeviceRecord {
+            base_url: base.to_owned(),
+            token: registered.token.clone(),
+        },
+    )
+    .await?;
     Ok(registered.token)
 }
 
-/// 带设备令牌的 GET；令牌失效（401）时重新登记后再试一次
-async fn get_with_device(host: &Host, base: &str, path: &str, timeout: Duration) -> AppResult<String> {
-    let mut token = device_token(host, base, None).await?;
-    for retry in [true, false] {
-        let url = format!("{base}{path}");
-        let (status, text) = host.http.send_once(|c| c.get(&url).header("X-Device-Token", &token).timeout(timeout)).await?;
-        match status {
-            200 => return Ok(text),
-            401 if retry => token = device_token(host, base, Some(&token)).await?,
-            _ => return Err(AppError::Network(format!("云服务请求失败（{status}）"))),
-        }
-    }
-    unreachable!("最多两次")
+/// 服务端错误响应 `{"error": {"code", "message"}}`
+fn error_of(text: &str) -> (String, Option<String>) {
+    let v: Value = serde_json::from_str(text).unwrap_or_default();
+    let code = v["error"]["code"].as_str().unwrap_or_default().to_owned();
+    (code, v["error"]["message"].as_str().map(str::to_owned))
 }
+
+/// 带设备令牌（和可选的登录令牌）的请求；设备令牌失效时重新登记后再试一次。返回状态码与正文
+async fn request(
+    host: &Host,
+    base: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<&Value>,
+    session: Option<&str>,
+    timeout: Duration,
+) -> AppResult<(u16, String)> {
+    let mut token = device_token(host, base, None).await?;
+    let url = format!("{base}{path}");
+    let mut retried = false;
+    loop {
+        let (status, text) = host
+            .http
+            .send_once(|c| {
+                let mut req = c.request(method.clone(), &url).header("X-Device-Token", &token).timeout(timeout);
+                if let Some(s) = session {
+                    req = req.bearer_auth(s);
+                }
+                if let Some(b) = body {
+                    req = req.json(b);
+                }
+                req
+            })
+            .await?;
+        if status == 401 && !retried && error_of(&text).0 == "unauthorized" {
+            retried = true;
+            token = device_token(host, base, Some(&token)).await?;
+            continue;
+        }
+        return Ok((status, text));
+    }
+}
+
+/// 非 2xx 转为错误：服务端给出的说明（邮箱已注册、密码不对等）原样给界面
+fn check(status: u16, text: &str) -> AppResult<()> {
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let (code, message) = error_of(text);
+    let message = message.unwrap_or_else(|| format!("云服务请求失败（{status}）"));
+    Err(match (status, code.as_str()) {
+        (400 | 401 | 403 | 409 | 429, _) => AppError::validation("cloud", message),
+        _ => AppError::Network(message),
+    })
+}
+
+// ---------- 账号 ----------
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStatus {
+    /// 这个版本配置了云服务
+    pub available: bool,
+    pub account: Option<AccountView>,
+}
+
+pub async fn status(host: &Host) -> CloudStatus {
+    status_at(host, base_url().as_deref()).await
+}
+
+async fn status_at(host: &Host, base: Option<&str>) -> CloudStatus {
+    let Some(base) = base else {
+        return CloudStatus {
+            available: false,
+            account: None,
+        };
+    };
+    CloudStatus {
+        available: true,
+        account: account(&host.db, base).await.map(|a| a.user),
+    }
+}
+
+fn require_base() -> AppResult<String> {
+    base_url().ok_or_else(|| AppError::validation("cloud", "这个版本没有接入 AniNest 云服务"))
+}
+
+#[derive(Deserialize)]
+struct AuthResponse {
+    token: String,
+    user: AccountView,
+}
+
+async fn authenticate(host: &Host, base: &str, path: &str, body: Value) -> AppResult<AccountView> {
+    let (status, text) = request(host, base, reqwest::Method::POST, path, Some(&body), None, SHORT_TIMEOUT).await?;
+    check(status, &text)?;
+    let auth: AuthResponse = serde_json::from_str(&text).map_err(|_| AppError::Network("云服务返回的内容无效".into()))?;
+    save(
+        &host.db,
+        ACCOUNT_KEY,
+        &AccountRecord {
+            base_url: base.to_owned(),
+            token: auth.token,
+            user: auth.user.clone(),
+        },
+    )
+    .await?;
+    Ok(auth.user)
+}
+
+pub async fn register(host: &Host, email: &str, password: &str, display_name: &str) -> AppResult<AccountView> {
+    authenticate(
+        host,
+        &require_base()?,
+        "/v1/auth/register",
+        json!({ "email": email, "password": password, "displayName": display_name }),
+    )
+    .await
+}
+
+pub async fn login(host: &Host, email: &str, password: &str) -> AppResult<AccountView> {
+    login_at(host, &require_base()?, email, password).await
+}
+
+async fn login_at(host: &Host, base: &str, email: &str, password: &str) -> AppResult<AccountView> {
+    authenticate(host, base, "/v1/auth/login", json!({ "email": email, "password": password })).await
+}
+
+/// 退出：先清本机，再尽量通知服务端吊销（服务端不通也算退出成功）
+pub async fn logout(host: &Host) -> AppResult<()> {
+    logout_at(host, base_url().as_deref()).await
+}
+
+async fn logout_at(host: &Host, base: Option<&str>) -> AppResult<()> {
+    let Some(base) = base else { return remove(&host.db, ACCOUNT_KEY).await };
+    let record = account(&host.db, base).await;
+    remove(&host.db, ACCOUNT_KEY).await?;
+    if let Some(record) = record
+        && let Err(e) = request(
+            host,
+            base,
+            reqwest::Method::POST,
+            "/v1/auth/logout",
+            Some(&json!({})),
+            Some(&record.token),
+            SHORT_TIMEOUT,
+        )
+        .await
+    {
+        tracing::warn!(error = %e, "通知云服务退出失败");
+    }
+    Ok(())
+}
+
+// ---------- 心跳 ----------
+
+/// 界面在前台时定时报到一次，服务端据此统计在线人数；失败静默
+pub fn spawn_heartbeat(host: Host) {
+    if base_url().is_none() {
+        return;
+    }
+    Host::spawn(async move {
+        let cancel = host.cancel_token().clone();
+        loop {
+            if let Some(base) = base_url()
+                && chrono::Utc::now().timestamp() - host.ui_active_at.load(Ordering::Relaxed) <= ACTIVE_WINDOW_SECS
+                && foreground()
+            {
+                let session = account(&host.db, &base).await.map(|a| a.token);
+                if let Err(e) = request(&host, &base, reqwest::Method::POST, "/v1/ping", None, session.as_deref(), SHORT_TIMEOUT).await {
+                    tracing::debug!(error = %e, "云服务心跳失败");
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(HEARTBEAT) => {}
+                _ = cancel.cancelled() => break,
+            }
+        }
+    });
+}
+
+/// Android 只在前台活动；其他平台以界面是否在调用命令为准
+fn foreground() -> bool {
+    #[cfg(target_os = "android")]
+    return crate::android::check_active().is_ok();
+    #[cfg(not(target_os = "android"))]
+    true
+}
+
+// ---------- 弹幕 ----------
 
 /// 云服务给出的弹幕结果
 #[derive(Debug)]
 pub enum CloudDanmaku {
     Comments(Vec<Comment>),
-    /// 弹弹play没有对应的番剧或剧集
+    /// 弹弹play没有对应的番剧或剧集，也没有平台用户弹幕
     Unmatched,
-    /// 服务端未配置凭据或上游失败且无缓存
+    /// 服务端暂时给不出（未配置凭据或上游失败且无缓存），也没有平台用户弹幕
     Unavailable,
 }
 
@@ -146,22 +377,23 @@ fn default_color() -> u32 {
     0xFF_FF_FF
 }
 
+fn to_comment(c: CloudComment) -> Option<Comment> {
+    (c.time.is_finite() && c.time >= 0.0 && !c.text.trim().is_empty()).then(|| Comment {
+        time: c.time,
+        mode: if matches!(c.mode, 4 | 5) { c.mode } else { 1 },
+        color: c.color & 0xFF_FF_FF,
+        text: c.text,
+        source: if c.source == "aninest" { Source::Aninest } else { Source::Dandan },
+    })
+}
+
+/// `status` 只描述弹弹play部分；有平台用户弹幕时照样显示
 pub fn parse_danmaku(body: &str) -> AppResult<CloudDanmaku> {
     let resp: DanmakuResponse = serde_json::from_str(body).map_err(|_| AppError::Network("云服务返回的弹幕无效".into()))?;
+    let list: Vec<Comment> = resp.comments.into_iter().filter_map(to_comment).collect();
     Ok(match resp.status.as_str() {
-        "ok" => CloudDanmaku::Comments(
-            resp.comments
-                .into_iter()
-                .filter(|c| c.time.is_finite() && c.time >= 0.0 && !c.text.trim().is_empty())
-                .map(|c| Comment {
-                    time: c.time,
-                    mode: if matches!(c.mode, 4 | 5) { c.mode } else { 1 },
-                    color: c.color & 0xFF_FF_FF,
-                    text: c.text,
-                    source: if c.source == "aninest" { Source::Aninest } else { Source::Dandan },
-                })
-                .collect(),
-        ),
+        "ok" => CloudDanmaku::Comments(list),
+        _ if !list.is_empty() => CloudDanmaku::Comments(list),
         "unmatched" => CloudDanmaku::Unmatched,
         _ => CloudDanmaku::Unavailable,
     })
@@ -174,11 +406,55 @@ pub async fn fetch_danmaku(host: &Host, base: &str, anime_id: i64, key: &Episode
     if let Some(sort) = sort {
         path.push_str(&format!("?sort={sort}"));
     }
-    let body = get_with_device(host, base, &path, DANMAKU_TIMEOUT).await?;
+    let (status, body) = request(host, base, reqwest::Method::GET, &path, None, None, DANMAKU_TIMEOUT).await?;
+    check(status, &body).map_err(|e| AppError::Network(e.to_string()))?;
     match parse_danmaku(&body)? {
         CloudDanmaku::Unavailable => Err(AppError::Network("云服务暂时没有这集弹幕".into())),
         _ => Ok(body),
     }
+}
+
+/// 每次发送一个新编号；服务端按（账号，编号）去重
+fn client_id() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default() as u64;
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = u64::from(std::process::id());
+    let hi = nanos;
+    let lo = (pid << 32) ^ seq ^ 0x8000_0000_0000_0000;
+    format!(
+        "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        hi >> 32,
+        (hi >> 16) & 0xFFFF,
+        hi & 0x0FFF,
+        (lo >> 48) & 0xFFFF,
+        lo & 0xFFFF_FFFF_FFFF
+    )
+}
+
+/// 以登录账号发平台弹幕，所有人可见。未登录或登录已失效时返回 [`login_required`]
+pub async fn send_danmaku(host: &Host, base: &str, anime_id: i64, key: &EpisodeKey, comment: &Comment) -> AppResult<Comment> {
+    let Some(record) = account(&host.db, base).await else {
+        return Err(login_required());
+    };
+    let body = json!({ "time": comment.time, "mode": comment.mode, "color": comment.color, "text": comment.text, "clientId": client_id() });
+    let (status, text) = request(
+        host,
+        base,
+        reqwest::Method::POST,
+        &format!("/v1/danmaku/{anime_id}/{key}"),
+        Some(&body),
+        Some(&record.token),
+        SHORT_TIMEOUT,
+    )
+    .await?;
+    if status == 401 && error_of(&text).0 == "session_invalid" {
+        remove(&host.db, ACCOUNT_KEY).await?;
+        return Err(login_required());
+    }
+    check(status, &text)?;
+    let sent: CloudComment = serde_json::from_str(&text).map_err(|_| AppError::Network("云服务返回的内容无效".into()))?;
+    to_comment(sent).ok_or_else(|| AppError::Network("云服务返回的内容无效".into()))
 }
 
 #[cfg(test)]
@@ -228,9 +504,12 @@ mod tests {
                     let mut buf = vec![0u8; 8192];
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]).to_string();
-                    let token = req
-                        .lines()
-                        .find_map(|l| l.to_ascii_lowercase().starts_with("x-device-token:").then(|| l[15..].trim().to_owned()));
+                    let header = |name: &str| {
+                        req.lines()
+                            .find_map(|l| l.to_ascii_lowercase().starts_with(name).then(|| l[name.len()..].trim().to_owned()))
+                    };
+                    let token = header("x-device-token:");
+                    let session = header("authorization:");
                     let (status, body) = {
                         let mut st = state.lock().unwrap();
                         if req.starts_with("POST /v1/devices") {
@@ -239,6 +518,23 @@ mod tests {
                             (200, format!(r#"{{"deviceId":"00000000-0000-0000-0000-000000000000","token":"{}"}}"#, st.1))
                         } else if token.as_deref() != Some(st.1.as_str()) {
                             (401, r#"{"error":{"code":"unauthorized"}}"#.to_owned())
+                        } else if req.starts_with("POST /v1/auth/login") {
+                            if req.contains("\"password\":\"right\"") {
+                                (200, r#"{"token":"s1","user":{"id":1,"email":"a@b.com","displayName":"番友"}}"#.to_owned())
+                            } else {
+                                (401, r#"{"error":{"code":"invalid_credentials","message":"邮箱或密码不正确"}}"#.to_owned())
+                            }
+                        } else if req.starts_with("POST /v1/danmaku/7/ep:1") {
+                            if session.as_deref() == Some("Bearer s1") {
+                                (
+                                    200,
+                                    r#"{"time":3,"mode":1,"color":255,"text":"hi","source":"aninest","id":9,"user":"番友"}"#.to_owned(),
+                                )
+                            } else {
+                                (401, r#"{"error":{"code":"session_invalid"}}"#.to_owned())
+                            }
+                        } else if req.starts_with("POST /v1/ping") || req.starts_with("POST /v1/auth/logout") {
+                            (204, String::new())
                         } else if req.starts_with("GET /v1/danmaku/7/ep:1?sort=13 ") {
                             (
                                 200,
@@ -281,6 +577,37 @@ mod tests {
         state.lock().unwrap().1 = "revoked".into();
         assert!(matches!(danmaku(&host, &base, 7, &key, Some(13.0)).await.unwrap(), CloudDanmaku::Comments(_)));
         assert_eq!(state.lock().unwrap().0, 2, "令牌失效后重新登记一次");
+
+        // 账号：密码错误给出服务端说明；登录后发弹幕带平台来源
+        let comment = Comment {
+            time: 3.0,
+            mode: 1,
+            color: 255,
+            text: "hi".into(),
+            source: Source::Local,
+        };
+        let err = send_danmaku(&host, &base, 7, &key, &comment).await.unwrap_err();
+        assert!(
+            matches!(&err, AppError::Validation { field, .. } if field == "cloudAccount"),
+            "未登录要引导登录"
+        );
+        let err = login_at(&host, &base, "a@b.com", "wrong").await.unwrap_err();
+        assert_eq!(err.to_string(), "邮箱或密码不正确");
+        assert_eq!(login_at(&host, &base, "a@b.com", "right").await.unwrap().display_name, "番友");
+        assert_eq!(status_at(&host, Some(&base)).await.account.map(|a| a.email), Some("a@b.com".into()));
+        let sent = send_danmaku(&host, &base, 7, &key, &comment).await.unwrap();
+        assert_eq!(sent.source, Source::Aninest);
+        // 服务端吊销了登录：清掉本机账号并引导重新登录
+        sqlx::query("UPDATE app_settings SET value = replace(value, '\"s1\"', '\"gone\"') WHERE key = 'cloud_account'")
+            .execute(&host.db)
+            .await
+            .unwrap();
+        let err = send_danmaku(&host, &base, 7, &key, &comment).await.unwrap_err();
+        assert!(matches!(&err, AppError::Validation { field, .. } if field == "cloudAccount"));
+        assert!(status_at(&host, Some(&base)).await.account.is_none());
+        login_at(&host, &base, "a@b.com", "right").await.unwrap();
+        logout_at(&host, Some(&base)).await.unwrap();
+        assert!(status_at(&host, Some(&base)).await.account.is_none());
 
         // 换了云服务地址：旧令牌不带过去
         let other = fake_cloud(std::sync::Arc::new(std::sync::Mutex::new((0, String::new())))).await;

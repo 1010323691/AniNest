@@ -7,3 +7,15 @@ export interface DanmakuList {
   status: DanmakuStatus;
   comments: DanmakuComment[];
 }
+
+/** AniNest 云服务账号 */
+export interface CloudAccount {
+  email: string;
+  displayName: string;
+}
+
+/** available：这个版本接入了云服务；account：当前登录的账号（未登录为空） */
+export interface CloudStatus {
+  available: boolean;
+  account: CloudAccount | null;
+}

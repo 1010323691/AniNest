@@ -260,6 +260,19 @@ async function checkDanmaku() {
     await wait("comment saved", async () => (await state()).sent.some(c => c.text === "fixture own comment" && c.episodeKey === "ep:1"));
     await wait("input cleared", () => input.value === "");
     passed.push("own comment is sent from the control bar");
+    // 接入云服务、未登录：提示去设置页登录，期间暂停；取消后恢复播放（ADR 0012）
+    await post("mode", {mode:"danmakuLogin"});
+    if (v.paused) await v.play();
+    setValue.call(input, "needs login");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.form.requestSubmit();
+    const prompt = await wait("login prompt", () => document.querySelector("[data-danmaku-login]"));
+    assert(v.paused, "paused while asking to sign in");
+    assert(/Sign in/.test(prompt.textContent), "prompt offers sign in");
+    await click("dismiss login prompt", () => byText(/^Cancel$/, prompt));
+    await wait("prompt closed and playback resumed", () => !document.querySelector("[data-danmaku-login]") && !v.paused);
+    await post("mode", {mode:"danmaku"});
+    passed.push("signed-out comment asks to sign in and resumes");
   }
   await wait("danmaku menu", () => byText(/^Danmaku$/, root()));
   const show = await wait("show switch", () => root().querySelector('[role=switch][aria-label="Show danmaku"]'));

@@ -97,9 +97,11 @@ pub fn render(comments: &[Comment]) -> String {
             let y = row as f64 * line + pad;
             (c.time, c.time + SCROLL_SECONDS, format!("\\move({WIDTH},{y:.0},{:.0},{y:.0})", -width))
         };
+        // 平台用户弹幕加下划线作为标识（与网页弹幕层一致）
+        let mark = if c.source == crate::danmaku::Source::Aninest { "\\u1" } else { "" };
         let _ = writeln!(
             out,
-            "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{{tags}\\c{}}}{text}",
+            "Dialogue: 0,{},{},Danmaku,,0,0,0,,{{{tags}{mark}\\c{}}}{text}",
             timestamp(start),
             timestamp(end),
             color(c.color)
@@ -120,6 +122,17 @@ mod tests {
             text: text.into(),
             source: crate::danmaku::Source::Dandan,
         }
+    }
+
+    #[test]
+    fn underlines_platform_comments() {
+        let mut platform = c(1.0, 1, "平台");
+        platform.source = crate::danmaku::Source::Aninest;
+        let ass = render(&[c(1.0, 1, "弹弹"), platform]);
+        let events: Vec<&str> = ass.lines().filter(|l| l.starts_with("Dialogue:")).collect();
+        let line = |text: &str| events.iter().find(|l| l.ends_with(text)).copied().unwrap_or_default();
+        assert!(!line("弹弹").contains("\\u1"), "{}", line("弹弹"));
+        assert!(line("平台").contains("\\u1\\c&H"), "{}", line("平台"));
     }
 
     #[test]

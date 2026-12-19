@@ -32,6 +32,7 @@ import { DataSection, SecuritySection } from "./data-section";
 import { EnhanceSection } from "./enhance-section";
 import { ModeSection } from "./mode-section";
 import { WatchModeSection } from "./watch-mode-section";
+import { AccountSection, useCloudStatus } from "./account-section";
 import { cn } from "@/lib/utils";
 import { useIsMobile } from "@/hooks/useMedia";
 import { useUiStore } from "@/stores/ui";
@@ -51,6 +52,8 @@ export function SettingsPage() {
   if (param && (!mobile || !section)) return <Navigate to="/settings" replace />;
   // 从「无法访问 Bangumi」弹窗过来（?focus=network）：手机直接进网络设置
   if (mobile && !param && params.get("focus") === "network") return <Navigate to="/settings/network" replace />;
+  // 从播放页「登录后发弹幕」过来（?focus=account）：手机直接进账号页
+  if (mobile && !param && params.get("focus") === "account") return <Navigate to="/settings/account" replace />;
 
   const mobileHeader = section ? <SectionHeader title={sectionTitle(section)} /> : <MobileTopBar title={t("settings.title")} />;
 
@@ -285,7 +288,7 @@ function SettingsSkeleton() {
 }
 
 /** 手机设置首页的条目，也是二级页 /settings/:section 的取值 */
-export type MobileSection = "watchMode" | "general" | "security" | "storage" | "sites" | "preference" | "selection" | "download" | "player" | "enhance" | "network" | "notification" | "data";
+export type MobileSection = "account" | "watchMode" | "general" | "security" | "storage" | "sites" | "preference" | "selection" | "download" | "player" | "enhance" | "network" | "notification" | "data";
 
 function SettingsForm({ settings: s, section }: { settings: Settings; section?: MobileSection }) {
   const { t } = useTranslation();
@@ -365,7 +368,9 @@ function SettingsForm({ settings: s, section }: { settings: Settings; section?: 
   const autostartValue = desktopRemote ? (ctx.prefs?.launchAtLogin ?? false) : s.general.launchAtLogin;
   const trayValue = desktopRemote ? (ctx.prefs?.minimizeToTray ?? true) : s.general.minimizeToTray;
 
+  const cloud = useCloudStatus().data?.available ?? false;
   const toc = [
+    ...(cloud ? [{ id: "settings-account", label: t("settings.account.title") }] : []),
     { id: "settings-watch-mode", label: t("watchMode.title") },
     ...(isDesktopShell ? [{ id: "settings-mode", label: t("mode.sectionTitle") }] : []),
     { id: "settings-storage", label: t("settings.sections.storage") },
@@ -379,6 +384,7 @@ function SettingsForm({ settings: s, section }: { settings: Settings; section?: 
 
   const adv = useAdvancedBlocks({ s, patch, fieldError, dirError, commitInt, commitNumber, commitPort, pickDir, error });
   const blocks = {
+    account: <AccountSection />,
     watchMode: <WatchModeSection settings={s} />,
     storage: (
       <>
@@ -502,6 +508,8 @@ function SettingsForm({ settings: s, section }: { settings: Settings; section?: 
     <div className="flex items-start gap-10">
       <Toc items={toc} />
       <div className="flex max-w-3xl min-w-0 flex-1 flex-col gap-8 mobile:gap-6">
+      {blocks.account}
+
       {blocks.watchMode}
 
       {isDesktopShell && <ModeSection />}

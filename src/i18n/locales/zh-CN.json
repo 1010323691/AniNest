@@ -323,6 +323,22 @@
       "selectionHint": "排除词、等待更好版本、降级顺序",
       "downloadHint": "下载目录、限速、做种",
       "networkHint": "代理、Bangumi 镜像"
+    },
+    "account": {
+      "title": "AniNest 账号",
+      "hint": "登录后可以发弹幕，其他观众都能看到。不登录也能正常使用其他所有功能。",
+      "email": "邮箱",
+      "password": "密码",
+      "passwordNew": "密码（至少 8 位）",
+      "name": "昵称（显示在你发的弹幕上）",
+      "login": "登录",
+      "register": "注册",
+      "toRegister": "没有账号？注册",
+      "toLogin": "已有账号？登录",
+      "logout": "退出登录",
+      "welcome": "欢迎，{{name}}",
+      "notSignedIn": "未登录",
+      "group": "账号"
     }
   },
   "anime": {
@@ -801,7 +817,9 @@
         "scroll": "滚动",
         "top": "置顶",
         "bottom": "置底"
-      }
+      },
+      "loginPrompt": "登录 AniNest 账号后才能发弹幕，发出的弹幕其他观众都能看到。",
+      "loginGo": "去登录"
     },
     "play": "播放",
     "playEp": "播放第 {{n}} 集",
@@ -1054,7 +1072,8 @@
     "importTooNew": "导出文件来自更新的版本，请先升级 AniNest",
     "authNotSet": "尚未设置访问密码",
     "onlineModeDownload": "在线追番模式下不新建资源库下载：如需下载入库，请到设置切回资源库模式",
-    "savePathUnavailable": "保存位置暂时不可用：请检查磁盘或挂载后再继续"
+    "savePathUnavailable": "保存位置暂时不可用：请检查磁盘或挂载后再继续",
+    "cloudLoginRequired": "登录 AniNest 账号后才能发弹幕"
   },
   "auth": {
     "loadFailed": "连不上 AniNest 服务，请稍后重试。",

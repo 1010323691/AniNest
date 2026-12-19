@@ -20,8 +20,8 @@ use crate::library::progress::{EpisodeKey, EpisodeKind};
 const MAX_TEXT_CHARS: usize = 100;
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
-/// 云服务的弹幕本机只缓存半小时：服务端已按弹弹play口径缓存，这里只为减少重复请求与离线回退
-const CLOUD_TTL: i64 = HOUR / 2;
+/// 云服务的弹幕本机只缓存 5 分钟：服务端已按弹弹play口径缓存，平台用户弹幕要尽快看到；本机副本主要用于离线回退
+const CLOUD_TTL: i64 = 5 * 60;
 
 /// 弹幕来源：播放页据此给平台用户的弹幕加标识
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +107,7 @@ async fn remote(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Remot
         // 服务端已按弹弹play口径缓存，本机只短暂缓存；云服务不可达时用本机旧副本
         let body = store::cached(
             &host.db,
-            &format!("cloud:{anime_id}:{key}"),
+            &cloud_cache_key(anime_id, key),
             |_, age| age < CLOUD_TTL,
             || async {
                 let sort = absolute_sort(host, anime_id, key.as_number()).await;
@@ -223,8 +223,19 @@ pub async fn send(host: &Host, anime_id: i64, key: &EpisodeKey, comment: Comment
     if anime_id <= 0 {
         return Err(AppError::validation("animeId", "番剧标识无效"));
     }
+    // 接入云服务的版本：以登录账号发平台弹幕（所有人可见）；自部署没有云服务时照旧只存本机
+    if let Some(base) = crate::cloud::base_url() {
+        let sent = crate::cloud::send_danmaku(host, &base, anime_id, key, &comment).await?;
+        // 下次打开这一集直接向云服务重取，能看到刚发的
+        store::expire(&host.db, &cloud_cache_key(anime_id, key)).await;
+        return Ok(sent);
+    }
     store::add_local(&host.db, anime_id, &key.to_string(), &comment).await?;
     Ok(comment)
+}
+
+fn cloud_cache_key(anime_id: i64, key: &EpisodeKey) -> String {
+    format!("cloud:{anime_id}:{key}")
 }
 
 #[cfg(test)]
