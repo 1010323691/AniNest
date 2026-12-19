@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Baseline, Check, Send } from "lucide-react";
 import { create } from "zustand";
 import { cn } from "@/lib/utils";
+import { isAndroid } from "@/services/runtime";
 import type { DanmakuMode } from "./danmaku-layout";
 import { useDanmakuPrefs } from "./danmaku-prefs";
 
@@ -41,7 +42,8 @@ function useKeyboardInset(active: boolean) {
   useEffect(() => {
     if (!active) return;
     const vv = window.visualViewport;
-    const vk = navigator.virtualKeyboard;
+    // Android 独立版的键盘高度由宿主扣除导航栏后给出；WebView 也有 VirtualKeyboard API，但报的是未扣导航栏的原始高度
+    const vk = isAndroid ? undefined : navigator.virtualKeyboard;
     const overlaid = vk?.overlaysContent;
     if (vk) vk.overlaysContent = true;
     const read = () => {
@@ -74,10 +76,9 @@ function usePinnedPage(active: boolean) {
   useEffect(() => {
     if (!active) return;
     const vv = window.visualViewport;
-    const x = window.scrollX;
-    const y = window.scrollY;
+    // 文档本身从不滚动（body overflow: hidden），钉回顶部，与全局的 installDocumentPin 目标一致
     const pin = () => {
-      if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+      if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
     };
     window.addEventListener("scroll", pin);
     vv?.addEventListener("scroll", pin);

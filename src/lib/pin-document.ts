@@ -4,7 +4,9 @@
  * 之后再弹键盘还会叠加。没有输入框聚焦时把文档复位到顶部；正在输入时交给系统，
  * 以免把输入框挡在键盘后面（发弹幕的输入条另由 usePinnedPage 处理）。
  */
-const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
+// 只认会弹出键盘的文字输入；滑块、开关、按钮点过后也会留着焦点，不能挡住复位
+const EDITABLE =
+  'input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="color"], [type="image"], [type="hidden"]), textarea, [contenteditable]:not([contenteditable="false"])';
 
 function reset() {
   if (window.scrollX === 0 && window.scrollY === 0) return;
