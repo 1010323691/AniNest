@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { CalendarDays, Check, ChevronDown, Sparkles, Star } from "lucide-react";
 import { Link, useSearchParams } from "react-router";
 import { useTranslation } from "react-i18next";
@@ -21,6 +21,8 @@ import { FollowButton } from "@/components/anime/follow-button";
 import { displayName } from "@/types/anime";
 import { useIsMobile } from "@/hooks/useMedia";
 import { cn } from "@/lib/utils";
+import { reportCoverLoaded, useCoverCandidates } from "@/lib/cover-source";
+import { heroCandidates, withBanners, type HeroSlide as HeroSlideData } from "./hero";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAiringIds } from "@/hooks/useAiringIds";
 import { useCacheFirst } from "@/hooks/useCacheFirst";
@@ -195,7 +197,7 @@ function SeasonBrowser({ selected, onSelect, season }: { selected: SeasonKey; on
           {query.isPending && <ListLoadingBar name={label(selected)} progress={progress} />}
           {mobile && (
             <>
-              {!query.isPending && <HeroCarousel items={items.slice(0, 5)} followed={followed} />}
+              {!query.isPending && <HeroCarousel items={items} followed={followed} />}
               <div className="mt-3 mb-2.5 flex items-center justify-between gap-2 px-1">
                 <h2 className="shrink-0 text-[17px] font-bold">{[label(selected), count != null ? t("discovery.total", { count }) : null].filter(Boolean).join(" · ")}</h2>
                 {season.query.data?.fetchedAt != null && (
@@ -283,11 +285,23 @@ function SearchResults({ keyword }: { keyword: string }) {
   );
 }
 
-/** 手机：头图轮播，本季热度前 5；横滑吸附，下方小圆点指示当前页 */
+/**
+ * 手机：头图轮播，最近更新的 5 部（与下方按热度排的列表错开）；横滑吸附，下方小圆点指示当前页。
+ * 有 AniList 横幅的用横幅，没有或连不上时用封面合成的横幅
+ */
 function HeroCarousel({ items, followed }: { items: AnimeSummary[]; followed: Set<number> }) {
-  const { t } = useTranslation();
   const [index, setIndex] = useState(0);
-  if (items.length === 0) return null;
+  const candidates = useMemo(() => heroCandidates(items), [items]);
+  const banners = useQuery({
+    queryKey: queryKeys.banners(candidates.map((c) => c.anime.id)),
+    queryFn: () => ipc.getBanners(candidates.map((c) => ({ id: c.anime.id, airDate: c.anime.airDate }))),
+    enabled: candidates.length > 0,
+    staleTime: 60 * 60 * 1000,
+    retry: false,
+  });
+  if (candidates.length === 0) return null;
+  // 先显示封面合成的横幅，查到横幅且图片加载完成后再换上
+  const slides = withBanners(candidates, banners.data);
   return (
     <div className="relative">
       <div
@@ -297,36 +311,113 @@ function HeroCarousel({ items, followed }: { items: AnimeSummary[]; followed: Se
           setIndex(Math.round(el.scrollLeft / Math.max(1, el.clientWidth)));
         }}
       >
-        {items.map((a, i) => (
-          <Link key={a.id} to={`/anime/${a.id}`} className="relative flex h-[176px] w-full shrink-0 snap-center items-end gap-3 overflow-hidden p-3.5 text-white" aria-label={displayName(a)}>
-            {a.cover && <img src={a.cover} alt="" aria-hidden className="absolute -inset-5 size-[calc(100%+40px)] max-w-none object-cover blur-xl saturate-150" />}
-            <span aria-hidden className="absolute inset-0 bg-gradient-to-b from-black/10 to-black/55" />
-            <Cover src={a.cover} alt="" className="relative h-[130px] w-[92px] shrink-0 rounded-lg shadow-pop" />
-            <span className="relative flex min-w-0 flex-1 flex-col gap-1 pb-0.5">
-              <span className="text-xs opacity-90">{t("discovery.heroRank", { n: i + 1 })}</span>
-              <b className="line-clamp-2 text-[19px] leading-tight">{displayName(a)}</b>
-              <span className="flex items-center gap-1 text-xs opacity-85">
-                {a.score != null && (
-                  <>
-                    <Star className="size-3 fill-current" />
-                    {a.score.toFixed(1)}
-                  </>
-                )}
-                {a.eps ? <span>{(a.score != null ? " · " : "") + t("anime.eps", { count: a.eps })}</span> : null}
-              </span>
-              <FollowButton anime={a} followed={followed.has(a.id)} size="sm" variant="secondary" className="mt-1 h-10 self-start rounded-full bg-white px-3 text-accent hover:bg-white disabled:opacity-100" />
-            </span>
-          </Link>
+        {slides.map((s) => (
+          <HeroSlide key={s.anime.id} slide={s} followed={followed.has(s.anime.id)} />
         ))}
       </div>
-      {items.length > 1 && (
+      {slides.length > 1 && (
         <div aria-hidden className="pointer-events-none absolute right-3 bottom-2.5 flex gap-1">
-          {items.map((a, i) => (
-            <span key={a.id} className={cn("h-[5px] rounded-full transition-all", i === index ? "w-3 bg-white" : "w-[5px] bg-white/50")} />
+          {slides.map((s, i) => (
+            <span key={s.anime.id} className={cn("h-[5px] rounded-full transition-all", i === index ? "w-3 bg-white" : "w-[5px] bg-white/50")} />
           ))}
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * 头图的一页：有横幅图时铺满横幅；没有或加载不出来时用封面合成横幅。文字都压在左下。
+ * 每页单独成层：Android WebView 横滑后，非首页的大尺寸横幅图会有一截不重绘。
+ * 横幅图加载完时这一页若在屏幕上（哪怕只露出一部分），先不换，移出屏幕后再换，翻回来才看到横幅；
+ * 首次显示前图片就已就绪（浏览器缓存）的直接用横幅
+ */
+function HeroSlide({ slide: { anime: a, banner, latest }, followed }: { slide: HeroSlideData; followed: boolean }) {
+  const { t } = useTranslation();
+  const box = useRef<HTMLAnchorElement>(null);
+  // 已加载完的横幅图地址；已换上的横幅图地址
+  const [ready, setReady] = useState<string | null>(null);
+  const [shown, setShown] = useState<string | null>(null);
+  // 在屏幕上：默认视为在，交给 IntersectionObserver 更正，免得首次回调前误换
+  const [onScreen, setOnScreen] = useState(true);
+  // 合成横幅是否已经显示过（首次绘制之后）
+  const painted = useRef(false);
+  useEffect(() => {
+    painted.current = true;
+    const el = box.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([e]) => setOnScreen((e?.intersectionRatio ?? 0) > 0), { threshold: [0, 0.01] });
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  useEffect(() => {
+    if (banner && ready === banner && !onScreen) setShown(banner);
+  }, [banner, ready, onScreen]);
+  const wide = !!banner && shown === banner;
+  const finished = a.eps != null && latest.n >= a.eps;
+  return (
+    <Link ref={box} to={`/anime/${a.id}`} data-hero-banner={wide || undefined} className="relative flex h-[176px] w-full shrink-0 snap-center items-end overflow-hidden bg-black p-3.5 text-white [transform:translateZ(0)]" aria-label={displayName(a)}>
+      {!wide && a.cover && <CoverBanner src={a.cover} />}
+      {banner && (
+        <img
+          src={banner}
+          alt=""
+          aria-hidden
+          referrerPolicy="no-referrer"
+          className={cn("absolute inset-0 size-full object-cover", wide ? "opacity-100" : "opacity-0")}
+          ref={(el) => {
+            // 首次绘制前就已在缓存中：直接用横幅，不算替换
+            if (el?.complete && el.naturalWidth > 0 && !painted.current) {
+              setReady(banner);
+              setShown(banner);
+            }
+          }}
+          onLoad={() => setReady(banner)}
+        />
+      )}
+      <span aria-hidden className="absolute inset-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.72),rgb(0_0_0/0.25)_55%,rgb(0_0_0/0))]" />
+      <span className={cn("relative flex min-w-0 flex-col gap-1 pb-0.5", wide ? "flex-1" : "max-w-[60%]")}>
+        <span className="text-xs opacity-90">{finished ? t("discovery.heroFinished", { n: latest.n }) : t("discovery.heroUpdated", { n: latest.n })}</span>
+        <b className="line-clamp-2 text-[20px] leading-tight [text-shadow:0_1px_3px_rgb(0_0_0/0.45)]">{displayName(a)}</b>
+        {a.score != null && (
+          <span className="flex items-center gap-1 text-xs opacity-85">
+            <Star className="size-3 fill-current" />
+            {a.score.toFixed(1)}
+          </span>
+        )}
+        <FollowButton anime={a} followed={followed} size="sm" variant="secondary" className="mt-1 h-10 self-start rounded-full bg-white px-3 text-accent hover:bg-white disabled:opacity-100" />
+      </span>
+    </Link>
+  );
+}
+
+/** 竖图两侧持续渐变到黑底 */
+const FEATHER = "linear-gradient(to right, transparent, rgb(0 0 0 / 0.6) 7%, #000 16%, #000 84%, rgb(0 0 0 / 0.6) 93%, transparent)";
+
+/**
+ * 没有横幅图时用封面合成（仿 AniList 横幅在手机上的裁切）：竖图放大到铺满宽度、裁掉上下只留中间偏上的一段，
+ * 两侧持续渐变到黑底。备用数据源与封面一致，一个地址失败换下一个
+ */
+function CoverBanner({ src }: { src: string }) {
+  const { candidates, key } = useCoverCandidates(src);
+  return <CoverBannerImage key={key} candidates={candidates} />;
+}
+
+function CoverBannerImage({ candidates }: { candidates: string[] }) {
+  const [index, setIndex] = useState(0);
+  const url = candidates[index];
+  if (!url) return null;
+  return (
+    <img
+      src={url}
+      alt=""
+      aria-hidden
+      referrerPolicy="no-referrer"
+      onLoad={() => reportCoverLoaded(candidates, index)}
+      onError={() => setIndex(index + 1)}
+      style={{ maskImage: FEATHER, WebkitMaskImage: FEATHER }}
+      className="absolute inset-0 size-full object-cover object-[50%_25%]"
+    />
   );
 }
 

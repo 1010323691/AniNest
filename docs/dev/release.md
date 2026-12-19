@@ -16,6 +16,10 @@ SQLx 按脚本原始字节计算 SHA-384。Windows 1.0.2、1.0.3 的第 1–39 �
 2. 在仓库根目录执行 `cargo test --manifest-path src-tauri/Cargo.toml --lib database::tests`。保留第 1–39 号迁移的固定摘要，后续发布新增迁移时为新批次追加摘要测试。历史摘要变化时检查脚本，禁止用更新预期值消除失败。
 3. 用 Windows 1.0.1 和 1.0.2 或 1.0.3 分别新建测试库并写入记录，退出后覆盖安装候选版本。每个库启动两次，核对设置、追番和进度。已因校验失败退出的用户需手动覆盖安装，保留数据目录。
 
+## 弹幕凭据
+
+远端弹幕使用弹弹play开放平台的 AppId 和 AppSecret，构建时从环境变量 `ANINEST_DANDANPLAY_APP_ID`、`ANINEST_DANDANPLAY_APP_SECRET` 编入程序。macOS、Windows 和 Android 构建只需在构建终端临时设置这两个变量；`scripts/docker-release.sh` 会把它们作为 BuildKit secret 传给 NAS 上的构建，不留在镜像构建历史里。不要写进 shell 配置、脚本或仓库。凭据会编进发布的程序（桌面版、APK 和镜像里的服务端），能被提取出来，签名只防请求被篡改；发现被滥用时到弹弹play开放平台更换 AppSecret 并重新发版。没设置时构建照常完成，但只显示本地弹幕，Docker 发版脚本会打印警告。自部署的服务端也可以在运行时设置同名环境变量。
+
 ## Android 安装包
 
 按 [Android 开发指南](android.md) 准备 SDK、NDK 和签名密钥。执行 `npm run build:android` 构建并验签，在设备上覆盖安装，验证本次迭代受影响的入口、订阅和进度。发布时保持原签名，确保 npm 和 Cargo 版本一致，将 `src-tauri/target/AniNest-<版本>-android-arm64.apk` 按原名附在对应版本的 GitHub Release，供应用检查更新。密钥和密码仅保存在构建机或安全备份中。

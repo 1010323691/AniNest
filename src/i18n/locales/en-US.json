@@ -410,7 +410,6 @@
     "olderSeasons": "Earlier",
     "thisSeason": "This season",
     "older": "Earlier",
-    "heroRank": "No.{{n}} this season",
     "found": "{{count}} found",
     "yearMonth": "{{month}}/{{year}}",
     "total": "{{count}} titles",
@@ -422,7 +421,9 @@
     "noResultDesc": "Try another keyword. Chinese and Japanese titles both work.",
     "noResultYet": "The results loaded so far are all hidden web anime. Load more to keep looking.",
     "loadMore": "Load more",
-    "loadMoreFailed": "Couldn’t load more"
+    "loadMoreFailed": "Couldn’t load more",
+    "heroUpdated": "Just updated · Ep {{n}}",
+    "heroFinished": "Just finished · {{n}} eps"
   },
   "schedule": {
     "count": "{{count}} titles",
@@ -774,6 +775,33 @@
     "needsMatchTouch": "{{count}} could not be identified and are filtered out — tap “Match” under a card to link it"
   },
   "player": {
+    "danmaku": {
+      "title": "Danmaku",
+      "settings": "Danmaku settings",
+      "show": "Show danmaku",
+      "opacity": "Opacity",
+      "area": "Display area",
+      "areaFull": "Full",
+      "size": "Font size",
+      "sizes": {
+        "small": "Small",
+        "normal": "Default",
+        "large": "Large"
+      },
+      "input": "Send a comment",
+      "placeholder": "Say something about this moment",
+      "send": "Send",
+      "sendFailed": "Couldn't send the comment",
+      "compose": "Add a comment",
+      "style": "Comment style",
+      "type": "Type",
+      "color": "Color",
+      "modes": {
+        "scroll": "Scroll",
+        "top": "Top",
+        "bottom": "Bottom"
+      }
+    },
     "play": "Play",
     "playEp": "Play episode {{n}}",
     "resumeEp": "Resume episode {{n}}",

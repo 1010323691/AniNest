@@ -410,7 +410,6 @@
     "olderSeasons": "更早季度",
     "thisSeason": "本季",
     "older": "更早",
-    "heroRank": "本季热度 No.{{n}}",
     "found": "找到 {{count}} 部",
     "yearMonth": "{{year}}年{{month}}月",
     "total": "共 {{count}} 部",
@@ -422,7 +421,9 @@
     "noResultDesc": "换个关键词试试，中文名、日文名都可以搜索。",
     "noResultYet": "已加载的结果都是被隐藏的网络动画，可以继续加载更多。",
     "loadMore": "加载更多",
-    "loadMoreFailed": "加载更多失败"
+    "loadMoreFailed": "加载更多失败",
+    "heroUpdated": "最近更新 · 第 {{n}} 集",
+    "heroFinished": "最近完结 · 全 {{n}} 集"
   },
   "schedule": {
     "count": "{{count}} 部",
@@ -774,6 +775,33 @@
     "needsMatchTouch": "{{count}} 部未能识别，已筛出，点卡片下方的「匹配」即可关联"
   },
   "player": {
+    "danmaku": {
+      "title": "弹幕",
+      "settings": "弹幕设置",
+      "show": "显示弹幕",
+      "opacity": "不透明度",
+      "area": "显示区域",
+      "areaFull": "全屏",
+      "size": "字号",
+      "sizes": {
+        "small": "较小",
+        "normal": "默认",
+        "large": "较大"
+      },
+      "input": "发弹幕",
+      "placeholder": "发个友善的弹幕见证当下",
+      "send": "发送",
+      "sendFailed": "弹幕没发出去",
+      "compose": "点我发弹幕",
+      "style": "弹幕样式",
+      "type": "弹幕类型",
+      "color": "弹幕颜色",
+      "modes": {
+        "scroll": "滚动",
+        "top": "置顶",
+        "bottom": "置底"
+      }
+    },
     "play": "播放",
     "playEp": "播放第 {{n}} 集",
     "resumeEp": "继续第 {{n}} 集",

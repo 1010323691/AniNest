@@ -61,6 +61,7 @@ class MainActivity : TauriActivity() {
         web?.evaluateJavascript("window.dispatchEvent(new CustomEvent('ani-network',{detail:{metered:${metered()},active:false}}))", null)
         super.onStop()
     }
+    private var imeInset = 0
     fun setPlaybackFullscreen(enabled: Boolean) {
         if (playbackFullscreen == enabled) return
         playbackFullscreen = enabled
@@ -79,6 +80,14 @@ class MainActivity : TauriActivity() {
                 val y = maxOf(safe.top, safe.bottom)
                 androidx.core.graphics.Insets.of(x, y, x, y)
             } else safe
+            // The keyboard overlays the WebView instead of resizing it, so the native video
+            // rect stays put. Tell the page how much of the bottom it covers (CSS px).
+            val ime = maxOf(0, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom - bars.bottom)
+            val imeCss = Math.round(ime / v.resources.displayMetrics.density)
+            if (imeCss != imeInset) {
+                imeInset = imeCss
+                webView.evaluateJavascript("window.__aniIme=$imeCss;window.dispatchEvent(new CustomEvent('ani-ime',{detail:$imeCss}))", null)
+            }
             val params = v.layoutParams as? android.view.ViewGroup.MarginLayoutParams
             if (params != null && (params.topMargin != bars.top || params.bottomMargin != bars.bottom ||
                     params.leftMargin != bars.left || params.rightMargin != bars.right)) {

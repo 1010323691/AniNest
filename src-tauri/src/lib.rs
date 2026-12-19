@@ -5,6 +5,7 @@ mod audio_transcode;
 mod commands;
 mod config;
 mod core;
+mod danmaku;
 mod database;
 mod downloader;
 #[cfg(feature = "media")]
@@ -91,6 +92,7 @@ pub(crate) async fn init_state() -> AppResult<AppState> {
     log.set_level(settings.diagnostics.log_level)?;
     let http = Arc::new(providers::http::Http::new(&settings.network, db.clone())?);
     http.prune_cache().await;
+    danmaku::store::prune(&db).await;
     let engine = downloader::create_engine(&paths, &settings, gate.open());
     let bangumi = providers::bangumi::Bangumi::new(http.clone());
     // 补充数据先从缓存载入，联网更新交给后台预加载

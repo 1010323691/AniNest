@@ -23,6 +23,9 @@ leases = {}
 released = []
 saves = []
 probes = {}
+sent = []
+danmaku = [dict(time=i * 0.4, mode=1, color=0xFFFFFF if i % 5 else 0xFF6699, text=f"Fixture 弹幕 {i}") for i in range(75)] + [
+    dict(time=8, mode=5, color=0x66CCFF, text="顶部弹幕"), dict(time=9, mode=4, color=0xFFCC00, text="底部弹幕")]
 scenario = "ok"
 counter = 0
 
@@ -98,6 +101,12 @@ def command(cmd, arg):
             episode["progress"] = dict(position=arg["position"], duration=arg["duration"], finished=arg["finished"])
         if cmd == "save_playback":
             file.update(position=arg["position"], finished=arg["finished"])
+    if cmd == "get_danmaku":
+        # 只有弹幕场景返回弹幕，其他场景的播放页不出现弹幕层
+        return dict(status="ok", comments=danmaku if scenario == "danmaku" else [])
+    if cmd == "send_danmaku":
+        sent.append(arg)
+        return dict(time=arg["time"], mode=arg["mode"], color=arg["color"], text=arg["text"])
     if cmd == "get_skip_times":
         return dict(op=[1, 3], ed=None)
     if cmd == "check_update":
@@ -172,7 +181,7 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/events":
             return self.send(b": fixture\n\n", "text/event-stream")
         if route == "/fixture/state":
-            return self.reply(dict(released=released, saves=saves, leases=leases, scenario=scenario, stalled=stalled))
+            return self.reply(dict(released=released, saves=saves, leases=leases, scenario=scenario, stalled=stalled, sent=sent))
         if route.startswith(("/api/stream/", "/api/media/")):
             if scenario == "bad" and route.startswith("/api/stream/"):
                 return self.send(b"invalid media", "video/mp4")

@@ -101,7 +101,7 @@ impl Player {
         std::fs::create_dir_all(&config_dir)?;
         std::fs::write(
             config_dir.join("input.conf"),
-            format!("TAB script-message {SKIP_MESSAGE}\n> script-message {NEXT_MESSAGE}\n< script-message {PREV_MESSAGE}\n"),
+            format!("TAB script-message {SKIP_MESSAGE}\n> script-message {NEXT_MESSAGE}\n< script-message {PREV_MESSAGE}\nb cycle secondary-sub-visibility\n"),
         )?;
         let screenshot_dir = default_screenshot_dir().filter(|d| std::fs::create_dir_all(d).is_ok());
         #[cfg(not(windows))]
@@ -288,6 +288,85 @@ impl TrackMemory {
     }
 }
 
+/// 弹幕副字幕（ADR 0011）：文件打开后在后台取弹幕、排成 ASS 加进 mpv，轨道列表里出现后设为副字幕。
+/// 按 B 开关。换集后旧请求作废（按 start-file 计数）；每集写自己的文件，只认本集文件对应的轨道，
+/// 旧请求晚到加进了新文件也不会被选中。
+/// 旧版 mpv 没有 `secondary-sub-ass-override`：副字幕会去掉 ASS 标签、所有弹幕叠成纯文字，这时不加载
+#[derive(Default)]
+struct DanmakuSub {
+    generation: Arc<std::sync::atomic::AtomicU64>,
+    attached: bool,
+    supported: bool,
+    /// mpv 回报支持之前就打开的文件：回报后补加载
+    pending: Option<(i64, crate::library::progress::EpisodeKey)>,
+}
+
+fn danmaku_file(generation: u64) -> String {
+    format!("danmaku-{generation}.ass")
+}
+
+impl DanmakuSub {
+    fn start_file(&mut self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.attached = false;
+        self.pending = None;
+    }
+
+    fn on_supported(&mut self, app: &Host, conn: &ipc::MpvConn) {
+        self.supported = true;
+        if let Some((anime_id, key)) = self.pending.take() {
+            self.load(app, conn, anime_id, key);
+        }
+    }
+
+    fn load(&mut self, app: &Host, conn: &ipc::MpvConn, anime_id: i64, key: crate::library::progress::EpisodeKey) {
+        if !self.supported {
+            self.pending = Some((anime_id, key));
+            return;
+        }
+        let generation = self.generation.clone();
+        let current = generation.load(Ordering::SeqCst);
+        let (app, conn) = (app.clone(), conn.clone());
+        tokio::spawn(async move {
+            let Ok(list) = crate::danmaku::get(&app, anime_id, &key).await else { return };
+            let runtime = &app.paths.runtime;
+            if let Some(prev) = current.checked_sub(1) {
+                let _ = tokio::fs::remove_file(runtime.join(danmaku_file(prev))).await;
+            }
+            if list.comments.is_empty() {
+                return;
+            }
+            let path = runtime.join(danmaku_file(current));
+            let stale = || generation.load(Ordering::SeqCst) != current;
+            if stale() || tokio::fs::write(&path, crate::danmaku::ass::render(&list.comments)).await.is_err() || stale() {
+                return;
+            }
+            // 副字幕默认去掉 ASS 样式，弹幕要靠其中的移动与定位标签
+            let _ = conn.command(json!(["set_property", "secondary-sub-ass-override", "no"]));
+            let _ = conn.command(json!(["sub-add", path, "auto", crate::danmaku::ass::TRACK_TITLE]));
+        });
+    }
+
+    fn on_tracks(&mut self, conn: &ipc::MpvConn, list: &[MpvTrack]) {
+        if self.attached {
+            return;
+        }
+        let file = danmaku_file(self.generation.load(Ordering::SeqCst));
+        if let Some(t) = list.iter().find(|t| {
+            t.kind == "sub"
+                && t.title.as_deref() == Some(crate::danmaku::ass::TRACK_TITLE)
+                && t.external_filename.as_deref().is_some_and(|f| f.ends_with(&file))
+        }) {
+            self.attached = true;
+            let _ = conn.command(json!(["set_property", "secondary-sid", t.id]));
+        }
+    }
+}
+
+fn is_danmaku(track: Option<&MpvTrack>) -> bool {
+    track.is_some_and(|t| t.title.as_deref() == Some(crate::danmaku::ass::TRACK_TITLE))
+}
+
 async fn run_events(
     app: Host,
     conn: ipc::MpvConn,
@@ -304,6 +383,7 @@ async fn run_events(
     let mut skipper = Skipper::default();
     // 手动切集后：旧文件随后的 end-file（reason=stop）不当作播放结束；新文件的时长到来之前的进度属于旧文件，不记
     let (mut skip_end, mut stale_time) = (false, false);
+    let mut danmaku = DanmakuSub::default();
     let mut memory = match lib.file(current.load(Ordering::Relaxed)).await {
         Ok(f) => TrackMemory::for_file(&f),
         Err(_) => TrackMemory::default(),
@@ -387,18 +467,26 @@ async fn run_events(
                 memory.list = None;
                 memory.loaded = false;
                 memory.applied = false;
+                danmaku.start_file();
             }
             MpvEvent::FileLoaded => {
                 memory.loaded = true;
                 memory.apply_if_ready(&app.db, &conn).await;
+                if let Ok(f) = lib.file(id).await
+                    && let (Some(anime_id), Some(ep)) = (f.anime_id, f.episode)
+                {
+                    danmaku.load(&app, &conn, anime_id, crate::library::progress::EpisodeKey::main(ep));
+                }
             }
+            MpvEvent::SecondaryAssOverride => danmaku.on_supported(&app, &conn),
             MpvEvent::TrackList(list) => {
+                danmaku.on_tracks(&conn, &list);
                 memory.list = Some(list);
                 memory.apply_if_ready(&app.db, &conn).await;
             }
             MpvEvent::CurrentTrack(kind, track) => {
-                // 只在套用过记忆之后记录：加载时 mpv 自动选的默认轨道不覆盖用户上次的选择
-                if memory.applied && !memory.key.is_empty() && !(kind == Kind::Audio && track.is_none()) {
+                // 只在套用过记忆之后记录：加载时 mpv 自动选的默认轨道不覆盖用户上次的选择；弹幕轨不算字幕选择
+                if memory.applied && !memory.key.is_empty() && !(kind == Kind::Audio && track.is_none()) && !is_danmaku(track.as_ref()) {
                     let _ = tracks::save(&app.db, &memory.key, kind, &Choice::of(track.as_ref(), &memory.stem)).await;
                 }
             }
@@ -540,6 +628,7 @@ async fn run_stream_events(
     use crate::library::progress;
     let (mut pos, mut dur) = (0.0f64, None::<f64>);
     let mut last_save = Instant::now();
+    let mut danmaku = DanmakuSub::default();
     let mut beat = tokio::time::interval(crate::online::stream::HEARTBEAT);
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -564,6 +653,10 @@ async fn run_stream_events(
                 }
             }
             MpvEvent::Duration(d) => dur = Some(d),
+            MpvEvent::StartFile => danmaku.start_file(),
+            MpvEvent::FileLoaded => danmaku.load(&app, &conn, anime_id, key.clone()),
+            MpvEvent::SecondaryAssOverride => danmaku.on_supported(&app, &conn),
+            MpvEvent::TrackList(list) => danmaku.on_tracks(&conn, &list),
             MpvEvent::ClientMessage(m) if m == NEXT_MESSAGE || m == PREV_MESSAGE => {
                 // 其他集要先经本地优先与在线选源，不能在 mpv 里直接切
                 let _ = conn.command(json!(["show-text", "在线播放请回到应用里选择其他剧集", 3000]));

@@ -1,7 +1,7 @@
 import { playbackPaused, togglePlayback } from "../online/stream-sync";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, ChevronLeft, ChevronRight, Ellipsis, EllipsisVertical, Info, Link2, Lock, LockOpen, Maximize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, MessageSquareText, ChevronLeft, SendHorizontal, ChevronRight, Ellipsis, EllipsisVertical, Info, Link2, Lock, LockOpen, Maximize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
 import { isAndroid } from "@/services/runtime";
 import { useTranslation } from "react-i18next";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
@@ -16,6 +16,8 @@ import { Switch } from "@/components/ui/switch";
 import { useSettings, useUpdateSettings } from "@/hooks/useSettings";
 import type { AnimeDetail } from "@/types/anime";
 import { fileName } from "./episodes";
+import { DanmakuSettings } from "../danmaku/danmaku-settings";
+import { DanmakuIcon, DanmakuToggle } from "../danmaku/danmaku-composer";
 
 /**
  * 触屏播放器（手机与平板）：手势层 + 点击打开的控制层，替代 PC 依赖悬停和键盘的控制栏。
@@ -456,7 +458,7 @@ function OptionList<T extends string | number>({ options, value, onPick, dark }:
 }
 
 /** 触屏播放器的选项面板：竖屏渲染在视频下方区域，横屏 / 全屏渲染在播放区右侧 */
-export type TouchPanel = "subtitle" | "speed" | "episodes" | "more";
+export type TouchPanel = "subtitle" | "speed" | "episodes" | "more" | "danmaku";
 
 interface TouchControlsProps {
   /** 当前打开的面板（由播放页持有，视频下方的信息区也能打开） */
@@ -494,6 +496,10 @@ interface TouchControlsProps {
   onPip: (() => void) | null;
   watched: boolean;
   onToggleWatched: () => void;
+  /** 有番剧信息时提供弹幕设置 */
+  danmaku: boolean;
+  /** 打开发弹幕输入条 */
+  onComposeDanmaku?: () => void;
 }
 
 /** 视频的播放状态（换集时 video 元素会换掉，用 mediaKey 重新订阅） */
@@ -601,6 +607,24 @@ export function TouchControls(p: TouchControlsProps) {
             {t("player.pip")}
             <span className="text-xs text-fg-muted">{t("player.pipAssHint")}</span>
           </span>
+        </SheetItem>
+      )}
+      {p.danmaku && (
+        <SheetItem onSelect={() => setPanel("danmaku")}>
+          <MessageSquareText />
+          {t("player.danmaku.settings")}
+        </SheetItem>
+      )}
+      {/* 竖屏的发送入口在视频下方，横屏在底栏；平板竖屏没有这两处，放在这里 */}
+      {p.onComposeDanmaku && !p.expanded && !p.portal && (
+        <SheetItem
+          onSelect={() => {
+            setPanel(null);
+            p.onComposeDanmaku?.();
+          }}
+        >
+          <SendHorizontal />
+          {t("player.danmaku.compose")}
         </SheetItem>
       )}
       <SheetItem
@@ -730,16 +754,33 @@ export function TouchControls(p: TouchControlsProps) {
                 {fmt(ratio * s.duration)}/{fmt(s.duration)}
               </span>
               {slider}
-              <div className="-mx-2 flex items-center justify-between">
-                <div className="flex items-center">
+              <div className="-mx-2 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center">
                   <button aria-label={s.playing ? t("player.pause") : t("player.play")} className={ICON_BTN} onClick={toggle}>
                     {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
                   </button>
                   {p.onNext && (
                     <NextButton status={p.nextStatus} className={ICON_BTN} onClick={p.onNext} />
                   )}
+                  {/* 弹幕：开关、设置、发送（照 B 站横屏底栏） */}
+                  {p.danmaku && (
+                    <>
+                      <DanmakuToggle className={ICON_BTN} />
+                      <button aria-label={t("player.danmaku.settings")} className={ICON_BTN} onClick={() => setPanel("danmaku")}>
+                        <DanmakuIcon badge="settings" />
+                      </button>
+                    </>
+                  )}
+                  {p.onComposeDanmaku && (
+                    <button
+                      className="pointer-events-auto mx-2 flex h-10 max-w-[560px] min-w-0 flex-1 items-center rounded-full bg-white/85 px-4 text-left text-[15px] text-neutral-500 active:bg-white/70"
+                      onClick={p.onComposeDanmaku}
+                    >
+                      <span className="truncate">{t("player.danmaku.placeholder")}</span>
+                    </button>
+                  )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2">
                   {p.subtitles.length > 1 && (
                     <button className={TEXT_BTN} onClick={() => setPanel("subtitle")}>
                       {p.subtitle === p.subtitles[0]?.value ? t("player.subtitles") : t("player.subtitlesOn")}
@@ -804,6 +845,13 @@ export function TouchControls(p: TouchControlsProps) {
           </div>
         </SidePanel>
       )}
+      {p.expanded && panel === "danmaku" && (
+        <SidePanel title={t("player.danmaku.settings")} onClose={() => setPanel(null)}>
+          <div className="px-4">
+            <DanmakuSettings dark toggle={false} />
+          </div>
+        </SidePanel>
+      )}
       {p.expanded && panel === "more" && (
         <SidePanel title={t("player.more")} onClose={() => setPanel(null)}>
           <div className="px-4">{moreItems}</div>
@@ -815,7 +863,11 @@ export function TouchControls(p: TouchControlsProps) {
         p.portal &&
         panel &&
         createPortal(
-          <LowerPanel title={panel === "subtitle" ? subtitleTitle : panel === "speed" ? speedTitle : panel === "episodes" ? t("player.episodes") : p.title} onClose={() => setPanel(null)}>
+          <LowerPanel
+            title={panel === "subtitle" ? subtitleTitle : panel === "speed" ? speedTitle : panel === "episodes" ? t("player.episodes") : panel === "danmaku" ? t("player.danmaku.settings") : p.title}
+            onClose={() => setPanel(null)}
+          >
+            {panel === "danmaku" && <DanmakuSettings toggle={false} />}
             {panel === "subtitle" && <OptionList options={p.subtitles} value={p.subtitle} onPick={pickSubtitle} />}
             {panel === "speed" && <OptionList options={rateOptions} value={s.rate} onPick={pickRate} />}
             {panel === "more" && <div className="flex flex-col">{moreItems}</div>}
@@ -841,6 +893,9 @@ export function TouchControls(p: TouchControlsProps) {
           </Sheet>
           <Sheet open={panel === "speed"} onOpenChange={(o) => !o && setPanel(null)} title={speedTitle}>
             <OptionList options={rateOptions} value={s.rate} onPick={pickRate} />
+          </Sheet>
+          <Sheet open={panel === "danmaku"} onOpenChange={(o) => !o && setPanel(null)} title={t("player.danmaku.settings")}>
+            <DanmakuSettings />
           </Sheet>
           <Sheet open={panel === "more"} onOpenChange={(o) => !o && setPanel(null)} title={p.title}>
             <div className="flex flex-col">{moreItems}</div>
@@ -967,6 +1022,7 @@ function InfoAction({ icon, label, on, onClick }: { icon: ReactNode; label: stri
  * 选集、字幕等面板由播放页渲染在这块区域之上。
  */
 export function MobilePlayerInfo({
+  onComposeDanmaku,
   video,
   file,
   current,
@@ -996,6 +1052,8 @@ export function MobilePlayerInfo({
   onCopyLink: (() => void) | null;
   linkCopied: boolean;
   onDetail: (() => void) | null;
+  /** 有番剧信息时：「点我发弹幕」与弹幕开关 */
+  onComposeDanmaku?: () => void;
 }) {
   const { t } = useTranslation();
   const s = useVideoState(video, file.id);
@@ -1011,6 +1069,15 @@ export function MobilePlayerInfo({
 
   return (
     <div className="flex flex-col gap-2.5 p-2.5 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+      {onComposeDanmaku && (
+        // 照 B 站：灰色胶囊「点我发弹幕」，右端是白底的弹幕开关
+        <div className="flex h-10 items-center rounded-full border border-border bg-surface-3">
+          <button type="button" onClick={onComposeDanmaku} className="flex h-full min-w-0 flex-1 items-center rounded-l-full pl-4 text-left text-[15px] text-fg-muted">
+            <span className="truncate">{t("player.danmaku.compose")}</span>
+          </button>
+          <DanmakuToggle className="-my-px -mr-px flex h-10 w-14 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-fg active:bg-surface-2 [&_svg]:size-[26px]" />
+        </div>
+      )}
       <section className="flex flex-col gap-3 rounded-[10px] bg-surface p-3.5">
         <div className="min-w-0">
           <h2 className="text-[17px] leading-snug font-bold">{title || file.title}</h2>

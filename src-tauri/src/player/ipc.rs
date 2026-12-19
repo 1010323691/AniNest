@@ -41,6 +41,8 @@ pub enum MpvEvent {
     /// 文件已打开，轨道齐了
     FileLoaded,
     TrackList(Vec<MpvTrack>),
+    /// mpv 有 `secondary-sub-ass-override` 属性（旧版没有，订阅时不会回报）
+    SecondaryAssOverride,
     /// 当前选中的字幕 / 音轨变了；`None` 表示没有选中（关闭字幕）
     CurrentTrack(Kind, Option<MpvTrack>),
 }
@@ -57,6 +59,7 @@ pub fn parse_event(line: &str) -> Option<MpvEvent> {
                 // 没有选中轨道时属性不可用，事件里没有 data
                 "current-tracks/sub" => Some(MpvEvent::CurrentTrack(Kind::Sub, data.and_then(|d| serde_json::from_value(d.clone()).ok()))),
                 "current-tracks/audio" => Some(MpvEvent::CurrentTrack(Kind::Audio, data.and_then(|d| serde_json::from_value(d.clone()).ok()))),
+                "secondary-sub-ass-override" => data.map(|_| MpvEvent::SecondaryAssOverride),
                 _ => None,
             }
         }
@@ -71,6 +74,7 @@ pub fn parse_event(line: &str) -> Option<MpvEvent> {
     }
 }
 
+#[derive(Clone)]
 pub struct MpvConn {
     tx: mpsc::UnboundedSender<String>,
 }
@@ -112,6 +116,8 @@ where
     let _ = conn.command(json!(["observe_property", 3, "track-list"]));
     let _ = conn.command(json!(["observe_property", 4, "current-tracks/sub"]));
     let _ = conn.command(json!(["observe_property", 5, "current-tracks/audio"]));
+    // 弹幕副字幕依赖这个属性：订阅后有回报才说明支持
+    let _ = conn.command(json!(["observe_property", 6, "secondary-sub-ass-override"]));
     conn
 }
 
@@ -163,6 +169,11 @@ mod tests {
             Some(MpvEvent::CurrentTrack(Kind::Sub, None)),
             "关闭字幕时没有 data"
         );
+        assert!(matches!(
+            parse_event(r#"{"event":"property-change","id":6,"name":"secondary-sub-ass-override","data":"strip"}"#),
+            Some(MpvEvent::SecondaryAssOverride)
+        ));
+        assert!(parse_event(r#"{"event":"property-change","id":6,"name":"secondary-sub-ass-override"}"#).is_none());
         let Some(MpvEvent::TrackList(list)) = parse_event(
             r#"{"event":"property-change","id":3,"name":"track-list","data":[{"id":1,"type":"video","selected":true},{"id":2,"type":"sub","title":"简日双语","external":false,"codec":"ass"}]}"#,
         ) else {
@@ -180,7 +191,7 @@ mod tests {
         let mut lines = BufReader::new(sr).lines();
         assert!(lines.next_line().await.expect("io").expect("line").contains("observe_property"));
         assert!(lines.next_line().await.expect("io").expect("line").contains("duration"));
-        for _ in 0..3 {
+        for _ in 0..4 {
             assert!(lines.next_line().await.expect("io").expect("line").contains("observe_property"));
         }
         conn.command(json!(["loadfile", "/a.mkv"])).expect("send");

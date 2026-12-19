@@ -89,12 +89,12 @@ AniNest is a tool that runs locally. It **does not provide, host or distribute a
 - You are responsible for making sure the sources you add and the content you download are legal, for following the laws of your country or region, and for respecting the rights of copyright holders. Please support official releases.
 - Any consequences of using this software (including but not limited to copyright disputes, data loss, and device or network problems) are borne by the user; the developers accept no liability.
 - Show information comes from Bangumi's public API; copyright belongs to the original authors and rights holders.
-- Air times, end dates, translated titles and other supplementary data come from [bangumi-data](https://github.com/bangumi-data/bangumi-data) (CC BY 4.0), filtered and cross-checked against Bangumi before use; opening and ending times come from [AniSkip](https://api.aniskip.com).
+- Air times, end dates, translated titles and other supplementary data come from [bangumi-data](https://github.com/bangumi-data/bangumi-data) (CC BY 4.0), filtered and cross-checked against Bangumi before use; opening and ending times come from [AniSkip](https://api.aniskip.com); danmaku comments come from the [dandanplay open danmaku network](https://www.dandanplay.com/); banner images in the mobile Discover carousel come from [AniList](https://anilist.co/).
 - This software is provided "as is", without warranty of any kind, express or implied; see sections 15 and 16 of the GPL-3.0.
 
 </details>
 
-**Privacy and data usage** · AniNest has no telemetry. BT speed tests, prebuffering and playback cache data and may upload verified pieces to peers. Review [network usage](docs/guide/sources.en.md#probing-and-data-usage) before using metered data.
+**Privacy and data usage** · AniNest has no telemetry. BT speed tests, prebuffering and playback cache data and may upload verified pieces to peers. Playing a followed episode queries api.dandanplay.net for danmaku, sending only the Bangumi entry ID and dandanplay episode ID. The mobile Discover page asks graphql.anilist.co for carousel banners by MAL ID. Review [network usage](docs/guide/sources.en.md#probing-and-data-usage) before using metered data.
 
 ## Acknowledgements
 
@@ -105,6 +105,8 @@ AniNest is a tool that runs locally. It **does not provide, host or distribute a
 - **[Bangumi](https://bgm.tv/)** — Show information API
 - **[bangumi-data](https://github.com/bangumi-data/bangumi-data)** — Air times, end dates, translated titles and other supplementary data (CC BY 4.0)
 - **[AniSkip](https://api.aniskip.com)** — Opening and ending times
+- **[dandanplay open danmaku network](https://www.dandanplay.com/)** — Danmaku comments
+- **[AniList](https://anilist.co/)** — Discover carousel banners
 
 And many other open-source libraries such as Tokio, axum, SQLx, React and Vite. Full license texts for third-party components ship with the installers and the Docker image; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

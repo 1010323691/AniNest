@@ -64,6 +64,7 @@ version = "1.0.6"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "cc",
  "chrono",
  "cxx",

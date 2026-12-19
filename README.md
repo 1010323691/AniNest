@@ -89,12 +89,12 @@ AniNest 只是在本地运行的工具软件，**不提供、不托管、不分�
 - 用户需自行确认所添加资源站及所下载内容的合法性，遵守所在国家或地区的法律法规，尊重版权方的权益。请支持正版。
 - 因使用本软件产生的任何后果（包括但不限于版权纠纷、数据丢失、设备或网络问题）由使用者自行承担，开发者不承担任何责任。
 - 番剧资料来自 Bangumi 番组计划的公开接口，版权归原作者与相关权利方所有。
-- 放送时刻、完结时间、译名等补充数据来自 [bangumi-data](https://github.com/bangumi-data/bangumi-data)（CC BY 4.0），经筛选并与 Bangumi 资料核对后使用；片头片尾时间来自 [AniSkip](https://api.aniskip.com)。
+- 放送时刻、完结时间、译名等补充数据来自 [bangumi-data](https://github.com/bangumi-data/bangumi-data)（CC BY 4.0），经筛选并与 Bangumi 资料核对后使用；片头片尾时间来自 [AniSkip](https://api.aniskip.com)；弹幕来自[弹弹play开放弹幕网络](https://www.dandanplay.com/)；手机发现页头图的横幅图来自 [AniList](https://anilist.co/)。
 - 本软件按「原样」提供，不附带任何明示或暗示的担保，详见 GPL-3.0 第 15、16 条。
 
 </details>
 
-**隐私与流量** · AniNest 不含遥测。BT 测速、预缓冲和播放会缓存数据，也可能向其他节点上传已校验分片。使用计费网络前请查看[网络说明](docs/guide/sources.md#测速与流量)。
+**隐私与流量** · AniNest 不含遥测。BT 测速、预缓冲和播放会缓存数据，也可能向其他节点上传已校验分片。播放追番的剧集时会向 api.dandanplay.net 查询弹幕，请求只包含 Bangumi 条目号和弹弹play剧集号。手机发现页会按 MAL 条目号向 graphql.anilist.co 查询头图横幅。使用计费网络前请查看[网络说明](docs/guide/sources.md#测速与流量)。
 
 ## 鸣谢
 
@@ -105,6 +105,8 @@ AniNest 只是在本地运行的工具软件，**不提供、不托管、不分�
 - **[Bangumi 番组计划](https://bgm.tv/)**　番剧资料 API
 - **[bangumi-data](https://github.com/bangumi-data/bangumi-data)**　放送时刻、完结时间、译名等补充数据（CC BY 4.0）
 - **[AniSkip](https://api.aniskip.com)**　片头片尾时间
+- **[弹弹play开放弹幕网络](https://www.dandanplay.com/)**　弹幕
+- **[AniList](https://anilist.co/)**　发现页头图横幅
 
 以及 Tokio、axum、SQLx、React、Vite 等众多开源库。第三方组件的许可证全文随安装包与 Docker 镜像分发，说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 

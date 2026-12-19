@@ -78,3 +78,39 @@ pub async fn get_anime(state: &Host, id: i64) -> AppResult<AnimeDetailView> {
     }
     Ok(AnimeDetailView { detail, subscription })
 }
+
+/// 头图要横幅的一部番：Bangumi ID 与开播日（找 bangumi-data 里的 MAL ID 用）
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BannerTarget {
+    pub id: i64,
+    #[serde(default)]
+    pub air_date: Option<String>,
+}
+
+/// 头图横幅的查询结果：`available` 为假表示 AniList 连不上（且没有缓存），头图不顺延、直接用封面
+#[derive(Serialize)]
+pub struct Banners {
+    pub available: bool,
+    /// 键为 Bangumi ID；没有横幅的不在里面
+    pub banners: std::collections::HashMap<i64, String>,
+}
+
+/// 手机发现页头图的横幅图（来自 AniList，按 bangumi-data 的 MAL ID 对应）
+pub async fn get_banners(state: &Host, anime: Vec<BannerTarget>) -> AppResult<Banners> {
+    let mut by_mal = Vec::new();
+    for a in anime.iter().take(crate::providers::anilist::MAX_IDS) {
+        if let Some(mal) = state.bangumi.data.mal_id(a.id, a.air_date.as_deref()).await {
+            by_mal.push((a.id, mal));
+        }
+    }
+    let mal_ids: Vec<u64> = by_mal.iter().map(|(_, m)| *m).collect();
+    let Some(found) = crate::providers::anilist::banners(&state.http, &mal_ids).await else {
+        return Ok(Banners {
+            available: false,
+            banners: Default::default(),
+        });
+    };
+    let banners = by_mal.into_iter().filter_map(|(id, mal)| Some((id, found.get(&mal)?.clone()))).collect();
+    Ok(Banners { available: true, banners })
+}

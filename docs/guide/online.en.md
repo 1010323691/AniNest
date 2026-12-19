@@ -2,7 +2,7 @@
 
 [简体中文](online.md) · **English** · [All guides](../README.en.md)
 
-[Select an episode](#streaming) · [Switch modes](#when-switching-modes) · [Compatibility](#platform-limits) · [Sound and subtitles](#missing-sound-or-subtitles) · [Cache](#cache)
+[Select an episode](#streaming) · [Switch modes](#when-switching-modes) · [Compatibility](#platform-limits) · [Sound and subtitles](#missing-sound-or-subtitles) · [Danmaku](#danmaku) · [Cache](#cache)
 
 For library files jump to [platform limits](#platform-limits). Use Settings → Current mode on desktop or web. Switching affects all clients of that host and keeps its follows and progress. [Standalone Android](android.en.md) streams only and keeps separate records.
 
@@ -49,6 +49,14 @@ Check whether the episode is already in the library. Existing files use the comp
 Adjust resume and auto-play in Settings → Advanced → Playback. On supported players, skip buttons appear when AniSkip has timestamps.
 
 Under Settings → Advanced → Video enhancement, desktop Local Mode offers FSR upscaling and 2× RIFE interpolation. Either option launches mpv. Interpolation components download on demand and use Vulkan on Windows or CoreML on Apple silicon with macOS 15+. For stuttering, disable enhancements first, then check decoding and network speed. See [Getting started](getting-started.en.md).
+
+## Danmaku
+
+Followed anime show danmaku (scrolling comments) during playback. Comments come from the [dandanplay open danmaku network](https://www.dandanplay.com/), matched by Bangumi entry and episode number; specials are not matched yet. Use the Danmaku button in the toolbar (on phones, More → Danmaku settings) to toggle comments and adjust opacity, display area and size. By default comments use the top three quarters of the picture to stay clear of subtitles. Settings are saved on each device.
+
+On desktop, type a comment in the player toolbar and press Enter to send it (up to 100 characters). On phones, tap Add a comment below the video in portrait, or the input in the bottom bar in landscape; tap A to choose scrolling, top or bottom placement and a color. Comments you send are stored in the local or server database and included in data exports.
+
+Fetched comments are cached: one hour for new episodes and longer for older ones. Caches unused for 7 days are removed. When mpv takes over on desktop, comments appear as a secondary subtitle; press B to toggle them. System picture-in-picture and external players don't show danmaku.
 
 ## Cache
 

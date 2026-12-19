@@ -6,6 +6,9 @@ import { displayedRate, setPlaybackRate } from "./playback-video";
 import { cn } from "@/lib/utils";
 import type { PlayerItem } from "./player-catalog";
 import { freshIds, type EpisodeSlot } from "./web-player-parts";
+import { DanmakuSettings } from "../danmaku/danmaku-settings";
+import { useDanmakuPrefs } from "../danmaku/danmaku-prefs";
+import type { DanmakuMode } from "../danmaku/danmaku-layout";
 
 /**
  * 网页版播放器的悬停控制栏，布局取自 B 站播放器的实测尺寸：
@@ -269,6 +272,55 @@ interface PlayerControlsProps {
   onPlayEpisode: (f: PlayerItem) => void;
   /** 片头、片尾区间（秒），在进度条上标出分界 */
   marks?: [number, number][];
+  /** 有番剧信息时显示弹幕设置 */
+  danmaku?: boolean;
+  /** 发弹幕；成功返回 true */
+  onSendDanmaku?: (text: string, mode: DanmakuMode, color: number) => Promise<boolean>;
+}
+
+/** 控制栏里的发弹幕输入框：回车发送，发出后清空；输入时控制栏不自动隐藏 */
+function DanmakuInput({ big, onSend, onTyping }: { big: boolean; onSend: (text: string, mode: DanmakuMode, color: number) => Promise<boolean>; onTyping: (typing: boolean) => void }) {
+  const { t } = useTranslation();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    const value = text.trim();
+    if (!value || busy) return;
+    setBusy(true);
+    const ok = await onSend(value, 1, 0xffffff);
+    setBusy(false);
+    if (ok) setText("");
+  };
+  return (
+    <form
+      className={cn("mx-3 flex min-w-0 max-w-[420px] flex-1 items-center overflow-hidden rounded-full bg-white/15 focus-within:bg-white/25", big ? "h-8" : "h-[26px]")}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void submit();
+      }}
+    >
+      <input
+        value={text}
+        maxLength={100}
+        aria-label={t("player.danmaku.input")}
+        placeholder={t("player.danmaku.placeholder")}
+        className={cn("min-w-0 flex-1 bg-transparent px-3 text-white outline-none placeholder:text-white/55", big ? "text-sm" : "text-xs")}
+        onChange={(e) => setText(e.currentTarget.value)}
+        onFocus={() => onTyping(true)}
+        onBlur={() => onTyping(false)}
+        onKeyDown={(e) => {
+          // 输入框里按 Esc 只退出输入，不退出网页全屏
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            e.currentTarget.blur();
+          }
+        }}
+      />
+      <button type="submit" disabled={!text.trim() || busy} className={cn("h-full shrink-0 bg-accent px-3 font-medium text-accent-fg disabled:opacity-50", big ? "text-sm" : "text-xs")}>
+        {t("player.danmaku.send")}
+      </button>
+    </form>
+  );
 }
 
 export function PlayerControls(p: PlayerControlsProps) {
@@ -315,19 +367,22 @@ export function PlayerControls(p: PlayerControlsProps) {
   const btn = big ? BTN_BIG : BTN;
   const textBtn = big ? TEXT_BTN_BIG : TEXT_BTN;
   const subLabel = p.subtitles.find((o) => o.value === p.subtitle)?.label;
+  const [typing, setTyping] = useState(false);
+  const danmakuOn = useDanmakuPrefs((d) => d.enabled);
+  const shown = p.visible || typing;
 
   return (
-    <div className={cn("pointer-events-none absolute inset-0 select-none", !p.visible && "cursor-none")}>
+    <div className={cn("pointer-events-none absolute inset-0 select-none", !shown && "cursor-none")}>
       {/* 顶部标题 */}
       {!p.compact && (
-        <div className={cn("absolute inset-x-0 top-0 transition-opacity duration-200", p.visible ? "opacity-100" : "opacity-0")}>
+        <div className={cn("absolute inset-x-0 top-0 transition-opacity duration-200", shown ? "opacity-100" : "opacity-0")}>
           <div className="absolute inset-x-0 top-0 h-[120px] bg-[linear-gradient(rgb(0_0_0/0.45),rgb(0_0_0/0))]" />
           <p className={cn("relative mt-[18px] ml-[19px] truncate pr-6 text-base leading-6 font-medium text-white")}>{p.title}</p>
         </div>
       )}
 
       {/* 底部控制栏 */}
-      <div className={cn("absolute inset-x-0 bottom-0 transition-opacity duration-200", p.visible ? "pointer-events-auto opacity-100" : "opacity-0")}>
+      <div className={cn("absolute inset-x-0 bottom-0 transition-opacity duration-200", shown ? "pointer-events-auto opacity-100" : "opacity-0")}>
         {/* 遮罩加深加高：字幕、时间和按钮在亮画面上也能看清 */}
         <div className={cn("pointer-events-none absolute inset-x-0 bottom-0 bg-[linear-gradient(rgb(0_0_0/0),rgb(0_0_0/0.4)_50%,rgb(0_0_0/0.78))]", big ? "h-[180px]" : "h-[140px]")} />
         {/* 进度条：10px 高的命中区，轨道 4px，悬停加粗到 6px */}
@@ -388,10 +443,23 @@ export function PlayerControls(p: PlayerControlsProps) {
               {fmt(s.duration)}
             </span>
           </div>
-          <span className="flex-1" />
+          {!p.compact && p.onSendDanmaku ? <DanmakuInput big={big} onSend={p.onSendDanmaku} onTyping={setTyping} /> : <span className="flex-1" />}
           {!p.compact && (
             <div className="flex items-center">
               {p.onChangeSource && <button className={textBtn} onClick={p.onChangeSource}>{t("online.changeSource")}</button>}
+              {p.danmaku && (
+                <HoverMenu
+                  className={cn(big && "h-8")}
+                  panelClassName="text-left"
+                  trigger={
+                    <button className={cn(textBtn, !danmakuOn && "text-white/45 line-through decoration-1")} title={t("player.danmaku.settings")}>
+                      {t("player.danmaku.title")}
+                    </button>
+                  }
+                >
+                  <DanmakuSettings dark compact />
+                </HoverMenu>
+              )}
               {big && p.episodes.length > 0 && (
                 <HoverMenu className="h-8" gapClassName="pb-[31px]" panelClassName="bg-transparent py-0" trigger={<button className={cn(textBtn, "w-[54px]")}>{t("player.episodes")}</button>}>
                   <EpisodeMenu slots={p.episodes} currentId={p.currentId} onPlay={p.onPlayEpisode} />
