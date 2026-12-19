@@ -24,33 +24,71 @@ declare global {
     /** Android 独立版：键盘盖住的底部高度（CSS px），由 MainActivity 写入 */
     __aniIme?: number;
   }
+  interface Navigator {
+    /** Chromium 的 VirtualKeyboard API（Safari 没有） */
+    virtualKeyboard?: EventTarget & { overlaysContent: boolean; readonly boundingRect: DOMRect };
+  }
 }
 
 /**
- * 软键盘挡住的高度。浏览器按可视视口算；Android 独立版的 WebView 不随键盘缩小（原生视频位置不动），
- * 由宿主通过 ani-ime 事件告知
+ * 软键盘挡住的高度。键盘一律叠在页面上，不挤压页面：
+ * - Chromium 浏览器用 VirtualKeyboard API 让键盘覆盖内容、直接报告键盘位置（全屏时可视视口不随键盘变小，只能靠它）；
+ * - Safari 按可视视口算，页面被推动由 usePinnedPage 复位；
+ * - Android 独立版的 WebView 不随键盘缩小（原生视频位置不动），由宿主通过 ani-ime 事件告知
  */
 function useKeyboardInset(active: boolean) {
   const [inset, setInset] = useState(0);
   useEffect(() => {
     if (!active) return;
     const vv = window.visualViewport;
+    const vk = navigator.virtualKeyboard;
+    const overlaid = vk?.overlaysContent;
+    if (vk) vk.overlaysContent = true;
     const read = () => {
       const viewport = vv ? window.innerHeight - vv.height - vv.offsetTop : 0;
-      setInset(Math.max(0, Math.round(viewport), window.__aniIme ?? 0));
+      const keyboard = vk ? vk.boundingRect.height : 0;
+      setInset(Math.max(0, Math.round(viewport), Math.round(keyboard), window.__aniIme ?? 0));
     };
     read();
     vv?.addEventListener("resize", read);
     vv?.addEventListener("scroll", read);
+    vk?.addEventListener("geometrychange", read);
     window.addEventListener("ani-ime", read);
     return () => {
       vv?.removeEventListener("resize", read);
       vv?.removeEventListener("scroll", read);
+      vk?.removeEventListener("geometrychange", read);
       window.removeEventListener("ani-ime", read);
+      if (vk && overlaid !== undefined) vk.overlaysContent = overlaid;
       setInset(0);
     };
   }, [active]);
   return inset;
+}
+
+/**
+ * 键盘弹出时 iOS（以及不支持 VirtualKeyboard API 的浏览器）会把整个页面往上推，好让底部的输入框露出来（body 不滚动也一样），播放器会被推出屏幕。
+ * 输入条打开期间把页面钉在原位，键盘直接盖在页面上，输入条由 useKeyboardInset 放到键盘上方
+ */
+function usePinnedPage(active: boolean) {
+  useEffect(() => {
+    if (!active) return;
+    const vv = window.visualViewport;
+    const x = window.scrollX;
+    const y = window.scrollY;
+    const pin = () => {
+      if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
+    };
+    window.addEventListener("scroll", pin);
+    vv?.addEventListener("scroll", pin);
+    vv?.addEventListener("resize", pin);
+    return () => {
+      window.removeEventListener("scroll", pin);
+      vv?.removeEventListener("scroll", pin);
+      vv?.removeEventListener("resize", pin);
+      pin();
+    };
+  }, [active]);
 }
 
 /** 「弹」字图标：小电视外框，右下角的角标表示开（勾）、关（叉）或设置（齿轮） */
@@ -96,11 +134,12 @@ export function DanmakuComposer({ open, onClose, onSend }: { open: boolean; onCl
   const [styling, setStyling] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const inset = useKeyboardInset(open);
+  usePinnedPage(open);
 
   useEffect(() => {
     if (!open) return;
     setStyling(false);
-    input.current?.focus();
+    input.current?.focus({ preventScroll: true });
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       // 只关闭输入条，不退出全屏
