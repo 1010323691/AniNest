@@ -4,11 +4,13 @@ import "@/i18n";
 import "@/styles/globals.css";
 import { App } from "@/app/App";
 import { installInputGuard } from "@/lib/input-guard";
+import { installDocumentPin } from "@/lib/pin-document";
 import { ipc } from "@/services/ipc";
 import { isTauri, setMediaBase, setRuntimeContext } from "@/services/runtime";
 
 async function bootstrap() {
   installInputGuard();
+  installDocumentPin();
   // 仅在浏览器中预览界面（非 Tauri 环境）时启用模拟 IPC，生产构建会移除该分支。
   if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
     const { installMockIpc } = await import("@/dev/mock-ipc");
