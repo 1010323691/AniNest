@@ -201,6 +201,20 @@ mod tests {
         );
     }
 
+    /// 1.1.0 发布的第 40 号迁移（弹幕表）：发布后逐字节冻结
+    #[test]
+    fn released_migrations_1_1_0_are_immutable() {
+        use sha2::{Digest, Sha256};
+        let mut digest = Sha256::new();
+        for m in sqlx::migrate!("./migrations").iter().filter(|m| m.version == 40) {
+            digest.update(&m.checksum);
+        }
+        assert_eq!(
+            digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+            "cae2268d7ba15f410cc7e1fa35b9238b56f4181f462e1d7529dd4d3e8b51a68c"
+        );
+    }
+
     #[tokio::test]
     async fn windows_crlf_upgrade_preserves_data_and_rejects_unknown_checksums() {
         use sqlx::SqlSafeStr;
