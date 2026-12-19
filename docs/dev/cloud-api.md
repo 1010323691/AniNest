@@ -4,7 +4,7 @@
 
 ## 设备
 
-`POST /v1/devices`，请求 `{"platform": "macos", "appVersion": "1.2.0"}`，返回 `{"deviceId": "<uuid>", "token": "<令牌>"}`。之后的请求带请求头 `X-Device-Token`。令牌无效时返回 401，客户端重新登记。登记按 IP 限流（429）。
+`POST /v1/devices`，请求 `{"platform": "macos", "appVersion": "1.2.0"}`，返回 `{"deviceId": "<uuid>", "token": "<令牌>"}`。之后所有接口（包括 `/v1/me`）都带请求头 `X-Device-Token`。令牌无效时返回 401，客户端重新登记。所有请求先按 IP、再按设备限流，超出返回 429 `rate_limited`；登记、注册与登录另有更严的 IP 限流。
 
 ## 心跳
 
@@ -28,7 +28,6 @@
 - `sort` 可选：续作在弹弹play沿用总集数编号时的第二候选。
 - 返回 `{"status": "ok" | "unmatched" | "unconfigured" | "failed", "comments": [{"time": 秒, "mode": 1|4|5, "color": 0xRRGGBB, "text": "…", "source": "dandan" | "aninest", "id"?, "user"?}]}`。`aninest` 是平台用户弹幕，带编号与发送者昵称。
 - `status` 只描述弹弹play部分；平台用户弹幕总是合并在 `comments` 里。`unconfigured`、`failed` 且没有任何弹幕时，客户端用本机旧副本或其他来源。
-- 按设备与 IP 限流（429）。
 
 `POST /v1/danmaku/{subjectId}/{episodeKey}`（需要登录）发平台弹幕，请求 `{time, mode, color, text, clientId}`，`clientId` 为客户端生成的 UUID，重试时不重复保存。返回保存后的那条弹幕。先发后管：所有人立即可见，管理员可下架；被封禁的账号返回 403 `banned`，其弹幕对所有人隐藏。按账号限流。
 
