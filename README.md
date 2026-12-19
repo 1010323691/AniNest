@@ -63,7 +63,7 @@ Android 独立版仅支持在线追番，进度保存在手机。桌面客户端
 
 ## 快速开始
 
-> [v1.1.0](https://github.com/1010323691/AniNest/releases/tag/v1.1.0) 新增弹幕：播放时可以发弹幕并与视频同步显示，各端显示一致；发现页轮播改为最近更新的番剧并使用宽幅横幅。
+> [v1.1.1](https://github.com/1010323691/AniNest/releases/tag/v1.1.1) 修正手机发弹幕时输入法挤压页面、iPhone 主屏幕转屏后页面偏移，以及桌面播放工具栏随时间跳动。v1.1.0 新增弹幕：播放时可以发弹幕并与视频同步显示，各端显示一致；发现页轮播改为最近更新的番剧并使用宽幅横幅。
 
 - **[Windows](docs/guide/windows.md)**　Windows 10 / 11 x64，下载 `-setup.exe`，本机运行或连接 NAS
 - **[macOS](docs/guide/getting-started.md#安装)**　Apple 芯片，下载 `.dmg`，本机运行或连接 NAS

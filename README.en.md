@@ -63,7 +63,7 @@ The standalone Android app supports Online mode only and keeps progress on your 
 
 ## Quick start
 
-> [v1.1.0](https://github.com/1010323691/AniNest/releases/tag/v1.1.0) adds danmaku: send comments during playback and see them in sync with the video, consistently across platforms. The Discover carousel now shows recently updated shows with wide banners.
+> [v1.1.1](https://github.com/1010323691/AniNest/releases/tag/v1.1.1) fixes the phone keyboard pushing the page away while typing comments, the page shifting after rotation on the iPhone Home Screen, and the desktop toolbar jumping as time changes. v1.1.0 added danmaku: send comments during playback and see them in sync with the video, consistently across platforms. The Discover carousel now shows recently updated shows with wide banners.
 
 - **[Windows](docs/guide/windows.en.md)** — Windows 10 / 11 x64. Get the `-setup.exe` installer and run locally or connect to a NAS.
 - **[macOS](docs/guide/getting-started.en.md#installation)** — Apple silicon. Get the `.dmg` and run locally or connect to a NAS.
