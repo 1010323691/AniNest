@@ -50,6 +50,7 @@ npm run typecheck
 | `ANINEST_THIRD_PARTY` | 构建时指定内核源码目录（默认 `third-party/`） |
 | `ANINEST_ALLOW_NO_ENGINE` | 设为 `1` 时允许发布构建不含下载内核（仅用于调试） |
 | `RUST_LOG` | 终端输出的日志级别，例如 `info` |
+| `ANINEST_CLOUD_URL` | AniNest 云服务地址（[ADR 0012](adr/0012-cloud-service.md)）；设为空字符串关闭云服务，构建时设置会编入程序 |
 
 服务端版的环境变量（`ANINEST_BIND`、`ANINEST_AUTH`、`ANINEST_MEDIA_DIR` 等）见 [NAS / Docker 部署](../guide/deploy.md#不用-docker-直接运行)。
 

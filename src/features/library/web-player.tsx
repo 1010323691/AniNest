@@ -30,6 +30,7 @@ import { useDanmakuPrefs } from "../danmaku/danmaku-prefs";
 import { danmakuEpisodeKey, useDanmaku } from "../danmaku/use-danmaku";
 import type { DanmakuMode } from "../danmaku/danmaku-layout";
 import { DanmakuComposer } from "../danmaku/danmaku-composer";
+import { DanmakuLoginPrompt } from "../danmaku/danmaku-login-prompt";
 import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
 import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
@@ -214,6 +215,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   // 播放器关闭（返回键可能先于输入条关掉播放器）或换了片源：收起输入条，不再续播旧视频
   useEffect(() => {
     setComposing(false);
+    setLoginPrompt(false);
     resumeAfterCompose.current = null;
   }, [mediaKey]);
   const closeComposer = useCallback(() => {
@@ -223,6 +225,19 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     // 期间换了集或播放器已关闭时不再续播
     if (v && v === video.current && v.isConnected) void v.play().catch(() => {});
   }, [video]);
+  // 发弹幕时未登录的提示：接着输入条的暂停（或现在暂停），关掉提示后恢复原来的播放状态
+  const [loginPrompt, setLoginPrompt] = useState(false);
+  const showLoginPrompt = useCallback(() => {
+    const v = video.current;
+    if (!composing) resumeAfterCompose.current = v && !playbackPaused(v) && !v.ended ? v : null;
+    pausePlayback(v);
+    setComposing(false);
+    setLoginPrompt(true);
+  }, [video, composing]);
+  const closeLoginPrompt = useCallback(() => {
+    setLoginPrompt(false);
+    closeComposer();
+  }, [closeComposer]);
   const playback = usePlayback(library);
   useHlsJs(video, playback.hlsJs, () => {
     playback.hlsFailed();
@@ -863,6 +878,12 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       if (!danmakuPrefs.enabled) danmakuPrefs.set({ enabled: true });
       return true;
     } catch (e) {
+      // 接入云服务的版本要登录才能发：收起输入条，提示去设置页登录
+      if ((e as AppError).field === "cloudAccount") {
+        showLoginPrompt();
+        void qc.invalidateQueries({ queryKey: queryKeys.cloudStatus });
+        return false;
+      }
       toast.error(t("player.danmaku.sendFailed"), (e as AppError).message);
       return false;
     }
@@ -1178,6 +1199,14 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
         )}
       </div>
       {touch && <DanmakuComposer open={composing} onClose={closeComposer} onSend={sendDanmaku} />}
+      <DanmakuLoginPrompt
+        open={loginPrompt}
+        onClose={closeLoginPrompt}
+        onLogin={() => {
+          setLoginPrompt(false);
+          leaveTo("/settings?focus=account");
+        }}
+      />
     </div>
   );
 }

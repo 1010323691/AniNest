@@ -19,6 +19,7 @@ export const queryKeys = {
   watchStatus: ["watch-status"] as const,
   playCatalog: (animeId: number) => ["play-catalog", animeId] as const,
   danmaku: (animeId: number, episodeKey: string) => ["danmaku", animeId, episodeKey] as const,
+  cloudStatus: ["cloudStatus"] as const,
   appInfo: ["app-info"] as const,
   calendar: ["calendar"] as const,
   sourceStatus: ["source-status"] as const,

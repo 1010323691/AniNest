@@ -25,7 +25,8 @@ saves = []
 probes = {}
 sent = []
 danmaku = [dict(time=i * 0.4, mode=1, color=0xFFFFFF if i % 5 else 0xFF6699, text=f"Fixture 弹幕 {i}") for i in range(75)] + [
-    dict(time=8, mode=5, color=0x66CCFF, text="顶部弹幕"), dict(time=9, mode=4, color=0xFFCC00, text="底部弹幕")]
+    dict(time=8, mode=5, color=0x66CCFF, text="顶部弹幕"), dict(time=9, mode=4, color=0xFFCC00, text="底部弹幕"),
+    dict(time=7.5, mode=1, color=0xFFFFFF, text="平台用户弹幕", source="aninest")]
 scenario = "ok"
 counter = 0
 
@@ -103,7 +104,7 @@ def command(cmd, arg):
             file.update(position=arg["position"], finished=arg["finished"])
     if cmd == "get_danmaku":
         # 只有弹幕场景返回弹幕，其他场景的播放页不出现弹幕层
-        return dict(status="ok", comments=danmaku if scenario == "danmaku" else [])
+        return dict(status="ok", comments=danmaku if scenario in ("danmaku", "danmakuLogin") else [])
     if cmd == "send_danmaku":
         sent.append(arg)
         return dict(time=arg["time"], mode=arg["mode"], color=arg["color"], text=arg["text"])
@@ -168,6 +169,9 @@ class Handler(BaseHTTPRequestHandler):
         if scenario == "busyOnce" and self.path == "/api/invoke/create_stream" and body["episodeKey"] == "ep:3":
             scenario = "recovered"
             return self.send(b'{"code":"conflict","key":"onlineBusy","message":"Slot not released yet"}', "application/json", HTTPStatus.CONFLICT)
+        # 接入云服务、未登录时发弹幕：后端要求登录（ADR 0012）
+        if scenario == "danmakuLogin" and self.path == "/api/invoke/send_danmaku":
+            return self.send('{"code":"validation","field":"cloudAccount","key":"cloudLoginRequired","message":"登录 AniNest 账号后才能发弹幕"}'.encode(), "application/json", HTTPStatus.BAD_REQUEST)
         if scenario == "full" and self.path == "/api/invoke/create_stream":
             return self.send(b'{"code":"conflict","key":"onlineBusy","message":"Fixture capacity reached"}', "application/json", HTTPStatus.CONFLICT)
         if self.path.startswith("/api/invoke/"):

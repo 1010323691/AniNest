@@ -1,0 +1,37 @@
+# AniNest 云服务接口（v1）
+
+服务端闭源，本文是客户端使用的公开接口。所有响应为 JSON；错误为 `{"error": {"code", "message"}}`。客户端遇到任何失败都应降级，不影响本地功能。
+
+## 设备
+
+`POST /v1/devices`，请求 `{"platform": "macos", "appVersion": "1.2.0"}`，返回 `{"deviceId": "<uuid>", "token": "<令牌>"}`。之后的请求带请求头 `X-Device-Token`。令牌无效时返回 401，客户端重新登记。登记按 IP 限流（429）。
+
+## 心跳
+
+`POST /v1/ping`（带设备令牌，可带登录令牌）返回 204。客户端界面在前台时每 2 分钟一次，服务端据此统计在线人数（5 分钟内有请求算在线）。
+
+## 账号
+
+登录状态不过期，只有退出或服务端吊销才失效。登录令牌放在请求头 `Authorization: Bearer <令牌>`，同时仍带设备令牌。
+
+- `POST /v1/auth/register` `{email, password, displayName}`：密码 8–128 字符，昵称 1–20 字符；邮箱已注册返回 409 `email_taken`。
+- `POST /v1/auth/login` `{email, password}`：密码不对返回 401 `invalid_credentials`。
+- 两者都返回 `{"token": "<登录令牌>", "user": {"id", "email", "displayName"}}`，并把这台设备记为该账号登录中。
+- `POST /v1/auth/logout` 吊销当前登录令牌，返回 204。
+- `GET /v1/me` 返回当前账号。登录令牌无效时返回 401 `session_invalid`（区别于设备令牌无效的 `unauthorized`）。
+
+## 弹幕
+
+`GET /v1/danmaku/{subjectId}/{episodeKey}?sort=<Bangumi 章节绝对序号>`
+
+- `subjectId`：Bangumi 条目 ID；`episodeKey`：`ep:12`、`sp:1`（特别篇暂不匹配）。
+- `sort` 可选：续作在弹弹play沿用总集数编号时的第二候选。
+- 返回 `{"status": "ok" | "unmatched" | "unconfigured" | "failed", "comments": [{"time": 秒, "mode": 1|4|5, "color": 0xRRGGBB, "text": "…", "source": "dandan" | "aninest", "id"?, "user"?}]}`。`aninest` 是平台用户弹幕，带编号与发送者昵称。
+- `status` 只描述弹弹play部分；平台用户弹幕总是合并在 `comments` 里。`unconfigured`、`failed` 且没有任何弹幕时，客户端用本机旧副本或其他来源。
+- 按设备与 IP 限流（429）。
+
+`POST /v1/danmaku/{subjectId}/{episodeKey}`（需要登录）发平台弹幕，请求 `{time, mode, color, text, clientId}`，`clientId` 为客户端生成的 UUID，重试时不重复保存。返回保存后的那条弹幕。先发后管：所有人立即可见，管理员可下架；被封禁的账号返回 403 `banned`，其弹幕对所有人隐藏。按账号限流。
+
+## 健康检查
+
+`GET /healthz` 返回 `ok`。

@@ -1,7 +1,9 @@
-//! 弹幕（ADR 0011）：远端只读拉取弹弹play开放弹幕网络，用户自己发的弹幕只存本地，两者合并给播放页。
+//! 弹幕（ADR 0011、0012）：远端弹幕来自 AniNest 云服务（服务端代拉弹弹play开放弹幕网络并缓存），
+//! 自部署配置了弹弹play凭据时也可直连；用户自己发的弹幕只存本地，与远端合并给播放页。
 //!
 //! - 按 Bangumi 条目 ID 找弹弹play番剧，再按集号找剧集；只映射正片（`ep:*`）
-//! - 远端失败、未配置凭据或找不到对应剧集时，照常返回本地弹幕
+//! - 远端来源依次为：云服务 → 自部署凭据直连 → 无
+//! - 远端失败、未配置或找不到对应剧集时，照常返回本地弹幕
 
 pub mod ass;
 pub mod dandanplay;
@@ -18,6 +20,21 @@ use crate::library::progress::{EpisodeKey, EpisodeKind};
 const MAX_TEXT_CHARS: usize = 100;
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
+/// 云服务的弹幕本机只缓存 5 分钟：服务端已按弹弹play口径缓存，平台用户弹幕要尽快看到；本机副本主要用于离线回退
+const CLOUD_TTL: i64 = 5 * 60;
+
+/// 弹幕来源：播放页据此给平台用户的弹幕加标识
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// 弹弹play开放弹幕网络
+    Dandan,
+    /// AniNest 平台用户（云服务）
+    Aninest,
+    /// 本机发送、只存本地
+    #[default]
+    Local,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,13 +46,15 @@ pub struct Comment {
     /// 0xRRGGBB
     pub color: u32,
     pub text: String,
+    #[serde(default)]
+    pub source: Source,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Ok,
-    /// 没有配置弹弹play凭据
+    /// 没有可用的远端来源（未配置云服务，也没有弹弹play凭据）
     Unconfigured,
     /// 弹弹play没有对应的番剧或剧集
     Unmatched,
@@ -76,12 +95,46 @@ pub async fn get(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Danm
 }
 
 async fn remote(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Remote> {
-    let Some(cred) = dandanplay::credentials() else {
+    let cloud = crate::cloud::base_url();
+    if cloud.is_none() && dandanplay::credentials().is_none() {
         return Ok(Remote::Unconfigured);
+    }
+    let mut cloud_error = None;
+    if let Some(base) = cloud {
+        // 服务端已按弹弹play口径缓存，本机只短暂缓存；云服务不可达时用本机旧副本
+        let body = store::cached(
+            &host.db,
+            &cloud_cache_key(anime_id, key),
+            |_, age| age < CLOUD_TTL,
+            || async {
+                let sort = absolute_sort(host, anime_id, key.as_number()).await;
+                crate::cloud::fetch_danmaku(host, &base, anime_id, key, sort).await
+            },
+        )
+        .await;
+        match body.and_then(|b| crate::cloud::parse_danmaku(&b)) {
+            Ok(crate::cloud::CloudDanmaku::Comments(list)) => return Ok(Remote::Comments(list)),
+            Ok(crate::cloud::CloudDanmaku::Unmatched) => return Ok(Remote::Unmatched),
+            Ok(crate::cloud::CloudDanmaku::Unavailable) => {}
+            Err(e) => {
+                tracing::warn!(anime_id, episode = %key, error = %e, "云服务取弹幕失败");
+                cloud_error = Some(e);
+            }
+        }
+    }
+    // 云服务不可用时，自部署配置了弹弹play凭据就直连；否则报告失败（界面照常显示本地弹幕）
+    let Some(cred) = dandanplay::credentials() else {
+        return Err(cloud_error.unwrap_or_else(|| AppError::Network("没有可用的弹幕来源".into())));
     };
+    // 直连只映射正片；云服务对特别篇也会返回平台用户弹幕，所以这一步放在云服务之后
     if key.kind != EpisodeKind::Ep {
         return Ok(Remote::Unmatched);
     }
+    direct(host, anime_id, key, cred).await
+}
+
+/// 自部署凭据直连弹弹play（签名模式），带本机缓存
+async fn direct(host: &Host, anime_id: i64, key: &EpisodeKey, cred: dandanplay::Credentials) -> AppResult<Remote> {
     let client = dandanplay::Client::new(&host.http, cred);
     // 有对应条目时映射缓存 7 天；没有时 1 天后再问（弹弹play会陆续补上新番）
     let detail = store::cached(
@@ -163,6 +216,7 @@ pub fn normalize(time: f64, mode: u8, color: u32, text: &str) -> AppResult<Comme
         mode,
         color,
         text: text.to_owned(),
+        source: Source::Local,
     })
 }
 
@@ -170,8 +224,27 @@ pub async fn send(host: &Host, anime_id: i64, key: &EpisodeKey, comment: Comment
     if anime_id <= 0 {
         return Err(AppError::validation("animeId", "番剧标识无效"));
     }
+    // 接入云服务且提供账号的版本：以登录账号发平台弹幕（所有人可见）。未登录、被封禁、太频繁等由界面提示；
+    // 云服务不可达时退回只存本机，发弹幕本身照常可用。服务端版与没有云服务的自部署照旧只存本机
+    if crate::cloud::accounts_supported()
+        && let Some(base) = crate::cloud::base_url()
+    {
+        match crate::cloud::send_danmaku(host, &base, anime_id, key, &comment).await {
+            Ok(sent) => {
+                // 下次打开这一集直接向云服务重取，能看到刚发的
+                store::expire(&host.db, &cloud_cache_key(anime_id, key)).await;
+                return Ok(sent);
+            }
+            Err(e @ AppError::Validation { .. }) => return Err(e),
+            Err(e) => tracing::warn!(anime_id, episode = %key, error = %e, "云服务发弹幕失败，只存本机"),
+        }
+    }
     store::add_local(&host.db, anime_id, &key.to_string(), &comment).await?;
     Ok(comment)
+}
+
+fn cloud_cache_key(anime_id: i64, key: &EpisodeKey) -> String {
+    format!("cloud:{anime_id}:{key}")
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! 界面可调用的全部命令。桌面版经 Tauri IPC、服务端版经 HTTP 调用同一个 [`dispatch`]。
 
 pub mod app;
+pub mod cloud;
 pub mod danmaku;
 pub mod data;
 pub mod discovery;
@@ -113,6 +114,10 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "play_stream_external" => online::play_stream_external, playback_id: String, client_id: String;
         "get_danmaku" => danmaku::get_danmaku, anime_id: i64, episode_key: String;
         "send_danmaku" => danmaku::send_danmaku, anime_id: i64, episode_key: String, time: f64, mode: u8, color: u32, text: String;
+        "cloud_status" => cloud::cloud_status;
+        "cloud_register" => cloud::cloud_register, email: String, password: String, display_name: String;
+        "cloud_login" => cloud::cloud_login, email: String, password: String;
+        "cloud_logout" => cloud::cloud_logout;
         "play_media" => player::play_media, id: i64;
         "stop_player" => player::stop_player;
         "get_player_state" => player::get_player_state;

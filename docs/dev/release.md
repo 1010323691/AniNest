@@ -18,6 +18,8 @@ SQLx 按脚本原始字节计算 SHA-384。Windows 1.0.2、1.0.3 的第 1–39 �
 
 ## 弹幕凭据
 
+正式版的远端弹幕走 AniNest 云服务（[ADR 0012](adr/0012-cloud-service.md)），构建时设置 `ANINEST_CLOUD_URL` 为云服务的 `https://` 地址即可，不需要编入弹弹play凭据；`scripts/docker-release.sh` 会把它作为构建参数传给镜像构建，没设置时打印警告。下面的直连方式留给自部署。
+
 远端弹幕使用弹弹play开放平台的 AppId 和 AppSecret，构建时从环境变量 `ANINEST_DANDANPLAY_APP_ID`、`ANINEST_DANDANPLAY_APP_SECRET` 编入程序。macOS、Windows 和 Android 构建只需在构建终端临时设置这两个变量；`scripts/docker-release.sh` 会把它们作为 BuildKit secret 传给 NAS 上的构建，不留在镜像构建历史里。不要写进 shell 配置、脚本或仓库。凭据会编进发布的程序（桌面版、APK 和镜像里的服务端），能被提取出来，签名只防请求被篡改；发现被滥用时到弹弹play开放平台更换 AppSecret 并重新发版。没设置时构建照常完成，但只显示本地弹幕，Docker 发版脚本会打印警告。自部署的服务端也可以在运行时设置同名环境变量。
 
 ## Android 安装包
