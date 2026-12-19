@@ -104,7 +104,7 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
                 json!({"mode":"local","isDesktopShell":false,"platform":"android","activeProfile":null,"connectionState":null,"serverVersion":null,"prefs":null}),
             );
         }
-        "create_stream" | "start_source_probe" | "get_danmaku" | "send_danmaku" | "cloud_login" | "cloud_register" => {
+        "create_stream" | "start_source_probe" | "get_danmaku" | "send_danmaku" | "cloud_login" | "cloud_register" | "cloud_logout" => {
             // Subscription precedes the check. Even a quick stop/start invalidates this request.
             let mut active = ACTIVE.subscribe();
             check_active()?;
@@ -162,7 +162,6 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
         | "confirm_stream_file"
         | "release_stream"
         | "cloud_status"
-        | "cloud_logout"
         | "get_media_base" => (),
         _ => return Err(AppError::NotFound),
     }
