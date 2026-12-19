@@ -21,9 +21,8 @@ const QUERY: &str = "query($ids:[Int]){Page(perPage:10){media(idMal_in:$ids,type
 
 /// 只接受 AniList 自己图床上的 https 地址
 fn valid(url: &str) -> bool {
-    url.strip_prefix("https://")
-        .and_then(|rest| rest.split('/').next())
-        .is_some_and(|host| host == "anilist.co" || host.ends_with(".anilist.co"))
+    url::Url::parse(url)
+        .is_ok_and(|u| u.scheme() == "https" && u.username().is_empty() && u.host_str().is_some_and(|h| h == "anilist.co" || h.ends_with(".anilist.co")))
 }
 
 /// 响应里各 MAL ID 的横幅图；没有横幅或地址不合规的不收
@@ -109,6 +108,9 @@ mod tests {
             {"idMal":3,"bannerImage":"http://s4.anilist.co/a.jpg"},
             {"idMal":4,"bannerImage":"https://evil.example/anilist.co/a.jpg"},
             {"idMal":5,"bannerImage":"https://anilist.co.evil.example/a.jpg"},
+            {"idMal":6,"bannerImage":"https://evil.example#.anilist.co/a.jpg"},
+            {"idMal":7,"bannerImage":"https://evil.example?.anilist.co/a.jpg"},
+            {"idMal":8,"bannerImage":"https://x@evil.example\\.anilist.co/a.jpg"},
             {"bannerImage":"https://s4.anilist.co/no-id.jpg"}
         ]}}}"#;
         let got = parse(body);
