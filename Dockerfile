@@ -19,7 +19,7 @@ RUN [ -f third-party/boost/boost/version.hpp ] && [ -f third-party/libtorrent/in
     || (mkdir -p scripts && mv third-party/fetch-deps.sh scripts/ && bash scripts/fetch-deps.sh)
 COPY src-tauri src-tauri
 WORKDIR /build/src-tauri
-# 弹弹play凭据（远端弹幕，ADR 0011）只经 BuildKit secret 传入编译，不留在镜像层；没传时远端弹幕不可用
+# 弹弹play凭据（远端弹幕，ADR 0011）经 BuildKit secret 传入编译，不留在构建历史与仓库里；凭据会编进程序，不是保密手段。没传时远端弹幕不可用
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/src-tauri/target \
     --mount=type=secret,id=dandanplay_app_id \

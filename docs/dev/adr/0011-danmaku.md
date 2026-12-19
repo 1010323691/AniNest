@@ -12,7 +12,7 @@
 
 - 远端弹幕只读接入「[弹弹play开放弹幕网络](https://www.dandanplay.com/)」。用 `GET /api/v2/bangumi/bgmtv/{subjectId}` 把 Bangumi 条目映射到弹弹play剧集，再用 `GET /api/v2/comment/{episodeId}?withRelated=true&chConvert=1` 拉取弹幕。请求带签名头 `X-AppId`、`X-Timestamp`、`X-Signature = base64(sha256(AppId + Timestamp + Path + AppSecret))`。
 - 集号映射：`ep:N` 先按弹弹play的 `episodeNumber` 匹配，匹配不到时改用 Bangumi 分集的 `sort` 再试一次。`sp:*` 暂不映射。
-- 凭据通过 `ANINEST_DANDANPLAY_APP_ID`、`ANINEST_DANDANPLAY_APP_SECRET` 在构建时注入（`option_env!`），运行时同名环境变量可覆盖。缺少凭据时 `get_danmaku` 返回 `unconfigured`，只显示本地弹幕。Docker 用 BuildKit secret 传入，凭据不进镜像层，也不入库。
+- 凭据通过 `ANINEST_DANDANPLAY_APP_ID`、`ANINEST_DANDANPLAY_APP_SECRET` 在构建时注入（`option_env!`），运行时同名环境变量可覆盖。缺少凭据时 `get_danmaku` 返回 `unconfigured`，只显示本地弹幕。Docker 用 BuildKit secret 传入，凭据不留在构建历史里，也不入库。凭据会编进发布的程序，能被提取，这是客户端直连弹弹play的固有代价；被滥用时更换 AppSecret 并重新发版。
 - 用户发送的弹幕只写入本地表 `danmaku_local`，不上传，界面也不区分本地与远端。弹弹play的用户登录和发送接口不对新应用开放，因此不接。
 
 ### 缓存与数据

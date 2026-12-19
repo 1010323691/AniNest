@@ -28,7 +28,11 @@ export function latestEpisode(a: Pick<AnimeSummary, "airDate" | "eps" | "airing"
   if (a.eps && a.eps > 0) weeks = Math.min(weeks, a.eps - 1);
   let at = start + weeks * WEEK_MS;
   const end = a.airing?.end != null ? a.airing.end * 1000 : null;
-  if (end != null && end <= now) at = Math.min(at, end);
+  // 已完结：时刻不晚于完结时刻，集数也按完结时刻算（总集数未知时不会一直往上涨）
+  if (end != null && end <= now && end < at) {
+    at = Math.max(start, end);
+    weeks = Math.floor((at - start) / WEEK_MS);
+  }
   return { at, n: weeks + 1 };
 }
 

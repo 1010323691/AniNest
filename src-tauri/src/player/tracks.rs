@@ -53,6 +53,9 @@ pub struct MpvTrack {
     pub codec: Option<String>,
     #[serde(default)]
     pub selected: bool,
+    /// 外挂字幕的文件路径（`sub-add` 时给的路径）
+    #[serde(default, rename = "external-filename")]
+    pub external_filename: Option<String>,
 }
 
 /// 记住的选择：关闭字幕，或一条轨道的特征
@@ -146,6 +149,7 @@ mod tests {
 
     fn track(id: i64, kind: &str, title: Option<&str>, lang: Option<&str>, external: bool) -> MpvTrack {
         MpvTrack {
+            external_filename: None,
             id,
             kind: kind.into(),
             title: title.map(Into::into),

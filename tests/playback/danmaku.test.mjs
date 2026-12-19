@@ -126,3 +126,14 @@ test("本机弹幕设置：缺项或非法值用默认值", () => {
   assert.deepEqual(parsePrefs(JSON.stringify({ enabled: false, opacity: 5, area: 0.3, size: "huge" })), { ...DEFAULT_PREFS, enabled: false });
   assert.deepEqual(parsePrefs(JSON.stringify({ opacity: 0.5, area: 1, size: "large" })), { ...DEFAULT_PREFS, opacity: 0.5, area: 1, size: "large" });
 });
+
+test("自己刚发的弹幕在轨道全满时也不丢", () => {
+  const many = Array.from({ length: 40 }, (_, i) => c(10, `路人弹幕${i}`));
+  const fixed = Array.from({ length: 20 }, (_, i) => c(10, `顶${i}`, 5));
+  const mine = { ...c(10.1, "我的"), own: true };
+  const mineTop = { ...c(10.1, "我的顶", 5), own: true };
+  const { items } = layoutDanmaku([...many, ...fixed, mine, mineTop, c(10.1, "别人")], opts());
+  assert.ok(items.some((i) => i.comment === mine), "滚动轨道满了仍放进去");
+  assert.ok(items.some((i) => i.comment === mineTop), "顶部轨道满了仍放进去");
+  assert.ok(!items.some((i) => i.comment.text === "别人"), "别人的照常抽稀");
+});

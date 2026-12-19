@@ -88,7 +88,9 @@ export function layoutDanmaku(comments: readonly DanmakuComment[], o: LayoutOpti
     const width = o.measure(c.text);
     if (c.mode === 5 || c.mode === 4) {
       const lanes = c.mode === 5 ? top : bottom;
-      const row = lanes.findIndex((end) => end <= c.time);
+      let row = lanes.findIndex((end) => end <= c.time);
+      // 自己刚发的不抽稀：放进最早空出来的轨道（可能与别的重叠）
+      if (row < 0 && c.own) row = lanes.indexOf(Math.min(...lanes));
       if (row < 0) continue;
       lanes[row] = c.time + FIXED_SECONDS;
       const y = c.mode === 5 ? row * lineHeight : areaBottom - (row + 1) * lineHeight;
@@ -96,7 +98,7 @@ export function layoutDanmaku(comments: readonly DanmakuComment[], o: LayoutOpti
       continue;
     }
     const speed = speedOf(o.width, width);
-    const row = scroll.findIndex((prev) => {
+    let row = scroll.findIndex((prev) => {
       if (!prev) return true;
       const dt = c.time - prev.start;
       // 前一条的尾巴已进入画面并空出间距
@@ -105,6 +107,7 @@ export function layoutDanmaku(comments: readonly DanmakuComment[], o: LayoutOpti
       const remaining = prev.start + SCROLL_SECONDS - c.time;
       return remaining <= 0 || speed * remaining <= o.width;
     });
+    if (row < 0 && c.own) row = scroll.reduce((best, prev, i) => (prev!.start < scroll[best]!.start ? i : best), 0);
     if (row < 0) continue;
     scroll[row] = { start: c.time, width, speed };
     items.push({ comment: c, kind: "scroll", row, y: row * lineHeight, width, start: c.time, end: c.time + SCROLL_SECONDS });

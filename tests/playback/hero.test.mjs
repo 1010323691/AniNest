@@ -19,6 +19,9 @@ test("按放送周期推算最新一集，不超过总集数，未开播为空",
   const byDate = latestEpisode({ id: 2, airDate: "2026-12-05", eps: 12, airing: undefined }, NOW);
   assert.equal(byDate.n, 3);
   assert.equal(latestEpisode({ id: 3, airDate: null, eps: 12, airing: undefined }, NOW), null);
+  // 已完结、总集数未知：集数按完结时刻算
+  const ended = latestEpisode(weekly(4, NOW - 100 * WEEK, { eps: null, airing: { start: (NOW - 100 * WEEK) / 1000, weekly: true, end: (NOW - 100 * WEEK + 11 * WEEK + 3600_000) / 1000 } }), NOW);
+  assert.deepEqual(ended, { at: NOW - 100 * WEEK + 11 * WEEK + 3600_000, n: 12 });
 });
 
 test("候选按最新一集从近到远，同时刻保持热度顺序", () => {

@@ -211,6 +211,11 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     pausePlayback(v);
     setComposing(true);
   }, [video]);
+  // 播放器关闭（返回键可能先于输入条关掉播放器）或换了片源：收起输入条，不再续播旧视频
+  useEffect(() => {
+    setComposing(false);
+    resumeAfterCompose.current = null;
+  }, [mediaKey]);
   const closeComposer = useCallback(() => {
     setComposing(false);
     const v = resumeAfterCompose.current;
@@ -934,6 +939,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           ref={stage}
           className={cn(mini ? cn("fixed right-[99px] bottom-12 z-30 overflow-hidden rounded bg-black shadow-pop", large ? "h-[225px] w-[400px]" : "h-[180px] w-[320px]") : "absolute inset-0")}
         >
+          {/* 弹幕层放在视频前面：视频不定位，弹幕仍画在画面上；之后插入的 ASS 字幕层与控制栏按文档顺序盖在弹幕上 */}
+          {danmakuPrefs.enabled && !failed && !mini && danmaku.comments.length > 0 && (
+            <DanmakuLayer video={video} mediaKey={mediaKey} comments={danmaku.comments} prefs={danmakuPrefs} />
+          )}
           {session ? <OnlineMedia controlsVisible={controlsVisible} key={mediaKey} session={session} video={video} actions={stream} fullscreen={fullscreen}
             style={touch && brightness !== 1 ? { filter: `brightness(${brightness})` } : undefined}
             subtitle={selected} onTracks={setTracks} onPlaying={setPlaying} onEnd={ended} changeSource={changeSource} /> : library && <PlaybackVideo
@@ -984,9 +993,6 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           >
             {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={subtitleUrl(library.id, subTrack.id)} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
           </PlaybackVideo>}
-          {danmakuPrefs.enabled && !failed && !mini && danmaku.comments.length > 0 && (
-            <DanmakuLayer video={video} mediaKey={mediaKey} comments={danmaku.comments} prefs={danmakuPrefs} />
-          )}
           {touch && !failed && !mini && (
             <GestureLayer
               video={video}

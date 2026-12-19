@@ -289,30 +289,56 @@ impl TrackMemory {
 }
 
 /// 弹幕副字幕（ADR 0011）：文件打开后在后台取弹幕、排成 ASS 加进 mpv，轨道列表里出现后设为副字幕。
-/// 按 B 开关。换集后旧请求作废（按 start-file 计数）
+/// 按 B 开关。换集后旧请求作废（按 start-file 计数）；每集写自己的文件，只认本集文件对应的轨道，
+/// 旧请求晚到加进了新文件也不会被选中。
+/// 旧版 mpv 没有 `secondary-sub-ass-override`：副字幕会去掉 ASS 标签、所有弹幕叠成纯文字，这时不加载
 #[derive(Default)]
 struct DanmakuSub {
     generation: Arc<std::sync::atomic::AtomicU64>,
     attached: bool,
+    supported: bool,
+    /// mpv 回报支持之前就打开的文件：回报后补加载
+    pending: Option<(i64, crate::library::progress::EpisodeKey)>,
+}
+
+fn danmaku_file(generation: u64) -> String {
+    format!("danmaku-{generation}.ass")
 }
 
 impl DanmakuSub {
     fn start_file(&mut self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.attached = false;
+        self.pending = None;
     }
 
-    fn load(&self, app: &Host, conn: &ipc::MpvConn, anime_id: i64, key: crate::library::progress::EpisodeKey) {
+    fn on_supported(&mut self, app: &Host, conn: &ipc::MpvConn) {
+        self.supported = true;
+        if let Some((anime_id, key)) = self.pending.take() {
+            self.load(app, conn, anime_id, key);
+        }
+    }
+
+    fn load(&mut self, app: &Host, conn: &ipc::MpvConn, anime_id: i64, key: crate::library::progress::EpisodeKey) {
+        if !self.supported {
+            self.pending = Some((anime_id, key));
+            return;
+        }
         let generation = self.generation.clone();
         let current = generation.load(Ordering::SeqCst);
         let (app, conn) = (app.clone(), conn.clone());
         tokio::spawn(async move {
             let Ok(list) = crate::danmaku::get(&app, anime_id, &key).await else { return };
+            let runtime = &app.paths.runtime;
+            if let Some(prev) = current.checked_sub(1) {
+                let _ = tokio::fs::remove_file(runtime.join(danmaku_file(prev))).await;
+            }
             if list.comments.is_empty() {
                 return;
             }
-            let path = app.paths.runtime.join("danmaku.ass");
-            if generation.load(Ordering::SeqCst) != current || tokio::fs::write(&path, crate::danmaku::ass::render(&list.comments)).await.is_err() {
+            let path = runtime.join(danmaku_file(current));
+            let stale = || generation.load(Ordering::SeqCst) != current;
+            if stale() || tokio::fs::write(&path, crate::danmaku::ass::render(&list.comments)).await.is_err() || stale() {
                 return;
             }
             // 副字幕默认去掉 ASS 样式，弹幕要靠其中的移动与定位标签
@@ -325,10 +351,12 @@ impl DanmakuSub {
         if self.attached {
             return;
         }
-        if let Some(t) = list
-            .iter()
-            .find(|t| t.kind == "sub" && t.title.as_deref() == Some(crate::danmaku::ass::TRACK_TITLE))
-        {
+        let file = danmaku_file(self.generation.load(Ordering::SeqCst));
+        if let Some(t) = list.iter().find(|t| {
+            t.kind == "sub"
+                && t.title.as_deref() == Some(crate::danmaku::ass::TRACK_TITLE)
+                && t.external_filename.as_deref().is_some_and(|f| f.ends_with(&file))
+        }) {
             self.attached = true;
             let _ = conn.command(json!(["set_property", "secondary-sid", t.id]));
         }
@@ -450,6 +478,7 @@ async fn run_events(
                     danmaku.load(&app, &conn, anime_id, crate::library::progress::EpisodeKey::main(ep));
                 }
             }
+            MpvEvent::SecondaryAssOverride => danmaku.on_supported(&app, &conn),
             MpvEvent::TrackList(list) => {
                 danmaku.on_tracks(&conn, &list);
                 memory.list = Some(list);
@@ -626,6 +655,7 @@ async fn run_stream_events(
             MpvEvent::Duration(d) => dur = Some(d),
             MpvEvent::StartFile => danmaku.start_file(),
             MpvEvent::FileLoaded => danmaku.load(&app, &conn, anime_id, key.clone()),
+            MpvEvent::SecondaryAssOverride => danmaku.on_supported(&app, &conn),
             MpvEvent::TrackList(list) => danmaku.on_tracks(&conn, &list),
             MpvEvent::ClientMessage(m) if m == NEXT_MESSAGE || m == PREV_MESSAGE => {
                 // 其他集要先经本地优先与在线选源，不能在 mpv 里直接切

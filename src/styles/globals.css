@@ -354,9 +354,6 @@ html.native-playing,
 .native-playing [data-video-slot] + [data-video-info] { background: var(--bg); }
 .native-playing [data-player-stage] video, .android-shell [data-player-stage] video { opacity: 0; }
 
-/* 弹幕层画在 ASS 字幕下面：字幕永远可读（ADR 0011） */
-[data-player-stage] canvas.JASSUB { z-index: 1; }
-
 /* 弹幕设置的滑条：轨道 6px，左侧按 --fill 填充主题色，白色圆形滑块 */
 .danmaku-range {
   appearance: none;

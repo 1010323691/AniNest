@@ -68,7 +68,9 @@ impl<'a> Client<'a> {
                 ("X-Signature", signature(&self.cred.id, ts, path, &self.cred.secret)),
             ]
         };
-        self.http.get_text_with(&url, headers, max_bytes).await
+        let body = self.http.get_text_with(&url, headers, max_bytes).await?;
+        check(&body)?;
+        Ok(body)
     }
 
     /// 按 Bangumi 条目 ID 取弹弹play的番剧详情（映射由弹弹play人工维护）；没有对应条目时返回占位内容
@@ -83,6 +85,26 @@ impl<'a> Client<'a> {
     pub async fn comments(&self, episode_id: i64) -> AppResult<String> {
         self.get(&format!("/api/v2/comment/{episode_id}"), "?withRelated=true&chConvert=1", MAX_COMMENT_BYTES)
             .await
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Envelope {
+    #[serde(default)]
+    success: Option<bool>,
+    #[serde(default)]
+    error_code: Option<i64>,
+}
+
+/// 状态码 200 也可能是错误（`success: false`，如限流、签名错误）或跳转后的错误页：这些不能写进缓存，
+/// 报错后由缓存层退回旧副本。条目不存在（errorCode 404）按「没有」处理
+fn check(body: &str) -> AppResult<()> {
+    let envelope: Envelope = serde_json::from_str(body).map_err(|_| AppError::Network("弹弹play返回的不是 JSON".into()))?;
+    match (envelope.success, envelope.error_code) {
+        (Some(false), Some(404)) => Err(AppError::NotFound),
+        (Some(false), code) => Err(AppError::Network(format!("弹弹play返回错误（{}）", code.unwrap_or_default()))),
+        _ => Ok(()),
     }
 }
 
@@ -198,6 +220,15 @@ mod tests {
         assert!(parse_episodes(NOT_FOUND_BODY).unwrap().is_empty());
         assert!(!has_bangumi(NOT_FOUND_BODY));
         assert!(parse_episodes(r#"{"success":false,"errorCode":404}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_error_bodies_before_caching() {
+        assert!(check(r#"{"count":1,"comments":[]}"#).is_ok());
+        assert!(check(r#"{"success":true,"bangumi":null}"#).is_ok());
+        assert!(matches!(check(r#"{"success":false,"errorCode":404}"#), Err(AppError::NotFound)));
+        assert!(matches!(check(r#"{"success":false,"errorCode":429}"#), Err(AppError::Network(_))));
+        assert!(matches!(check("<html>502</html>"), Err(AppError::Network(_))));
     }
 
     #[test]
