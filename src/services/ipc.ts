@@ -22,6 +22,8 @@ import type {
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaAudio, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
 import type { LeaseView, PlayCatalog, PlayTarget, ProbeSnapshot, StreamStart } from "@/types/online";
+import type { DanmakuList } from "@/types/danmaku";
+import type { DanmakuComment } from "@/features/danmaku/danmaku-layout";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
@@ -173,6 +175,8 @@ export const ipc = {
 
   getCalendar: (mode: FetchMode = "cached") => call<Cached<CalendarDay[]>>("get_calendar", fetchArgs(mode)),
   getSeason: (year: number, season: number, mode: FetchMode = "cached") => call<Cached<AnimeSummary[]>>("get_season", { year, season, ...fetchArgs(mode) }),
+  /** 头图横幅（AniList）：available 为假表示连不上；banners 键为番剧 ID，没有横幅的不返回 */
+  getBanners: (anime: { id: number; airDate: string | null }[]) => call<{ available: boolean; banners: Record<string, string> }>("get_banners", { anime }),
   getListProgress: (key: string) => call<ListProgress | null>("get_list_progress", { key }),
   /** 数据源状态（只读本机记录，不发请求） */
   getSourceStatus: () => call<{ officialUnreachable: boolean }>("get_source_status"),
@@ -275,6 +279,12 @@ export const ipc = {
   releaseStream: (playbackId: string, clientId: string) => call<void>("release_stream", { playbackId, clientId }),
   /** 桌面本地：在线播放交给 mpv（租约原子转交） */
   playStreamExternal: (playbackId: string, clientId: string) => call<void>("play_stream_external", { playbackId, clientId }),
+
+  /** 一集的弹幕：远端（弹弹play）与本地发的合并，按时间排序 */
+  getDanmaku: (animeId: number, episodeKey: string) => call<DanmakuList>("get_danmaku", { animeId, episodeKey }),
+  /** 发弹幕：只存本地 */
+  sendDanmaku: (animeId: number, episodeKey: string, c: Omit<DanmakuComment, "own">) =>
+    call<DanmakuComment>("send_danmaku", { animeId, episodeKey, time: c.time, mode: c.mode, color: c.color, text: c.text }),
 
   playMedia: (id: number) => call<void>("play_media", { id }),
   stopPlayer: () => call<void>("stop_player"),

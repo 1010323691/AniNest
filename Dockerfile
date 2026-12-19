@@ -19,8 +19,13 @@ RUN [ -f third-party/boost/boost/version.hpp ] && [ -f third-party/libtorrent/in
     || (mkdir -p scripts && mv third-party/fetch-deps.sh scripts/ && bash scripts/fetch-deps.sh)
 COPY src-tauri src-tauri
 WORKDIR /build/src-tauri
+# 弹弹play凭据（远端弹幕，ADR 0011）只经 BuildKit secret 传入编译，不留在镜像层；没传时远端弹幕不可用
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/src-tauri/target \
+    --mount=type=secret,id=dandanplay_app_id \
+    --mount=type=secret,id=dandanplay_app_secret \
+    ANINEST_DANDANPLAY_APP_ID="$(cat /run/secrets/dandanplay_app_id 2>/dev/null || true)" \
+    ANINEST_DANDANPLAY_APP_SECRET="$(cat /run/secrets/dandanplay_app_secret 2>/dev/null || true)" \
     cargo build --release --locked --no-default-features --features server --bin aninest-server \
     && cp target/release/aninest-server /usr/local/bin/aninest-server
 # 第三方许可证清单在构建时生成（不入库）：需要 cargo 依赖源码与界面的 node_modules

@@ -13,7 +13,8 @@ use crate::scheduler::EVENT_SUBSCRIPTIONS_CHANGED;
 
 pub const EXPORT_FORMAT: &str = "aninest-export";
 /// 2：增加剧集级观看进度（`episodes`，在线与本地播放共用）；读取 1 版时该项为空
-pub const EXPORT_VERSION: u32 = 2;
+/// 3：增加用户自己发的弹幕（`danmaku`）；读取更早的版本时该项为空
+pub const EXPORT_VERSION: u32 = 3;
 /// 导入时从导出文件里取用的设置分区；存储目录随机器而定、代理含密码，都保留本机的
 const IMPORT_SECTIONS: [&str; 5] = ["general", "download", "subscription", "player", "network"];
 /// 分区里随宿主而定、不随备份迁移的字段：业务模式由目标宿主自己决定
@@ -100,6 +101,19 @@ pub struct EpisodeProgressRow {
     pub updated_at: String,
 }
 
+/// 用户自己发的弹幕（只存本地，随备份迁移）
+#[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct DanmakuRow {
+    pub anime_id: i64,
+    pub episode_key: String,
+    pub time: f64,
+    pub mode: i64,
+    pub color: i64,
+    pub text: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesRow {
@@ -117,7 +131,8 @@ pub struct SeriesRow {
 const BACKED_UP_ANIME: &str = "SELECT anime_id FROM subscription WHERE draft = 0
     UNION SELECT anime_id FROM media_file WHERE anime_id IS NOT NULL
     UNION SELECT anime_id FROM pending_playback
-    UNION SELECT anime_id FROM episode_progress";
+    UNION SELECT anime_id FROM episode_progress
+    UNION SELECT anime_id FROM danmaku_local";
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,6 +149,8 @@ pub struct ExportData {
     pub playback: Vec<PlaybackRow>,
     #[serde(default)]
     pub episodes: Vec<EpisodeProgressRow>,
+    #[serde(default)]
+    pub danmaku: Vec<DanmakuRow>,
 }
 
 #[derive(Debug, Default, Serialize, PartialEq)]
@@ -144,6 +161,7 @@ pub struct ImportReport {
     pub subscriptions_skipped: u64,
     pub playback_restored: u64,
     pub episodes_restored: u64,
+    pub danmaku_restored: u64,
 }
 
 fn export_settings(s: &Settings) -> Value {
@@ -189,6 +207,11 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
     )
     .fetch_all(&state.db)
     .await?;
+    let danmaku = sqlx::query_as::<_, DanmakuRow>(
+        "SELECT anime_id, episode_key, time, mode, color, text, created_at FROM danmaku_local ORDER BY anime_id, episode_key, time, id",
+    )
+    .fetch_all(&state.db)
+    .await?;
     Ok(ExportData {
         format: EXPORT_FORMAT.into(),
         version: EXPORT_VERSION,
@@ -200,6 +223,7 @@ pub async fn export_data(state: &Host) -> AppResult<ExportData> {
         subscriptions,
         playback,
         episodes,
+        danmaku,
     })
 }
 
@@ -409,6 +433,34 @@ pub async fn import_data(state: &Host, data: Value) -> AppResult<ImportReport> {
     .await?
     .rows_affected();
     report.playback_restored = crate::library::service::Library::restore_pending(&mut tx, None).await?;
+    for d in &data.danmaku {
+        // 与发送时同样校验；坏行跳过，相同的弹幕（含发送时刻）不重复导入
+        let (Ok(key), Ok(mode), Ok(color)) = (
+            crate::library::progress::EpisodeKey::parse(&d.episode_key),
+            u8::try_from(d.mode),
+            u32::try_from(d.color),
+        ) else {
+            continue;
+        };
+        let Ok(c) = crate::danmaku::normalize(d.time, mode, color, &d.text) else {
+            continue;
+        };
+        report.danmaku_restored += sqlx::query(
+            "INSERT OR IGNORE INTO danmaku_local (anime_id, episode_key, time, mode, color, text, created_at)
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM anime WHERE id = ?)",
+        )
+        .bind(d.anime_id)
+        .bind(key.to_string())
+        .bind(c.time)
+        .bind(i64::from(c.mode))
+        .bind(i64::from(c.color))
+        .bind(&c.text)
+        .bind(d.created_at)
+        .bind(d.anime_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    }
     let launch_changed = if let Some((next, _)) = &prepared_settings {
         crate::config::save_imported_settings(&mut tx, next).await?;
         let changed = guard.general.launch_at_login != next.general.launch_at_login;

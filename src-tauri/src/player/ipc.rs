@@ -71,6 +71,7 @@ pub fn parse_event(line: &str) -> Option<MpvEvent> {
     }
 }
 
+#[derive(Clone)]
 pub struct MpvConn {
     tx: mpsc::UnboundedSender<String>,
 }

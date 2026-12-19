@@ -1,0 +1,205 @@
+//! 弹幕（ADR 0011）：远端只读拉取弹弹play开放弹幕网络，用户自己发的弹幕只存本地，两者合并给播放页。
+//!
+//! - 按 Bangumi 条目 ID 找弹弹play番剧，再按集号找剧集；只映射正片（`ep:*`）
+//! - 远端失败、未配置凭据或找不到对应剧集时，照常返回本地弹幕
+
+pub mod ass;
+pub mod dandanplay;
+pub mod store;
+
+use chrono::{NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+
+use crate::core::host::Host;
+use crate::core::{AppError, AppResult};
+use crate::library::progress::{EpisodeKey, EpisodeKind};
+
+/// 本地弹幕最长字数
+const MAX_TEXT_CHARS: usize = 100;
+const HOUR: i64 = 3600;
+const DAY: i64 = 24 * HOUR;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    /// 出现时间（秒）
+    pub time: f64,
+    /// 1 滚动、4 底部、5 顶部
+    pub mode: u8,
+    /// 0xRRGGBB
+    pub color: u32,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Ok,
+    /// 没有配置弹弹play凭据
+    Unconfigured,
+    /// 弹弹play没有对应的番剧或剧集
+    Unmatched,
+    /// 请求失败且没有缓存
+    Failed,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Danmaku {
+    pub status: Status,
+    /// 按出现时间排序，远端与本地混合
+    pub comments: Vec<Comment>,
+}
+
+enum Remote {
+    Comments(Vec<Comment>),
+    Unconfigured,
+    Unmatched,
+}
+
+pub async fn get(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Danmaku> {
+    let mut comments = store::list_local(&host.db, anime_id, &key.to_string()).await?;
+    let status = match remote(host, anime_id, key).await {
+        Ok(Remote::Comments(mut list)) => {
+            comments.append(&mut list);
+            Status::Ok
+        }
+        Ok(Remote::Unconfigured) => Status::Unconfigured,
+        Ok(Remote::Unmatched) => Status::Unmatched,
+        Err(e) => {
+            tracing::warn!(anime_id, episode = %key, error = %e, "获取弹幕失败");
+            Status::Failed
+        }
+    };
+    comments.sort_by(|a, b| a.time.total_cmp(&b.time));
+    Ok(Danmaku { status, comments })
+}
+
+async fn remote(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Remote> {
+    let Some(cred) = dandanplay::credentials() else {
+        return Ok(Remote::Unconfigured);
+    };
+    if key.kind != EpisodeKind::Ep {
+        return Ok(Remote::Unmatched);
+    }
+    let client = dandanplay::Client::new(&host.http, cred);
+    // 有对应条目时映射缓存 7 天；没有时 1 天后再问（弹弹play会陆续补上新番）
+    let detail = store::cached(
+        &host.db,
+        &format!("map:{anime_id}"),
+        |body, age| age < if dandanplay::has_bangumi(body) { 7 * DAY } else { DAY },
+        || client.bangumi_by_bgmtv(anime_id),
+    )
+    .await?;
+    let episodes = dandanplay::parse_episodes(&detail)?;
+    if episodes.is_empty() {
+        return Ok(Remote::Unmatched);
+    }
+    let number = key.as_number();
+    let mut found = dandanplay::pick_episode(&episodes, &[number]);
+    if found.is_none() {
+        // 续作在弹弹play可能沿用总集数编号：改用 Bangumi 章节的绝对序号再找一次
+        if let Some(sort) = absolute_sort(host, anime_id, number).await {
+            found = dandanplay::pick_episode(&episodes, &[sort]);
+        }
+    }
+    let Some(episode) = found else {
+        return Ok(Remote::Unmatched);
+    };
+    let ttl = comment_ttl(episode.air_date.as_deref(), Utc::now().date_naive());
+    let body = store::cached(
+        &host.db,
+        &format!("ep:{}", episode.episode_id),
+        |_, age| age < ttl,
+        || client.comments(episode.episode_id),
+    )
+    .await?;
+    Ok(Remote::Comments(dandanplay::parse_comments(&body)?))
+}
+
+/// 季内集号对应的 Bangumi 绝对序号（与季内集号相同时没有意义，返回 None）
+async fn absolute_sort(host: &Host, anime_id: i64, number: f64) -> Option<f64> {
+    let episodes = host.bangumi.episodes(anime_id).await.ok()?;
+    episodes
+        .iter()
+        .find(|e| e.ep.unwrap_or(e.sort) == number)
+        .map(|e| e.sort)
+        .filter(|sort| *sort != number)
+}
+
+/// 弹幕缓存时长：刚播出的变化快，老番几乎不变
+fn comment_ttl(air_date: Option<&str>, today: NaiveDate) -> i64 {
+    let Some(date) = air_date.and_then(|d| d.get(..10)).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) else {
+        return 4 * HOUR;
+    };
+    match (today - date).num_days() {
+        ..=2 => HOUR,
+        3..=30 => 4 * HOUR,
+        _ => 3 * DAY,
+    }
+}
+
+/// 检查并规范一条用户要发的弹幕
+pub fn normalize(time: f64, mode: u8, color: u32, text: &str) -> AppResult<Comment> {
+    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(AppError::validation("text", "弹幕内容不能为空"));
+    }
+    if text.chars().count() > MAX_TEXT_CHARS {
+        return Err(AppError::validation("text", format!("弹幕最多 {MAX_TEXT_CHARS} 个字")));
+    }
+    if !time.is_finite() || !(0.0..=DAY as f64).contains(&time) {
+        return Err(AppError::validation("time", "弹幕时间无效"));
+    }
+    if !matches!(mode, 1 | 4 | 5) {
+        return Err(AppError::validation("mode", "弹幕类型无效"));
+    }
+    if color > 0xFF_FF_FF {
+        return Err(AppError::validation("color", "弹幕颜色无效"));
+    }
+    Ok(Comment {
+        time: (time * 100.0).round() / 100.0,
+        mode,
+        color,
+        text: text.to_owned(),
+    })
+}
+
+pub async fn send(host: &Host, anime_id: i64, key: &EpisodeKey, comment: Comment) -> AppResult<Comment> {
+    if anime_id <= 0 {
+        return Err(AppError::validation("animeId", "番剧标识无效"));
+    }
+    store::add_local(&host.db, anime_id, &key.to_string(), &comment).await?;
+    Ok(comment)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ttl_follows_air_date() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        assert_eq!(comment_ttl(Some("2026-12-18T23:30:00"), today), HOUR);
+        assert_eq!(comment_ttl(Some("2026-12-25T00:00:00"), today), HOUR, "还没播出的也短缓存");
+        assert_eq!(comment_ttl(Some("2026-12-01T23:30:00"), today), 4 * HOUR);
+        assert_eq!(comment_ttl(Some("2020-04-01"), today), 3 * DAY);
+        assert_eq!(comment_ttl(None, today), 4 * HOUR);
+        assert_eq!(comment_ttl(Some("bad"), today), 4 * HOUR);
+    }
+
+    #[test]
+    fn normalizes_user_comments() {
+        let c = normalize(12.345, 1, 0xFFFFFF, "  第一\n次  ").unwrap();
+        assert_eq!(c.text, "第一 次");
+        assert_eq!(c.time, 12.35);
+        assert!(normalize(1.0, 1, 0, "   ").is_err());
+        assert!(normalize(1.0, 1, 0, &"字".repeat(101)).is_err());
+        assert!(normalize(1.0, 1, 0, &"字".repeat(100)).is_ok());
+        assert!(normalize(f64::NAN, 1, 0, "x").is_err());
+        assert!(normalize(-1.0, 1, 0, "x").is_err());
+        assert!(normalize(1.0, 2, 0, "x").is_err());
+        assert!(normalize(1.0, 1, 0x1000000, "x").is_err());
+    }
+}

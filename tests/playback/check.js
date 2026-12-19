@@ -136,6 +136,139 @@ async function checkOnlineSeek() {
   }
 }
 
+// 弹幕：打开 /?danmaku=1#/library/item?title=Fixture（桌面浏览器；触屏另测全屏与锁竖屏旋转）。
+const layer = () => root()?.querySelector("[data-danmaku-layer]");
+function inked(canvas) {
+  if (!canvas.width || !canvas.height) return 0;
+  const ctx = canvas.getContext("2d");
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  let n = 0;
+  for (let i = 3; i < data.length; i += 16) if (data[i]) n++;
+  return n;
+}
+const snapshot = canvas => canvas.toDataURL();
+async function checkDanmaku() {
+  const v = video();
+  let canvas = await wait("danmaku layer", layer);
+  const stage = root().querySelector("[data-player-stage]");
+  const sameBox = () => {
+    const a = canvas.getBoundingClientRect(), b = stage.getBoundingClientRect();
+    return Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1 && Math.abs(a.left - b.left) < 1 && Math.abs(a.top - b.top) < 1;
+  };
+  assert(sameBox(), "layer covers the stage");
+  assert(getComputedStyle(canvas).pointerEvents === "none", "layer ignores pointer");
+  const r = stage.getBoundingClientRect();
+  assert(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== canvas, "gestures and clicks pass through");
+  v.currentTime = 10;
+  await v.play();
+  await wait("comments drawn", () => !v.seeking && inked(canvas) > 20);
+  const moving = snapshot(canvas);
+  await delay(300);
+  assert(snapshot(canvas) !== moving, "comments move while playing");
+  passed.push("danmaku layer draws and moves while playing");
+  v.pause();
+  await delay(200);
+  const still = snapshot(canvas);
+  await delay(400);
+  assert(snapshot(canvas) === still, "comments stop when paused");
+  passed.push("danmaku freezes on pause");
+  v.currentTime = 42;
+  await wait("empty after seek", () => !v.seeking && inked(canvas) === 0);
+  v.currentTime = 12;
+  await wait("redrawn after seek back", () => !v.seeking && inked(canvas) > 20);
+  passed.push("danmaku follows seeks without replay");
+  const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
+  if (touch) {
+    // 竖屏：视频下方有「发弹幕」入口和开关
+    await wait("portrait compose entry", () => byText(/^Add a comment$/, root()));
+    const portraitToggle = root().querySelector('[data-video-info] [aria-label="Show danmaku"][aria-pressed]');
+    assert(portraitToggle, "portrait danmaku toggle");
+    portraitToggle.click();
+    await wait("portrait toggle hides layer", () => !layer());
+    portraitToggle.click();
+    canvas = await wait("portrait toggle restores layer", layer);
+    // 触屏竖屏：拒绝 DOM 全屏后改为网页全屏，整个播放页旋转成横屏，弹幕层随舞台一起转
+    const slot = root().querySelector("[data-video-slot]");
+    slot.requestFullscreen = async () => { throw new TypeError("fullscreen denied"); };
+    stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    await click("enter touch fullscreen", () => root().querySelector('[aria-label="Full screen"]'));
+    await wait("rotated web fullscreen", () => root().dataset.layout === "immersive");
+    await delay(400);
+    await wait("layer follows rotated stage", () => sameBox() && inked(canvas) > 20);
+    const box = canvas.getBoundingClientRect();
+    passed.push({ danmakuFullscreen: root().hasAttribute("data-rotated") ? "rotated" : "landscape", layer: [Math.round(box.width), Math.round(box.height)] });
+    stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    await click("open danmaku panel", () => root().querySelector('[aria-label="Danmaku settings"]'));
+    const area = await wait("area slider", () => root().querySelector('input[type=range][aria-label="Display area"]'));
+    const setRange = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setRange.call(area, "0");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait("area saved", () => JSON.parse(localStorage.getItem("aninest.danmaku") || "{}").area === 0.25);
+    setRange.call(area, "2");
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+    await wait("area restored", () => JSON.parse(localStorage.getItem("aninest.danmaku") || "{}").area === 0.75);
+    passed.push("touch danmaku settings slider");
+    root().querySelector('[role=dialog] [aria-label="Close"]')?.click();
+    stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    const barToggle = await wait("bar toggle", () => root().querySelector('[aria-label="Show danmaku"][aria-pressed]'));
+    barToggle.click();
+    await wait("layer removed when off", () => !layer());
+    barToggle.click();
+    await wait("layer back when on", layer);
+    passed.push("touch bar toggle hides and restores the layer");
+    // 横屏底栏的输入胶囊打开输入条：按设备真实方向显示，不随网页全屏旋转
+    await v.play();
+    stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    await click("open composer", () => byText(/^Say something about this moment$/, root()));
+    const composer = await wait("composer", () => document.querySelector("[data-danmaku-composer]"));
+    const cb = composer.getBoundingClientRect();
+    assert(!root().contains(composer) && Math.abs(cb.width - innerWidth) < 1 && Math.abs(cb.height - innerHeight) < 1, "composer is upright");
+    await wait("composer pauses playback", () => v.paused);
+    const field = composer.querySelector('input[aria-label="Send a comment"]');
+    assert(document.activeElement === field, "composer focuses the input");
+    composer.querySelector('[aria-label="Comment style"]').click();
+    await click("top mode", () => byText(/^Top$/, composer));
+    await click("red color", () => composer.querySelector('[aria-label="#e33232"]'));
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setValue.call(field, "touch own comment");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    field.form.requestSubmit();
+    await wait("touch comment saved", async () => (await state()).sent.some(c => c.text === "touch own comment" && c.mode === 5 && c.color === 0xe33232));
+    await wait("composer closed", () => !document.querySelector("[data-danmaku-composer]"));
+    await wait("playback resumes after sending", () => !v.paused);
+    passed.push("touch composer pauses, sends styled comment and resumes");
+    delete slot.requestFullscreen;
+    return;
+  }
+  const webFull = root().querySelector('[aria-label="Fill window"]');
+  if (webFull) {
+    webFull.click();
+    await wait("web fullscreen layout", () => root().dataset.layout === "immersive");
+    await wait("layer resized with stage", () => sameBox() && canvas.width >= innerWidth * (devicePixelRatio || 1) - 2);
+    assert(inked(canvas) > 20, "comments redrawn after resize");
+    root().querySelector('[aria-label="Exit fill window"]').click();
+    await wait("leave web fullscreen", () => root().dataset.layout !== "immersive");
+    passed.push("danmaku layer follows web fullscreen");
+  }
+  const input = root().querySelector('input[aria-label="Send a comment"]');
+  if (input) {
+    stage.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setValue.call(input, "fixture own comment");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.form.requestSubmit();
+    await wait("comment saved", async () => (await state()).sent.some(c => c.text === "fixture own comment" && c.episodeKey === "ep:1"));
+    await wait("input cleared", () => input.value === "");
+    passed.push("own comment is sent from the control bar");
+  }
+  await wait("danmaku menu", () => byText(/^Danmaku$/, root()));
+  const show = await wait("show switch", () => root().querySelector('[role=switch][aria-label="Show danmaku"]'));
+  show.click();
+  await wait("layer removed when off", () => !layer());
+  show.click();
+  await wait("layer back when on", layer);
+  passed.push("danmaku switch hides and restores the layer");
+}
 async function run() {
   const themeColor = () => document.querySelector('meta[name="theme-color"]').content;
   const statusStyle = () => document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]').content;
@@ -169,9 +302,19 @@ async function run() {
     passed.push("standalone picker, cancellation, first playback and fullscreen");
     return;
   }
+  const danmakuMode = new URLSearchParams(location.search).has("danmaku");
+  if (danmakuMode) await post("mode", {mode:"danmaku"});
   await click("open library file", () => byText(/(?:Play|Resume).*?(?:1|episode)/i));
   await wait("decode library file", () => video()?.readyState >= 2 && video().currentTime >= 5);
   if (new URLSearchParams(location.search).has("hold")) return checkHold();
+  if (danmakuMode) {
+    try {
+      await checkDanmaku();
+    } finally {
+      await post("mode", {mode:"ok"});
+    }
+    return;
+  }
   if (new URLSearchParams(location.search).has("seek")) {
     try {
       await checkOnlineSeek();

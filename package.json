@@ -16,7 +16,7 @@
     "build:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows.ps1",
     "tauri": "tauri",
     "build:android": "bash scripts/build-android.sh",
-    "test:playback": "node --test tests/playback/presentation.test.mjs"
+    "test:playback": "node --test tests/playback/presentation.test.mjs tests/playback/danmaku.test.mjs tests/playback/hero.test.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.4",

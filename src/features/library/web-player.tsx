@@ -1,7 +1,7 @@
 import { pausePlayback, playbackPaused, togglePlayback } from "../online/stream-sync";
 import { useMobilePolicy } from "@/services/mobile-policy";
 import { PlaybackVideo } from "@/features/library/playback-video";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpToLine, ChevronsRight, Link2, PictureInPicture2, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -25,6 +25,11 @@ import { useSettings } from "@/hooks/useSettings";
 import { syncBrowserChrome } from "@/hooks/useApplyPreferences";
 import type { MediaFile, SkipTimes } from "@/types/library";
 import { SUB_OFF, rememberSubtitle, subtitleUrl, useAssRenderer, useSubtitleTracks } from "./web-subtitles";
+import { DanmakuLayer } from "../danmaku/danmaku-layer";
+import { useDanmakuPrefs } from "../danmaku/danmaku-prefs";
+import { danmakuEpisodeKey, useDanmaku } from "../danmaku/use-danmaku";
+import type { DanmakuMode } from "../danmaku/danmaku-layout";
+import { DanmakuComposer } from "../danmaku/danmaku-composer";
 import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
 import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
@@ -193,6 +198,26 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const subs = session ? { tracks, selected, setSelected } : librarySubs;
   const subTrack = subs.tracks.find((t) => t.id === subs.selected) ?? null;
   const assState = useAssRenderer(video, library, subTrack);
+  // 弹幕：在线取会话的剧集键，媒体库取集号；关掉时不请求
+  const danmakuPrefs = useDanmakuPrefs();
+  const danmaku = useDanmaku(animeId, danmakuEpisodeKey(session?.ref.episodeKey, library?.episode), danmakuPrefs.enabled);
+  // 手机发弹幕的输入条
+  const [composing, setComposing] = useState(false);
+  // 发弹幕时先暂停（弹幕记在暂停的那一刻），关掉输入条后恢复原来的播放状态
+  const resumeAfterCompose = useRef<HTMLVideoElement | null>(null);
+  const openComposer = useCallback(() => {
+    const v = video.current;
+    resumeAfterCompose.current = v && !playbackPaused(v) && !v.ended ? v : null;
+    pausePlayback(v);
+    setComposing(true);
+  }, [video]);
+  const closeComposer = useCallback(() => {
+    setComposing(false);
+    const v = resumeAfterCompose.current;
+    resumeAfterCompose.current = null;
+    // 期间换了集或播放器已关闭时不再续播
+    if (v && v === video.current && v.isConnected) void v.play().catch(() => {});
+  }, [video]);
   const playback = usePlayback(library);
   useHlsJs(video, playback.hlsJs, () => {
     playback.hlsFailed();
@@ -824,6 +849,19 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     }
   };
 
+  /** 发弹幕：以当前播放时间记下，成功后立即出现在弹幕层；弹幕关着时顺手打开 */
+  const sendDanmaku = async (text: string, mode: DanmakuMode, color: number) => {
+    const v = video.current;
+    if (!v) return false;
+    try {
+      await danmaku.send({ time: v.currentTime, mode, color, text });
+      if (!danmakuPrefs.enabled) danmakuPrefs.set({ enabled: true });
+      return true;
+    } catch (e) {
+      toast.error(t("player.danmaku.sendFailed"), (e as AppError).message);
+      return false;
+    }
+  };
   const toggleWatched = () => {
     const watched = !(current?.file ?? file).finished;
     if (session) {
@@ -946,6 +984,9 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           >
             {subTrack?.format === "vtt" && <track key={subTrack.id} kind="subtitles" src={subtitleUrl(library.id, subTrack.id)} srcLang={subTrack.lang ?? undefined} label={subTrack.label} default />}
           </PlaybackVideo>}
+          {danmakuPrefs.enabled && !failed && !mini && danmaku.comments.length > 0 && (
+            <DanmakuLayer video={video} mediaKey={mediaKey} comments={danmaku.comments} prefs={danmakuPrefs} />
+          )}
           {touch && !failed && !mini && (
             <GestureLayer
               video={video}
@@ -1031,6 +1072,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               onPip={canPip ? togglePip : null}
               watched={!!(current?.file ?? file).finished}
               onToggleWatched={toggleWatched}
+              danmaku={!!animeId}
+              onComposeDanmaku={danmaku.ready ? openComposer : undefined}
             />
           ) : (
           <PlayerControls
@@ -1056,6 +1099,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
             onPlayEpisode={playFile}
               onChangeSource={session ? changeSource : undefined}
             marks={[skip?.op, skip?.ed].filter((r): r is [number, number] => !!r)}
+            danmaku={!!animeId}
+            onSendDanmaku={danmaku.ready ? sendDanmaku : undefined}
           />
           )}
           {mini && (
@@ -1085,6 +1130,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
                 onCopyLink={remoteBackend ? copy : null}
                 linkCopied={copied}
                 onDetail={file.animeId != null ? () => leaveTo(`/anime/${file.animeId}`) : null}
+                onComposeDanmaku={danmaku.ready ? openComposer : undefined}
               />
             </div>
           </div>
@@ -1125,6 +1171,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           </>
         )}
       </div>
+      {touch && <DanmakuComposer open={composing} onClose={closeComposer} onSend={sendDanmaku} />}
     </div>
   );
 }

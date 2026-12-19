@@ -86,8 +86,20 @@ else
   # 不在本地打 :latest，避免顶掉同机运行中容器的 :latest 标签导致 Watchtower 报 No such image
   BUILD_REF="$IMAGE_REPO:$VERSION"
 fi
+# 弹弹play凭据经 ssh 标准输入写到构建机的临时目录（仅本人可读），以 BuildKit secret 传给编译，构建后删除
+SECRET_ARGS=""
+if [[ -n ${ANINEST_DANDANPLAY_APP_ID:-} && -n ${ANINEST_DANDANPLAY_APP_SECRET:-} ]]; then
+  SECRET_DIR=$(ssh "$BUILD_HOST" 'umask 077 && mktemp -d')
+  cleanup_secrets() { ssh "$BUILD_HOST" "rm -rf '$SECRET_DIR'" || true; }
+  trap cleanup_secrets EXIT
+  printf '%s' "$ANINEST_DANDANPLAY_APP_ID" | ssh "$BUILD_HOST" "umask 077 && cat > '$SECRET_DIR/id'"
+  printf '%s' "$ANINEST_DANDANPLAY_APP_SECRET" | ssh "$BUILD_HOST" "umask 077 && cat > '$SECRET_DIR/secret'"
+  SECRET_ARGS="--secret id=dandanplay_app_id,src=$SECRET_DIR/id --secret id=dandanplay_app_secret,src=$SECRET_DIR/secret"
+else
+  echo "注意：未设置 ANINEST_DANDANPLAY_APP_ID / ANINEST_DANDANPLAY_APP_SECRET，镜像不含远端弹幕。" >&2
+fi
 echo "==> 在 $BUILD_HOST 上构建 linux/amd64 镜像（首次约 10–20 分钟）"
-ssh "$BUILD_HOST" "cd '$BUILD_DIR' && DOCKER_BUILDKIT=1 docker build --platform linux/amd64 \
+ssh "$BUILD_HOST" "cd '$BUILD_DIR' && DOCKER_BUILDKIT=1 docker build --platform linux/amd64 $SECRET_ARGS \
   --label org.opencontainers.image.source=https://github.com/1010323691/AniNest \
   --label org.opencontainers.image.version=$VERSION \
   --label org.opencontainers.image.revision=$REVISION \

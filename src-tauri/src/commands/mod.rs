@@ -1,6 +1,7 @@
 //! 界面可调用的全部命令。桌面版经 Tauri IPC、服务端版经 HTTP 调用同一个 [`dispatch`]。
 
 pub mod app;
+pub mod danmaku;
 pub mod data;
 pub mod discovery;
 pub mod downloads;
@@ -56,6 +57,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "test_notification" => settings::test_notification, channel: crate::notify::Channel;
         "get_calendar" => discovery::get_calendar, refresh: Option<bool>, force: Option<bool>;
         "get_season" => discovery::get_season, year: u16, season: u8, refresh: Option<bool>, force: Option<bool>;
+        "get_banners" => discovery::get_banners, anime: Vec<discovery::BannerTarget>;
         "get_list_progress" => discovery::get_list_progress, key: String;
         "get_source_status" => discovery::get_source_status;
         "probe_source" => discovery::probe_source;
@@ -109,6 +111,8 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "confirm_stream_file" => online::confirm_stream_file, playback_id: String, client_id: String, file_index: i32;
         "release_stream" => online::release_stream, playback_id: String, client_id: String;
         "play_stream_external" => online::play_stream_external, playback_id: String, client_id: String;
+        "get_danmaku" => danmaku::get_danmaku, anime_id: i64, episode_key: String;
+        "send_danmaku" => danmaku::send_danmaku, anime_id: i64, episode_key: String, time: f64, mode: u8, color: u32, text: String;
         "play_media" => player::play_media, id: i64;
         "stop_player" => player::stop_player;
         "get_player_state" => player::get_player_state;

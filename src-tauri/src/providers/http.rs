@@ -186,8 +186,22 @@ impl Http {
         self.request_text(|c| c.post(url).json(body)).await
     }
 
+    /// 带自定义请求头的 GET，重试策略同 [`Self::get_text`]。请求头每次尝试重新生成（签名带时间戳），
+    /// 响应正文上限为 `max_bytes`
+    pub async fn get_text_with(&self, url: &str, headers: impl Fn() -> Vec<(&'static str, String)>, max_bytes: usize) -> AppResult<String> {
+        self.request_text_limited(
+            |c| headers().into_iter().fold(c.get(url), |req, (name, value)| req.header(name, value)),
+            max_bytes,
+        )
+        .await
+    }
+
     /// 失败时按指数退避重试（网络错误、429、5xx），最多 3 次
     async fn request_text(&self, build: impl Fn(&Client) -> reqwest::RequestBuilder) -> AppResult<String> {
+        self.request_text_limited(build, MAX_BODY_BYTES).await
+    }
+
+    async fn request_text_limited(&self, build: impl Fn(&Client) -> reqwest::RequestBuilder, max_bytes: usize) -> AppResult<String> {
         let mut delay = Duration::from_millis(500);
         let mut last_err = None;
         for attempt in 0..3 {
@@ -195,7 +209,7 @@ impl Http {
                 tokio::time::sleep(delay).await;
                 delay *= 3;
             }
-            match self.try_once(&build).await {
+            match self.try_once_limited(&build, max_bytes).await {
                 Ok(text) => return Ok(text),
                 Err(f) if f.kind == FailKind::Request => return Err(f.error),
                 Err(f) => last_err = Some(f.error),
@@ -205,12 +219,16 @@ impl Http {
     }
 
     async fn try_once(&self, build: impl Fn(&Client) -> reqwest::RequestBuilder) -> Result<String, Failure> {
+        self.try_once_limited(build, MAX_BODY_BYTES).await
+    }
+
+    async fn try_once_limited(&self, build: impl Fn(&Client) -> reqwest::RequestBuilder, max_bytes: usize) -> Result<String, Failure> {
         let fail = |kind, error| Failure { kind, error };
         let resp = build(&self.client()).send().await.map_err(|e| fail(FailKind::Unreachable, network_error(e)))?;
         let status = resp.status();
         if status.is_success() {
             // 读取中断或内容过大：与原先一样不重试
-            let bytes = read_limited(resp, MAX_BODY_BYTES).await.map_err(|e| fail(FailKind::Request, e))?;
+            let bytes = read_limited(resp, max_bytes).await.map_err(|e| fail(FailKind::Request, e))?;
             return Ok(String::from_utf8_lossy(&bytes).into_owned());
         }
         if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
