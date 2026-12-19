@@ -364,6 +364,28 @@ html.native-playing,
 .danmaku-range-dark {
   --track: rgb(255 255 255 / 0.2);
 }
+/* 桌面工具栏悬浮菜单里的小号滑条 */
+.danmaku-range.danmaku-range-sm {
+  height: 16px;
+}
+.danmaku-range.danmaku-range-sm::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+}
+.danmaku-range.danmaku-range-sm::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+}
+.danmaku-range.danmaku-range-sm::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+}
+.danmaku-range.danmaku-range-sm::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+}
 .danmaku-range::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 3px;
