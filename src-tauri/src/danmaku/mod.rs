@@ -99,9 +99,6 @@ async fn remote(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Remot
     if cloud.is_none() && dandanplay::credentials().is_none() {
         return Ok(Remote::Unconfigured);
     }
-    if key.kind != EpisodeKind::Ep {
-        return Ok(Remote::Unmatched);
-    }
     let mut cloud_error = None;
     if let Some(base) = cloud {
         // 服务端已按弹弹play口径缓存，本机只短暂缓存；云服务不可达时用本机旧副本
@@ -129,6 +126,10 @@ async fn remote(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Remot
     let Some(cred) = dandanplay::credentials() else {
         return Err(cloud_error.unwrap_or_else(|| AppError::Network("没有可用的弹幕来源".into())));
     };
+    // 直连只映射正片；云服务对特别篇也会返回平台用户弹幕，所以这一步放在云服务之后
+    if key.kind != EpisodeKind::Ep {
+        return Ok(Remote::Unmatched);
+    }
     direct(host, anime_id, key, cred).await
 }
 
@@ -223,12 +224,20 @@ pub async fn send(host: &Host, anime_id: i64, key: &EpisodeKey, comment: Comment
     if anime_id <= 0 {
         return Err(AppError::validation("animeId", "番剧标识无效"));
     }
-    // 接入云服务的版本：以登录账号发平台弹幕（所有人可见）；自部署没有云服务时照旧只存本机
-    if let Some(base) = crate::cloud::base_url() {
-        let sent = crate::cloud::send_danmaku(host, &base, anime_id, key, &comment).await?;
-        // 下次打开这一集直接向云服务重取，能看到刚发的
-        store::expire(&host.db, &cloud_cache_key(anime_id, key)).await;
-        return Ok(sent);
+    // 接入云服务且提供账号的版本：以登录账号发平台弹幕（所有人可见）。未登录、被封禁、太频繁等由界面提示；
+    // 云服务不可达时退回只存本机，发弹幕本身照常可用。服务端版与没有云服务的自部署照旧只存本机
+    if crate::cloud::accounts_supported()
+        && let Some(base) = crate::cloud::base_url()
+    {
+        match crate::cloud::send_danmaku(host, &base, anime_id, key, &comment).await {
+            Ok(sent) => {
+                // 下次打开这一集直接向云服务重取，能看到刚发的
+                store::expire(&host.db, &cloud_cache_key(anime_id, key)).await;
+                return Ok(sent);
+            }
+            Err(e @ AppError::Validation { .. }) => return Err(e),
+            Err(e) => tracing::warn!(anime_id, episode = %key, error = %e, "云服务发弹幕失败，只存本机"),
+        }
     }
     store::add_local(&host.db, anime_id, &key.to_string(), &comment).await?;
     Ok(comment)

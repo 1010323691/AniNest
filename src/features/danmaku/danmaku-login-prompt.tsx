@@ -10,10 +10,10 @@ export function DanmakuLoginPrompt({ open, onClose, onLogin }: { open: boolean; 
   const { t } = useTranslation();
   useEffect(() => {
     if (!open) return;
+    // 提示打开时播放器快捷键（空格、方向键、F 等）一律不生效；按钮的键盘激活是默认行为，不受影响
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
       e.stopPropagation();
-      onClose();
+      if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);

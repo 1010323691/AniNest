@@ -32,9 +32,20 @@ const ACTIVE_WINDOW_SECS: i64 = 180;
 /// 同一时刻只登记一次设备
 static REGISTERING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// 只接受 HTTPS：登录口令与不过期的登录令牌都经这条连接。本机回环地址可用 HTTP（开发与测试）
 fn normalize_base(raw: &str) -> Option<String> {
     let url = raw.trim().trim_end_matches('/');
-    (url.starts_with("https://") || url.starts_with("http://")).then(|| url.to_owned())
+    let loopback = ["http://127.0.0.1", "http://localhost", "http://[::1]"].iter().any(|p| {
+        url.strip_prefix(p)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with('/'))
+    });
+    (url.starts_with("https://") || loopback).then(|| url.to_owned())
+}
+
+/// 账号只在桌面本地与 Android 独立版提供：服务端版（NAS / Docker，网页与桌面远程共用）由多人使用，
+/// 一个服务端实例只有一份本机记录，不能让所有访问者共用同一个账号。服务端版照旧读云端弹幕、发弹幕只存本机
+pub fn accounts_supported() -> bool {
+    !cfg!(feature = "server")
 }
 
 /// 云服务地址；未配置或显式关闭时为 None
@@ -210,7 +221,7 @@ fn check(status: u16, text: &str) -> AppResult<()> {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudStatus {
-    /// 这个版本配置了云服务
+    /// 这个版本可以登录 AniNest 账号（接入了云服务，且不是服务端版）
     pub available: bool,
     pub account: Option<AccountView>,
 }
@@ -220,7 +231,7 @@ pub async fn status(host: &Host) -> CloudStatus {
 }
 
 async fn status_at(host: &Host, base: Option<&str>) -> CloudStatus {
-    let Some(base) = base else {
+    let Some(base) = base.filter(|_| accounts_supported()) else {
         return CloudStatus {
             available: false,
             account: None,
@@ -233,7 +244,9 @@ async fn status_at(host: &Host, base: Option<&str>) -> CloudStatus {
 }
 
 fn require_base() -> AppResult<String> {
-    base_url().ok_or_else(|| AppError::validation("cloud", "这个版本没有接入 AniNest 云服务"))
+    base_url()
+        .filter(|_| accounts_supported())
+        .ok_or_else(|| AppError::validation("cloud", "这个版本不提供 AniNest 账号"))
 }
 
 #[derive(Deserialize)]
@@ -317,10 +330,7 @@ pub fn spawn_heartbeat(host: Host) {
                 && chrono::Utc::now().timestamp() - host.ui_active_at.load(Ordering::Relaxed) <= ACTIVE_WINDOW_SECS
                 && foreground()
             {
-                let session = account(&host.db, &base).await.map(|a| a.token);
-                if let Err(e) = request(&host, &base, reqwest::Method::POST, "/v1/ping", None, session.as_deref(), SHORT_TIMEOUT).await {
-                    tracing::debug!(error = %e, "云服务心跳失败");
-                }
+                heartbeat(&host, &base).await;
             }
             tokio::select! {
                 _ = tokio::time::sleep(HEARTBEAT) => {}
@@ -328,6 +338,23 @@ pub fn spawn_heartbeat(host: Host) {
             }
         }
     });
+}
+
+/// 报到一次；登录已被服务端吊销时清掉本机账号，改以游客身份再报到
+async fn heartbeat(host: &Host, base: &str) {
+    let session = account(&host.db, base).await.map(|a| a.token);
+    let ping = |session: Option<String>| async move { request(host, base, reqwest::Method::POST, "/v1/ping", None, session.as_deref(), SHORT_TIMEOUT).await };
+    match ping(session.clone()).await {
+        Ok((401, text)) if session.is_some() && error_of(&text).0 == "session_invalid" => {
+            tracing::info!("云服务登录已失效，退出本机账号");
+            if let Err(e) = remove(&host.db, ACCOUNT_KEY).await {
+                tracing::warn!(error = %e, "清除本机账号失败");
+            }
+            let _ = ping(None).await;
+        }
+        Ok(_) => {}
+        Err(e) => tracing::debug!(error = %e, "云服务心跳失败"),
+    }
 }
 
 /// Android 只在前台活动；其他平台以界面是否在调用命令为准
@@ -465,6 +492,9 @@ mod tests {
     fn normalizes_base_urls() {
         assert_eq!(normalize_base(" https://api.example.com/ "), Some("https://api.example.com".into()));
         assert_eq!(normalize_base("http://127.0.0.1:8080"), Some("http://127.0.0.1:8080".into()));
+        assert_eq!(normalize_base("http://localhost"), Some("http://localhost".into()));
+        assert_eq!(normalize_base("http://35.1.2.3:8000"), None, "公网地址必须 HTTPS");
+        assert_eq!(normalize_base("http://localhost.evil.com"), None);
         assert_eq!(normalize_base(""), None, "空字符串表示关闭");
         assert_eq!(normalize_base("ftp://x"), None);
     }

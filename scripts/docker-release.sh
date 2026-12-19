@@ -98,8 +98,19 @@ if [[ -n ${ANINEST_DANDANPLAY_APP_ID:-} && -n ${ANINEST_DANDANPLAY_APP_SECRET:-}
 else
   echo "注意：未设置 ANINEST_DANDANPLAY_APP_ID / ANINEST_DANDANPLAY_APP_SECRET，镜像不含远端弹幕。" >&2
 fi
+# 云服务地址是公开地址，作为构建参数传入（ADR 0012）
+CLOUD_ARGS=""
+if [[ -n ${ANINEST_CLOUD_URL:-} ]]; then
+  if [[ ! $ANINEST_CLOUD_URL =~ ^https://[A-Za-z0-9.:/_-]+$ ]]; then
+    echo "ANINEST_CLOUD_URL 必须是 https:// 地址。" >&2
+    exit 1
+  fi
+  CLOUD_ARGS="--build-arg ANINEST_CLOUD_URL=$ANINEST_CLOUD_URL"
+else
+  echo "注意：未设置 ANINEST_CLOUD_URL，镜像不接入 AniNest 云服务。" >&2
+fi
 echo "==> 在 $BUILD_HOST 上构建 linux/amd64 镜像（首次约 10–20 分钟）"
-ssh "$BUILD_HOST" "cd '$BUILD_DIR' && DOCKER_BUILDKIT=1 docker build --platform linux/amd64 $SECRET_ARGS \
+ssh "$BUILD_HOST" "cd '$BUILD_DIR' && DOCKER_BUILDKIT=1 docker build --platform linux/amd64 $SECRET_ARGS $CLOUD_ARGS \
   --label org.opencontainers.image.source=https://github.com/1010323691/AniNest \
   --label org.opencontainers.image.version=$VERSION \
   --label org.opencontainers.image.revision=$REVISION \
