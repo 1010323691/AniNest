@@ -180,6 +180,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(dict(authenticated=True, mode="stored"))
         if route == "/api/events":
             return self.send(b": fixture\n\n", "text/event-stream")
+        if route == "/manifest.webmanifest":
+            # 添加到主屏幕后直接打开夹具番剧（夹具没有发现页所需的接口）
+            manifest = json.loads((assets / "manifest.webmanifest").read_text(encoding="utf-8"))
+            manifest["start_url"] = "/#/library/item?title=Fixture"
+            return self.send(json.dumps(manifest).encode(), "application/manifest+json")
         if route == "/fixture/state":
             return self.reply(dict(released=released, saves=saves, leases=leases, scenario=scenario, stalled=stalled, sent=sent))
         if route.startswith(("/api/stream/", "/api/media/")):

@@ -42,14 +42,14 @@ export interface SubtitleOption {
   label: string;
 }
 
-function fmt(t: number): string {
+function fmt(t: number, hours = false): string {
   if (!Number.isFinite(t) || t < 0) t = 0;
   const s = Math.floor(t % 60);
   const m = Math.floor(t / 60) % 60;
   const h = Math.floor(t / 3600);
   const mm = String(m).padStart(2, "0");
   const ss = String(s).padStart(2, "0");
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  return h > 0 || hours ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 /** 视频的播放状态（换集时 video 元素会换掉，用 mediaKey 重新订阅） */
@@ -438,14 +438,18 @@ export function PlayerControls(p: PlayerControlsProps) {
               <NextButton status={p.nextStatus} className={btn} onClick={p.onNext} />
             )}
             <span className={cn("mr-1.5 ml-0.5 whitespace-nowrap text-white/80 tabular-nums", big ? "text-sm" : "text-xs")}>
-              {fmt(ratio * s.duration)}
+              {/* 当前时间按总时长的位数占宽，走秒时右侧控件不跟着挪 */}
+              <span className="inline-block text-right" style={{ minWidth: `${fmt(s.duration).length}ch` }}>
+                {fmt(ratio * s.duration, s.duration >= 3600)}
+              </span>
               <span className="px-0.5"> / </span>
               {fmt(s.duration)}
             </span>
           </div>
           {!p.compact && p.onSendDanmaku ? <DanmakuInput big={big} onSend={p.onSendDanmaku} onTyping={setTyping} /> : <span className="flex-1" />}
           {!p.compact && (
-            <div className="flex items-center">
+            // 输入框有最大宽度，宽屏时由 ml-auto 把右侧按钮组推到最右
+            <div className="ml-auto flex items-center">
               {p.onChangeSource && <button className={textBtn} onClick={p.onChangeSource}>{t("online.changeSource")}</button>}
               {p.danmaku && (
                 <HoverMenu
