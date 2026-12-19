@@ -63,7 +63,7 @@ Android 独立版仅支持在线追番，进度保存在手机。桌面客户端
 
 ## 快速开始
 
-> [v1.0.6](https://github.com/1010323691/AniNest/releases/tag/v1.0.6) 修复了移动端全屏画面偏移，以及从 iPhone 主屏幕打开后播放页状态栏残留灰色遮罩的问题。
+> [v1.1.0](https://github.com/1010323691/AniNest/releases/tag/v1.1.0) 新增弹幕：播放时可以发弹幕并与视频同步显示，各端显示一致；发现页轮播改为最近更新的番剧并使用宽幅横幅。
 
 - **[Windows](docs/guide/windows.md)**　Windows 10 / 11 x64，下载 `-setup.exe`，本机运行或连接 NAS
 - **[macOS](docs/guide/getting-started.md#安装)**　Apple 芯片，下载 `.dmg`，本机运行或连接 NAS
@@ -94,7 +94,7 @@ AniNest 只是在本地运行的工具软件，**不提供、不托管、不分�
 
 </details>
 
-**隐私与流量** · AniNest 不含遥测。BT 测速、预缓冲和播放会缓存数据，也可能向其他节点上传已校验分片。播放追番的剧集时会向 api.dandanplay.net 查询弹幕，请求只包含 Bangumi 条目号和弹弹play剧集号。手机发现页会按 MAL 条目号向 graphql.anilist.co 查询头图横幅。使用计费网络前请查看[网络说明](docs/guide/sources.md#测速与流量)。
+**隐私与流量** · AniNest 不含遥测。BT 测速、预缓冲和播放会缓存数据，也可能向其他节点上传已校验分片。配置了弹幕凭据时，播放追番的剧集会向 api.dandanplay.net 查询弹幕，请求只包含 Bangumi 条目号和弹弹play剧集号。手机发现页会按 MAL 条目号向 graphql.anilist.co 查询头图横幅。使用计费网络前请查看[网络说明](docs/guide/sources.md#测速与流量)。
 
 ## 鸣谢
 

@@ -52,7 +52,7 @@ Under Settings → Advanced → Video enhancement, desktop Local Mode offers FSR
 
 ## Danmaku
 
-Followed anime show danmaku (scrolling comments) during playback. Comments come from the [dandanplay open danmaku network](https://www.dandanplay.com/), matched by Bangumi entry and episode number; specials are not matched yet. Use the Danmaku button in the toolbar (on phones, More → Danmaku settings) to toggle comments and adjust opacity, display area and size. By default comments use the top three quarters of the picture to stay clear of subtitles. Settings are saved on each device.
+You can send danmaku (scrolling comments) during playback and see them in sync with the video. Remote comments come from the [dandanplay open danmaku network](https://www.dandanplay.com/), matched by Bangumi entry and episode number, with specials not matched yet. Official builds do not enable remote comments yet and show only your own; self-hosted servers can enable them by setting `ANINEST_DANDANPLAY_APP_ID` and `ANINEST_DANDANPLAY_APP_SECRET` to their own credentials. Use the Danmaku button in the toolbar (on phones, More → Danmaku settings) to toggle comments and adjust opacity, display area and size. By default comments use the top three quarters of the picture to stay clear of subtitles. Settings are saved on each device.
 
 On desktop, type a comment in the player toolbar and press Enter to send it (up to 100 characters). On phones, tap Add a comment below the video in portrait, or the input in the bottom bar in landscape; tap A to choose scrolling, top or bottom placement and a color. Comments you send are stored in the local or server database and included in data exports.
 

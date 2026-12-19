@@ -63,7 +63,7 @@ The standalone Android app supports Online mode only and keeps progress on your 
 
 ## Quick start
 
-> [v1.0.6](https://github.com/1010323691/AniNest/releases/tag/v1.0.6) fixes fullscreen alignment on mobile and a gray status bar when launching AniNest from the iPhone Home Screen.
+> [v1.1.0](https://github.com/1010323691/AniNest/releases/tag/v1.1.0) adds danmaku: send comments during playback and see them in sync with the video, consistently across platforms. The Discover carousel now shows recently updated shows with wide banners.
 
 - **[Windows](docs/guide/windows.en.md)** — Windows 10 / 11 x64. Get the `-setup.exe` installer and run locally or connect to a NAS.
 - **[macOS](docs/guide/getting-started.en.md#installation)** — Apple silicon. Get the `.dmg` and run locally or connect to a NAS.
@@ -94,7 +94,7 @@ AniNest is a tool that runs locally. It **does not provide, host or distribute a
 
 </details>
 
-**Privacy and data usage** · AniNest has no telemetry. BT speed tests, prebuffering and playback cache data and may upload verified pieces to peers. Playing a followed episode queries api.dandanplay.net for danmaku, sending only the Bangumi entry ID and dandanplay episode ID. The mobile Discover page asks graphql.anilist.co for carousel banners by MAL ID. Review [network usage](docs/guide/sources.en.md#probing-and-data-usage) before using metered data.
+**Privacy and data usage** · AniNest has no telemetry. BT speed tests, prebuffering and playback cache data and may upload verified pieces to peers. When danmaku credentials are configured, playing a followed episode queries api.dandanplay.net for danmaku, sending only the Bangumi entry ID and dandanplay episode ID. The mobile Discover page asks graphql.anilist.co for carousel banners by MAL ID. Review [network usage](docs/guide/sources.en.md#probing-and-data-usage) before using metered data.
 
 ## Acknowledgements
 
