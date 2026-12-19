@@ -9,7 +9,7 @@ use base64::Engine;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::Comment;
+use super::{Comment, Source};
 use crate::core::{AppError, AppResult};
 use crate::providers::http::Http;
 
@@ -186,7 +186,13 @@ pub fn parse_comments(body: &str) -> AppResult<Vec<Comment>> {
                 .filter(|m| matches!(m, 4 | 5))
                 .unwrap_or(1);
             let color = parts.next().and_then(|c| c.trim().parse::<u32>().ok()).unwrap_or(0xFF_FF_FF) & 0xFF_FF_FF;
-            Some(Comment { time, mode, color, text })
+            Some(Comment {
+                time,
+                mode,
+                color,
+                text,
+                source: Source::Dandan,
+            })
         })
         .collect())
 }
@@ -247,7 +253,8 @@ mod tests {
                 time: 12.34,
                 mode: 1,
                 color: 0xFFFFFF,
-                text: "前方高能".into()
+                text: "前方高能".into(),
+                source: Source::Dandan,
             }
         );
         assert_eq!(list[1].mode, 5);

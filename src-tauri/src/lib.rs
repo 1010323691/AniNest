@@ -2,6 +2,7 @@
 
 #[cfg(feature = "media")]
 mod audio_transcode;
+mod cloud;
 mod commands;
 mod config;
 mod core;

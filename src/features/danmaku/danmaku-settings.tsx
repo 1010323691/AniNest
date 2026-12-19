@@ -106,6 +106,7 @@ export function DanmakuSettings({ dark, compact, toggle = true }: { dark?: boole
           onChange={(i) => prefs.set({ size: SIZES[i] ?? prefs.size })}
         />
       </div>
+      <p className={cn("px-1 leading-snug", compact ? "text-[11px]" : "text-xs", dark ? "text-white/50" : "text-fg-muted")}>{t("player.danmaku.attribution")}</p>
     </div>
   );
 }

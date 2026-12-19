@@ -792,6 +792,7 @@
       "placeholder": "发个友善的弹幕见证当下",
       "send": "发送",
       "sendFailed": "弹幕没发出去",
+      "attribution": "弹幕来自弹弹play开放弹幕网络（dandanplay.com）",
       "compose": "点我发弹幕",
       "style": "弹幕样式",
       "type": "弹幕类型",

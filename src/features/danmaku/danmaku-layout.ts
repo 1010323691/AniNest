@@ -13,6 +13,8 @@ export interface DanmakuComment {
   /** 0xRRGGBB */
   color: number;
   text: string;
+  /** 来源：dandan 弹弹play开放弹幕网络、aninest 平台用户、local 本机发送（旧数据缺省按本机） */
+  source?: "dandan" | "aninest" | "local";
   /** 本次播放里自己刚发的：加框标出 */
   own?: boolean;
 }

@@ -107,6 +107,7 @@ pub async fn list_local(db: &SqlitePool, anime_id: i64, episode_key: &str) -> Ap
             mode: mode as u8,
             color: color as u32,
             text,
+            source: super::Source::Local,
         })
         .collect())
 }
@@ -192,6 +193,7 @@ mod tests {
             mode: 1,
             color: 0xFFFFFF,
             text: "到此一游".into(),
+            source: super::super::Source::Local,
         };
         add_local(&db, 7, "ep:1", &mine).await.unwrap();
         // 很久以前发的本地弹幕也不能被清掉

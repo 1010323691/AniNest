@@ -792,6 +792,7 @@
       "placeholder": "Say something about this moment",
       "send": "Send",
       "sendFailed": "Couldn't send the comment",
+      "attribution": "Comments from the dandanplay open danmaku network (dandanplay.com)",
       "compose": "Add a comment",
       "style": "Comment style",
       "type": "Type",

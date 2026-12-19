@@ -118,6 +118,7 @@ mod tests {
             mode,
             color: 0xFF8000,
             text: text.into(),
+            source: crate::danmaku::Source::Dandan,
         }
     }
 
