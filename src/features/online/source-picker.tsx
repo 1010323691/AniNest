@@ -105,15 +105,27 @@ export function SourcePicker() {
     useSourcePicker.setState({ target: null });
   };
   const key = target ? candidatesKey(target.animeId, target.episodeKey, target.fallbackMediaId) : ["episode-candidates", "none"];
+  // 连续取进度失败的次数（成功即清零）。TanStack 的 failureCount 在 retry: false 下每次取数都会重置，不能用来计连续失败
+  const pollFailures = useRef(0);
+  useEffect(() => { pollFailures.current = 0; }, [target]);
   const query = useQuery<PlayTarget, AppError>({
     queryKey: key,
-    queryFn: () => ipc.getEpisodeTarget(target?.animeId ?? 0, target?.episodeKey ?? "", false, target?.fallbackMediaId),
+    queryFn: async () => {
+      try {
+        const result = await ipc.getEpisodeTarget(target?.animeId ?? 0, target?.episodeKey ?? "", false, target?.fallbackMediaId);
+        pollFailures.current = 0;
+        return result;
+      } catch (e) {
+        pollFailures.current++;
+        throw e;
+      }
+    },
     enabled: !!target,
     staleTime: 0,
     // 首次最多等 3 秒，其余来源在宿主后台继续查：结果未完成时每秒取一次进度，新资源补进列表。
     // 窗口在后台时暂停轮询（仅前台活动）
     // 连续 3 次取进度失败就停下显示错误，不无限轮询
-    refetchInterval: (q) => (q.state.data?.kind === "candidates" && q.state.data.pending && q.state.fetchFailureCount < 3 ? 1000 : false),
+    refetchInterval: (q) => (q.state.data?.kind === "candidates" && q.state.data.pending && pollFailures.current < 3 ? 1000 : false),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -121,6 +133,7 @@ export function SourcePicker() {
   const refresh = useMutation<PlayTarget, AppError, EpisodeRef>({
     mutationFn: (ref) => ipc.getEpisodeTarget(ref.animeId, ref.episodeKey, true, ref.fallbackMediaId),
     onSuccess: (data, ref) => {
+      pollFailures.current = 0;
       if (useSourcePicker.getState().target === ref) qc.setQueryData(candidatesKey(ref.animeId, ref.episodeKey, ref.fallbackMediaId), data);
     },
     onError: (e, ref) => {
@@ -137,7 +150,7 @@ export function SourcePicker() {
     } else close();
   };
   // 轮询补全时保留已显示的列表，不切回加载状态；某次轮询失败也不清掉列表，下一次轮询再取
-  const polling = query.data?.kind === "candidates" && !!query.data.pending && query.failureCount < 3;
+  const polling = query.data?.kind === "candidates" && !!query.data.pending && pollFailures.current < 3;
   const failed = query.isError && !polling;
   const searching = query.isPending || (query.isFetching && !polling) || (refresh.isPending && refresh.variables === target);
   const data = searching || failed ? undefined : query.data;
