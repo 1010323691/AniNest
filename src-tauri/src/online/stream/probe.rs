@@ -386,7 +386,7 @@ impl Manager {
     async fn run_probe(&self, host: &Host, j: Arc<Job>) -> AppResult<()> {
         let list = tokio::select! {
             _=j.cancel.cancelled()=>return Ok(()),
-            l=candidates::episode_candidates(host,j.anime,&j.key,false)=>l?,
+            l=candidates::episode_candidates_complete(host,j.anime,&j.key)=>l?,
         };
         let configured = host.settings.read().await.general.probe_concurrency;
         let mut queue = Vec::new();

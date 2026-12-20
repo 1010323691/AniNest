@@ -341,7 +341,8 @@ export function installMockIpc() {
           kind: "candidates",
           status: "partial",
           fetchedAt: Math.floor(Date.now() / 1000),
-          sources: [{ site: "mikan", name: "蜜柑计划", ok: true, items: 40 }, { site: "dmhy", name: "动漫花园", ok: false, items: 0 }],
+          pending: false,
+          sources: [{ site: "mikan", name: "蜜柑计划", ok: true, pending: false, items: 40 }, { site: "dmhy", name: "动漫花园", ok: false, pending: false, items: 0 }],
           candidates: [
             { ...base, id: `c${n}a`, title: `[示例字幕组] 示例番剧 - ${String(n).padStart(2, "0")} [1080p][简日双语].mp4`, group: "示例字幕组", recommended: true, codec: "AVC" },
             { ...base, id: `c${n}b`, title: `[另一字幕组] 示例番剧 [01-12 合集][1080p]`, group: "另一字幕组", isBatch: true, episode: 1, epTo: 12, matchState: "batch", size: 7 << 30, site: "dmhy", alsoOn: ["mikan"] },
