@@ -83,9 +83,19 @@ export function useNextEpisode(session: OnlineSession | null, catalog: PlayCatal
     const start = async () => {
       window.clearTimeout(timer);
       attempts++;
-      const target = await ipc.getEpisodeTarget(animeId, key);
+      let target = await ipc.getEpisodeTarget(animeId, key);
       if (!live || target.kind !== "candidates") return;
-      const chosen = sameRelease(candidate, target.candidates);
+      let chosen = sameRelease(candidate, target.candidates);
+      // Other sources are still being searched on the host: follow its progress
+      // until the same release shows up or the lookup completes. Once the user
+      // has pressed Next, stop waiting and let the source picker take over.
+      while (!chosen && target.kind === "candidates" && target.pending && !taking) {
+        await new Promise(resolve => window.setTimeout(resolve, 1000));
+        if (!live) return;
+        target = await ipc.getEpisodeTarget(animeId, key);
+        if (!live || target.kind !== "candidates") return;
+        chosen = sameRelease(candidate, target.candidates);
+      }
       if (!chosen) {
         if (!taking?.()) retry();
         return;

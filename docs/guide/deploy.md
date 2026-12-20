@@ -72,7 +72,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 - 忘记密码：停止容器后执行 `sqlite3 config/database/aninest.db "DELETE FROM app_settings WHERE key = 'web.password'"`，再启动并重新设置。
 - 已由反向代理负责鉴权时，可设置 `ANINEST_AUTH=off` 关闭内置访问控制。
 - 放在反向代理后面时，在 `.env` 里设置 `TRUST_PROXY`（对应 `ANINEST_TRUST_PROXY`），让登录锁定按真实客户端 IP 计算：填代理连到 AniNest 时用的源地址或网段，逗号分隔。代理和 AniNest 在同一个 compose 网络里时，用 `docker network inspect <网络名>` 查代理容器的 IP 或网络的网段；代理装在宿主机上时一般是该网络的网关（如 `172.17.0.1`、`172.18.0.1`）。隧道或 CDN 加反代这类多层代理要把每一层都列出来。只有来自这些地址的请求才读取 `X-Forwarded-For`，代理必须追加或覆盖它（Nginx 用 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`）；只设 `X-Real-IP` 的代理不受支持，按代理 IP 计算。1.0.2 里的 `1`/`true`/`*`（信任所有来源）已取消，升级后请改填代理地址，否则启动日志会报错、登录锁定按代理 IP 计算。优先填代理容器自己的 IP，少用网关地址：Docker 转发外部连接时源地址也可能是网关。还要让 8686 只有代理能连到：代理在宿主机上就把端口映射改成 `127.0.0.1:8686:8686`；代理在别的容器里就让它加入 AniNest 的网络，并去掉端口映射。否则同一网段的设备能绕过代理直连并自填代理头。不设置时按直连 IP 计算。
-- 在线选源默认最多等 3 秒，网络或 NAS 较慢时可在 `.env` 里用 `ONLINE_SOURCE_TIMEOUT_SECS`（对应 `ANINEST_ONLINE_SOURCE_TIMEOUT_SECS`，1 到 60）调大。
+- 在线选源默认最多等 3 秒先列出已返回的结果，较慢的来源在后台继续查并陆续补进列表；想让首屏多等一会儿，可在 `.env` 里用 `ONLINE_SOURCE_TIMEOUT_SECS`（对应 `ANINEST_ONLINE_SOURCE_TIMEOUT_SECS`，1 到 60）调大，每个来源的查询时限也会放宽到该值（至少 15 秒）。
 - 选择目录只能浏览 `/data`（`ANINEST_MEDIA_DIR`）之内，可用 `ANINEST_BROWSE_ROOT` 指定其他根目录。
 - 设置 › 高级设置 › 数据与诊断：导出 / 导入（设置、追番列表、观看进度，可在桌面版与 NAS 版之间迁移）与导出诊断信息（脱敏）。数据库迁移前自动快照到 `config/backups/`（保留 5 份）。
 - 健康检查：`GET /api/health`（数据库与下载内核），镜像的 HEALTHCHECK 使用它。
@@ -90,7 +90,7 @@ cd src-tauri && cargo build --release --no-default-features --features server --
 ANINEST_WEB_DIR=../dist ./target/release/aninest-server
 ```
 
-环境变量：`ANINEST_BIND`（默认 `0.0.0.0:8686`）、`ANINEST_AUTH`（`off` 关闭访问控制）、`ANINEST_BROWSE_ROOT`（网页选择目录的根，默认媒体根目录或用户主目录）、`ANINEST_DATA_DIR`（数据目录）、`ANINEST_MEDIA_DIR`（媒体根目录）、`ANINEST_WEB_DIR`（网页文件目录）、`ANINEST_TRUST_PROXY`（受信任的反向代理，见上文）、`ANINEST_ONLINE_SOURCE_TIMEOUT_SECS`（在线选源超时秒数，默认 3）。
+环境变量：`ANINEST_BIND`（默认 `0.0.0.0:8686`）、`ANINEST_AUTH`（`off` 关闭访问控制）、`ANINEST_BROWSE_ROOT`（网页选择目录的根，默认媒体根目录或用户主目录）、`ANINEST_DATA_DIR`（数据目录）、`ANINEST_MEDIA_DIR`（媒体根目录）、`ANINEST_WEB_DIR`（网页文件目录）、`ANINEST_TRUST_PROXY`（受信任的反向代理，见上文）、`ANINEST_ONLINE_SOURCE_TIMEOUT_SECS`（在线选源首屏等待秒数，默认 3）。
 
 ## 使用 Windows / macOS 桌面端远程连接
 

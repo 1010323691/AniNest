@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, SqlitePool};
 use tokio::time::{Instant, timeout_at};
@@ -331,15 +332,21 @@ pub(super) const RELEASE_COLUMNS: &str = "id, title, group_name, episode, resolu
 /// 单个站点搜索的时限：全部来源时，个别站点卡住不拖累整次刷新
 const SITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// 在线选源的所有请求共用一个截止时间，包括番剧页定位和补搜。
-/// 默认 3 秒，可通过 `ANINEST_ONLINE_SOURCE_TIMEOUT_SECS`（1..=60）调整以适应慢速网络或 NAS。
-fn online_source_timeout() -> std::time::Duration {
+/// `ANINEST_ONLINE_SOURCE_TIMEOUT_SECS`（1..=60，默认 3）：在线选源首屏最多等多久。
+/// 慢速网络或 NAS 调大它时，每个来源的时限也随之放宽（见 `online_request_timeout`）
+pub(crate) fn online_source_wait() -> std::time::Duration {
     let secs = std::env::var("ANINEST_ONLINE_SOURCE_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(|s| s.clamp(1, 60))
         .unwrap_or(3);
     std::time::Duration::from_secs(secs)
+}
+
+/// 在线查询里每个来源的时限（同一站点的番剧页定位与系列名补搜共用）：至少 15 秒，
+/// 不短于用户配置的等待时长。结果是逐个来源补进来的，这里只防止个别站点一直挂着
+fn online_request_timeout() -> std::time::Duration {
+    online_source_wait().max(std::time::Duration::from_secs(15))
 }
 
 async fn fetch_until<T>(deadline: Instant, request: impl Future<Output = AppResult<T>>) -> AppResult<T> {
@@ -357,6 +364,7 @@ struct Matched<'a> {
 }
 
 /// 一个来源返回的资源
+#[derive(Clone)]
 struct Batch {
     /// 资源站 ID；None 表示自定义 RSS
     site: Option<String>,
@@ -552,6 +560,8 @@ pub struct SourceReport {
     pub site: Option<String>,
     pub name: String,
     pub ok: bool,
+    /// 还在查询（在线查询逐个来源返回，未返回的来源既不算成功也不算失败）
+    pub pending: bool,
     /// 返回的条目数（匹配前）
     pub items: usize,
 }
@@ -561,6 +571,41 @@ pub struct SourceReport {
 pub struct OnlineSearch {
     pub releases: Vec<FoundRelease>,
     pub sources: Vec<SourceReport>,
+    /// 还有来源（或 Bangumi 章节）没返回，结果之后会补全
+    pub pending: bool,
+}
+
+/// 在线查询的固定上下文：每返回一个来源都用它重新匹配
+struct OnlineContext {
+    sub: Subscription,
+    name: String,
+    name_cn: String,
+    air_date: Option<String>,
+    eps: Option<i64>,
+    known_aliases: String,
+    hints: Hints,
+    film_series: Option<Vec<String>>,
+}
+
+/// 一个来源的查询状态：外层 `None` 表示还没返回，内层 `None` 表示失败或超时
+type Arrived<T> = Option<Option<T>>;
+
+/// 在线查询目前收到的来源
+struct OnlineFound {
+    /// (站点 ID, 站点名, 结果)，按启用顺序
+    sites: Vec<(String, String, Arrived<Batch>)>,
+    /// 按番剧页定位的站点在 `sites` 里的位置
+    page_site: Option<usize>,
+    /// 自定义 RSS；没配置时为 `None`
+    feed: Option<Arrived<Vec<FeedItem>>>,
+    chapters: Arrived<Vec<Episode>>,
+}
+
+/// 在线查询里一个来源的返回
+enum Arrival {
+    Site(usize, Option<Batch>),
+    Feed(Option<Vec<FeedItem>>),
+    Chapters(Option<Vec<Episode>>),
 }
 
 /// 前端可修改的订阅字段；未提供的字段保持不变。
@@ -1690,6 +1735,22 @@ impl<'svc> SubscriptionService<'svc> {
         deadline: Option<Instant>,
     ) -> AppResult<(Vec<Batch>, Vec<String>)> {
         let page_site = list.iter().position(|s| s.kind == SiteKind::BangumiPage);
+        self.fetch_list(search, list, page_site, sub, (original, name_cn), hints, deadline).await
+    }
+
+    /// `fetch_sources` 的实现：`page_site` 指定按番剧页定位的站点（在线查询逐站调用时由调用方指定，
+    /// 保持「只有第一个番剧页型站点按番剧页定位」的规则）
+    #[allow(clippy::too_many_arguments)]
+    async fn fetch_list(
+        &self,
+        search: &SiteSearch,
+        list: &[&Site],
+        page_site: Option<usize>,
+        sub: &mut Subscription,
+        (original, name_cn): (&str, &str),
+        hints: &Hints,
+        deadline: Option<Instant>,
+    ) -> AppResult<(Vec<Batch>, Vec<String>)> {
         let mut failed = Vec::new();
         let keyword = sub.keyword.clone();
         let series = series_keyword(&keyword, hints.root_series.as_deref());
@@ -2080,6 +2141,7 @@ impl<'svc> SubscriptionService<'svc> {
         bangumi: &Bangumi,
         settings: &Settings,
         anime_id: i64,
+        progress: &mut (dyn FnMut(&OnlineSearch) + Send),
     ) -> AppResult<OnlineSearch> {
         let known: Option<(i64,)> = sqlx::query_as("SELECT id FROM anime WHERE id = ?")
             .bind(anime_id)
@@ -2095,7 +2157,7 @@ impl<'svc> SubscriptionService<'svc> {
             .bind(anime_id)
             .fetch_optional(self.db)
             .await?;
-        let mut sub = existing.unwrap_or_else(|| Subscription::transient(anime_id, if name_cn.trim().is_empty() { &name } else { &name_cn }));
+        let sub = existing.unwrap_or_else(|| Subscription::transient(anime_id, if name_cn.trim().is_empty() { &name } else { &name_cn }));
         let extra = bangumi.data.entry(anime_id, air_date.as_deref(), Utc::now().timestamp());
         let mut hints = Hints::new(extra.as_ref());
         let mut film_series: Option<Vec<String>> = None;
@@ -2132,51 +2194,110 @@ impl<'svc> SubscriptionService<'svc> {
                 },
             ));
         }
+        let ctx = OnlineContext {
+            sub,
+            name,
+            name_cn,
+            air_date,
+            eps,
+            known_aliases,
+            hints,
+            film_series,
+        };
+        // 各来源各自限时，互不等待：每返回一个来源就重新匹配一次并交给 `progress`，
+        // 调用方据此先展示已到的结果，慢的来源查完后再补进来
+        let until = Instant::now() + online_request_timeout();
+        let page_site = enabled.iter().position(|s| s.kind == SiteKind::BangumiPage);
+        let mut tasks: FuturesUnordered<std::pin::Pin<Box<dyn Future<Output = Arrival> + Send + '_>>> = FuturesUnordered::new();
+        for (index, site) in enabled.iter().enumerate() {
+            let (ctx, site) = (&ctx, *site);
+            tasks.push(Box::pin(async move {
+                let mut sub = ctx.sub.clone();
+                let page = (page_site == Some(index)).then_some(0);
+                let result = self
+                    .fetch_list(sites, &[site], page, &mut sub, (&ctx.name, &ctx.name_cn), &ctx.hints, Some(until))
+                    .await;
+                Arrival::Site(index, result.ok().and_then(|(batches, _)| batches.into_iter().next()))
+            }));
+        }
+        let feed_url = ctx.sub.custom_feed_url.clone();
+        if let Some(url) = feed_url.clone() {
+            tasks.push(Box::pin(async move { Arrival::Feed(fetch_until(until, custom.fetch(&url)).await.ok()) }));
+        }
+        tasks.push(Box::pin(
+            async move { Arrival::Chapters(fetch_until(until, bangumi.episodes(anime_id)).await.ok()) },
+        ));
+
+        let mut found = OnlineFound {
+            sites: enabled.iter().map(|s| (s.id.clone(), s.name.clone(), None)).collect(),
+            page_site,
+            feed: feed_url.map(|_| None),
+            chapters: None,
+        };
+        progress(&self.online_assemble(&ctx, &found).await?);
+        while let Some(arrival) = tasks.next().await {
+            match arrival {
+                Arrival::Site(i, batch) => found.sites[i].2 = Some(batch),
+                Arrival::Feed(items) => found.feed = Some(Some(items)),
+                Arrival::Chapters(c) => found.chapters = Some(c),
+            }
+            if !tasks.is_empty() {
+                progress(&self.online_assemble(&ctx, &found).await?);
+            }
+        }
+        if found.sites.iter().all(|s| matches!(s.2, Some(None))) {
+            tracing::debug!(anime_id, "在线查询：资源站全部失败");
+        }
+        self.online_assemble(&ctx, &found).await
+    }
+
+    /// 按目前已返回的来源整理在线查询结果。来源按固定顺序合并（番剧页型站点在前、其余按设置顺序、最后自定义 RSS），
+    /// 与返回先后无关，同一批数据每次整理结果相同
+    async fn online_assemble(&self, ctx: &OnlineContext, found: &OnlineFound) -> AppResult<OnlineSearch> {
+        let mut sub = ctx.sub.clone();
         let mut reports = Vec::new();
         let mut batches = Vec::new();
-        let feed_url = sub.custom_feed_url.clone();
-        let deadline = Instant::now() + online_source_timeout();
-        let (found, feed, chapters) = tokio::join!(
-            self.fetch_sources(sites, &enabled, &mut sub, (&name, &name_cn), &hints, Some(deadline)),
-            async {
-                let url = feed_url.as_deref()?;
-                Some(fetch_until(deadline, custom.fetch(url)).await)
-            },
-            fetch_until(deadline, bangumi.episodes(anime_id)),
-        );
-        match found {
-            Ok((found, _)) => batches = found,
-            Err(e) => tracing::debug!(anime_id, error = %e, "在线查询：资源站全部失败"),
+        let order = found
+            .page_site
+            .into_iter()
+            .chain((0..found.sites.len()).filter(|i| Some(*i) != found.page_site));
+        for i in order {
+            if let Some(Some(b)) = &found.sites[i].2 {
+                batches.push(b.clone());
+            }
         }
-        for site in &enabled {
+        for (id, name, state) in &found.sites {
             // 同站多个关键词只要有一个成功，就保留该站结果。
-            let batch = batches.iter().find(|b| b.site.as_deref() == Some(site.id.as_str()));
+            let batch = state.as_ref().and_then(Option::as_ref);
             reports.push(SourceReport {
-                site: Some(site.id.clone()),
-                name: site.name.clone(),
+                site: Some(id.clone()),
+                name: name.clone(),
                 ok: batch.is_some(),
+                pending: state.is_none(),
                 items: batch.map_or(0, |b| b.items.len()),
             });
         }
-        if let Some(result) = feed {
+        if let Some(state) = &found.feed {
+            let items = state.as_ref().and_then(Option::as_ref);
             reports.push(SourceReport {
                 site: None,
                 name: "RSS".into(),
-                ok: result.is_ok(),
-                items: result.as_ref().map_or(0, Vec::len),
+                ok: items.is_some(),
+                pending: state.is_none(),
+                items: items.map_or(0, Vec::len),
             });
-            if let Ok(items) = result {
+            if let Some(items) = items {
                 batches.push(Batch {
                     site: None,
-                    items,
+                    items: items.clone(),
                     verified: false,
                 });
             }
         }
-        let chapters = chapters.ok();
+        let chapters = found.chapters.clone().flatten();
         let eps = match chapters.as_deref().map(|c| i64::try_from(c.len()).unwrap_or(0)) {
-            Some(n) if n > eps.unwrap_or(0) => Some(n),
-            _ => eps,
+            Some(n) if n > ctx.eps.unwrap_or(0) => Some(n),
+            _ => ctx.eps,
         };
         // 在线追番不会写回自动偏移。和未追番一样，缺少已知偏移时只在本次查询中推算。
         if sub.effective_offset().is_none()
@@ -2193,12 +2314,12 @@ impl<'svc> SubscriptionService<'svc> {
                 &batches,
                 chapters.as_deref(),
                 eps,
-                &name,
-                &name_cn,
-                &known_aliases,
-                &hints,
-                film_series.as_ref(),
-                air_date.as_deref(),
+                &ctx.name,
+                &ctx.name_cn,
+                &ctx.known_aliases,
+                &ctx.hints,
+                ctx.film_series.as_ref(),
+                ctx.air_date.as_deref(),
             )
             .await?;
 
@@ -2254,7 +2375,12 @@ impl<'svc> SubscriptionService<'svc> {
                 episode_pending: f.episode_pending,
             });
         }
-        Ok(OnlineSearch { releases, sources: reports })
+        let pending = reports.iter().any(|r| r.pending) || found.chapters.is_none();
+        Ok(OnlineSearch {
+            releases,
+            sources: reports,
+            pending,
+        })
     }
 
     /// 逐条判断资源是否属于这部番、是否可信（订阅刷新与在线点播共用；不写数据库）
@@ -3528,7 +3654,7 @@ mod tests {
             &mut sub,
             ("", "Fixture"),
             &hints,
-            Some(Instant::now() + online_source_timeout()),
+            Some(Instant::now() + std::time::Duration::from_secs(3)),
         );
         let (batches, failed) = tokio::time::timeout(std::time::Duration::from_secs(1), request).await.unwrap().unwrap();
         assert!(failed.is_empty());
@@ -3543,6 +3669,67 @@ mod tests {
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].site.as_deref(), Some("quick"));
         assert_eq!(batches[0].items[0].title, "Fixture - 01");
+    }
+
+    #[tokio::test]
+    async fn online_search_reports_each_source_as_it_arrives() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let (_tmp, db, anime_id) = setup().await;
+        let svc = SubscriptionService::new(&db);
+        let http = Arc::new(crate::providers::http::Http::new(&Default::default(), db.clone()).unwrap());
+        let search = SiteSearch::new(http.clone());
+        let custom = CustomRss::new(http);
+        // Bangumi 章节请求连到已关闭的端口，立即失败
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let network = crate::config::NetworkSettings {
+            bangumi_mirror: crate::config::BangumiMirror::Custom,
+            bangumi_api_url: format!("http://{closed}"),
+            ..Default::default()
+        };
+        let bangumi = Bangumi::new(Arc::new(crate::providers::http::Http::new(&network, db.clone()).unwrap()));
+        let fast = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // 保持监听但不应答，模拟一直没返回的站点
+        let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = |id: &str, listener: &TcpListener| Site {
+            id: id.into(),
+            name: id.into(),
+            kind: SiteKind::Search,
+            url: format!("http://{}/rss/search/{{keyword}}", listener.local_addr().unwrap()),
+            original_name: false,
+            enabled: true,
+        };
+        let mut settings = Settings::default();
+        settings.subscription.sites = vec![site("stalled", &slow), site("quick", &fast)];
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = fast.accept().await {
+                let rss = r#"<rss><channel><item><title>Fixture - 01</title><enclosure url="https://example.org/1.torrent" type="application/x-bittorrent"/></item></channel></rss>"#;
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{rss}", rss.len());
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        let seen: Arc<Mutex<Vec<OnlineSearch>>> = Arc::default();
+        let log = seen.clone();
+        let mut progress = move |s: &OnlineSearch| log.lock().unwrap().push(s.clone());
+        let request = svc.online_search(&custom, &search, &bangumi, &settings, anime_id, &mut progress);
+        // 卡住的站点要等到单站时限才返回：这里只看在此之前陆续交出的进度
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(2), request).await.is_err());
+        drop(slow);
+        let seen = seen.lock().unwrap();
+        let first = seen.first().expect("开始时先交出一次进度");
+        assert!(first.pending && first.sources.iter().all(|s| s.pending && !s.ok));
+        let last = seen.last().unwrap();
+        assert!(last.pending, "卡住的站点还没返回");
+        let report = |id: &str| last.sources.iter().find(|s| s.site.as_deref() == Some(id)).unwrap();
+        assert!(report("quick").ok && !report("quick").pending && report("quick").items == 1);
+        assert!(report("stalled").pending && !report("stalled").ok);
+        assert_eq!(
+            last.sources.iter().map(|s| s.site.as_deref().unwrap()).collect::<Vec<_>>(),
+            ["stalled", "quick"],
+            "来源按设置顺序列出，与返回先后无关"
+        );
     }
 
     /// 只写入原始字段，解析由 reparse() 完成（与真实流程一致）

@@ -60,12 +60,15 @@ export interface Candidate {
   groupEpisodes?: [number, number][];
 }
 
-export type CandidateStatus = "ok" | "partial" | "allFailed" | "empty";
+/** `searching`：还没有可选资源，仍有来源在查询 */
+export type CandidateStatus = "ok" | "partial" | "allFailed" | "empty" | "searching";
 
 export interface SourceReport {
   site: string | null;
   name: string;
   ok: boolean;
+  /** 还在查询（未返回的来源不算成功也不算失败）；旧版服务端没有此字段 */
+  pending?: boolean;
   items: number;
 }
 
@@ -74,6 +77,8 @@ export interface CandidateList {
   candidates: Candidate[];
   sources: SourceReport[];
   fetchedAt: number;
+  /** 还有来源在后台查询：继续轮询，把新查到的资源补进列表；旧版服务端没有此字段 */
+  pending?: boolean;
 }
 
 export type PlayTarget = { kind: "local"; mediaId: number } | ({ kind: "candidates" } & CandidateList) | { kind: "libraryOnly" };

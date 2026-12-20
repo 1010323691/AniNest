@@ -110,6 +110,10 @@ export function SourcePicker() {
     queryFn: () => ipc.getEpisodeTarget(target?.animeId ?? 0, target?.episodeKey ?? "", false, target?.fallbackMediaId),
     enabled: !!target,
     staleTime: 0,
+    // 首次最多等 3 秒，其余来源在宿主后台继续查：结果未完成时每秒取一次进度，新资源补进列表。
+    // 窗口在后台时暂停轮询（仅前台活动）
+    // 连续 3 次取进度失败就停下显示错误，不无限轮询
+    refetchInterval: (q) => (q.state.data?.kind === "candidates" && q.state.data.pending && q.state.fetchFailureCount < 3 ? 1000 : false),
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     retry: false,
@@ -132,12 +136,16 @@ export function SourcePicker() {
       play.mutate(file, { onError: () => { if (useSourcePicker.getState().target === target) close(); } });
     } else close();
   };
-  const searching = query.isPending || query.isFetching || (refresh.isPending && refresh.variables === target);
-  const data = searching || query.isError ? undefined : query.data;
+  // 轮询补全时保留已显示的列表，不切回加载状态；某次轮询失败也不清掉列表，下一次轮询再取
+  const polling = query.data?.kind === "candidates" && !!query.data.pending && query.failureCount < 3;
+  const failed = query.isError && !polling;
+  const searching = query.isPending || (query.isFetching && !polling) || (refresh.isPending && refresh.variables === target);
+  const data = searching || failed ? undefined : query.data;
   const list: CandidateList | null = data?.kind === "candidates" ? data : null;
   const network = useMobilePolicy();
   const allowProbe = !network.metered || (network.allowed && network.probe);
-  const probe = useSourceProbe(pending ? null : target, list?.candidates, allowProbe ? settings?.general.autoProbe : undefined);
+  // 自动测速等全部来源返回后再开始，避免每补进一批资源就重新测一遍
+  const probe = useSourceProbe(pending ? null : target, list?.candidates, allowProbe ? settings?.general.autoProbe : undefined, !!list && !list.pending);
   const start = useMutation<StreamStart, AppError, Candidate, typeof target>({
     onMutate: () => target,
     mutationFn: (c) => {
@@ -263,7 +271,14 @@ export function SourcePicker() {
               {list.sources.length > 0 && ` · ${t("online.sourcesOk", { ok: list.sources.filter((s) => s.ok).length, total: list.sources.length })}`}
             </p>
           )}
-          {list && list.candidates.length > 0 && allowProbe && settings?.general.autoProbe != null && (
+          {list && list.status !== "searching" && list.sources.some((s) => s.pending) && (
+            <p role="status" className="mt-1 flex items-center gap-1.5 text-xs text-fg-subtle">
+              <Loader2 aria-hidden className="size-3 shrink-0 animate-spin motion-reduce:animate-none" />
+              {t("online.searchingMore", { count: list.sources.filter((s) => s.pending).length })}
+            </p>
+          )}
+          {/* 还有来源在查时不提供手动测速：测速按完整列表进行，列表补全后再开始 */}
+          {list && !list.pending && list.candidates.length > 0 && allowProbe && settings?.general.autoProbe != null && (
             <ProbeToolbar probe={probe} auto={settings.general.autoProbe} busy={start.isPending} />
           )}
           <div className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain py-0.5 [scrollbar-gutter:stable] [overflow-anchor:none]">
@@ -272,14 +287,19 @@ export function SourcePicker() {
                 <Loader2 aria-hidden className="size-5 shrink-0 animate-spin text-accent motion-reduce:animate-none" />
                 {t(localId != null ? "online.openLocal" : "online.searchHint")}
               </div>
-            ) : query.isError ? (
-              <StatusBox tone="danger" text={query.error.message} action={<Button size="sm" variant="secondary" onClick={() => void query.refetch()}>{t("common.retry")}</Button>} />
+            ) : failed ? (
+              <StatusBox tone="danger" text={query.error?.message ?? ""} action={<Button size="sm" variant="secondary" onClick={() => void query.refetch()}>{t("common.retry")}</Button>} />
             ) : data?.kind === "libraryOnly" ? (
               <StatusBox text={t("online.libraryOnly")} />
             ) : list ? (
               <>
                 {list.sources.length === 0 ? (
                   <StatusBox text={t("online.noSources")} />
+                ) : list.status === "searching" ? (
+                  <div role="status" className="flex items-center gap-3 py-6 text-sm text-fg-muted">
+                    <Loader2 aria-hidden className="size-5 shrink-0 animate-spin text-accent motion-reduce:animate-none" />
+                    {t("online.searching")}
+                  </div>
                 ) : list.status === "allFailed" ? (
                   <StatusBox tone="danger" text={t("online.allFailed")} action={<Button size="sm" variant="secondary" onClick={refreshSources}>{t("common.retry")}</Button>} />
                 ) : list.status === "empty" ? (
@@ -287,7 +307,7 @@ export function SourcePicker() {
                 ) : list.status === "partial" ? (
                   <p className="mb-2 flex items-center gap-1.5 rounded-md bg-warning/10 px-3 py-2 text-xs text-warning">
                     <AlertTriangle className="size-3.5 shrink-0" />
-                    {t("online.partial", { names: list.sources.filter((s) => !s.ok).map((s) => s.name).join("、") })}
+                    {t("online.partial", { names: list.sources.filter((s) => !s.ok && !s.pending).map((s) => s.name).join("、") })}
                   </p>
                 ) : null}
                 <ul ref={probe.listRef} onPointerDownCapture={probe.holdOrder} className="relative isolate flex flex-col gap-2">

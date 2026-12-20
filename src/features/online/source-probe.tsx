@@ -40,7 +40,8 @@ function sortedIds(rows: Candidate[], snapshot: ProbeSnapshot | null, mode: Sort
   return [...rows].sort((a, b) => score(b) - score(a)).map(row => row.id);
 }
 
-export function useSourceProbe(target: EpisodeRef | null, rows: Candidate[] | undefined, auto: boolean | undefined) {
+/** `settled`：候选列表已查完整；自动测速等它为真才开始，列表还在补全时不反复重测 */
+export function useSourceProbe(target: EpisodeRef | null, rows: Candidate[] | undefined, auto: boolean | undefined, settled = true) {
   const [snapshot, setSnapshot] = useState<ProbeSnapshot | null>(null);
   const [running, setRunning] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -98,11 +99,12 @@ export function useSourceProbe(target: EpisodeRef | null, rows: Candidate[] | un
     void receive(ipc.startSourceProbe(target.animeId, target.episodeKey, clientId, all, job.id, isDesktopLocal() || !remuxMkv));
   }
 
+  const settledRows = settled ? rows : undefined;
   useEffect(() => {
     setMode("smart");
     setSnapshot(null);
     setFailed(false);
-    if (!target || !rows?.length || auto == null) return;
+    if (!target || !settledRows?.length || auto == null) return;
     const start = auto ? window.setTimeout(() => begin(false), 0) : undefined;
     window.addEventListener("pagehide", cancel);
     return () => {
@@ -110,7 +112,7 @@ export function useSourceProbe(target: EpisodeRef | null, rows: Candidate[] | un
       window.removeEventListener("pagehide", cancel);
       cancel();
     };
-  }, [target, rows, auto]);
+  }, [target, settledRows, auto]);
 
   const order = sortedIds(rows ?? [], snapshot, mode);
   const { listRef, holdOrder, displayed } = useRankMotion(order, target);
@@ -144,7 +146,8 @@ function useRankMotion(order: string[], target: EpisodeRef | null) {
     };
   }, [target]);
 
-  const displayed = held && held.length === order.length && held.every(id => order.includes(id)) ? held : order;
+  // While pressed, rows that arrive from a still-running search go to the end instead of reordering.
+  const displayed = held ? [...held.filter(id => order.includes(id)), ...order.filter(id => !held.includes(id))] : order;
   useLayoutEffect(() => {
     const list = listRef.current;
     const before = previous.current;

@@ -1291,6 +1291,8 @@
     "allFailed": "所有资源站都查询失败，请检查网络或代理设置后重试。",
     "empty": "暂时没有找到能对应这一集的资源。",
     "partial": "部分来源查询失败（{{names}}），结果可能不全",
+    "searching": "正在查询资源站，查到的版本会陆续列出。",
+    "searchingMore": "还有 {{count}} 个来源在查询，新结果会补进列表",
     "customFeed": "自定义 RSS",
     "recommended": "推荐",
     "batch": "合集 {{from}}–{{to}}",

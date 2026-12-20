@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
+use tokio::sync::watch;
 
 use crate::config::{Resolution, Settings, SubtitleLanguage};
 use crate::core::host::Host;
@@ -20,10 +20,16 @@ use crate::library::progress::{EpisodeKey, EpisodeKind};
 use crate::providers::release_parser::PARSER_VERSION;
 use crate::subscription::service::{FoundRelease, OnlineSearch, SourceReport, SubscriptionService};
 
-/// 查询结果的缓存时长：选源面板反复打开、切集不重复请求资源站
+/// 查询结果的缓存时长（从全部来源返回时算起）：选源面板反复打开、切集不重复请求资源站
 const CACHE_TTL: Duration = Duration::from_secs(10 * 60);
-/// 一次查询的总时限（各站点另有独立超时）
+/// 一次查询的总时限（各来源另有独立超时）；到时仍未返回的来源按失败处理
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// 首次打开选源时最多等多久：到时先返回已查到的结果，其余来源在后台继续查，前端轮询补进列表。
+/// 默认 3 秒，可通过 `ANINEST_ONLINE_SOURCE_TIMEOUT_SECS`（1..=60）调整以适应慢速网络或 NAS
+fn first_wait() -> Duration {
+    crate::subscription::service::online_source_wait()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +82,8 @@ pub enum CandidateStatus {
     AllFailed,
     /// 查询成功，但没有能解释为本集的资源
     Empty,
+    /// 还没有可选资源，仍有来源在查询
+    Searching,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,15 +94,46 @@ pub struct CandidateList {
     pub sources: Vec<SourceReport>,
     /// 结果快照的时间（Unix 秒）：界面据此显示「x 分钟前查询」并提供刷新
     pub fetched_at: i64,
+    /// 还有来源在后台查询：界面继续轮询，把新查到的资源补进列表
+    pub pending: bool,
 }
 
-struct Snapshot {
-    at: Instant,
+/// 一次查询目前的进度；查询在后台运行，每返回一个来源更新一次
+#[derive(Clone, Default)]
+struct Progress {
+    /// 最近一次更新的时间（Unix 秒）
     fetched_at: i64,
-    search: OnlineSearch,
+    search: Option<OnlineSearch>,
+    /// 全部来源都已返回（或查询失败）
+    done: Option<Instant>,
+    error: Option<Arc<AppError>>,
 }
 
-type Slot = Arc<Mutex<Option<Snapshot>>>;
+/// 一部番正在进行或已完成的查询
+struct Run {
+    started: Instant,
+    rx: watch::Receiver<Progress>,
+    task: tokio::task::AbortHandle,
+}
+
+impl Run {
+    /// 能否继续用：还在查，或已查完、没出错且未过期
+    fn usable(&self) -> bool {
+        let p = self.rx.borrow();
+        match p.done {
+            None => !self.task.is_finished(),
+            Some(at) => p.error.is_none() && at.elapsed() < CACHE_TTL,
+        }
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+type Slot = Arc<std::sync::Mutex<Option<Run>>>;
 
 fn cache() -> &'static std::sync::Mutex<HashMap<String, Slot>> {
     static CACHE: OnceLock<std::sync::Mutex<HashMap<String, Slot>>> = OnceLock::new();
@@ -114,8 +153,61 @@ fn cache_key(settings: &Settings, anime_id: i64, custom_feed: Option<&str>) -> S
     format!("{anime_id}:{PARSER_VERSION}:{digest}")
 }
 
-/// 取一部番的查询快照：缓存有效时直接用；同一番的并发请求等第一个完成后共用结果
-async fn snapshot(host: &Host, anime_id: i64, refresh: bool) -> AppResult<(i64, OnlineSearch)> {
+/// 等到什么程度再返回
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// 查询开始后最多等 `first_wait()`，之后有什么返回什么（还在查的来源标为查询中）
+    First,
+    /// 等全部来源返回
+    Complete,
+}
+
+/// 在后台开始一次查询
+fn start(host: &Host, settings: Settings, anime_id: i64) -> Run {
+    let (tx, rx) = watch::channel(Progress::default());
+    let host = host.clone();
+    let task = tokio::spawn(async move {
+        let svc = SubscriptionService::live(&host);
+        let mut publish = |search: &OnlineSearch| {
+            tx.send_modify(|p| {
+                p.fetched_at = chrono::Utc::now().timestamp();
+                p.search = Some(search.clone());
+            });
+        };
+        let run = svc.online_search(&host.custom_rss, &host.sites, &host.bangumi, &settings, anime_id, &mut publish);
+        let result = tokio::select! {
+            r = tokio::time::timeout(SEARCH_TIMEOUT, run) => r,
+            () = host.cancel_token().cancelled() => return,
+        };
+        tx.send_modify(|p| {
+            p.fetched_at = chrono::Utc::now().timestamp();
+            p.done = Some(Instant::now());
+            match result {
+                Ok(Ok(search)) => p.search = Some(search),
+                Ok(Err(e)) => p.error = Some(Arc::new(e)),
+                // 总时限到了：已返回的结果照用，没返回的来源按失败处理
+                Err(_) => match p.search.as_mut() {
+                    Some(search) => {
+                        search.pending = false;
+                        for s in search.sources.iter_mut().filter(|s| s.pending) {
+                            s.pending = false;
+                        }
+                    }
+                    None => p.error = Some(Arc::new(AppError::Network("查询资源超时，请稍后重试".into()))),
+                },
+            }
+        });
+    });
+    Run {
+        started: Instant::now(),
+        rx,
+        task: task.abort_handle(),
+    }
+}
+
+/// 取一部番的查询结果。查询在后台运行，同一番的请求共用：
+/// 首次请求最多等 `first_wait()`，之后的请求（前端轮询）直接返回当前进度；`refresh` 放弃旧结果重新查
+async fn snapshot(host: &Host, anime_id: i64, refresh: bool, wait: Wait) -> AppResult<(i64, OnlineSearch)> {
     let settings = host.settings.read().await.clone();
     let custom: Option<(Option<String>,)> = sqlx::query_as("SELECT custom_feed_url FROM subscription WHERE anime_id = ? AND draft = 0")
         .bind(anime_id)
@@ -123,29 +215,64 @@ async fn snapshot(host: &Host, anime_id: i64, refresh: bool) -> AppResult<(i64, 
         .await?;
     let key = cache_key(&settings, anime_id, custom.and_then(|c| c.0).as_deref());
     let slot = cache().lock().unwrap_or_else(|p| p.into_inner()).entry(key).or_default().clone();
-    let mut guard = slot.lock().await;
-    if let Some(s) = guard.as_ref().filter(|s| !refresh && s.at.elapsed() < CACHE_TTL) {
-        return Ok((s.fetched_at, s.search.clone()));
+    let mut refresh = refresh;
+    // 等待中的查询被刷新替换时，改跟新的那次
+    for _ in 0..3 {
+        let (started, mut rx) = {
+            let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
+            if refresh || !guard.as_ref().is_some_and(Run::usable) {
+                *guard = Some(start(host, settings.clone(), anime_id));
+            }
+            let run = guard.as_ref().expect("刚放入查询");
+            (run.started, run.rx.clone())
+        };
+        refresh = false;
+        let limit = started + first_wait();
+        loop {
+            {
+                let p = rx.borrow_and_update();
+                if p.done.is_some() {
+                    if let Some(e) = &p.error {
+                        return Err(e.replicate());
+                    }
+                    if let Some(search) = &p.search {
+                        return Ok((p.fetched_at, search.clone()));
+                    }
+                }
+                if wait == Wait::First
+                    && Instant::now() >= limit
+                    && let Some(search) = &p.search
+                {
+                    return Ok((p.fetched_at, search.clone()));
+                }
+            }
+            let changed = match wait {
+                Wait::First if Instant::now() < limit => match tokio::time::timeout_at(limit.into(), rx.changed()).await {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                },
+                _ => rx.changed().await,
+            };
+            if changed.is_err() {
+                break;
+            }
+        }
     }
-    let svc = SubscriptionService::live(host);
-    let search = tokio::time::timeout(
-        SEARCH_TIMEOUT,
-        svc.online_search(&host.custom_rss, &host.sites, &host.bangumi, &settings, anime_id),
-    )
-    .await
-    .map_err(|_| AppError::Network("查询资源超时，请稍后重试".into()))??;
-    let fetched_at = chrono::Utc::now().timestamp();
-    *guard = Some(Snapshot {
-        at: Instant::now(),
-        fetched_at,
-        search: search.clone(),
-    });
-    Ok((fetched_at, search))
+    Err(AppError::Network("查询资源失败，请稍后重试".into()))
 }
 
-/// 查询一集的候选资源
+/// 查询一集的候选资源：首次最多等 `first_wait()`，未返回的来源在后台继续查（`pending`），再次调用取最新进度
 pub async fn episode_candidates(host: &Host, anime_id: i64, key: &EpisodeKey, refresh: bool) -> AppResult<CandidateList> {
-    let (fetched_at, search) = snapshot(host, anime_id, refresh).await?;
+    candidates_with(host, anime_id, key, refresh, Wait::First).await
+}
+
+/// 查询一集的候选资源，等全部来源返回（测速按完整列表挑选）
+pub async fn episode_candidates_complete(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<CandidateList> {
+    candidates_with(host, anime_id, key, false, Wait::Complete).await
+}
+
+async fn candidates_with(host: &Host, anime_id: i64, key: &EpisodeKey, refresh: bool, wait: Wait) -> AppResult<CandidateList> {
+    let (fetched_at, search) = snapshot(host, anime_id, refresh, wait).await?;
     let settings = host.settings.read().await.clone();
     let mut candidates: Vec<Candidate> = search
         .releases
@@ -161,7 +288,17 @@ pub async fn episode_candidates(host: &Host, anime_id: i64, key: &EpisodeKey, re
     rank(&mut candidates, &settings);
     let any_ok = search.sources.iter().any(|s| s.ok);
     let all_ok = search.sources.iter().all(|s| s.ok);
-    let status = if !any_ok {
+    let any_failed = search.sources.iter().any(|s| !s.ok && !s.pending);
+    // 只看资源来源：来源都已返回、只剩 Bangumi 章节在查时照常给出结论，`pending` 仍让界面继续取更新
+    let status = if search.sources.iter().any(|s| s.pending) {
+        if candidates.is_empty() {
+            CandidateStatus::Searching
+        } else if any_failed {
+            CandidateStatus::Partial
+        } else {
+            CandidateStatus::Ok
+        }
+    } else if !any_ok {
         CandidateStatus::AllFailed
     } else if candidates.is_empty() {
         if all_ok { CandidateStatus::Empty } else { CandidateStatus::Partial }
@@ -175,13 +312,15 @@ pub async fn episode_candidates(host: &Host, anime_id: i64, key: &EpisodeKey, re
         candidates,
         sources: search.sources,
         fetched_at,
+        pending: search.pending,
     })
 }
 
 /// 创建在线会话前按候选 ID 取回资源（服务端二次验证：候选必须属于当前宿主上这部番这一集的查询结果）
 pub async fn resolve(host: &Host, anime_id: i64, key: &EpisodeKey, candidate_id: &str) -> AppResult<FoundRelease> {
-    for refresh in [false, true] {
-        let (_, search) = snapshot(host, anime_id, refresh).await?;
+    // 先看当前结果（可能还在查）；没有就等全部来源返回再找；仍没有再重新查一次
+    for (refresh, wait) in [(false, Wait::First), (false, Wait::Complete), (true, Wait::Complete)] {
+        let (_, search) = snapshot(host, anime_id, refresh, wait).await?;
         if let Some(r) = search
             .releases
             .into_iter()
@@ -483,6 +622,75 @@ mod tests {
         rank(&mut again, &Settings::default());
         assert_eq!(again[0].id, list[0].id, "排序稳定");
     }
+    #[tokio::test]
+    async fn first_lookup_returns_early_and_keeps_searching_in_background() {
+        use crate::providers::sites::{Site, SiteKind};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let h = crate::commands::subscription::tests::host(tmp.path()).await;
+        let anime_id = 990_001;
+        sqlx::query("INSERT INTO anime (id, name, name_cn) VALUES (?, 'Fixture', 'Fixture')")
+            .bind(anime_id)
+            .execute(&h.db)
+            .await
+            .unwrap();
+        let fast = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // 接受连接但不应答：一直没返回的站点；记下连接数判断是否重新查询
+        let slow = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = |id: &str, listener: &TcpListener| Site {
+            id: id.into(),
+            name: id.into(),
+            kind: SiteKind::Search,
+            url: format!("http://{}/rss/search/{{keyword}}", listener.local_addr().unwrap()),
+            original_name: false,
+            enabled: true,
+        };
+        h.settings.write().await.subscription.sites = vec![site("stalled", &slow), site("quick", &fast)];
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = fast.accept().await {
+                let rss = r#"<rss><channel><item><title>Fixture - 01</title><enclosure url="https://example.org/1.torrent" type="application/x-bittorrent"/></item></channel></rss>"#;
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{rss}", rss.len());
+                let _ = stream.write_all(response.as_bytes()).await;
+            }
+        });
+        let stalled = Arc::new(AtomicUsize::new(0));
+        let count = stalled.clone();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = slow.accept().await {
+                count.fetch_add(1, Ordering::SeqCst);
+                held.push(stream);
+            }
+        });
+        let key = EpisodeKey::main(1);
+
+        let t = Instant::now();
+        let list = episode_candidates(&h, anime_id, &key, false).await.unwrap();
+        assert!(t.elapsed() < first_wait() + Duration::from_secs(2), "到时先返回，不等卡住的站点");
+        assert!(list.pending);
+        let report = |l: &CandidateList, id: &str| l.sources.iter().find(|s| s.site.as_deref() == Some(id)).cloned().unwrap();
+        assert!(report(&list, "quick").ok);
+        assert!(report(&list, "stalled").pending && !report(&list, "stalled").ok);
+        assert_ne!(list.status, CandidateStatus::AllFailed, "还在查的来源不算失败");
+        let requests = stalled.load(Ordering::SeqCst);
+        assert!(requests > 0);
+
+        // 轮询直接返回当前进度，不重新请求资源站
+        let t = Instant::now();
+        let again = episode_candidates(&h, anime_id, &key, false).await.unwrap();
+        assert!(t.elapsed() < Duration::from_millis(500));
+        assert!(again.pending);
+        assert_eq!(stalled.load(Ordering::SeqCst), requests);
+
+        // 刷新放弃旧查询重新查
+        let _ = episode_candidates(&h, anime_id, &key, true).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(stalled.load(Ordering::SeqCst) > requests);
+    }
+
     #[test]
     fn special_episode_number_matches_exactly() {
         let k = EpisodeKey::parse("sp:1").unwrap();
