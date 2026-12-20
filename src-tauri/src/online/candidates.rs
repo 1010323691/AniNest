@@ -651,9 +651,12 @@ mod tests {
         h.settings.write().await.subscription.sites = vec![site("stalled", &slow), site("quick", &fast)];
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = fast.accept().await {
+                // 先读完请求再应答：Windows 上未读请求就关闭连接会发 RST，客户端收不到响应
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut [0; 4096]).await;
                 let rss = r#"<rss><channel><item><title>Fixture - 01</title><enclosure url="https://example.org/1.torrent" type="application/x-bittorrent"/></item></channel></rss>"#;
                 let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{rss}", rss.len());
                 let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
             }
         });
         let stalled = Arc::new(AtomicUsize::new(0));
