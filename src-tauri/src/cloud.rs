@@ -149,7 +149,17 @@ async fn session(db: &SqlitePool, base: &str) -> Option<Session> {
 }
 
 async fn session_locked(db: &SqlitePool, base: &str, cache: &mut Option<Option<String>>) -> Option<Session> {
-    let record = load::<AccountRecord>(db, ACCOUNT_KEY).await.filter(|a| a.base_url == base)?;
+    let record = load::<AccountRecord>(db, ACCOUNT_KEY).await?;
+    if record.base_url != base {
+        // 换了服务地址：旧地址的账号已不可用；桌面版顺手去掉旧版本留在库里的明文令牌
+        if SESSION_IN_SECURE_STORE
+            && record.token.is_some()
+            && let Err(e) = remove(db, ACCOUNT_KEY).await
+        {
+            tracing::warn!(error = %e, "从数据库移除旧登录令牌失败");
+        }
+        return None;
+    }
     if !SESSION_IN_SECURE_STORE {
         return record.token.map(|token| Session { token, user: record.user });
     }
