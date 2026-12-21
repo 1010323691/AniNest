@@ -96,6 +96,7 @@ pub fn unmask(submitted: &str, current: &str) -> String {
 
 const PROXY_ACCOUNT: &str = "proxy-password";
 const NOTIFICATION_ACCOUNT: &str = "notification-secrets";
+const CLOUD_SESSION_ACCOUNT: &str = "cloud-session";
 
 #[cfg(all(feature = "desktop", not(target_os = "android")))]
 fn remote_session_account(profile_id: &str) -> String {
@@ -116,6 +117,15 @@ pub fn load_notification_secrets() -> Option<String> {
 
 pub fn store_notification_secrets(secrets: Option<&str>) -> crate::core::AppResult<()> {
     store::set(NOTIFICATION_ACCOUNT, secrets).map_err(|e| crate::core::AppError::Platform(format!("无法写入系统凭据存储：{e}")))
+}
+
+/// AniNest 云服务登录令牌（桌面本地版，见 `cloud.rs`）
+pub fn load_cloud_session() -> Option<String> {
+    store::get(CLOUD_SESSION_ACCOUNT)
+}
+
+pub fn store_cloud_session(token: Option<&str>) -> crate::core::AppResult<()> {
+    store::set(CLOUD_SESSION_ACCOUNT, token).map_err(|e| crate::core::AppError::Platform(format!("无法写入系统凭据存储：{e}")))
 }
 
 /// 远程客户端会话令牌：按连接配置 ID 独立存储于系统钥匙串，与本地模式凭据严格隔离
