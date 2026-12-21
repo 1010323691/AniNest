@@ -14,7 +14,7 @@
 
 登录状态不过期，只有退出或服务端吊销才失效。登录令牌放在请求头 `Authorization: Bearer <令牌>`，同时仍带设备令牌。
 
-- `POST /v1/auth/register` `{email, password, displayName}`：密码 8–128 字符，昵称 1–20 字符；邮箱已注册返回 409 `email_taken`；昵称含屏蔽词或保留词（如「官方」「管理员」「AniNest」）返回 400 `name_not_allowed`；每个 IP 每天注册有上限，超出返回 429 `rate_limited`。
+- `POST /v1/auth/register` `{email, password, displayName}`：密码 8–128 字符，昵称 1–20 字符；邮箱已注册返回 409 `email_taken`；每个 IP 每天注册有上限，超出返回 429 `rate_limited`。
 - `POST /v1/auth/login` `{email, password}`：密码不对返回 401 `invalid_credentials`；同一邮箱在同一 IP 尝试过多返回 429 `rate_limited`。
 - 两者都返回 `{"token": "<登录令牌>", "user": {"id", "email", "displayName"}}`，并把这台设备记为该账号登录中。
 - `POST /v1/auth/logout` 吊销当前登录令牌，返回 204。

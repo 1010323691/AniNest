@@ -367,7 +367,6 @@ fn error_key(code: &str) -> Option<&'static str> {
     Some(match code {
         "email_taken" => "cloudEmailTaken",
         "invalid_credentials" => "cloudInvalidCredentials",
-        "name_not_allowed" => "cloudNameNotAllowed",
         "banned" => "cloudBanned",
         "rate_limited" => "cloudRateLimited",
         "session_invalid" => "cloudSessionInvalid",

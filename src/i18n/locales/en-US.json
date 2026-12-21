@@ -1079,7 +1079,6 @@
     "cloudLoginRequired": "Sign in to your AniNest account to post danmaku",
     "cloudEmailTaken": "This email is already registered. Sign in instead",
     "cloudInvalidCredentials": "Incorrect email or password",
-    "cloudNameNotAllowed": "This nickname is not allowed. Try another one",
     "cloudBanned": "This account is banned and cannot post danmaku",
     "cloudRateLimited": "Too many attempts. Please try again later",
     "cloudSessionInvalid": "Your session has expired. Please sign in again",

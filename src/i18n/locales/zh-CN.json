@@ -1079,7 +1079,6 @@
     "cloudLoginRequired": "登录 AniNest 账号后才能发弹幕",
     "cloudEmailTaken": "这个邮箱已经注册过了，请直接登录",
     "cloudInvalidCredentials": "邮箱或密码不正确",
-    "cloudNameNotAllowed": "这个昵称不能使用，请换一个",
     "cloudBanned": "账号已被封禁，不能发弹幕",
     "cloudRateLimited": "操作太频繁，请稍后再试",
     "cloudSessionInvalid": "登录已失效，请重新登录",
