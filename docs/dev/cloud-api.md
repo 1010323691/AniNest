@@ -1,6 +1,6 @@
 # AniNest 云服务接口（v1）
 
-服务端闭源，本文是客户端使用的公开接口。所有响应为 JSON；错误为 `{"error": {"code", "message"}}`。客户端遇到任何失败都应降级，不影响本地功能。
+服务端闭源，本文是客户端使用的公开接口。所有响应为 JSON；错误为 `{"error": {"code", "message"}}`。客户端遇到任何失败都应降级，不影响本地功能。客户端按 `code` 显示本地化文案（`errors.cloud*`），未知错误码按状态码给通用提示。客户端不跟随重定向，3xx 按失败处理。
 
 ## 设备
 
@@ -14,8 +14,8 @@
 
 登录状态不过期，只有退出或服务端吊销才失效。登录令牌放在请求头 `Authorization: Bearer <令牌>`，同时仍带设备令牌。
 
-- `POST /v1/auth/register` `{email, password, displayName}`：密码 8–128 字符，昵称 1–20 字符；邮箱已注册返回 409 `email_taken`。
-- `POST /v1/auth/login` `{email, password}`：密码不对返回 401 `invalid_credentials`。
+- `POST /v1/auth/register` `{email, password, displayName}`：密码 8–128 字符，昵称 1–20 字符；邮箱已注册返回 409 `email_taken`；每个 IP 每天注册有上限，超出返回 429 `rate_limited`。
+- `POST /v1/auth/login` `{email, password}`：密码不对返回 401 `invalid_credentials`；同一邮箱在同一 IP 尝试过多返回 429 `rate_limited`。
 - 两者都返回 `{"token": "<登录令牌>", "user": {"id", "email", "displayName"}}`，并把这台设备记为该账号登录中。
 - `POST /v1/auth/logout` 吊销当前登录令牌，返回 204。
 - `GET /v1/me` 返回当前账号。登录令牌无效时返回 401 `session_invalid`（区别于设备令牌无效的 `unauthorized`）。
@@ -29,7 +29,7 @@
 - 返回 `{"status": "ok" | "unmatched" | "unconfigured" | "failed", "comments": [{"time": 秒, "mode": 1|4|5, "color": 0xRRGGBB, "text": "…", "source": "dandan" | "aninest", "id"?, "user"?}]}`。`aninest` 是平台用户弹幕，带编号与发送者昵称。
 - `status` 只描述弹弹play部分；平台用户弹幕总是合并在 `comments` 里。`unconfigured`、`failed` 且没有任何弹幕时，客户端用本机旧副本或其他来源。
 
-`POST /v1/danmaku/{subjectId}/{episodeKey}`（需要登录）发平台弹幕，请求 `{time, mode, color, text, clientId}`，`clientId` 为客户端生成的 UUID，重试时不重复保存。返回保存后的那条弹幕。先发后管：所有人立即可见，管理员可下架；被封禁的账号返回 403 `banned`，其弹幕对所有人隐藏。按账号限流。
+`POST /v1/danmaku/{subjectId}/{episodeKey}`（需要登录）发平台弹幕，请求 `{time, mode, color, text, clientId}`，`clientId` 为客户端生成的 UUID，重试时不重复保存。返回保存后的那条弹幕。先发后管：所有人立即可见，管理员可下架；被封禁的账号返回 403 `banned`，其弹幕对所有人隐藏。按账号限流。今天发的弹幕已达上限返回 403 `daily_limit`；这一集发的弹幕已够多返回 403 `episode_limit`；同一 `clientId` 用于另一集返回 409 `client_id_reused`（客户端缺陷，按通用失败提示）。命中屏蔽词的弹幕照常返回成功，由服务端静默隐藏。
 
 ## 健康检查
 

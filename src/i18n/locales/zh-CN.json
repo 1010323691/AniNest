@@ -338,7 +338,9 @@
       "logout": "退出登录",
       "welcome": "欢迎，{{name}}",
       "notSignedIn": "未登录",
-      "group": "账号"
+      "group": "账号",
+      "passwordConfirm": "再次输入密码",
+      "passwordMismatch": "两次输入的密码不一致"
     }
   },
   "anime": {
@@ -819,7 +821,8 @@
         "bottom": "置底"
       },
       "loginPrompt": "登录 AniNest 账号后才能发弹幕，发出的弹幕其他观众都能看到。",
-      "loginGo": "去登录"
+      "loginGo": "去登录",
+      "cloudFallback": "云服务暂不可用，仅保存在本机"
     },
     "play": "播放",
     "playEp": "播放第 {{n}} 集",
@@ -1073,7 +1076,20 @@
     "authNotSet": "尚未设置访问密码",
     "onlineModeDownload": "在线追番模式下不新建资源库下载：如需下载入库，请到设置切回资源库模式",
     "savePathUnavailable": "保存位置暂时不可用：请检查磁盘或挂载后再继续",
-    "cloudLoginRequired": "登录 AniNest 账号后才能发弹幕"
+    "cloudLoginRequired": "登录 AniNest 账号后才能发弹幕",
+    "cloudEmailTaken": "这个邮箱已经注册过了，请直接登录",
+    "cloudInvalidCredentials": "邮箱或密码不正确",
+    "cloudBanned": "账号已被封禁，不能发弹幕",
+    "cloudRateLimited": "操作太频繁，请稍后再试",
+    "cloudSessionInvalid": "登录已失效，请重新登录",
+    "cloudDailyLimit": "今天发的弹幕已达上限，明天再来吧",
+    "cloudEpisodeLimit": "这一集发的弹幕已经够多了",
+    "cloudRequestFailed": "云服务没有接受这次请求（{{status}}），请稍后再试",
+    "cloudServerError": "云服务暂时出了问题，请稍后再试",
+    "cloudUnreachable": "连不上 AniNest 云服务，请检查网络后再试",
+    "cloudUnavailable": "这个版本不提供 AniNest 账号",
+    "cloudPasswordLength": "密码需要 8–128 个字符",
+    "cloudNameLength": "昵称需要 1–20 个字"
   },
   "auth": {
     "loadFailed": "连不上 AniNest 服务，请稍后重试。",

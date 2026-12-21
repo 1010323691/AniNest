@@ -20,8 +20,10 @@ use crate::library::progress::{EpisodeKey, EpisodeKind};
 const MAX_TEXT_CHARS: usize = 100;
 const HOUR: i64 = 3600;
 const DAY: i64 = 24 * HOUR;
-/// 云服务的弹幕本机只缓存 5 分钟：服务端已按弹弹play口径缓存，平台用户弹幕要尽快看到；本机副本主要用于离线回退
-const CLOUD_TTL: i64 = 5 * 60;
+/// 云服务的弹幕本机缓存半小时（ADR 0012）：弹幕一集只在打开时取一次，播放页对同一集本就缓存 10 分钟，
+/// 再短只会在短时间内重开同一集时多发请求；自己发弹幕后会立即作废这份缓存，刚发的照样看得到。
+/// 云服务不可达时用本机旧副本
+const CLOUD_TTL: i64 = 30 * 60;
 
 /// 弹幕来源：播放页据此给平台用户的弹幕加标识
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

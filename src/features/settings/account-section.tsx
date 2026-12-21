@@ -11,10 +11,18 @@ import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import { SettingRow, SettingsSection } from "./components";
 
-/** 云服务状态：没接入云服务的版本（自部署）不显示账号相关内容 */
+/**
+ * 云服务状态：没接入云服务的版本（自部署）不显示账号相关内容。
+ * 心跳或发弹幕可能在后台清掉失效的登录，所以挂载与窗口回到前台时重读（只读本机记录，不发网络请求）
+ */
 export function useCloudStatus() {
-  return useQuery({ queryKey: queryKeys.cloudStatus, queryFn: ipc.cloudStatus, staleTime: Infinity, retry: false });
+  return useQuery({ queryKey: queryKeys.cloudStatus, queryFn: ipc.cloudStatus, staleTime: 0, refetchOnWindowFocus: true, retry: false });
 }
+
+/** 与云服务接口一致的长度限制 */
+const PASSWORD_MIN = 8;
+const PASSWORD_MAX = 128;
+const NAME_MAX = 20;
 
 /**
  * AniNest 账号（ADR 0012）：可选登录，登录状态不过期。目前只有发弹幕需要登录，
@@ -28,6 +36,7 @@ export function AccountSection() {
   const [mode, setMode] = useState<"login" | "register">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,11 +53,20 @@ export function AccountSection() {
 
   const submit = async () => {
     if (busy) return;
+    if (mode === "register") {
+      // 按字符计数，与后端和服务端一致
+      const n = [...name.trim()].length;
+      const p = [...password].length;
+      if (password !== confirm) return setError(t("settings.account.passwordMismatch"));
+      if (p < PASSWORD_MIN || p > PASSWORD_MAX) return setError(t("errors.cloudPasswordLength"));
+      if (n < 1 || n > NAME_MAX) return setError(t("errors.cloudNameLength"));
+    }
     setBusy(true);
     setError(null);
     try {
       const user = mode === "login" ? await ipc.cloudLogin(email.trim(), password) : await ipc.cloudRegister(email.trim(), password, name.trim());
       setPassword("");
+      setConfirm("");
       await qc.invalidateQueries({ queryKey: queryKeys.cloudStatus });
       toast.success(t("settings.account.welcome", { name: user.displayName }));
     } catch (e) {
@@ -90,7 +108,8 @@ export function AccountSection() {
             type="password"
             autoComplete={mode === "login" ? "current-password" : "new-password"}
             required
-            minLength={mode === "register" ? 8 : undefined}
+            minLength={mode === "register" ? PASSWORD_MIN : undefined}
+            maxLength={PASSWORD_MAX}
             aria-label={t("settings.account.password")}
             placeholder={mode === "register" ? t("settings.account.passwordNew") : t("settings.account.password")}
             value={password}
@@ -98,7 +117,23 @@ export function AccountSection() {
             className="h-9 mobile:h-11 mobile:text-base"
           />
           {mode === "register" && (
-            <Input required maxLength={20} aria-label={t("settings.account.name")} placeholder={t("settings.account.name")} value={name} onChange={(e) => setName(e.currentTarget.value)} className="h-9 mobile:h-11 mobile:text-base" />
+            <Input
+              type="password"
+              autoComplete="new-password"
+              required
+              maxLength={PASSWORD_MAX}
+              aria-label={t("settings.account.passwordConfirm")}
+              placeholder={t("settings.account.passwordConfirm")}
+              value={confirm}
+              onChange={(e) => {
+                setConfirm(e.currentTarget.value);
+                setError(null);
+              }}
+              className="h-9 mobile:h-11 mobile:text-base"
+            />
+          )}
+          {mode === "register" && (
+            <Input required maxLength={NAME_MAX} aria-label={t("settings.account.name")} placeholder={t("settings.account.name")} value={name} onChange={(e) => setName(e.currentTarget.value)} className="h-9 mobile:h-11 mobile:text-base" />
           )}
           {error && (
             <p role="alert" className="text-[13px] text-danger">
@@ -114,6 +149,7 @@ export function AccountSection() {
               className="text-[13px] text-accent hover:underline"
               onClick={() => {
                 setMode(mode === "login" ? "register" : "login");
+                setConfirm("");
                 setError(null);
               }}
             >

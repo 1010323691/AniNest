@@ -31,6 +31,7 @@ import { danmakuEpisodeKey, useDanmaku } from "../danmaku/use-danmaku";
 import type { DanmakuMode } from "../danmaku/danmaku-layout";
 import { DanmakuComposer } from "../danmaku/danmaku-composer";
 import { DanmakuLoginPrompt } from "../danmaku/danmaku-login-prompt";
+import { useCloudStatus } from "../settings/account-section";
 import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
 import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
@@ -238,6 +239,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     setLoginPrompt(false);
     closeComposer();
   }, [closeComposer]);
+  // 接入云服务且提供账号的版本（服务端版为 false）：发出的弹幕退回只存本机时要告诉用户
+  const cloudAccounts = useCloudStatus().data?.available ?? false;
   const playback = usePlayback(library);
   useHlsJs(video, playback.hlsJs, () => {
     playback.hlsFailed();
@@ -535,6 +538,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const panelPushed = useRef(false);
   /** 触屏沉浸全屏（iPhone 强制横屏）也压一条记录：返回先退出全屏，和 App 播放器一致 */
   const fullPushed = useRef(false);
+  /** 发弹幕的登录提示（触屏）也压一条记录：返回键先关提示 */
+  const loginPushed = useRef(false);
+  const closeLoginRef = useRef(closeLoginPrompt);
+  closeLoginRef.current = closeLoginPrompt;
   /** 自己调 history.back / go 撤记录时，忽略随之而来的那次 popstate */
   const ignorePop = useRef(false);
   /** 后退 n 条自己压入的记录。播放页可能随即卸载、onPop 不在了，所以另挂一个一次性监听复位标志 */
@@ -578,6 +585,16 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     }
     setPanelState(next);
   };
+  // 登录提示打开时压记录；用按钮、Esc 或换集关掉时撤掉。返回键关掉的（onPop）和关闭播放页撤过的不再撤
+  useEffect(() => {
+    if (loginPrompt && open_ && touch && !loginPushed.current) {
+      window.history.pushState({ aninestPlayerLogin: true }, "");
+      loginPushed.current = true;
+    } else if (!loginPrompt && loginPushed.current) {
+      loginPushed.current = false;
+      goBack(1);
+    }
+  }, [loginPrompt, open_, touch]);
   // 竖屏面板渲染进视频下方区域
   const [lower, setLower] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -586,6 +603,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
       setPanelState(null);
       panelPushed.current = false;
       fullPushed.current = false;
+      loginPushed.current = false;
     }
   }, [open_]);
   useEffect(() => {
@@ -604,6 +622,11 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     const onPop = () => {
       if (ignorePop.current) {
         ignorePop.current = false;
+        return;
+      }
+      if (loginPushed.current) {
+        loginPushed.current = false;
+        closeLoginRef.current();
         return;
       }
       if (useSourcePicker.getState().target) {
@@ -803,10 +826,11 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   };
   /** 撤掉播放页与面板压入的历史记录；then：撤完之后再做的事（如跳到番剧详情） */
   const unwindHistory = (then?: () => void) => {
-    const n = (historyPushed.current ? 1 : 0) + (panelPushed.current ? 1 : 0) + (fullPushed.current ? 1 : 0);
+    const n = (historyPushed.current ? 1 : 0) + (panelPushed.current ? 1 : 0) + (fullPushed.current ? 1 : 0) + (loginPushed.current ? 1 : 0);
     historyPushed.current = false;
     panelPushed.current = false;
     fullPushed.current = false;
+    loginPushed.current = false;
     if (!n) return then?.();
     goBack(n, then);
   };
@@ -874,8 +898,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     const v = video.current;
     if (!v) return false;
     try {
-      await danmaku.send({ time: v.currentTime, mode, color, text });
+      const saved = await danmaku.send({ time: v.currentTime, mode, color, text });
       if (!danmakuPrefs.enabled) danmakuPrefs.set({ enabled: true });
+      // 已登录却只存了本机：云服务暂不可用，退回了本机保存（服务端版本就只存本机，不提示）
+      if (saved?.source === "local" && cloudAccounts) toast.info(t("player.danmaku.cloudFallback"));
       return true;
     } catch (e) {
       // 接入云服务的版本要登录才能发：收起输入条，提示去设置页登录

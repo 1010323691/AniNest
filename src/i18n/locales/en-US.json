@@ -338,7 +338,9 @@
       "logout": "Sign out",
       "welcome": "Welcome, {{name}}",
       "notSignedIn": "Not signed in",
-      "group": "Account"
+      "group": "Account",
+      "passwordConfirm": "Confirm password",
+      "passwordMismatch": "Passwords don't match"
     }
   },
   "anime": {
@@ -819,7 +821,8 @@
         "bottom": "Bottom"
       },
       "loginPrompt": "Sign in to your AniNest account to post danmaku. Other viewers will see what you post.",
-      "loginGo": "Sign in"
+      "loginGo": "Sign in",
+      "cloudFallback": "Cloud service unavailable. Saved on this device only"
     },
     "play": "Play",
     "playEp": "Play episode {{n}}",
@@ -1073,7 +1076,20 @@
     "authNotSet": "No access password has been set",
     "onlineModeDownload": "Online mode doesn't create library downloads. Switch back to Library mode in Settings to download.",
     "savePathUnavailable": "The save location is unavailable. Check the disk or mount and try again.",
-    "cloudLoginRequired": "Sign in to your AniNest account to post danmaku"
+    "cloudLoginRequired": "Sign in to your AniNest account to post danmaku",
+    "cloudEmailTaken": "This email is already registered. Sign in instead",
+    "cloudInvalidCredentials": "Incorrect email or password",
+    "cloudBanned": "This account is banned and cannot post danmaku",
+    "cloudRateLimited": "Too many attempts. Please try again later",
+    "cloudSessionInvalid": "Your session has expired. Please sign in again",
+    "cloudDailyLimit": "You've reached today's danmaku limit. Come back tomorrow",
+    "cloudEpisodeLimit": "This episode already has enough danmaku from you",
+    "cloudRequestFailed": "The cloud service rejected the request ({{status}}). Please try again later",
+    "cloudServerError": "The cloud service is having trouble. Please try again later",
+    "cloudUnreachable": "Can't reach the AniNest cloud service. Check your network and try again",
+    "cloudUnavailable": "AniNest accounts are not available in this version",
+    "cloudPasswordLength": "Password must be 8–128 characters",
+    "cloudNameLength": "Nickname must be 1–20 characters"
   },
   "auth": {
     "loadFailed": "Can't reach the AniNest server. Please try again later.",

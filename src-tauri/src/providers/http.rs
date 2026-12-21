@@ -38,6 +38,8 @@ pub struct Http {
     client: RwLock<Client>,
     /// 下载外部来源提供的种子用：跟随重定向时拒绝跳到本机或局域网地址
     public_client: RwLock<Client>,
+    /// 带凭据的请求（AniNest 云服务）用：不跟随重定向，免得令牌与请求体被转给别的主机或降级到 HTTP
+    no_redirect_client: RwLock<Client>,
     bangumi_mirror: RwLock<Option<MirrorHosts>>,
     db: SqlitePool,
     /// 正在请求中的缓存键：同一个键同时只发一次
@@ -49,6 +51,7 @@ pub struct Http {
 pub struct HttpConfiguration {
     client: Client,
     public: Client,
+    no_redirect: Client,
     mirror: Option<MirrorHosts>,
 }
 
@@ -66,8 +69,9 @@ impl Http {
         Ok(Self {
             #[cfg(test)]
             byte_requests: AtomicU64::new(0),
-            client: RwLock::new(build_client(network, false)?),
-            public_client: RwLock::new(build_client(network, true)?),
+            client: RwLock::new(build_client(network, ClientKind::General)?),
+            public_client: RwLock::new(build_client(network, ClientKind::PublicOnly)?),
+            no_redirect_client: RwLock::new(build_client(network, ClientKind::NoRedirect)?),
             bangumi_mirror: RwLock::new(network.mirror_hosts()),
             db,
             inflight: StdMutex::new(HashMap::new()),
@@ -77,8 +81,9 @@ impl Http {
 
     pub fn prepare(network: &NetworkSettings) -> AppResult<HttpConfiguration> {
         Ok(HttpConfiguration {
-            client: build_client(network, false)?,
-            public: build_client(network, true)?,
+            client: build_client(network, ClientKind::General)?,
+            public: build_client(network, ClientKind::PublicOnly)?,
+            no_redirect: build_client(network, ClientKind::NoRedirect)?,
             mirror: network.mirror_hosts(),
         })
     }
@@ -87,6 +92,7 @@ impl Http {
     pub fn install(&self, config: HttpConfiguration) {
         *self.client.write().unwrap_or_else(|e| e.into_inner()) = config.client;
         *self.public_client.write().unwrap_or_else(|e| e.into_inner()) = config.public;
+        *self.no_redirect_client.write().unwrap_or_else(|e| e.into_inner()) = config.no_redirect;
         *self.bangumi_mirror.write().unwrap_or_else(|e| e.into_inner()) = config.mirror;
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.inflight.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -175,7 +181,18 @@ impl Http {
     /// 只发一次、不重试，返回状态码与响应正文（推送通知用：服务的错误说明在正文里）。
     /// 错误信息不含请求地址：地址里可能带令牌
     pub async fn send_once(&self, build: impl FnOnce(&Client) -> reqwest::RequestBuilder) -> AppResult<(u16, String)> {
-        let resp = build(&self.client()).send().await.map_err(|e| network_error(e.without_url()))?;
+        Self::send_once_with(&self.client(), build).await
+    }
+
+    /// 同 [`Self::send_once`]，但不跟随重定向（3xx 原样返回给调用方）：请求带令牌或口令时用，
+    /// 免得 307/308 把请求头与请求体转给别的主机或降级到 HTTP
+    pub async fn send_once_no_redirect(&self, build: impl FnOnce(&Client) -> reqwest::RequestBuilder) -> AppResult<(u16, String)> {
+        let client = self.no_redirect_client.read().map(|c| c.clone()).unwrap_or_default();
+        Self::send_once_with(&client, build).await
+    }
+
+    async fn send_once_with(client: &Client, build: impl FnOnce(&Client) -> reqwest::RequestBuilder) -> AppResult<(u16, String)> {
+        let resp = build(client).send().await.map_err(|e| network_error(e.without_url()))?;
         let status = resp.status().as_u16();
         // 响应正文只用来给出错误说明，读取失败不影响结果
         let bytes = read_limited(resp, MAX_BODY_BYTES).await.unwrap_or_default();
@@ -458,7 +475,16 @@ fn network_error(e: reqwest::Error) -> AppError {
     }
 }
 
-fn build_client(network: &NetworkSettings, public_only: bool) -> AppResult<Client> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClientKind {
+    General,
+    /// 下载外部来源提供的种子：拒绝本机与局域网地址
+    PublicOnly,
+    /// 带凭据的请求：不跟随重定向
+    NoRedirect,
+}
+
+fn build_client(network: &NetworkSettings, kind: ClientKind) -> AppResult<Client> {
     let mut builder = Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(10))
@@ -477,7 +503,10 @@ fn build_client(network: &NetworkSettings, public_only: bool) -> AppResult<Clien
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         builder = builder.tls_backend_preconfigured(tls);
     }
-    if public_only {
+    if kind == ClientKind::NoRedirect {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    if kind == ClientKind::PublicOnly {
         // 域名解析结果在实际连接时过滤：重定向到解析为内网的域名、或两次解析结果不同（DNS 重绑定）都会被拒绝
         builder = builder.dns_resolver(PublicResolver);
         builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {

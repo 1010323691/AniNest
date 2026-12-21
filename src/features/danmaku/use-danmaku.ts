@@ -26,10 +26,12 @@ export function useDanmaku(animeId: number | null | undefined, episodeKey: strin
     retry: false,
   });
   const send = useCallback(
-    async (c: Omit<DanmakuComment, "own">) => {
-      if (!ready) return;
+    /** 返回后端保存的那条（`source` 为 local 表示只存在本机） */
+    async (c: Omit<DanmakuComment, "own">): Promise<DanmakuComment | null> => {
+      if (!ready) return null;
       const saved = await ipc.sendDanmaku(animeId!, episodeKey!, c);
       setSent((prev) => ({ scope, list: [...(prev.scope === scope ? prev.list : []), { ...saved, own: true }] }));
+      return saved;
     },
     [animeId, episodeKey, ready, scope],
   );
