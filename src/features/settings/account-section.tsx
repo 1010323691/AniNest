@@ -368,7 +368,7 @@ export function AccountSection() {
             reserve={[t("settings.account.nameHint"), t("errors.cloudNameLength")]}
           />
         )}
-        <Button type="submit" variant="primary" loading={busy} aria-label={submitText} className="h-10 w-full rounded-lg text-sm font-semibold mobile:h-11 mobile:text-[15px]">
+        <Button type="submit" variant="primary" loading={busy} aria-label={submitText} className="h-10 w-full rounded-lg text-sm font-semibold mobile:text-[15px] mobile:h-11 touch:h-11">
           {submitText}
         </Button>
         {/* 平时是一句说明，出错时原位换成错误。放在最后：再长的错误也只会往下延伸，不影响上面的内容 */}
@@ -414,7 +414,7 @@ function SendButton({ loading, left, onClick }: { loading: boolean; left: number
   const { t } = useTranslation();
   const text = left > 0 ? t("settings.account.resendIn", { n: left }) : t("settings.account.sendCode");
   return (
-    <Button variant="ghost" aria-label={text} size="sm" loading={loading} disabled={left > 0} onClick={onClick} className="mr-1 h-8.5 rounded-md bg-accent-soft px-2.5 text-accent tabular-nums hover:bg-accent-soft hover:text-accent-hover disabled:bg-transparent disabled:text-fg-muted disabled:opacity-100">
+    <Button variant="ghost" aria-label={text} size="sm" loading={loading} disabled={left > 0} onClick={onClick} className="relative mr-1 h-8.5 rounded-md before:absolute before:inset-x-0 before:-inset-y-1 bg-accent-soft px-2.5 text-accent tabular-nums hover:bg-accent-soft hover:text-accent-hover disabled:bg-transparent disabled:text-fg-muted disabled:opacity-100">
       <span className="grid *:[grid-area:1/1]">
         <span aria-hidden className="invisible">{t("settings.account.sendCode")}</span>
         <span aria-hidden className="invisible">{t("settings.account.resendIn", { n: CODE_COOLDOWN })}</span>

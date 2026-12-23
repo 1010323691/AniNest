@@ -34,7 +34,7 @@ export function Segmented<T extends string>({ value, options, onChange, block, .
             "h-7 cursor-pointer rounded-[5px] px-3 text-[13px] text-fg-muted transition-[color,background-color,transform] duration-150 mobile:h-10 mobile:flex-1 mobile:px-2 mobile:text-sm mobile:rounded-md whitespace-nowrap",
             "hover:bg-surface-2/55 hover:text-fg active:scale-[0.97]",
             "data-[state=on]:cursor-default data-[state=on]:bg-surface-2 data-[state=on]:text-fg data-[state=on]:shadow-card data-[state=on]:active:scale-100",
-            block && "h-8 flex-1 rounded-md font-medium dark:data-[state=on]:bg-border-strong",
+            block && "h-8 touch:h-10 flex-1 rounded-md font-medium dark:data-[state=on]:bg-border-strong",
           )}
         >
           {o.label}
