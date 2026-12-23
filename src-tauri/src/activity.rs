@@ -12,7 +12,7 @@ use crate::core::{AppError, AppResult};
 pub enum Need {
     /// 在前台、有网络，且不是计费网络（或用户已允许计费网络播放）
     Playback,
-    /// 在前台、有网络。账号请求每次只有几百字节，不受计费网络限制
+    /// 在前台、有网络。账号与同步请求每次只有几百字节到几十 KB，不受计费网络限制
     Online,
 }
 
@@ -20,7 +20,7 @@ pub enum Need {
 pub fn need(cmd: &str) -> Option<Need> {
     match cmd {
         "create_stream" | "start_source_probe" | "get_danmaku" | "send_danmaku" => Some(Need::Playback),
-        "cloud_login" | "cloud_send_code" | "cloud_register" | "cloud_reset_password" | "cloud_logout" => Some(Need::Online),
+        "cloud_login" | "cloud_send_code" | "cloud_register" | "cloud_reset_password" | "cloud_logout" | "cloud_sync_now" => Some(Need::Online),
         _ => None,
     }
 }
@@ -44,7 +44,14 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    const ACCOUNT: [&str; 5] = ["cloud_login", "cloud_send_code", "cloud_register", "cloud_reset_password", "cloud_logout"];
+    const ACCOUNT: [&str; 6] = [
+        "cloud_login",
+        "cloud_send_code",
+        "cloud_register",
+        "cloud_reset_password",
+        "cloud_logout",
+        "cloud_sync_now",
+    ];
     const PLAYBACK: [&str; 4] = ["create_stream", "start_source_probe", "get_danmaku", "send_danmaku"];
 
     /// 原生层上报的两个状态

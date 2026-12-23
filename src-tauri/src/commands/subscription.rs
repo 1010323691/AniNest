@@ -5,6 +5,7 @@ use crate::downloader::runner::{EVENT_DOWNLOADS_CHANGED, EVENT_LIBRARY_CHANGED};
 use crate::library::service::Library;
 use crate::scheduler::{self, EVENT_SUBSCRIPTIONS_CHANGED};
 use crate::subscription::groups::GroupSummary;
+use crate::subscription::held::{self, HeldDownloads};
 use crate::subscription::rules::VersionPin;
 use crate::subscription::service::{
     DowngradeOffer, EpisodeRange, MISSING_GRACE, RefreshOutcome, ReleaseView, SubscriptionPatch, SubscriptionService, SubscriptionView, aired_count,
@@ -33,7 +34,7 @@ pub fn annotate(state: &Host, view: &mut SubscriptionView, now: chrono::DateTime
     // 在线追番模式不提示下载缺集（缺集靠点播时查询资源）
     let checked = view.subscription.last_checked_at.is_some() && state.gate.state() != crate::core::policy::GateState::Online;
     view.missing_episodes = match aired_count(&view.anime, now - MISSING_GRACE) {
-        Some(aired) if checked && view.subscription.status == "active" && view.anime.eps.is_some_and(|e| e > 0) => {
+        Some(aired) if checked && !view.subscription.download_hold && view.subscription.status == "active" && view.anime.eps.is_some_and(|e| e > 0) => {
             let have: BTreeSet<i64> = view.selected_episodes.iter().chain(&view.downloaded_episodes).copied().collect();
             missing_episodes(&view.subscription, aired, &have)
         }
@@ -153,6 +154,7 @@ pub async fn downgrade_offer(state: &Host, id: i64) -> AppResult<Option<Downgrad
     let svc = SubscriptionService::live(state);
     let sub = svc.get(id).await?;
     if sub.draft
+        || sub.download_hold
         || sub.status != "active"
         || sub.last_checked_at.is_none()
         || state.settings.read().await.general.watch_mode == crate::config::WatchMode::Online
@@ -292,7 +294,7 @@ pub(super) async fn unsubscribe_locked(state: &Host, id: i64, delete_library: bo
 /// 在线追番模式的取消追番：默认只解除订阅。正式库文件、观看记录与正在进行的在线播放保留；
 /// 若用户勾选了同时删除媒体库文件（`delete_library`），则预检并清理已登记的库内文件。
 /// 未派发的自动任务撤销，已派发未完成的任务停止传输并解除自动调度归属（下载页仍可手动管理），切回资源库模式也不会补下
-async fn unsubscribe_only(
+pub(crate) async fn unsubscribe_only(
     state: &Host,
     svc: &SubscriptionService<'_>,
     id: i64,
@@ -354,6 +356,7 @@ async fn unsubscribe_only(
 pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch) -> AppResult<SubscriptionView> {
     let _effects = state.gate.effects.read().await;
     let reselect = patch.affects_selection();
+    let range_chosen = patch.confirm_range == Some(true);
     let svc = SubscriptionService::live(state);
     // 改集数偏移会在媒体库里挪文件：与下载整理、取消追番互斥。加锁顺序与取消追番一致（先清理锁再刷新锁）
     let _downloads_guard = match patch.episode_offset {
@@ -362,6 +365,11 @@ pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch
     };
     let _guard = state.refresh_lock.lock().await;
     let (mut view, delta) = svc.update_with_delta(id, patch).await?;
+    // 在这台设备上选定下载范围就是确认下载；在线模式只是改设置，切到资源库模式时仍要确认
+    if range_chosen && view.subscription.download_hold && state.settings.read().await.general.watch_mode == crate::config::WatchMode::Library {
+        held::release(&state.db, &[id], false).await?;
+        view.subscription.download_hold = false;
+    }
     if delta != 0 {
         let library_dir = state.settings.read().await.storage.library_dir.clone();
         if svc.relabel_library(id, delta, &library_dir).await? {
@@ -377,6 +385,38 @@ pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch
         state.emit(EVENT_DOWNLOADS_CHANGED);
     }
     Ok(view)
+}
+
+/// 从账号同步来、还没确认下载的追番，以及各需多少空间
+pub async fn get_held_downloads(state: &Host) -> AppResult<HeldDownloads> {
+    held::plan(state).await
+}
+
+/// 确认下载：放开所选追番的自动下载，立即选集；还没查过资源的随后刷新。
+/// `unwatched_only`：现在已看过的集在这台设备上略过
+pub async fn start_held_downloads(state: &Host, ids: Vec<i64>, unwatched_only: bool) -> AppResult<()> {
+    let _effects = state.gate.effects.read().await;
+    let settings = state.settings.read().await.clone();
+    crate::core::policy::require_library_mode(&settings)?;
+    if !state.gate.open() {
+        return Err(crate::core::AppError::conflict_t("storageNotReady", "请先设置可用的保存位置"));
+    }
+    let _guard = state.refresh_lock.lock().await;
+    let mut refresh = false;
+    for id in held::release(&state.db, &ids, unwatched_only).await? {
+        let svc = SubscriptionService::live(state);
+        refresh |= svc.get(id).await?.last_checked_at.is_none();
+        if svc.reevaluate(id, &settings).await? > 0 {
+            state.download_notify.notify_one();
+        }
+    }
+    drop(_guard);
+    if refresh {
+        state.trigger_refresh();
+    }
+    state.emit(EVENT_SUBSCRIPTIONS_CHANGED);
+    state.emit(EVENT_DOWNLOADS_CHANGED);
+    Ok(())
 }
 
 /// 手动「改用此版本」：同集其他版本未完成的下载会被移除；已完成的文件在新版本整理时替换（旧文件进回收站）。

@@ -34,17 +34,10 @@ pub async fn get_downloads(state: &Host) -> AppResult<DownloadOverview> {
         }
     }
     let dir = state.settings.read().await.storage.download_dir.clone();
-    let free_space = tokio::task::spawn_blocking(move || {
-        let mut p = dir.as_path();
-        // 目录尚未创建时向上查找已存在的父目录
-        while !p.exists() {
-            p = p.parent()?;
-        }
-        fs4::available_space(p).ok()
-    })
-    .await
-    .ok()
-    .flatten();
+    let free_space = tokio::task::spawn_blocking(move || crate::library::fsutil::free_space(&dir))
+        .await
+        .ok()
+        .flatten();
     Ok(DownloadOverview {
         engine: state.engine.status().await,
         network: state.engine.net_status().await,

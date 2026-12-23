@@ -42,6 +42,10 @@ pub fn setActive<'a>(_: EnvUnowned<'a>, _: JObject<'a>, foreground: bool, online
 pub fn foreground() -> bool {
     FOREGROUND.load(Ordering::Acquire)
 }
+/// Runs `work` only while in front with a network, metered or not.
+pub async fn while_online<T>(work: impl std::future::Future<Output = AppResult<T>>) -> AppResult<T> {
+    activity::run(&ONLINE, work).await
+}
 pub fn check_active() -> AppResult<()> {
     if *ACTIVE.borrow() { Ok(()) } else { Err(AppError::Cancelled) }
 }
@@ -166,6 +170,9 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
         | "confirm_stream_file"
         | "release_stream"
         | "cloud_status"
+        | "cloud_sync_status"
+        | "set_cloud_sync"
+        | "cloud_sync_adopt"
         | "get_media_base" => (),
         _ => return Err(AppError::NotFound),
     }
@@ -200,6 +207,7 @@ pub fn run() {
             let _ = HOST.set(host.clone());
             crate::scheduler::spawn(host.clone());
             crate::cloud::spawn_heartbeat(host.clone());
+            crate::cloud::sync::spawn(host.clone());
             let cleanup = host.clone();
             Host::spawn(async move { update::cleanup(&cleanup).await });
             app.manage(host);

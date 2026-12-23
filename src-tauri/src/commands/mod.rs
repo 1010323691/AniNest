@@ -122,6 +122,12 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "cloud_reset_password" => cloud::cloud_reset_password, email: String, code: String, password: String;
         "cloud_login" => cloud::cloud_login, email: String, password: String;
         "cloud_logout" => cloud::cloud_logout;
+        "cloud_sync_status" => cloud::cloud_sync_status;
+        "cloud_sync_now" => cloud::cloud_sync_now;
+        "set_cloud_sync" => cloud::set_cloud_sync, enabled: bool;
+        "cloud_sync_adopt" => cloud::cloud_sync_adopt;
+        "get_held_downloads" => subscription::get_held_downloads;
+        "start_held_downloads" => subscription::start_held_downloads, ids: Vec<i64>, unwatched_only: bool;
         "play_media" => player::play_media, id: i64;
         "stop_player" => player::stop_player;
         "get_player_state" => player::get_player_state;
