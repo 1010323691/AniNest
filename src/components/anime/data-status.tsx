@@ -69,7 +69,7 @@ function Row({ icon, tone, action, children }: { icon: ReactNode; tone?: string;
 
 /**
  * 番剧资料的状态：页面上显示的是最新资料、本地缓存还是基本信息，以及正在访问、访问失败在哪一环。
- * `shown` 为空表示本地什么都没有、还在等第一次加载；位置始终占着，状态变化不会让下面的内容跳动
+ * `shown` 为空表示第一次加载还没有结果；位置始终占着，状态变化不会让下面的内容跳动
  */
 export function DataStatus({ animeId, freshness, shown, onRetry }: { animeId: number; freshness: Freshness; shown: { fetchedAt?: number } | null; onRetry?: () => void }) {
   const { t, i18n } = useTranslation();
@@ -79,6 +79,8 @@ export function DataStatus({ animeId, freshness, shown, onRetry }: { animeId: nu
     // 旧版服务端不返回时间：没有可说的
     return time ? <Row icon={<CircleCheck />}>{t("dataStatus.fresh", { time })}</Row> : null;
   }
+  // 还没有结果时可能只是在读本地资料：确认后端在联网，才能说本地没有、正在访问
+  if (!shown && !status?.active) return <Row icon={<LoaderCircle className="animate-spin" />}>{t("dataStatus.reading")}</Row>;
   const source = !shown ? t("dataStatus.nothing") : time ? t("dataStatus.cached", { time }) : t("dataStatus.basic");
   // 详情与播放目录会各自请求同一项资料：一个已经失败、另一个还在访问时，仍算访问中
   if (freshness === "refreshing" || status?.active)

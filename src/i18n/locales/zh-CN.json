@@ -937,6 +937,7 @@
     "fresh": "资料已是最新，更新于{{time}}",
     "cached": "当前显示{{time}}缓存的资料。",
     "basic": "当前只显示本地保存的基本信息。",
+    "reading": "正在读取资料…",
     "nothing": "本地没有这部番的资料。",
     "accessing": "正在访问 Bangumi…",
     "accessingMirror": "正在访问备用数据源…",
@@ -950,7 +951,7 @@
       "episodes": "分集列表"
     },
     "issue": {
-      "noConnection": "连不上 Bangumi",
+      "noConnection": "连不上 Bangumi，{{part}}取不到",
       "noResponse": "已连上 Bangumi，但{{part}}没有返回，对方可能在维护",
       "server": "已连上 Bangumi，但服务器报错（{{status}}），{{part}}取不到",
       "rejected": "已连上 Bangumi，但{{part}}的请求被拒绝（{{status}}）",

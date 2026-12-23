@@ -937,6 +937,7 @@
     "fresh": "Up to date, updated {{time}}",
     "cached": "Showing details cached {{time}}. ",
     "basic": "Showing only the basics saved locally. ",
+    "reading": "Loading details…",
     "nothing": "Nothing saved locally for this anime. ",
     "accessing": "Contacting Bangumi…",
     "accessingMirror": "Contacting the mirror…",
@@ -950,7 +951,7 @@
       "episodes": "episode list"
     },
     "issue": {
-      "noConnection": "Can't connect to Bangumi",
+      "noConnection": "Can't connect to Bangumi for the {{part}}",
       "noResponse": "Connected to Bangumi, but the {{part}} never came back; it may be under maintenance",
       "server": "Connected to Bangumi, but it returned an error ({{status}}) for the {{part}}",
       "rejected": "Connected to Bangumi, but it refused the request for the {{part}} ({{status}})",
