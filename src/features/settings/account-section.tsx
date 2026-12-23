@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
@@ -29,19 +29,19 @@ const CODE_COOLDOWN = 60;
 /** reset：没登录时是忘记密码，已登录时是修改密码，都用邮件验证码 */
 type Mode = "login" | "register" | "reset";
 
-/** 验证码的重发倒计时：按用途和邮箱区分，换了邮箱可以马上获取 */
+/** 验证码的重发倒计时：按用途和邮箱分别记，换了邮箱可以马上获取，换回来接着倒数 */
 function useCodeCooldown(target: string) {
-  const [sent, setSent] = useState<{ target: string; until: number } | null>(null);
+  const [until, setUntil] = useState<Record<string, number>>({});
   const [now, setNow] = useState(() => Date.now());
-  const left = sent?.target === target ? Math.max(0, Math.ceil((sent.until - now) / 1000)) : 0;
+  const left = Math.max(0, Math.ceil(((until[target] ?? 0) - now) / 1000));
   useEffect(() => {
     if (left <= 0) return;
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
   }, [left]);
-  const start = () => {
+  const start = (sentTo: string) => {
     setNow(Date.now());
-    setSent({ target, until: Date.now() + CODE_COOLDOWN * 1000 });
+    setUntil((prev) => ({ ...prev, [sentTo]: Date.now() + CODE_COOLDOWN * 1000 }));
   };
   return { left, start };
 }
@@ -69,7 +69,12 @@ export function AccountSection() {
   const account = status.data?.account ?? null;
   // 已登录时只能改自己这个账号的密码
   const email = account?.email ?? typedEmail.trim();
-  const cooldown = useCodeCooldown(`${mode}|${email.toLowerCase()}`);
+  const codeTarget = `${mode}|${email.toLowerCase()}`;
+  const cooldown = useCodeCooldown(codeTarget);
+  const latestTarget = useRef(codeTarget);
+  useEffect(() => {
+    latestTarget.current = codeTarget;
+  }, [codeTarget]);
 
   useEffect(() => {
     if (!focus || !status.data?.available) return;
@@ -96,10 +101,11 @@ export function AccountSection() {
     setCodeSent(false);
     try {
       await ipc.cloudSendCode(email, mode);
-      cooldown.start();
-      setCodeSent(true);
+      cooldown.start(codeTarget);
+      // 途中换了邮箱或切到别的表单：结果不属于现在这一页，不提示
+      if (latestTarget.current === codeTarget) setCodeSent(true);
     } catch (e) {
-      setError((e as AppError).message);
+      if (latestTarget.current === codeTarget) setError((e as AppError).message);
     } finally {
       setSending(false);
     }
@@ -191,11 +197,10 @@ export function AccountSection() {
                 required
                 inputMode="numeric"
                 autoComplete="one-time-code"
-                maxLength={6}
                 aria-label={t("settings.account.code")}
                 placeholder={t("settings.account.code")}
                 value={code}
-                onChange={(e) => setCode(e.currentTarget.value.replace(/\D/g, ""))}
+                onChange={(e) => setCode(e.currentTarget.value.replace(/\D/g, "").slice(0, 6))}
                 className="h-9 min-w-0 flex-1 mobile:h-11 mobile:text-base"
               />
               <Button type="button" variant="outline" disabled={sending || cooldown.left > 0} onClick={() => void sendCode()} className="h-9 min-w-28 shrink-0 tabular-nums mobile:h-11">

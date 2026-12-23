@@ -344,7 +344,7 @@
       "code": "Email code",
       "sendCode": "Get code",
       "resendIn": "Resend in {{n}}s",
-      "codeSent": "We sent a code to {{email}}. It expires in 10 minutes. Check your spam folder if you don't see it.",
+      "codeSent": "We sent an email to {{email}}. The code expires in 10 minutes. Check your spam folder if you don't see it.",
       "codeSentIfRegistered": "If {{email}} has an account, a code is on its way. It expires in 10 minutes. Check your spam folder if you don't see it.",
       "emailRequired": "Enter your email first",
       "forgot": "Forgot password?",
