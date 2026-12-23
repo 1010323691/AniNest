@@ -120,6 +120,17 @@ pub async fn get_anime(state: &Host, id: i64, cache_first: Option<bool>) -> AppR
     })
 }
 
+/// 一部番的资料访问到哪一步、上次为什么失败：只读本机记录，不发请求
+pub async fn get_anime_fetch_status(state: &Host, id: i64) -> AppResult<Option<crate::providers::bangumi::FetchStatus>> {
+    Ok(state.bangumi.fetch_status(id))
+}
+
+/// 用户在详情页点「重试」：忘掉这部番刚失败过的记录，界面随后重新请求
+pub async fn retry_anime_fetch(state: &Host, id: i64) -> AppResult<()> {
+    state.bangumi.forget_failures(id);
+    Ok(())
+}
+
 /// 头图要横幅的一部番：Bangumi ID 与开播日（找 bangumi-data 里的 MAL ID 用）
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

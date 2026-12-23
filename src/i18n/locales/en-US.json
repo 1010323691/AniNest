@@ -924,7 +924,6 @@
   "freshness": {
     "updated": "Updated {{time}}",
     "failed": "Couldn't update, showing data from {{time}}",
-    "basicOnly": "Full details aren't available from Bangumi right now. Showing the basics saved locally",
     "refreshNow": "Update now",
     "refreshDisabled": "Updating…",
     "loadingTitle": "Fetching {{name}} from Bangumi",
@@ -933,6 +932,32 @@
     "loadingStart": "Connecting to Bangumi…",
     "loadingHint": "The first fetch takes a while; next time it opens instantly",
     "calendarName": "the airing schedule"
+  },
+  "dataStatus": {
+    "fresh": "Up to date, updated {{time}}",
+    "cached": "Showing details cached {{time}}. ",
+    "basic": "Showing only the basics saved locally. ",
+    "reading": "Loading details…",
+    "nothing": "Nothing saved locally for this anime. ",
+    "accessing": "Contacting Bangumi…",
+    "accessingMirror": "Contacting the mirror…",
+    "tryingMirror": "; trying the mirror…",
+    "waited": "{{secs}} s so far",
+    "failed": "Couldn't update from Bangumi",
+    "mirrorFailed": "; the mirror failed too",
+    "mirrorNotFound": "Bangumi can't be reached right now, and the mirror has no {{part}} for this anime",
+    "part": {
+      "subject": "anime details",
+      "episodes": "episode list"
+    },
+    "issue": {
+      "noConnection": "Can't connect to Bangumi for the {{part}}",
+      "noResponse": "Connected to Bangumi, but the {{part}} never came back; it may be under maintenance",
+      "server": "Connected to Bangumi, but it returned an error ({{status}}) for the {{part}}",
+      "rejected": "Connected to Bangumi, but it refused the request for the {{part}} ({{status}})",
+      "notFound": "Connected to Bangumi, but it has no {{part}} for this anime",
+      "badContent": "Connected to Bangumi, but the {{part}} it returned was invalid"
+    }
   },
   "sourceAlert": {
     "title": "Oops… can't reach Bangumi",

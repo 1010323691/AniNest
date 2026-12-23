@@ -135,6 +135,8 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
         | "probe_source"
         | "search_anime"
         | "get_anime"
+        | "get_anime_fetch_status"
+        | "retry_anime_fetch"
         | "list_subscriptions"
         | "subscribe"
         | "unsubscribe"

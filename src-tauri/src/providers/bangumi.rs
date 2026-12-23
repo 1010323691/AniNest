@@ -17,7 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use tokio::sync::Mutex;
 
-use super::http::{FailKind, Failure, Http};
+use super::http::{FailKind, Failure, Http, Issue, IssueKind};
 use crate::config::MirrorHosts;
 use crate::core::{AppError, AppResult};
 use crate::models::anime::{AnimeDetail, AnimeSummary, CalendarDay, Episode, Page};
@@ -156,6 +156,86 @@ enum Read {
     Refresh,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FetchSource {
+    Official,
+    Mirror,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FetchPart {
+    /// 条目资料
+    Subject,
+    /// 正片章节
+    Episodes,
+}
+
+/// 一部番的资料访问到哪一步了，给详情页说明状态用
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchStatus {
+    pub part: FetchPart,
+    /// 正在访问的来源；为空表示已经结束（失败）
+    pub active: Option<FetchSource>,
+    /// 这一次访问里官方、备用源各自失败的原因；没试过或还没有结果时为空
+    pub official: Option<Issue>,
+    pub mirror: Option<Issue>,
+}
+
+/// 失败原因保留多久：要长于 [`REFRESH_RETRY_AFTER`]，期间页面直接用旧缓存，仍能说明上次为什么失败
+const FETCH_RECORD_KEEP: Duration = Duration::from_secs(10 * 60);
+
+struct FetchRecord {
+    id: u64,
+    active: Option<FetchSource>,
+    official: Option<Issue>,
+    mirror: Option<Issue>,
+    updated: Instant,
+}
+
+/// 记录一个接口的访问过程；请求被取消（离开页面）时撤下记录，成功后不留记录
+struct FetchTrack<'a> {
+    map: &'a StdMutex<HashMap<String, FetchRecord>>,
+    path: &'a str,
+    id: u64,
+}
+
+impl FetchTrack<'_> {
+    fn update(&self, change: impl FnOnce(&mut FetchRecord)) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(record) = map.get_mut(self.path).filter(|r| r.id == self.id) {
+            change(record);
+            record.updated = Instant::now();
+        }
+    }
+
+    fn begin(&self, source: FetchSource) {
+        self.update(|r| r.active = Some(source));
+    }
+
+    fn failed(&self, source: FetchSource, issue: Issue) {
+        self.update(|r| match source {
+            FetchSource::Official => r.official = Some(issue),
+            FetchSource::Mirror => r.mirror = Some(issue),
+        });
+    }
+
+    fn keep_failure(&self) {
+        self.update(|r| r.active = None);
+    }
+}
+
+impl Drop for FetchTrack<'_> {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(self.path).is_some_and(|r| r.id == self.id && r.active.is_some()) {
+            map.remove(self.path);
+        }
+    }
+}
+
 /// 播放目录要用的 Bangumi 资料；没取到的部分为空
 pub struct CatalogParts {
     pub summary: Option<AnimeSummary>,
@@ -274,6 +354,8 @@ pub struct Bangumi {
     search_timing: SearchTiming,
     /// 最近更新失败的接口路径：失败时刻与当时的网络设置版本
     refresh_failed: StdMutex<HashMap<String, (Instant, u64)>>,
+    /// 各接口正在访问或最近失败的情况，键为接口路径
+    fetches: StdMutex<HashMap<String, FetchRecord>>,
 }
 
 /// 没有备用源时官方接口连不上：界面据错误键弹窗提示科学上网或切换备用源
@@ -299,6 +381,14 @@ fn ensure_json(text: String) -> AppResult<String> {
     match serde_json::from_str::<serde::de::IgnoredAny>(&text) {
         Ok(_) => Ok(text),
         Err(_) => Err(AppError::Network("服务器暂时不可用（返回内容不是有效数据）".into())),
+    }
+}
+
+fn bad_content(kind: FailKind, error: AppError) -> Failure {
+    Failure {
+        kind,
+        issue: IssueKind::BadContent.into(),
+        error,
     }
 }
 
@@ -882,6 +972,7 @@ impl Bangumi {
             search_down_at: StdMutex::new(HashMap::new()),
             search_timing: SearchTiming::default(),
             refresh_failed: StdMutex::new(HashMap::new()),
+            fetches: StdMutex::new(HashMap::new()),
         }
     }
 
@@ -925,6 +1016,68 @@ impl Bangumi {
     /// 连不上或超时就换备用源，并在之后一段时间先走备用源；服务端暂时出错只这一次换源；
     /// 4xx 说明请求本身有问题，不换源。返回内容里的图片地址统一为官方域名。
     async fn request(&self, path: &str, body: Option<&serde_json::Value>) -> AppResult<String> {
+        let track = self.track_fetch(path);
+        let result = self.send(path, body, &track).await;
+        if result.is_err() {
+            track.keep_failure();
+        }
+        result
+    }
+
+    fn track_fetch<'a>(&'a self, path: &'a str) -> FetchTrack<'a> {
+        let id = self.next_progress_id.fetch_add(1, Ordering::Relaxed);
+        let mut map = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, r| r.active.is_some() || r.updated.elapsed() < FETCH_RECORD_KEEP);
+        map.insert(
+            path.to_owned(),
+            FetchRecord {
+                id,
+                active: Some(FetchSource::Official),
+                official: None,
+                mirror: None,
+                updated: Instant::now(),
+            },
+        );
+        FetchTrack { map: &self.fetches, path, id }
+    }
+
+    /// 一部番的条目与章节访问到哪一步了：优先报正在访问的，其次报最近失败的；都没有时为 `None`。只读本机记录
+    pub fn fetch_status(&self, id: i64) -> Option<FetchStatus> {
+        let subject = format!("/v0/subjects/{id}");
+        let episodes = format!("/v0/episodes?subject_id={id}&type=0&");
+        let map = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
+        map.iter()
+            .filter_map(|(path, r)| {
+                let part = if *path == subject {
+                    FetchPart::Subject
+                } else if path.starts_with(&episodes) {
+                    FetchPart::Episodes
+                } else {
+                    return None;
+                };
+                Some(FetchStatus {
+                    part,
+                    active: r.active,
+                    official: r.official,
+                    mirror: r.mirror,
+                })
+            })
+            .min_by_key(|s| (s.active.is_none(), s.part))
+    }
+
+    /// 用户手动重试一部番：忘掉它的失败记录，下次更新重新请求
+    pub fn forget_failures(&self, id: i64) {
+        let subject = format!("/v0/subjects/{id}");
+        let episodes = format!("/v0/episodes?subject_id={id}&");
+        let mine = |path: &str| path == subject || path.starts_with(&episodes);
+        self.refresh_failed.lock().unwrap_or_else(|e| e.into_inner()).retain(|path, _| !mine(path));
+        self.fetches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|path, r| r.active.is_some() || !mine(path));
+    }
+
+    async fn send(&self, path: &str, body: Option<&serde_json::Value>, track: &FetchTrack<'_>) -> AppResult<String> {
         let official = format!("{}{path}", self.official_api);
         // 请求期间改了代理或备用源：旧设置下的结果不再改写官方连通状态
         let generation = self.http.generation();
@@ -934,12 +1087,17 @@ impl Bangumi {
             }
         };
         let try_official = || async {
+            track.begin(FetchSource::Official);
             self.throttle().await;
-            let text = match body {
+            let result = match body {
                 Some(b) => self.http.try_post_json_text(&official, b).await,
                 None => self.http.try_get_text(&official).await,
-            }?;
-            ensure_json(text).map_err(|error| Failure { kind: FailKind::Server, error })
+            };
+            let result = result.and_then(|text| ensure_json(text).map_err(|error| bad_content(FailKind::Server, error)));
+            if let Err(f) = &result {
+                track.failed(FetchSource::Official, f.issue);
+            }
+            result
         };
         let Some(mirror) = self.http.bangumi_mirror() else {
             // 最多 3 次，按指数退避；只有服务端暂时出错（429、5xx）才重试
@@ -968,6 +1126,7 @@ impl Bangumi {
             let url = format!("{}{path}", mirror.api);
             let mut delay = Duration::from_millis(500);
             let mut attempt = 0;
+            track.begin(FetchSource::Mirror);
             loop {
                 self.throttle().await;
                 let started = Instant::now();
@@ -975,11 +1134,15 @@ impl Bangumi {
                     Some(b) => self.http.try_post_json_text(&url, b).await,
                     None => self.http.try_get_text(&url).await,
                 };
-                match result {
-                    Ok(text) => return Ok(canonical_body(ensure_json(text)?, mirror.image.as_deref())),
-                    // 瞬间断开、429、5xx 重试；等到超时的不重试，否则三次超时要干等一分半
-                    Err(f) if f.kind == FailKind::Request || attempt == 2 || started.elapsed() > MIRROR_RETRY_WITHIN => return Err(f.error),
-                    Err(_) => {}
+                match result.and_then(|text| ensure_json(text).map_err(|error| bad_content(FailKind::Request, error))) {
+                    Ok(text) => return Ok(canonical_body(text, mirror.image.as_deref())),
+                    Err(f) => {
+                        track.failed(FetchSource::Mirror, f.issue);
+                        // 瞬间断开、429、5xx 重试；等到超时的不重试，否则三次超时要干等一分半
+                        if f.kind == FailKind::Request || attempt == 2 || started.elapsed() > MIRROR_RETRY_WITHIN {
+                            return Err(f.error);
+                        }
+                    }
                 }
                 attempt += 1;
                 tokio::time::sleep(delay).await;
@@ -1261,7 +1424,7 @@ impl Bangumi {
 
     /// 向一个来源取一页搜索结果，统一成 v0 格式；内容不像搜索结果（如以 200 返回的 404）算服务端出错
     async fn search_from(&self, source: SearchSource, mirror: Option<&MirrorHosts>, offset: i64, body: &serde_json::Value) -> Result<String, Failure> {
-        let server = |error| Failure { kind: FailKind::Server, error };
+        let server = |error| bad_content(FailKind::Server, error);
         let v0_path = format!("/v0/search/subjects?limit={SEARCH_PAGE}&offset={offset}");
         self.throttle().await;
         let text = match (source, mirror) {
@@ -2847,6 +3010,70 @@ pub(crate) mod tests {
         let (blip, slow) = tokio::join!(run(Duration::ZERO), run(MIRROR_RETRY_WITHIN + Duration::from_millis(500)));
         assert_eq!(blip, 3, "瞬间断开照常重试");
         assert_eq!(slow, 1, "等很久才失败的不再重试");
+    }
+
+    #[tokio::test]
+    async fn fetch_status_tells_which_step_failed() {
+        let issue = |kind, status| Some(Issue { kind, status });
+        let failed = |part, official| {
+            Some(FetchStatus {
+                part,
+                active: None,
+                official,
+                mirror: None,
+            })
+        };
+        // 没连上
+        let (bangumi, _db, _tmp) = bangumi_at("http://127.0.0.1:1".into()).await;
+        assert_eq!(bangumi.fetch_status(7), None);
+        assert!(bangumi.subject(7).await.is_err());
+        assert_eq!(bangumi.fetch_status(7), failed(FetchPart::Subject, issue(IssueKind::NoConnection, None)));
+        assert_eq!(bangumi.fetch_status(70), None, "只看这一部番");
+        bangumi.forget_failures(7);
+        assert_eq!(bangumi.fetch_status(7), None);
+
+        // 连上了，没有响应就断开
+        let (silent, _) = drop_server(Duration::ZERO).await;
+        let (bangumi, _db, _tmp) = bangumi_at(silent).await;
+        assert!(bangumi.episodes(7).await.is_err());
+        assert_eq!(bangumi.fetch_status(7), failed(FetchPart::Episodes, issue(IssueKind::NoResponse, None)));
+
+        // 连上了，服务器报错、没有这个条目、返回报错网页
+        for (status, body, kind, code) in [
+            ("503 Service Unavailable", "{}", IssueKind::Server, Some(503)),
+            ("404 Not Found", "{}", IssueKind::NotFound, Some(404)),
+            ("200 OK", "<p>Chobits Said</p>", IssueKind::BadContent, None),
+        ] {
+            let (server, _) = stub_server_with(status, body).await;
+            let (bangumi, _db, _tmp) = bangumi_at(server).await;
+            assert!(bangumi.subject(7).await.is_err());
+            assert_eq!(bangumi.fetch_status(7), failed(FetchPart::Subject, issue(kind, code)), "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_status_follows_official_then_mirror_and_clears() {
+        let (hang, _) = hang_server().await;
+        let (mut bangumi, _tmp) = search_bangumi(Some(hang)).await;
+        let (down, _) = stub_server_with("503 Service Unavailable", "{}").await;
+        bangumi.official_api = down;
+        // 官方报错后正在等备用源；请求被取消（离开页面）后不留下「正在访问」
+        assert!(within(Duration::from_millis(1500), bangumi.subject(7)).await.is_none());
+        assert_eq!(bangumi.fetch_status(7), None);
+        let status = async {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            bangumi.fetch_status(7)
+        };
+        let (_, status) = tokio::join!(within(Duration::from_millis(1800), bangumi.subject(7)), status);
+        let status = status.unwrap();
+        assert_eq!(status.active, Some(FetchSource::Mirror));
+        assert_eq!(status.official.map(|i| i.status), Some(Some(503)));
+
+        // 成功后不留记录
+        let (ok, _) = stub_server(r#"{"id":7,"name":"A"}"#).await;
+        let (bangumi, _db, _tmp) = bangumi_at(ok).await;
+        bangumi.subject(7).await.unwrap();
+        assert_eq!(bangumi.fetch_status(7), None);
     }
 
     #[tokio::test]

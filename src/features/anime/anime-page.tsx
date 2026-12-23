@@ -4,15 +4,15 @@ import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router";
 import { useTranslation } from "react-i18next";
 import { Cover, CoverBackdrop } from "@/components/anime/cover";
+import { DataStatus, useFailureReason } from "@/components/anime/data-status";
 import { FollowButton } from "@/components/anime/follow-button";
 import { DowngradePrompt } from "@/components/anime/downgrade-dialog";
 import { UnfollowDialog } from "@/components/anime/unfollow-dialog";
 import { ErrorState } from "@/components/feedback/error-state";
-import { StaleNotice } from "@/components/feedback/stale-notice";
 import { Button } from "@/components/ui/button";
 import { subtitleLabel } from "@/components/anime/group-version-list";
 import type { Freshness } from "@/hooks/useCacheFirst";
-import { useAnimeDetail } from "@/hooks/useLocalFirst";
+import { useAnimeDetail, useRetryAnimeFetch } from "@/hooks/useLocalFirst";
 import { useNow } from "@/hooks/useNow";
 import { formatBytes } from "@/lib/format";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
@@ -36,6 +36,7 @@ export function AnimePage() {
   const id = Number(useParams().id);
   // 本地资料先显示，Bangumi 慢或连不上都不挡住页面与播放
   const { query, freshness } = useAnimeDetail(id, { enabled: Number.isInteger(id) && id > 0 });
+  const failure = useFailureReason(id, query.isError, query.error?.message);
   const mobile = useIsMobile();
 
   // 手机：模糊封面头图 + 主操作卡 + 横滑选集（v2），自带滚动容器与顶栏
@@ -63,10 +64,13 @@ export function AnimePage() {
           </Button>
         )}
         {query.isPending ? (
-          <DetailSkeleton />
+          <div className="flex flex-col gap-4">
+            <DataStatus animeId={id} freshness="refreshing" shown={null} />
+            <DetailSkeleton />
+          </div>
         ) : query.isError ? (
           <>
-            <ErrorState title={t("anime.loadFailed")} message={query.error.message} onRetry={() => void query.refetch()} />
+            <ErrorState title={t("anime.loadFailed")} message={failure} onRetry={() => void query.refetch()} />
             <LocalFallback animeId={id} />
           </>
         ) : (
@@ -155,6 +159,7 @@ function DetailSkeleton() {
 
 function Detail({ anime, freshness }: { anime: AnimeDetail; freshness: Freshness }) {
   const { t } = useTranslation();
+  const retry = useRetryAnimeFetch(anime.id);
   const sub = anime.subscription;
   const title = displayName(anime);
   const next = nextEpisode(anime);
@@ -212,7 +217,7 @@ function Detail({ anime, freshness }: { anime: AnimeDetail; freshness: Freshness
 
   return (
     <div className="flex animate-fade-in flex-col gap-4">
-      <StaleNotice freshness={freshness} fetchedAt={anime.fetchedAt} />
+      <DataStatus animeId={anime.id} freshness={freshness} shown={anime} onRetry={() => void retry()} />
       <section aria-label={title} className="relative overflow-hidden rounded-2xl bg-surface-2 shadow-card">
         {/* 封面虚化成卡片底色的一层光晕 */}
         {anime.cover && (

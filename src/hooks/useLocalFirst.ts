@@ -44,6 +44,16 @@ function useLocalFirst<T extends Snapshot>(
   return { query, freshness };
 }
 
+/** 手动重试一部番：详情与播放目录的后台更新一起重来 */
+export function useRetryAnimeFetch(id: number) {
+  const client = useQueryClient();
+  return async () => {
+    // 旧版服务端没有这个命令，照样重新请求
+    await ipc.retryAnimeFetch(id).catch(() => undefined);
+    await client.refetchQueries({ predicate: (q) => q.queryKey[0] === "latest" && q.queryKey[2] === id, type: "active" });
+  };
+}
+
 export function useAnimeDetail(id: number, options: { enabled: boolean; staleTime?: number }) {
   // 本地什么都没有时才会等网络，后端已按需重试过
   return useLocalFirst<AnimeDetail>(queryKeys.anime(id), (cacheFirst, signal) => ipc.getAnime(id, cacheFirst, signal), { retry: false, ...options });

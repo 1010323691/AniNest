@@ -924,7 +924,6 @@
   "freshness": {
     "updated": "更新于{{time}}",
     "failed": "暂时无法更新，显示的是{{time}}的数据",
-    "basicOnly": "暂时无法从 Bangumi 获取完整资料，先显示本地保存的基本信息",
     "refreshNow": "立即更新",
     "refreshDisabled": "正在更新…",
     "loadingTitle": "正在从 Bangumi 获取 {{name}}",
@@ -933,6 +932,32 @@
     "loadingStart": "正在连接 Bangumi…",
     "loadingHint": "首次获取需要一些时间，之后打开会直接显示",
     "calendarName": "放送表"
+  },
+  "dataStatus": {
+    "fresh": "资料已是最新，更新于{{time}}",
+    "cached": "当前显示{{time}}缓存的资料。",
+    "basic": "当前只显示本地保存的基本信息。",
+    "reading": "正在读取资料…",
+    "nothing": "本地没有这部番的资料。",
+    "accessing": "正在访问 Bangumi…",
+    "accessingMirror": "正在访问备用数据源…",
+    "tryingMirror": "，正在改用备用数据源…",
+    "waited": "已等 {{secs}} 秒",
+    "failed": "暂时无法从 Bangumi 更新",
+    "mirrorFailed": "，备用数据源也没有成功",
+    "mirrorNotFound": "Bangumi 暂时连不上，备用数据源上查不到这部番的{{part}}",
+    "part": {
+      "subject": "番剧资料",
+      "episodes": "分集列表"
+    },
+    "issue": {
+      "noConnection": "连不上 Bangumi，{{part}}取不到",
+      "noResponse": "已连上 Bangumi，但{{part}}没有返回，对方可能在维护",
+      "server": "已连上 Bangumi，但服务器报错（{{status}}），{{part}}取不到",
+      "rejected": "已连上 Bangumi，但{{part}}的请求被拒绝（{{status}}）",
+      "notFound": "已连上 Bangumi，但上面查不到这部番的{{part}}",
+      "badContent": "已连上 Bangumi，但返回的{{part}}内容无效"
+    }
   },
   "sourceAlert": {
     "title": "呜…连不上 Bangumi 啦",

@@ -3,14 +3,15 @@ import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
 import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bell, ChevronLeft, ChevronRight, ExternalLink, FolderCog, Layers, Play, RefreshCw, Star, Users } from "lucide-react";
 import { Cover } from "@/components/anime/cover";
+import { DataStatus } from "@/components/anime/data-status";
 import { FollowButton } from "@/components/anime/follow-button";
 import { subtitleLabel } from "@/components/anime/group-version-list";
-import { StaleNotice } from "@/components/feedback/stale-notice";
 import { EpisodeCard, EpisodeCardGrid, EpisodeStrip, episodeRanges, type EpisodeBadge } from "@/components/mobile/episode-card";
 import { TextTabs } from "@/components/mobile/text-tabs";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
 import type { Freshness } from "@/hooks/useCacheFirst";
+import { useRetryAnimeFetch } from "@/hooks/useLocalFirst";
 import { useNow } from "@/hooks/useNow";
 import { useRefreshSubscription } from "@/hooks/useSubscriptions";
 import { nextEpisode } from "@/lib/airing";
@@ -240,6 +241,7 @@ export function EpisodesSheet({
 
 export function MobileDetail({ anime, freshness }: { anime: AnimeDetail; freshness: Freshness }) {
   const { t } = useTranslation();
+  const retry = useRetryAnimeFetch(anime.id);
   const sub = anime.subscription;
   const title = displayName(anime);
   const next = nextEpisode(anime);
@@ -335,7 +337,7 @@ export function MobileDetail({ anime, freshness }: { anime: AnimeDetail; freshne
       </MobileActionCard>
 
       <div className="flex flex-col gap-2.5 px-3 pt-2.5 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
-        <StaleNotice freshness={freshness} fetchedAt={anime.fetchedAt} />
+        <DataStatus animeId={anime.id} freshness={freshness} shown={anime} onRetry={() => void retry()} />
         <PlayerNotice pb={pb} />
         {next && <NextNotice next={next} />}
 

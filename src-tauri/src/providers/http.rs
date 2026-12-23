@@ -26,9 +26,41 @@ pub enum FailKind {
     Request,
 }
 
+/// 失败在哪一环：给界面说明原因用（[`FailKind`] 只决定要不要重试、换源）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IssueKind {
+    /// 没连上：域名解析失败、拒绝连接、连接或握手超时
+    NoConnection,
+    /// 连上了，但没有等到完整的响应
+    NoResponse,
+    /// 连上了，服务器报错（429、5xx）
+    Server,
+    /// 连上了，请求被拒绝（404 以外的 4xx）
+    Rejected,
+    /// 连上了，没有这项内容（404）
+    NotFound,
+    /// 连上了，返回的内容不是有效数据
+    BadContent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Issue {
+    pub kind: IssueKind,
+    /// HTTP 状态码；没有收到响应时为空
+    pub status: Option<u16>,
+}
+
+impl From<IssueKind> for Issue {
+    fn from(kind: IssueKind) -> Self {
+        Self { kind, status: None }
+    }
+}
+
 #[derive(Debug)]
 pub struct Failure {
     pub kind: FailKind,
+    pub issue: Issue,
     pub error: AppError,
 }
 
@@ -236,21 +268,39 @@ impl Http {
     }
 
     async fn try_once_limited(&self, build: impl Fn(&Client) -> reqwest::RequestBuilder, max_bytes: usize) -> Result<String, Failure> {
-        let fail = |kind, error| Failure { kind, error };
-        let resp = build(&self.client()).send().await.map_err(|e| fail(FailKind::Unreachable, network_error(e)))?;
+        let resp = build(&self.client()).send().await.map_err(|e| Failure {
+            kind: FailKind::Unreachable,
+            // 连接阶段的超时也算没连上；连上之后的超时、断开才是「没有响应」
+            issue: if e.is_connect() { IssueKind::NoConnection } else { IssueKind::NoResponse }.into(),
+            error: network_error(e),
+        })?;
         let status = resp.status();
+        let fail = |kind, issue, error| Failure {
+            kind,
+            issue: Issue {
+                kind: issue,
+                status: Some(status.as_u16()),
+            },
+            error,
+        };
         if status.is_success() {
             // 读取中断或内容过大：与原先一样不重试
-            let bytes = read_limited(resp, max_bytes).await.map_err(|e| fail(FailKind::Request, e))?;
+            let bytes = read_limited(resp, max_bytes)
+                .await
+                .map_err(|e| fail(FailKind::Request, IssueKind::NoResponse, e))?;
             return Ok(String::from_utf8_lossy(&bytes).into_owned());
         }
         if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
-            return Err(fail(FailKind::Server, AppError::Network(format!("服务器暂时不可用（{status}）"))));
+            return Err(fail(
+                FailKind::Server,
+                IssueKind::Server,
+                AppError::Network(format!("服务器暂时不可用（{status}）")),
+            ));
         }
         if status == StatusCode::NOT_FOUND {
-            return Err(fail(FailKind::Request, AppError::NotFound));
+            return Err(fail(FailKind::Request, IssueKind::NotFound, AppError::NotFound));
         }
-        Err(fail(FailKind::Request, AppError::Network(format!("请求失败（{status}）"))))
+        Err(fail(FailKind::Request, IssueKind::Rejected, AppError::Network(format!("请求失败（{status}）"))))
     }
 
     /// 清理 30 天未更新的缓存条目（离线回退只需近期副本），启动时执行一次。

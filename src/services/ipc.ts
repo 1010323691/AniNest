@@ -24,7 +24,7 @@ import type { DirListing, DownloadOverview, LibraryEntry, MediaAudio, MediaFile,
 import type { LeaseView, PlayCatalog, PlayTarget, ProbeSnapshot, StreamStart } from "@/types/online";
 import type { CloudAccount, CloudStatus, DanmakuList } from "@/types/danmaku";
 import type { DanmakuComment } from "@/features/danmaku/danmaku-layout";
-import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
+import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, FetchStatus, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
 
 export const REPO_URL = "https://github.com/1010323691/AniNest";
 
@@ -186,6 +186,11 @@ export const ipc = {
   searchAnime: (keyword: string, offset = 0) => call<Page<AnimeSummary>>("search_anime", { keyword, offset }),
   /** cacheFirst：先用本地资料（不论新旧），都没有才联网；为 false 时先更新过期的资料。界面用 `useAnimeDetail` */
   getAnime: (id: number, cacheFirst: boolean, signal?: AbortSignal) => call<AnimeDetail>("get_anime", { id, cacheFirst }, signal),
+
+  /** 这部番的资料访问到哪一步、上次为什么失败（只读本机记录，不发请求） */
+  getAnimeFetchStatus: (id: number) => call<FetchStatus | null>("get_anime_fetch_status", { id }),
+  /** 忘掉这部番刚失败过的记录，随后的更新会重新请求 */
+  retryAnimeFetch: (id: number) => call<void>("retry_anime_fetch", { id }),
 
   listSubscriptions: () => call<Subscription[]>("list_subscriptions"),
   subscribe: (animeId: number, range: EpisodeRange | null = null) => call<Subscription>("subscribe", { animeId, range }),

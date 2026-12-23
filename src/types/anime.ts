@@ -130,6 +130,20 @@ export interface AnimeDetail extends AnimeSummary {
   stale?: boolean;
 }
 
+/** 访问 Bangumi 失败在哪一环；status 为 HTTP 状态码，没收到响应时为空 */
+export interface FetchIssue {
+  kind: "noConnection" | "noResponse" | "server" | "rejected" | "notFound" | "badContent";
+  status: number | null;
+}
+
+/** 一部番的资料访问到哪一步了；active 为空表示已经失败 */
+export interface FetchStatus {
+  part: "subject" | "episodes";
+  active: "official" | "mirror" | null;
+  official: FetchIssue | null;
+  mirror: FetchIssue | null;
+}
+
 export interface Release {
   id: number;
   title: string;
