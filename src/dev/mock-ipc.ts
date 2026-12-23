@@ -109,6 +109,12 @@ const defaults: Settings = {
   },
 };
 
+let cloudAccount: { email: string; displayName: string } | null = null;
+const cloudError = (key: string): never => {
+  throw { code: "validation", key, message: key, field: null };
+};
+const later = <T,>(run: () => T) => new Promise((r) => setTimeout(r, 400)).then(run);
+
 export function installMockIpc() {
   let settings: Settings = structuredClone(defaults);
   mockWindows("main");
@@ -149,6 +155,26 @@ export function installMockIpc() {
         settings = n;
         return settings;
       }
+      case "cloud_status":
+        return { available: true, account: cloudAccount };
+      case "cloud_send_code": {
+        // 假流程：不联网、不发信。邮箱名里带 limit / down 时模拟限流与连不上，验证码固定为 123456
+        const email = String(args.email);
+        const failure = email.startsWith("limit") ? "cloudRateLimited" : email.startsWith("down") ? "cloudUnreachable" : email.startsWith("mail") ? "cloudMailUnavailable" : null;
+        return later(() => (failure ? cloudError(failure) : null));
+      }
+      case "cloud_login":
+        return later(() => (args.password === "password1" ? (cloudAccount = { email: String(args.email), displayName: "番栖" }) : cloudError("cloudInvalidCredentials")));
+      case "cloud_register":
+      case "cloud_reset_password":
+        return later(() => {
+          if (args.code !== "123456") return cloudError("cloudInvalidCode");
+          if (String(args.email).startsWith("taken")) return cloudError("cloudEmailTaken");
+          return (cloudAccount = { email: String(args.email), displayName: String(args.displayName ?? cloudAccount?.displayName ?? "番栖") });
+        });
+      case "cloud_logout":
+        cloudAccount = null;
+        return null;
       case "test_notification":
         return null;
       case "detect_site": {

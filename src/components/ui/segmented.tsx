@@ -11,16 +11,18 @@ interface SegmentedProps<T extends string> {
   options: readonly SegmentedOption<T>[];
   onChange: (value: T) => void;
   "aria-label": string;
+  /** 占满整行、加高，用作表单顶部的切换 */
+  block?: boolean;
 }
 
 /** 少量互斥选项（≤4）使用分段控件，一眼可见、一次点击完成。 */
-export function Segmented<T extends string>({ value, options, onChange, ...rest }: SegmentedProps<T>) {
+export function Segmented<T extends string>({ value, options, onChange, block, ...rest }: SegmentedProps<T>) {
   return (
     <ToggleGroup.Root
       type="single"
       value={value}
       onValueChange={(v) => v && onChange(v as T)}
-      className="inline-flex rounded-md bg-surface-3 p-0.5 mobile:flex mobile:w-full mobile:min-w-0 mobile:self-stretch mobile:rounded-lg"
+      className={cn("inline-flex rounded-md bg-surface-3 p-0.5 mobile:flex mobile:w-full mobile:min-w-0 mobile:self-stretch mobile:rounded-lg", block && "flex w-full rounded-lg")}
       aria-label={rest["aria-label"]}
     >
       {options.map((o) => (
@@ -32,6 +34,7 @@ export function Segmented<T extends string>({ value, options, onChange, ...rest 
             "h-7 cursor-pointer rounded-[5px] px-3 text-[13px] text-fg-muted transition-[color,background-color,transform] duration-150 mobile:h-10 mobile:flex-1 mobile:px-2 mobile:text-sm mobile:rounded-md whitespace-nowrap",
             "hover:bg-surface-2/55 hover:text-fg active:scale-[0.97]",
             "data-[state=on]:cursor-default data-[state=on]:bg-surface-2 data-[state=on]:text-fg data-[state=on]:shadow-card data-[state=on]:active:scale-100",
+            block && "h-9 flex-1 rounded-md font-medium dark:data-[state=on]:bg-border-strong",
           )}
         >
           {o.label}
