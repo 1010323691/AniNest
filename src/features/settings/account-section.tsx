@@ -327,7 +327,7 @@ export function AccountSection() {
         message={messageOf("password", mode === "login" ? undefined : t("settings.account.passwordHint"))}
         aside={
           mode === "login" && (
-            <button type="button" onClick={() => switchMode("reset")} className="relative shrink-0 text-xs leading-4 text-fg-muted transition-colors before:absolute before:-inset-x-2 before:-inset-y-1.5 hover:text-accent">
+            <button type="button" onClick={() => switchMode("reset")} className="relative shrink-0 text-xs leading-4 text-fg-muted transition-colors before:absolute before:-inset-x-2 before:-top-2 before:-bottom-1.5 hover:text-accent">
               {t("settings.account.forgot")}
             </button>
           )

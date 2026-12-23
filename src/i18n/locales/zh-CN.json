@@ -342,13 +342,13 @@
       "sendCode": "获取验证码",
       "resendIn": "{{n}} 秒后重发",
       "codeSent": "已发送，10 分钟内有效，也看看垃圾邮件",
-      "codeSentIfRegistered": "若已注册会收到邮件，也看看垃圾邮件",
+      "codeSentIfRegistered": "注册过会收到，10 分钟有效，看看垃圾箱",
       "emailRequired": "请先填写邮箱",
       "forgot": "忘记密码？",
       "backToLogin": "返回登录",
       "changePassword": "修改密码",
       "newPassword": "新密码",
-      "resetHint": "用邮箱验证码设置新密码。改完后，其他设备需要用新密码重新登录。",
+      "resetHint": "用邮箱验证码设置新密码。",
       "passwordChanged": "密码已修改，其他设备需要重新登录",
       "codeHint": "6 位数字，会发到你的邮箱",
       "codeRequired": "请填写邮件里的 6 位验证码",
@@ -1190,7 +1190,7 @@
     },
     "mode": {
       "title": "选择使用方式",
-      "desc": "之后可以随时在「设置 → 当前运行模式」切换，追番与观看进度两种模式共用",
+      "desc": "之后可以随时在「设置 → 运行模式」切换，追番与观看进度两种模式共用",
       "libraryDesc": "追番后自动下载新集、整理进媒体库，适合常开的电脑或 NAS。需要选择下载与媒体库目录",
       "onlineDesc": "不建媒体库：点开任意已播集，选一个资源边下边播。无需选择媒体库目录"
     }
@@ -1274,7 +1274,7 @@
     "confirm": "追番"
   },
   "watchMode": {
-    "title": "当前运行模式",
+    "title": "运行模式",
     "mode": "业务模式",
     "library": "资源库模式",
     "online": "在线追番模式",
