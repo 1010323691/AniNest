@@ -152,7 +152,7 @@ export function AccountSection() {
       {account && (
         <SettingRow label={account.displayName} hint={account.email}>
           <Button variant="outline" size="sm" onClick={() => switchMode(mode === "reset" ? "login" : "reset")}>
-            <KeyRound className="size-4" />
+            {mode !== "reset" && <KeyRound className="size-4" />}
             {mode === "reset" ? t("common.cancel") : t("settings.account.changePassword")}
           </Button>
           <Button variant="outline" size="sm" onClick={() => void logout()}>
