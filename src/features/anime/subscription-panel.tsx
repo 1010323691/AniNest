@@ -16,6 +16,8 @@ import { sheetOnMobile } from "@/lib/mobile";
 import { CommitInput, NestedSections, SettingRow, SettingsSection } from "@/features/settings/components";
 import { useSettings } from "@/hooks/useSettings";
 import { useUpdateSubscription } from "@/hooks/useSubscriptions";
+import { useIsOnlineMode } from "@/hooks/useWatchMode";
+import { useHeldDialog } from "@/features/download/held-downloads";
 import { formatEpisodes, pinLabel, subtitleLabel } from "@/components/anime/group-version-list";
 import { SwitchGroupDialog } from "@/components/anime/pick-group-dialog";
 import { formatBytes, formatRelative, formatSpeed } from "@/lib/format";
@@ -48,6 +50,7 @@ export function SubscriptionPanel({
   const rows = releases.data ?? [];
   const testing = rows.filter(r => r.probeState === "testing").length;
   const waiting = rows.filter(r => r.probeState === "pending").length;
+  const online = useIsOnlineMode();
   const missing = sub.missingEpisodes.filter(ep => !rows.some(r => r.episode === ep && r.probeState));
   const timedOut = [...new Set(rows.filter(r => r.probeState === "timeout" && r.episode != null
     && !rows.some(other => other.episode === r.episode && (other.status === "selected" || (other.probeState && other.probeState !== "timeout"))))
@@ -95,6 +98,14 @@ export function SubscriptionPanel({
         <div role="status" className="-mt-2 space-y-1 text-xs leading-relaxed text-fg-muted mobile:text-[13px]">
           {testing + waiting > 0 && <p>{t("subscription.comparing", { testing, waiting })}</p>}
           {timedOut.length > 0 && <p>{t("subscription.noTransfer", { episodes: formatEpisodes(timedOut) })}</p>}
+        </div>
+      )}
+      {sub.downloadHold && sub.status === "active" && !online && (
+        <div role="status" className="-mt-2 flex items-center gap-3 rounded-lg bg-surface-3 px-3 py-2 text-xs text-fg-muted mobile:mt-0 mobile:text-[13px]">
+          <span className="min-w-0 flex-1">{t("heldDownloads.panel")}</span>
+          <button type="button" onClick={() => useHeldDialog.getState().show()} className="shrink-0 font-medium text-accent hover:underline touch:min-h-10">
+            {t("heldDownloads.view")}
+          </button>
         </div>
       )}
       {missing.length > 0 && (

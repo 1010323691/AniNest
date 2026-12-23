@@ -14,9 +14,11 @@ import { UpdateDialog } from "@/features/updater/update-dialog";
 import { AuthGate } from "@/features/auth/auth-gate";
 import { ModeSetupPage } from "@/features/mode/mode-setup-page";
 import { RemoteGate } from "@/features/mode/remote-gate";
+import { HeldDownloadsDialog } from "@/features/download/held-downloads";
 import { OnboardingDialog } from "@/features/onboarding/onboarding-dialog";
 import { SourceAlertDialog } from "@/features/source-alert/source-alert-dialog";
-import { isDesktopRemote, isRemoteBackend, isWeb, useRuntimeContext } from "@/services/runtime";
+import { isDesktopLocal, isDesktopRemote, isRemoteBackend, isWeb, useRuntimeContext } from "@/services/runtime";
+import { useCloudSyncEvents } from "@/hooks/useCloudSync";
 import { useApplyPreferences } from "@/hooks/useApplyPreferences";
 import { useServerUpgradeReload } from "@/hooks/useServerUpgradeReload";
 import { useSettings } from "@/hooks/useSettings";
@@ -41,6 +43,7 @@ function Preferences() {
   useSettingsEvents();
   useServerUpgradeReload();
   useSourceWatcher();
+  useCloudSyncEvents();
   return null;
 }
 
@@ -55,6 +58,7 @@ function Main() {
       <RouterProvider router={router} />
       <OnboardingDialog />
       <SourceAlertDialog pathname={pathname} onNavigate={(to) => void router.navigate(to)} />
+      {isDesktopLocal() && <HeldDownloadsDialog onNavigate={(to) => void router.navigate(to)} />}
       <WhatsNewDialog />
       <UpdateDialog />
       {!isAndroid && <FollowDowngradePrompts pathname={pathname} />}

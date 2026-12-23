@@ -56,6 +56,7 @@ export function useSubscriptionEvents() {
     refetchFresh(qc, ["releases"]);
     refetchFresh(qc, ["release-groups"]);
     refetchFresh(qc, ["draft-status"]);
+    refetchFresh(qc, queryKeys.heldDownloads);
     // 集数偏移变化时已入库文件会改名
     refetchFresh(qc, queryKeys.library);
     refetchFresh(qc, ["library-files"]);
@@ -63,6 +64,7 @@ export function useSubscriptionEvents() {
   // 下载进行中每两秒一次：不取消在途请求，否则慢的读取会被反复打断
   useTauriEvent("downloads-changed", () => void qc.invalidateQueries({ queryKey: queryKeys.downloads }));
   useTauriEvent("library-changed", () => {
+    refetchFresh(qc, queryKeys.heldDownloads);
     // 新集整理入库：资源列表里对应版本的状态变为「已下载」
     refetchFresh(qc, ["releases"]);
     refetchFresh(qc, queryKeys.library);

@@ -27,6 +27,7 @@ import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { DownloadOverview, DownloadTask } from "@/types/library";
+import { HeldDownloadsBanner } from "./held-downloads";
 import { cn } from "@/lib/utils";
 
 type Filter = "active" | "done";
@@ -90,6 +91,7 @@ export function DownloadPage() {
         </div>
       )}
       <AutoDownloadBanner />
+      <HeldDownloadsBanner className="mb-4 mobile:mb-3" />
       {query.isPending ? (
         <DownloadSkeleton />
       ) : query.isError ? (

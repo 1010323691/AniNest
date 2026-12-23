@@ -1,11 +1,12 @@
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
-import { ArrowLeft, BadgeCheck, KeyRound, LockKeyhole, LogOut, Mail, MessageCircleHeart, MessagesSquare, ShieldCheck, Sparkles, UserRound, type LucideIcon } from "lucide-react";
+import { ArrowLeft, BadgeCheck, KeyRound, LockKeyhole, LogOut, Mail, MessageCircleHeart, RefreshCw, ShieldCheck, Sparkles, UserRound, type LucideIcon } from "lucide-react";
 import { Illustration } from "@/components/illustration";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
+import { useCloudStatus } from "@/hooks/useCloudStatus";
 import { revealField, useKeyboardSpace } from "@/hooks/useKeyboardSpace";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
@@ -14,14 +15,7 @@ import type { AppError } from "@/types/app";
 import { cn } from "@/lib/utils";
 import { Field, PasswordField, ReservedMessage, type FormMessage } from "./account-form";
 import { NestedSections } from "./components";
-
-/**
- * 云服务状态：没接入云服务的版本（自部署）不显示账号相关内容。
- * 心跳或发弹幕可能在后台清掉失效的登录，所以挂载与窗口回到前台时重读（只读本机记录，不发网络请求）
- */
-export function useCloudStatus() {
-  return useQuery({ queryKey: queryKeys.cloudStatus, queryFn: ipc.cloudStatus, staleTime: 0, refetchOnWindowFocus: true, retry: false });
-}
+import { SyncPanel } from "./sync-panel";
 
 /** 与云服务接口一致的长度限制 */
 const PASSWORD_MIN = 8;
@@ -70,7 +64,7 @@ function useCodeCooldown(target: string) {
 }
 
 /**
- * AniNest 账号（ADR 0012）：可选登录，登录状态不过期。看、发云端弹幕需要登录，
+ * AniNest 账号（ADR 0012）：可选登录，登录状态不过期。同步追番与进度、看和发云端弹幕需要登录，
  * 不登录也能使用全部其他功能；注册与改密码要填邮件验证码。播放页发弹幕时引导到这里（?focus=account）
  */
 export function AccountSection() {
@@ -395,6 +389,7 @@ export function AccountSection() {
                 {t("settings.account.logout")}
               </Button>
             </Profile>
+            {mode !== "reset" && <SyncPanel email={account.email} />}
             {mode === "reset" && <div className="mx-auto flex max-w-md border-t border-border @xl:border-t-0">{form}</div>}
           </>
         ) : (
@@ -429,8 +424,8 @@ function Welcome({ mode }: { mode: Mode }) {
   const { t } = useTranslation();
   const title = mode === "login" ? t("settings.account.titleLogin") : mode === "register" ? t("settings.account.titleRegister") : t("settings.account.titleReset");
   const perks: [LucideIcon, string][] = [
-    [MessagesSquare, t("settings.account.perkWatch")],
-    [MessageCircleHeart, t("settings.account.perkPost")],
+    [RefreshCw, t("settings.account.perkSync")],
+    [MessageCircleHeart, t("settings.account.perkDanmaku")],
     [BadgeCheck, t("settings.account.perkStay")],
   ];
   return (

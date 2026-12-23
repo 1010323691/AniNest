@@ -30,8 +30,9 @@ use crate::subscription::service::{MAX_EPISODE, Subscription, SubscriptionServic
 const STATE_KEY: &str = "cloud_sync";
 pub const EVENT_SYNC_CHANGED: &str = "cloud-sync-changed";
 const TIMEOUT: Duration = Duration::from_secs(20);
-/// 多久看一次本机有没有改动
-const TICK: Duration = Duration::from_secs(30);
+/// 多久看一次本机有没有改动。有改动只多发一个请求；间隔短，手机看到一半切走时云端也只差几秒
+const TICK: Duration = Duration::from_secs(10);
+const BACKOFF_FIRST: Duration = Duration::from_secs(30);
 /// 本机没有改动时多久拉一次：界面在用 / 没人在用
 const PULL_ACTIVE: Duration = Duration::from_secs(3 * 60);
 const PULL_IDLE: Duration = Duration::from_secs(30 * 60);
@@ -52,7 +53,7 @@ struct Runtime {
     error: Option<Value>,
     failures: u32,
     next_try: Option<Instant>,
-    last_run: Option<Instant>,
+    last_pull: Option<Instant>,
     /// 服务端拒收的内容（超长、条数已满）：内容没变就不再提交
     rejected: Option<HashSet<String>>,
 }
@@ -166,7 +167,7 @@ pub fn kick() {
 /// 立即同步并等它做完
 pub async fn sync_now(host: &Host) -> AppResult<Option<SyncStatus>> {
     if let Some((base, session)) = signed_in(host).await {
-        run(host, &base, &session).await?;
+        run(host, &base, &session, true).await?;
     }
     status(host).await
 }
@@ -234,15 +235,15 @@ async fn tick(host: &Host, woken: bool) -> AppResult<()> {
     let Some((base, session)) = signed_in(host).await else { return Ok(()) };
     let active = chrono::Utc::now().timestamp() - host.ui_active_at.load(Ordering::Relaxed) <= super::ACTIVE_WINDOW_SECS;
     let every = if active { PULL_ACTIVE } else { PULL_IDLE };
-    let due = runtime(|r| r.last_run.is_none_or(|t| t.elapsed() >= every));
-    if !woken && !due && !has_local_changes(&host.db).await? {
+    let pull = woken || runtime(|r| r.last_pull.is_none_or(|t| t.elapsed() >= every));
+    if !pull && !has_local_changes(&host.db).await? {
         return Ok(());
     }
     // Android 只在前台联网，离开时中断；这点流量不受「计费网络」限制
     #[cfg(target_os = "android")]
-    return crate::android::while_online(run(host, &base, &session)).await;
+    return crate::android::while_online(run(host, &base, &session, pull)).await;
     #[cfg(not(target_os = "android"))]
-    run(host, &base, &session).await
+    run(host, &base, &session, pull).await
 }
 
 async fn has_local_changes(db: &SqlitePool) -> AppResult<bool> {
@@ -254,7 +255,8 @@ async fn has_local_changes(db: &SqlitePool) -> AppResult<bool> {
     Ok(changed > rejected)
 }
 
-async fn run(host: &Host, base: &str, session: &Session) -> AppResult<()> {
+/// `pull` 为假时只提交本机改动，省一个请求；云端有新内容会以冲突的形式告诉我们
+async fn run(host: &Host, base: &str, session: &Session, pull: bool) -> AppResult<()> {
     let _guard = SYNCING.lock().await;
     let Ok(mut state) = bound_state(&host.db, base, &session.user.email).await? else {
         return Ok(());
@@ -273,9 +275,11 @@ async fn run(host: &Host, base: &str, session: &Session) -> AppResult<()> {
     runtime(|r| r.syncing = true);
     let running = Running(host);
     host.emit(EVENT_SYNC_CHANGED);
-    let result = sync_once(host, base, session, &mut state).await;
+    let result = sync_once(host, base, session, &mut state, pull).await;
     runtime(|r| {
-        r.last_run = Some(Instant::now());
+        if pull {
+            r.last_pull = Some(Instant::now());
+        }
         match &result {
             Ok(()) => {
                 r.error = None;
@@ -296,7 +300,7 @@ async fn run(host: &Host, base: &str, session: &Session) -> AppResult<()> {
 /// 第 n 次连续失败后等多久：30 秒起每次翻倍，最多 10 分钟
 fn backoff(failures: u32) -> Duration {
     let factor = 1u32.checked_shl(failures.saturating_sub(1).min(16)).unwrap_or(u32::MAX);
-    TICK.saturating_mul(factor).min(BACKOFF_MAX)
+    BACKOFF_FIRST.saturating_mul(factor).min(BACKOFF_MAX)
 }
 
 /// 这一轮改动了本机的什么，据此通知界面
@@ -308,12 +312,12 @@ struct Changed {
     reselect: BTreeSet<i64>,
 }
 
-async fn sync_once(host: &Host, base: &str, session: &Session, state: &mut SyncState) -> AppResult<()> {
+async fn sync_once(host: &Host, base: &str, session: &Session, state: &mut SyncState, pull: bool) -> AppResult<()> {
     if state.last_synced_at.is_none() {
         progress::backfill_from_media(&host.db).await?;
     }
     let mut changed = Changed::default();
-    let result = rounds(host, base, session, state, &mut changed).await;
+    let result = rounds(host, base, session, state, pull, &mut changed).await;
     // 中途失败也要让界面看到已经合并进来的部分
     if changed.follows {
         reselect(host, &changed.reselect).await;
@@ -328,9 +332,12 @@ async fn sync_once(host: &Host, base: &str, session: &Session, state: &mut SyncS
     save_state(&mut *host.db.acquire().await?, state).await
 }
 
-async fn rounds(host: &Host, base: &str, session: &Session, state: &mut SyncState, changed: &mut Changed) -> AppResult<()> {
-    for _ in 0..ROUNDS {
-        pull(host, base, session, state).await?;
+async fn rounds(host: &Host, base: &str, session: &Session, state: &mut SyncState, pull_first: bool, changed: &mut Changed) -> AppResult<()> {
+    for round in 0..ROUNDS {
+        // 从没拉过时一定先拉，免得把第一次合并当成单方面提交
+        if pull_first || round > 0 || state.generation.is_none() {
+            pull(host, base, session, state).await?;
+        }
         let mut pushes = merge_follows(host, changed).await?;
         pushes.extend(merge_progress(&host.db, changed).await?);
         if !push(host, base, session, state, pushes).await? {
@@ -484,6 +491,7 @@ enum Outcome {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Pushed {
+    generation: String,
     prev_rev: i64,
     rev: i64,
     results: Vec<Outcome>,
@@ -550,6 +558,8 @@ async fn push(host: &Host, base: &str, session: &Session, state: &mut SyncState,
                 }
             }
         }
+        // 云端换过版本：当作冲突，下一次先重新拉取
+        conflict |= state.generation.as_ref() != Some(&resp.generation);
         // 期间没有别的设备提交过：自己刚交的不用再拉一遍
         if resp.prev_rev == state.cursor {
             state.cursor = resp.rev;
@@ -1229,7 +1239,7 @@ mod tests {
                     display_name: "番友".into(),
                 },
             };
-            run(&self.host, base, &session).await
+            run(&self.host, base, &session, true).await
         }
 
         async fn sql(&self, sql: &'static str) {
@@ -1490,8 +1500,8 @@ mod tests {
 
     #[test]
     fn retries_back_off() {
-        assert_eq!(backoff(1), TICK);
-        assert_eq!(backoff(3), TICK * 4);
+        assert_eq!(backoff(1), BACKOFF_FIRST);
+        assert_eq!(backoff(3), BACKOFF_FIRST * 4);
         assert_eq!(backoff(u32::MAX), BACKOFF_MAX);
     }
 }

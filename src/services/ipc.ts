@@ -22,6 +22,7 @@ import type {
 import type { DetectedSite, NotificationChannel, Settings, SettingsPatch } from "@/types/settings";
 import type { DirListing, DownloadOverview, LibraryEntry, MediaAudio, MediaFile, ScanReport, SkipTimes, SubtitleFonts, SubtitleTrack } from "@/types/library";
 import type { LeaseView, PlayCatalog, PlayTarget, ProbeSnapshot, StreamStart } from "@/types/online";
+import type { CloudSyncStatus, HeldDownloads } from "@/types/cloud";
 import type { CloudAccount, CloudStatus, DanmakuList } from "@/types/danmaku";
 import type { DanmakuComment } from "@/features/danmaku/danmaku-layout";
 import type { AnimeDetail, AnimeSummary, Cached, CalendarDay, DowngradeOffer, DraftStatus, EpisodeRange, FetchMode, FetchStatus, ListProgress, GroupSummary, ImportReport, Page, RefreshOutcome, Release, Subscription, SubscriptionPatch } from "@/types/anime";
@@ -301,6 +302,15 @@ export const ipc = {
   /** 用邮件验证码设新密码，其他设备上的登录全部失效 */
   cloudResetPassword: (email: string, code: string, password: string) => call<CloudAccount>("cloud_reset_password", { email, code, password }),
   cloudLogout: () => call<void>("cloud_logout"),
+  /** 追番与进度的同步状态；没登录时为 null */
+  cloudSyncStatus: () => call<CloudSyncStatus | null>("cloud_sync_status"),
+  cloudSyncNow: () => call<CloudSyncStatus | null>("cloud_sync_now"),
+  setCloudSync: (enabled: boolean) => call<CloudSyncStatus | null>("set_cloud_sync", { enabled }),
+  /** 换了账号后，确认把这台设备的追番和进度合并到现在的账号 */
+  cloudSyncAdopt: () => call<CloudSyncStatus | null>("cloud_sync_adopt"),
+  /** 从账号同步来、还没确认下载的追番，以及预计占用与可用空间 */
+  getHeldDownloads: () => call<HeldDownloads>("get_held_downloads"),
+  startHeldDownloads: (ids: number[], unwatchedOnly: boolean) => call<void>("start_held_downloads", { ids, unwatchedOnly }),
 
   playMedia: (id: number) => call<void>("play_media", { id }),
   stopPlayer: () => call<void>("stop_player"),

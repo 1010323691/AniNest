@@ -32,6 +32,7 @@ import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { LibraryEntry, ScanReport } from "@/types/library";
 import { useLibraryPlayback } from "./episodes";
+import { HeldDownloadsBanner } from "@/features/download/held-downloads";
 import { MatchDialog } from "./match-dialog";
 import { ALWAYS_SHOWN, FILTERS, matchesFilter, matchesSearch, mergeShelf, sortShelf, subscriptionMeta, timeOf, type ShelfFilter, type ShelfItem, type ShelfSort } from "./shelf";
 
@@ -236,6 +237,7 @@ export function LibraryPage() {
         />
       ) : (
         <>
+          <HeldDownloadsBanner className="mb-5 mobile:mb-4" />
           {resumable.length > 0 && <ContinueRow items={resumable} />}
           {mobile && (
             <div className="mb-2.5 flex items-center justify-between px-1">

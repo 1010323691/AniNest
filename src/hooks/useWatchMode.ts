@@ -33,6 +33,7 @@ export function useSettingsEvents() {
   useTauriEvent("settings-changed", () => {
     void qc.invalidateQueries({ queryKey: queryKeys.settings });
     void qc.invalidateQueries({ queryKey: queryKeys.watchStatus });
+    void qc.invalidateQueries({ queryKey: queryKeys.heldDownloads });
     // 切换模式后下载降级提示、待下载推荐等与模式相关的数据重新取
     void qc.invalidateQueries({ queryKey: queryKeys.subscriptions });
     void qc.invalidateQueries({ queryKey: ["downgrade-offer"] });

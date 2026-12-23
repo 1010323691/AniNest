@@ -15,7 +15,7 @@ import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { Settings } from "@/types/settings";
 import type { MobileSection } from "./settings-page";
-import { useCloudStatus } from "./account-section";
+import { useCloudStatus } from "@/hooks/useCloudStatus";
 
 interface Entry {
   key: MobileSection;
