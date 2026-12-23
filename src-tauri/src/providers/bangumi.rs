@@ -23,9 +23,9 @@ use crate::core::{AppError, AppResult};
 use crate::models::anime::{AnimeDetail, AnimeSummary, CalendarDay, Episode, Page};
 
 const API: &str = "https://api.bgm.tv";
-/// 连通检测用的接口：单个条目，官方与备用源都在 1 秒内返回。
+/// 连通检测用的接口（经 [`health_url`] 使用）：单个条目，官方正常时 1 秒内返回。
 /// 放送日历要汇总整周数据，官方高峰时需要十几秒，不能用来判断能否连上
-pub const HEALTH_PATH: &str = "/v0/subjects/1";
+const HEALTH_PATH: &str = "/v0/subjects/1";
 /// 新版站点接口（p1）：v0 搜索接口出故障时改用它的搜索
 const NEXT_API: &str = "https://next.bgm.tv";
 /// 官方图片域名：缓存与数据库里统一存这个，显示时再按需换成备用源
@@ -45,6 +45,22 @@ const SEASON_TTL: Duration = Duration::from_secs(12 * 3600);
 const WEB_LIST_TTL: Duration = Duration::from_secs(24 * 3600);
 /// 已结束季度的番剧列表很少变化，一周更新一次
 const PAST_SEASON_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+/// 条目资料的更新周期
+const SUBJECT_TTL: Duration = Duration::from_secs(24 * 3600);
+/// 章节列表的更新周期
+const EPISODES_TTL: Duration = Duration::from_secs(6 * 3600);
+/// 同一个接口刚更新失败（官方与备用源都试过）：手里有旧缓存时，这段时间内直接用旧缓存，不再重复等超时
+const REFRESH_RETRY_AFTER: Duration = Duration::from_secs(2 * 60);
+/// 备用源一次请求失败花的时间超过这个值（超时，而不是连接被瞬间断开）就不再重试
+const MIRROR_RETRY_WITHIN: Duration = Duration::from_secs(5);
+/// 本地没有缓存、又要先显示页面时，最多为一项资料等这么久
+const FIRST_PAINT_WAIT: Duration = Duration::from_secs(4);
+
+/// 连通检测的请求地址。接口前面有 CDN：固定地址会一直命中边缘缓存，源站挂了也显示正常，
+/// 所以带上每次不同的参数，让请求真正到达源站
+pub fn health_url(host: &str) -> String {
+    format!("{host}{HEALTH_PATH}?_={}", Utc::now().timestamp_millis())
+}
 
 /// 缓存优先返回的列表：`stale` 表示已超过更新周期，界面可以先显示再请求最新
 #[derive(Debug, Clone, Serialize)]
@@ -58,9 +74,13 @@ pub struct Cached<T> {
 
 impl<T> Cached<T> {
     fn new(data: T, fetched_at: i64, ttl: Duration) -> Self {
-        let stale = Utc::now().timestamp() - fetched_at >= ttl.as_secs() as i64;
+        let stale = expired(fetched_at, ttl);
         Self { data, fetched_at, stale }
     }
+}
+
+fn expired(fetched_at: i64, ttl: Duration) -> bool {
+    Utc::now().timestamp() - fetched_at >= ttl.as_secs() as i64
 }
 
 /// 今天所在的季度（年，1 冬 4 春 7 夏 10 秋 对应 1..=4），按本地时间
@@ -125,6 +145,30 @@ fn merge_carryover(days: &mut Vec<CalendarDay>, earlier: impl IntoIterator<Item 
     for day in days.iter_mut() {
         day.items.sort_by_key(|a| std::cmp::Reverse(a.popularity));
     }
+}
+
+/// 单部番的资料怎么读
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// 只读本地缓存（不论新旧），没有时返回 [`AppError::NotFound`]
+    Local,
+    /// 超过更新周期就请求，失败退回旧缓存
+    Refresh,
+}
+
+/// 播放目录要用的 Bangumi 资料；没取到的部分为空
+pub struct CatalogParts {
+    pub summary: Option<AnimeSummary>,
+    pub mains: Option<Vec<Episode>>,
+    pub specials: Vec<Episode>,
+    /// 各部分里最旧的抓取时间（Unix 秒）；什么都没有时为 0
+    pub fetched_at: i64,
+    /// 有缺失或超过更新周期的部分
+    pub stale: bool,
+}
+
+async fn within<T>(limit: Duration, work: impl Future<Output = AppResult<T>>) -> Option<T> {
+    tokio::time::timeout(limit, work).await.ok()?.ok()
 }
 
 /// 列表怎么取
@@ -228,6 +272,8 @@ pub struct Bangumi {
     search_down_at: StdMutex<HashMap<SearchSource, Instant>>,
     /// 搜索的分段超时；测试里调短
     search_timing: SearchTiming,
+    /// 最近更新失败的接口路径：失败时刻与当时的网络设置版本
+    refresh_failed: StdMutex<HashMap<String, (Instant, u64)>>,
 }
 
 /// 没有备用源时官方接口连不上：界面据错误键弹窗提示科学上网或切换备用源
@@ -835,6 +881,7 @@ impl Bangumi {
             official_next: NEXT_API.to_owned(),
             search_down_at: StdMutex::new(HashMap::new()),
             search_timing: SearchTiming::default(),
+            refresh_failed: StdMutex::new(HashMap::new()),
         }
     }
 
@@ -856,6 +903,7 @@ impl Bangumi {
     pub fn set_official_reachable(&self, reachable: bool) {
         self.mark_official(reachable);
         self.search_down_at.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.refresh_failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// 试连一次官方接口（单个条目，一次小请求）并据此更新连通状态，返回是否仍连不上。
@@ -863,10 +911,12 @@ impl Bangumi {
     pub async fn probe_official(&self) -> bool {
         self.throttle().await;
         let unreachable = matches!(
-            self.http.try_get_text(&format!("{}{HEALTH_PATH}", self.official_api)).await,
+            self.http.try_get_text(&health_url(&self.official_api)).await,
             Err(f) if f.kind == FailKind::Unreachable
         );
         self.mark_official(!unreachable);
+        // 用户主动重试：刚失败过的资料也重新请求，不受 [`REFRESH_RETRY_AFTER`] 限制
+        self.refresh_failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
         unreachable
     }
 
@@ -915,13 +965,26 @@ impl Bangumi {
             }
         };
         let via_mirror = || async {
-            self.throttle().await;
             let url = format!("{}{path}", mirror.api);
-            let text = match body {
-                Some(b) => self.http.post_json_text(&url, b).await,
-                None => self.http.get_text(&url).await,
-            }?;
-            Ok(canonical_body(ensure_json(text)?, mirror.image.as_deref()))
+            let mut delay = Duration::from_millis(500);
+            let mut attempt = 0;
+            loop {
+                self.throttle().await;
+                let started = Instant::now();
+                let result = match body {
+                    Some(b) => self.http.try_post_json_text(&url, b).await,
+                    None => self.http.try_get_text(&url).await,
+                };
+                match result {
+                    Ok(text) => return Ok(canonical_body(ensure_json(text)?, mirror.image.as_deref())),
+                    // 瞬间断开、429、5xx 重试；等到超时的不重试，否则三次超时要干等一分半
+                    Err(f) if f.kind == FailKind::Request || attempt == 2 || started.elapsed() > MIRROR_RETRY_WITHIN => return Err(f.error),
+                    Err(_) => {}
+                }
+                attempt += 1;
+                tokio::time::sleep(delay).await;
+                delay *= 3;
+            }
         };
         if self.official_down() {
             match via_mirror().await {
@@ -982,7 +1045,32 @@ impl Bangumi {
     }
 
     async fn get(&self, path: &str, ttl: Duration) -> AppResult<String> {
-        Ok(self.get_entry(path, ttl, true).await?.0)
+        Ok(self.read(path, ttl, Read::Refresh).await?.0)
+    }
+
+    /// 读一个资料接口。更新失败会退回旧缓存；刚失败过的接口在 [`REFRESH_RETRY_AFTER`] 内直接给旧缓存。
+    /// 没有旧缓存时总会请求，不受上次失败影响
+    async fn read(&self, path: &str, ttl: Duration, read: Read) -> AppResult<(String, i64)> {
+        if read == Read::Local {
+            return self.cache_only(path).await.ok_or(AppError::NotFound);
+        }
+        let generation = self.http.generation();
+        let failed = |map: &HashMap<String, (Instant, u64)>| map.get(path).is_some_and(|(at, g)| *g == generation && at.elapsed() < REFRESH_RETRY_AFTER);
+        if failed(&self.refresh_failed.lock().unwrap_or_else(|e| e.into_inner()))
+            && let Some(row) = self.cache_only(path).await
+        {
+            return Ok(row);
+        }
+        let entry = self.get_entry(path, ttl, true).await?;
+        let mut map = self.refresh_failed.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, (at, _)| at.elapsed() < REFRESH_RETRY_AFTER);
+        // 请求过、拿回来的仍是过期内容：说明这次更新失败了
+        if expired(entry.1, ttl) {
+            map.insert(path.to_owned(), (Instant::now(), generation));
+        } else {
+            map.remove(path);
+        }
+        Ok(entry)
     }
 
     pub async fn calendar(&self, fetch: Fetch) -> AppResult<Cached<Vec<CalendarDay>>> {
@@ -1274,31 +1362,126 @@ impl Bangumi {
         }
     }
 
+    /// 番剧详情：过期的部分先更新，更新失败用旧缓存
     pub async fn detail(&self, id: i64) -> AppResult<AnimeDetail> {
-        let subject = self.subject(id).await?;
-        let episodes = self.episodes(id).await.unwrap_or_else(|e| {
-            tracing::warn!(id, error = %e, "获取剧集列表失败");
-            Vec::new()
-        });
+        Ok(self.detail_entry(id).await?.data)
+    }
+
+    /// 同 [`Self::detail`]，另说明资料的新旧
+    pub async fn detail_entry(&self, id: i64) -> AppResult<Cached<AnimeDetail>> {
+        let subject = self.subject_entry(id, Read::Refresh).await?;
+        let episodes = self.episode_entry(id, 10, 0, Read::Refresh).await;
+        Ok(self.assemble(id, subject, episodes))
+    }
+
+    /// 只用本地缓存（不论新旧）拼出详情，不发请求；没有条目缓存时为 `None`
+    pub async fn detail_cached(&self, id: i64) -> Option<Cached<AnimeDetail>> {
+        let subject = self.subject_entry(id, Read::Local).await.ok()?;
+        let episodes = self.episode_entry(id, 10, 0, Read::Local).await;
+        Some(self.assemble(id, subject, episodes))
+    }
+
+    /// 本地什么都没有时第一次打开：等条目资料；章节最多再等 [`FIRST_PAINT_WAIT`]，没等到就先不带章节
+    pub async fn detail_first(&self, id: i64) -> AppResult<Cached<AnimeDetail>> {
+        let subject = self.subject_entry(id, Read::Refresh).await?;
+        let episodes = self.episodes_first(id).await.ok_or_else(|| AppError::Network("章节暂未取到".into()));
+        Ok(self.assemble(id, subject, episodes))
+    }
+
+    fn assemble(&self, id: i64, (subject, subject_at): (RawSubject, i64), episodes: AppResult<(Vec<Episode>, i64)>) -> Cached<AnimeDetail> {
+        let mut stale = expired(subject_at, SUBJECT_TTL);
+        let mut fetched_at = subject_at;
+        let episodes = match episodes {
+            Ok((list, at)) => {
+                stale |= expired(at, EPISODES_TTL);
+                fetched_at = fetched_at.min(at);
+                list
+            }
+            Err(e) => {
+                // 只读缓存时没有章节是正常情况，不记警告
+                if !matches!(e, AppError::NotFound) {
+                    tracing::warn!(id, error = %e, "获取剧集列表失败");
+                }
+                stale = true;
+                Vec::new()
+            }
+        };
         let mut base = [subject.summary()];
         self.data.annotate(&mut base);
         let [base] = base;
-        Ok(AnimeDetail {
+        let data = AnimeDetail {
             base,
             summary: normalize_text(&subject.summary),
             tags: subject.tags.iter().take(12).map(|t| t.name.clone()).collect(),
             aliases: subject.aliases(),
             episodes,
-        })
+        };
+        Cached { data, fetched_at, stale }
     }
 
     async fn subject(&self, id: i64) -> AppResult<RawSubject> {
-        let body = self.get(&format!("/v0/subjects/{id}"), Duration::from_secs(24 * 3600)).await?;
-        Ok(serde_json::from_str(&body)?)
+        Ok(self.subject_entry(id, Read::Refresh).await?.0)
+    }
+
+    async fn subject_entry(&self, id: i64, read: Read) -> AppResult<(RawSubject, i64)> {
+        let (body, at) = self.read(&format!("/v0/subjects/{id}"), SUBJECT_TTL, read).await?;
+        Ok((serde_json::from_str(&body)?, at))
+    }
+
+    /// 播放目录用的条目信息与章节。`cache_first` 为真时只用本地缓存（不论新旧），缺的部分仅在 `unknown`
+    /// （这部番在本地没有任何资料）时短暂等一下网络；为假时更新过期的部分，每项最多等 `limit`，超时或失败都退回旧缓存
+    pub async fn catalog_parts(&self, id: i64, cache_first: bool, unknown: bool, limit: Duration) -> CatalogParts {
+        let (subject, mains, specials) = if cache_first {
+            let subject = async {
+                match self.subject_entry(id, Read::Local).await {
+                    Ok(hit) => Some(hit),
+                    Err(_) if !unknown => None,
+                    Err(_) => within(FIRST_PAINT_WAIT, self.subject_entry(id, Read::Refresh)).await,
+                }
+            };
+            let mains = async {
+                match self.episode_entry(id, 10, 0, Read::Local).await {
+                    Ok(hit) => Some(hit),
+                    Err(_) if !unknown => None,
+                    Err(_) => self.episodes_first(id).await,
+                }
+            };
+            // 特别篇多数没有缓存，也不影响正片播放：不等，随后更新时补上
+            let specials = async { self.episode_entry(id, 2, 1, Read::Local).await.ok() };
+            tokio::join!(subject, mains, specials)
+        } else {
+            let subject = async {
+                match within(limit, self.subject_entry(id, Read::Refresh)).await {
+                    Some(hit) => Some(hit),
+                    None => self.subject_entry(id, Read::Local).await.ok(),
+                }
+            };
+            let chapters = |max_pages, kind| async move {
+                match within(limit, self.episode_entry(id, max_pages, kind, Read::Refresh)).await {
+                    Some(hit) => Some(hit),
+                    None => self.episode_entry(id, max_pages, kind, Read::Local).await.ok(),
+                }
+            };
+            tokio::join!(subject, chapters(10, 0), chapters(2, 1))
+        };
+        let old = |at: Option<i64>, ttl| at.is_none_or(|at| expired(at, ttl));
+        let ats = [subject.as_ref().map(|x| x.1), mains.as_ref().map(|x| x.1), specials.as_ref().map(|x| x.1)];
+        CatalogParts {
+            stale: old(ats[0], SUBJECT_TTL) || old(ats[1], EPISODES_TTL) || old(ats[2], EPISODES_TTL),
+            fetched_at: ats.into_iter().flatten().min().unwrap_or(0),
+            summary: subject.map(|x| x.0.summary()),
+            mains: mains.map(|x| x.0),
+            specials: specials.map(|x| x.0).unwrap_or_default(),
+        }
+    }
+
+    /// 正片章节，最多等 [`FIRST_PAINT_WAIT`]
+    async fn episodes_first(&self, id: i64) -> Option<(Vec<Episode>, i64)> {
+        within(FIRST_PAINT_WAIT, self.episode_entry(id, 10, 0, Read::Refresh)).await
     }
 
     async fn relations(&self, id: i64) -> AppResult<Vec<Relation>> {
-        let body = self.get(&format!("/v0/subjects/{id}/subjects"), Duration::from_secs(24 * 3600)).await?;
+        let body = self.get(&format!("/v0/subjects/{id}/subjects"), SUBJECT_TTL).await?;
         Ok(serde_json::from_str(&body)?)
     }
 
@@ -1312,14 +1495,17 @@ impl Bangumi {
     }
 
     async fn episode_pages(&self, id: i64, max_pages: usize, kind: u8) -> AppResult<Vec<Episode>> {
+        Ok(self.episode_entry(id, max_pages, kind, Read::Refresh).await?.0)
+    }
+
+    /// 章节列表与抓取时间（由多页拼成时取最旧的一页）
+    async fn episode_entry(&self, id: i64, max_pages: usize, kind: u8, read: Read) -> AppResult<(Vec<Episode>, i64)> {
         let (mut episodes, mut ids, mut total) = (Vec::new(), HashSet::new(), None);
+        let mut fetched_at = i64::MAX;
         for _ in 0..max_pages {
-            let body = self
-                .get(
-                    &format!("/v0/episodes?subject_id={id}&type={kind}&limit=200&offset={}", episodes.len()),
-                    Duration::from_secs(6 * 3600),
-                )
-                .await?;
+            let path = format!("/v0/episodes?subject_id={id}&type={kind}&limit=200&offset={}", episodes.len());
+            let (body, at) = self.read(&path, EPISODES_TTL, read).await?;
+            fetched_at = fetched_at.min(at);
             let page: RawPage<RawEpisode> = serde_json::from_str(&body)?;
             if page.offset != episodes.len() as i64 || total.is_some_and(|n| n != page.total) {
                 break;
@@ -1342,7 +1528,7 @@ impl Bangumi {
             }
             if episodes.len() as i64 == page.total {
                 episodes.sort_by(|a, b| a.sort.total_cmp(&b.sort));
-                return Ok(episodes);
+                return Ok((episodes, fetched_at));
             }
             if empty || episodes.len() as i64 > page.total {
                 break;
@@ -2546,6 +2732,133 @@ pub(crate) mod tests {
         assert!(matches!(bangumi.request("/v0/subjects/1", None).await, Err(AppError::Network(_))));
         assert_eq!(seen.lock().unwrap().len(), 3, "5xx 照常重试，共 3 次");
         assert!(!bangumi.official_unreachable(), "5xx 不算连不上");
+    }
+
+    async fn age(db: &SqlitePool, secs: i64) {
+        sqlx::query("UPDATE http_cache SET fetched_at = fetched_at - ?")
+            .bind(secs)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    async fn bangumi_at(official: String) -> (Bangumi, SqlitePool, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("test.db")).await.unwrap();
+        let mut bangumi = Bangumi::new(Arc::new(Http::new(&Default::default(), db.clone()).unwrap()));
+        bangumi.official_api = official;
+        (bangumi, db, tmp)
+    }
+
+    #[tokio::test]
+    async fn stale_detail_is_served_locally_while_official_hangs() {
+        let (hang, seen) = hang_server().await;
+        let (bangumi, db, _tmp) = bangumi_at(hang).await;
+        assert!(bangumi.detail_cached(7).await.is_none(), "没有缓存时不请求");
+        subject(&db, 7, "A", "2026-01-01", 3).await;
+        let hit = bangumi.detail_cached(7).await.unwrap();
+        assert!(hit.stale && hit.data.episodes.is_empty(), "缺章节算不完整");
+        chapters(&db, 7, 3, 0, "2026-01-01").await;
+        assert!(!bangumi.detail_cached(7).await.unwrap().stale);
+        age(&db, 7 * 24 * 3600).await;
+        let hit = bangumi.detail_cached(7).await.unwrap();
+        assert!(hit.stale);
+        assert_eq!(hit.data.episodes.len(), 3);
+
+        let started = Instant::now();
+        let parts = bangumi.catalog_parts(7, true, true, Duration::from_secs(60)).await;
+        assert!(started.elapsed() < Duration::from_secs(2), "有旧缓存就不等网络");
+        assert!(parts.stale && parts.fetched_at > 0);
+        assert_eq!((parts.mains.unwrap().len(), parts.summary.unwrap().eps), (3, Some(3)));
+        assert!(seen.lock().unwrap().is_empty(), "只读本地，不发请求");
+
+        // 更新时等到上限仍没有结果：退回旧章节，而不是当作没有章节
+        let parts = bangumi.catalog_parts(7, false, true, Duration::from_millis(1200)).await;
+        assert!(parts.stale);
+        assert_eq!(parts.mains.unwrap().len(), 3);
+        assert!(!seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn first_open_does_not_wait_long_for_chapters() {
+        let (hang, _) = hang_server().await;
+        let (bangumi, db, _tmp) = bangumi_at(hang).await;
+        subject(&db, 7, "A", "2026-01-01", 3).await;
+        let started = Instant::now();
+        let hit = bangumi.detail_first(7).await.unwrap();
+        assert!(started.elapsed() < FIRST_PAINT_WAIT + Duration::from_secs(2));
+        assert!(hit.stale && hit.data.episodes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_is_not_repeated_while_a_stale_copy_exists() {
+        let (down, seen) = stub_server_with("503 Service Unavailable", "{}").await;
+        let (bangumi, db, _tmp) = bangumi_at(down).await;
+        subject(&db, 7, "A", "2026-01-01", 3).await;
+        age(&db, 7 * 24 * 3600).await;
+        let count = || seen.lock().unwrap().len();
+        assert_eq!(bangumi.subject(7).await.unwrap().name, "A");
+        assert_eq!(count(), 3);
+        assert_eq!(bangumi.subject(7).await.unwrap().name, "A");
+        assert_eq!(count(), 3, "刚失败过：直接用旧缓存");
+        // 没有旧缓存的接口照常请求，不受影响
+        assert!(bangumi.subject(8).await.is_err());
+        assert_eq!(count(), 6);
+        // 网络检测或改了网络设置后重新请求
+        bangumi.set_official_reachable(true);
+        bangumi.subject(7).await.unwrap();
+        assert_eq!(count(), 9);
+        // 「再试一次」（试连一次再重取页面资料）同样重新请求
+        bangumi.probe_official().await;
+        assert_eq!(count(), 10);
+        bangumi.subject(7).await.unwrap();
+        assert_eq!(count(), 13);
+    }
+
+    /// 等 `delay` 后不回应、直接断开
+    async fn drop_server(delay: Duration) -> (String, Arc<AtomicU64>) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicU64::new(0));
+        let log = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                log.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let _ = sock.read(&mut [0u8; 8192]).await;
+                    tokio::time::sleep(delay).await;
+                });
+            }
+        });
+        (format!("http://{addr}"), hits)
+    }
+
+    #[tokio::test]
+    async fn mirror_retries_blips_but_not_slow_failures() {
+        let run = |delay| async move {
+            let (mirror, hits) = drop_server(delay).await;
+            let (mut bangumi, _tmp) = search_bangumi(Some(mirror)).await;
+            let (down, _) = stub_server_with("503 Service Unavailable", "{}").await;
+            bangumi.official_api = down;
+            assert!(bangumi.request("/v0/subjects/1", None).await.is_err());
+            hits.load(Ordering::SeqCst)
+        };
+        let (blip, slow) = tokio::join!(run(Duration::ZERO), run(MIRROR_RETRY_WITHIN + Duration::from_millis(500)));
+        assert_eq!(blip, 3, "瞬间断开照常重试");
+        assert_eq!(slow, 1, "等很久才失败的不再重试");
+    }
+
+    #[tokio::test]
+    async fn probe_reaches_origin_instead_of_edge_cache() {
+        let (official, seen) = stub_server(r#"{"id":1}"#).await;
+        let (bangumi, _db, _tmp) = bangumi_at(official).await;
+        assert!(!bangumi.probe_official().await);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(!bangumi.probe_official().await);
+        let seen = seen.lock().unwrap();
+        assert!(seen[0].starts_with("/v0/subjects/1?_="), "{seen:?}");
+        assert_ne!(seen[0], seen[1], "每次地址不同，CDN 不会拿边缘缓存应付");
     }
 
     #[tokio::test]

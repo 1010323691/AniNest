@@ -38,6 +38,7 @@ import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, typ
 import { needsMpv, useHlsJs, usePlayback } from "./player-route";
 import { GestureLayer, MobilePlayerInfo, TouchControls, useBrightness, useTouchControls, type TouchPanel } from "./web-player-touch";
 import { useSetWatched } from "./episodes";
+import { useAnimeDetail, usePlayCatalog } from "@/hooks/useLocalFirst";
 import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
 
 const SAVE_EVERY = 5;
@@ -181,10 +182,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const [copied, setCopied] = useState(false);
   const settings = useSettings().data;
   const catalogEnabled = !!animeId && (!!session || settings?.general.watchMode === "online");
-  const catalog = useQuery({
-    queryKey: queryKeys.playCatalog(animeId ?? 0), queryFn: () => ipc.getPlayCatalog(animeId!),
-    enabled: catalogEnabled, staleTime: 30_000,
-  }).data;
+  const catalog = usePlayCatalog(animeId ?? 0, catalogEnabled).data;
   const file = useMemo(() => library ?? (session ? catalogItem(session.ref, catalog?.episodes.find(e => e.key === session.ref.episodeKey)) : null), [library, session, catalog]);
   const network = useMobilePolicy();
   const preload = useNextEpisode(session, catalog, video,
@@ -356,7 +354,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     queryFn: () => ipc.listLibraryFiles(file?.animeId ?? null, file?.title ?? ""),
     enabled: !!file && !isAndroid,
   }).data;
-  const detail = useQuery({ queryKey: queryKeys.anime(file?.animeId ?? 0), queryFn: () => ipc.getAnime(file?.animeId ?? 0), enabled: !!file?.animeId, staleTime: 60 * 60 * 1000 }).data;
+  const detail = useAnimeDetail(file?.animeId ?? 0, { enabled: !!file?.animeId, staleTime: 60 * 60 * 1000 }).query.data;
   const slots = useMemo(() => {
     const librarySlots = episodeSlots(files ?? (library ? [library] : []), detail);
     if (!catalogEnabled || !catalog || !animeId) return librarySlots;

@@ -1,25 +1,17 @@
-import { useQuery } from "@tanstack/react-query";
 import { Play } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { usePlayCatalog } from "@/hooks/useLocalFirst";
 import { useIsOnlineMode } from "@/hooks/useWatchMode";
 import { formatDuration } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import { ipc } from "@/services/ipc";
-import { queryKeys } from "@/services/queryClient";
-import type { PlayCatalog } from "@/types/online";
 import { episodeLabel, useSourcePicker } from "./online-store";
 import { selectEpisodeSource } from "./episode-source";
 
 /** 详情页在线追番入口：番剧播放目录、按集号在线播放、继续观看。资源库模式返回 undefined */
 export function useOnlineEpisodes(animeId: number, animeTitle: string) {
   const online = useIsOnlineMode();
-  const catalog = useQuery<PlayCatalog>({
-    queryKey: queryKeys.playCatalog(animeId),
-    queryFn: () => ipc.getPlayCatalog(animeId),
-    enabled: online,
-    staleTime: 30_000,
-  }).data;
+  const catalog = usePlayCatalog(animeId, online).data;
   const pending = useSourcePicker(s => s.target?.animeId === animeId);
   if (!online) return undefined;
   const resume = catalog?.resumeKey ? (catalog.episodes.find((e) => e.key === catalog.resumeKey) ?? null) : null;

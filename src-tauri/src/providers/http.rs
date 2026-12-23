@@ -199,10 +199,6 @@ impl Http {
         Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
     }
 
-    pub async fn post_json_text(&self, url: &str, body: &serde_json::Value) -> AppResult<String> {
-        self.request_text(|c| c.post(url).json(body)).await
-    }
-
     /// 带自定义请求头的 GET，重试策略同 [`Self::get_text`]。请求头每次尝试重新生成（签名带时间戳），
     /// 响应正文上限为 `max_bytes`
     pub async fn get_text_with(&self, url: &str, headers: impl Fn() -> Vec<(&'static str, String)>, max_bytes: usize) -> AppResult<String> {
@@ -258,10 +254,13 @@ impl Http {
     }
 
     /// 清理 30 天未更新的缓存条目（离线回退只需近期副本），启动时执行一次。
-    /// 放送日历与季度番剧列表不清理：页面总是先显示缓存，保证任何时候都有内容可看
+    /// 放送日历与季度番剧列表不清理：页面总是先显示缓存，保证任何时候都有内容可看。
+    /// 追过、入过库的番（`anime` 表里有）的条目与章节也不清理：Bangumi 连不上时详情页和播放目录靠它们显示
     pub async fn prune_cache(&self) {
         let cutoff = chrono::Utc::now().timestamp() - CACHE_KEEP_SECS;
-        let sql = "DELETE FROM http_cache WHERE fetched_at < ? AND key NOT LIKE '%api.bgm.tv/calendar' AND key NOT LIKE '%api.bgm.tv/v0/subjects?type=2&cat=_&year=%' AND key NOT LIKE 'bangumi-data:%'";
+        let sql = "DELETE FROM http_cache WHERE fetched_at < ? AND key NOT LIKE '%api.bgm.tv/calendar' AND key NOT LIKE '%api.bgm.tv/v0/subjects?type=2&cat=_&year=%' AND key NOT LIKE 'bangumi-data:%' \
+            AND NOT EXISTS (SELECT 1 FROM anime a WHERE http_cache.key = 'https://api.bgm.tv/v0/subjects/' || a.id \
+                OR http_cache.key LIKE 'https://api.bgm.tv/v0/episodes?subject_id=' || a.id || '&%')";
         if let Err(e) = sqlx::query(sql).bind(cutoff).execute(&self.db).await {
             tracing::warn!(error = %e, "清理网络缓存失败");
         }
@@ -569,6 +568,39 @@ mod tests {
         // 刷新失败时回退到旧缓存，抓取时间不变
         let failing = || async { Err::<String, _>(AppError::Network("断网".into())) };
         assert_eq!(http.cached_entry("k", Duration::ZERO, false, failing).await.unwrap(), ("new".to_owned(), at));
+    }
+
+    #[tokio::test]
+    async fn prune_keeps_details_of_known_anime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::database::connect(&tmp.path().join("t.db")).await.unwrap();
+        let http = Http::new(&Default::default(), db.clone()).unwrap();
+        sqlx::query("INSERT INTO anime (id, name) VALUES (12, 'A')").execute(&db).await.unwrap();
+        let keep = [
+            "https://api.bgm.tv/v0/subjects/12",
+            "https://api.bgm.tv/v0/episodes?subject_id=12&type=0&limit=200&offset=0",
+            "https://api.bgm.tv/v0/episodes?subject_id=12&type=1&limit=200&offset=200",
+        ];
+        let drop = [
+            "https://api.bgm.tv/v0/subjects/1",
+            "https://api.bgm.tv/v0/subjects/123",
+            "https://api.bgm.tv/v0/subjects/12/subjects",
+            "https://api.bgm.tv/v0/episodes?subject_id=123&type=0&limit=200&offset=0",
+            "https://example.invalid/rss",
+        ];
+        for key in keep.iter().chain(&drop) {
+            sqlx::query("INSERT INTO http_cache (key, body, fetched_at) VALUES (?, '{}', 0)")
+                .bind(key)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        http.prune_cache().await;
+        let mut left: Vec<String> = sqlx::query_scalar("SELECT key FROM http_cache").fetch_all(&db).await.unwrap();
+        left.sort();
+        let mut want = keep.map(str::to_owned).to_vec();
+        want.sort();
+        assert_eq!(left, want);
     }
 
     #[test]

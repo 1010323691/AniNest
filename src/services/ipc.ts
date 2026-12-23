@@ -59,12 +59,13 @@ export function toAppError(err: unknown): AppError {
 /** 网页版会话失效（或尚未设置密码）时广播，访问控制页据此切回登录 */
 export const UNAUTHORIZED_EVENT = "aninest:unauthorized";
 
-async function post<T>(url: string, body: unknown, keepalive = false): Promise<T> {
+async function post<T>(url: string, body: unknown, keepalive = false, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, {
     method: "POST",
     keepalive,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {}),
+    signal,
   });
   const data: unknown = await res.json().catch(() => null);
   if (!res.ok) {
@@ -74,11 +75,11 @@ async function post<T>(url: string, body: unknown, keepalive = false): Promise<T
   return data as T;
 }
 
-/** 桌面版经 Tauri IPC、网页版经 HTTP 调用同一套后端命令 */
-async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+/** 桌面版经 Tauri IPC、网页版经 HTTP 调用同一套后端命令；`signal` 只对 HTTP 有效 */
+async function call<T>(cmd: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   try {
     if (isTauri) return await invoke<T>("api", { cmd, args: args ?? {} });
-    return await post<T>(`/api/invoke/${cmd}`, args ?? {}, ["release_stream", "cancel_source_probe", "report_stream_quality"].includes(cmd));
+    return await post<T>(`/api/invoke/${cmd}`, args ?? {}, ["release_stream", "cancel_source_probe", "report_stream_quality"].includes(cmd), signal);
   } catch (err) {
     throw toAppError(err);
   }
@@ -183,7 +184,8 @@ export const ipc = {
   /** 试连一次官方 Bangumi 并更新连通状态 */
   probeSource: () => call<{ officialUnreachable: boolean }>("probe_source"),
   searchAnime: (keyword: string, offset = 0) => call<Page<AnimeSummary>>("search_anime", { keyword, offset }),
-  getAnime: (id: number) => call<AnimeDetail>("get_anime", { id }),
+  /** cacheFirst：先用本地资料（不论新旧），都没有才联网；为 false 时先更新过期的资料。界面用 `useAnimeDetail` */
+  getAnime: (id: number, cacheFirst: boolean, signal?: AbortSignal) => call<AnimeDetail>("get_anime", { id, cacheFirst }, signal),
 
   listSubscriptions: () => call<Subscription[]>("list_subscriptions"),
   subscribe: (animeId: number, range: EpisodeRange | null = null) => call<Subscription>("subscribe", { animeId, range }),
@@ -257,7 +259,7 @@ export const ipc = {
   },
 
   /** 在线追番：番剧播放目录（剧集、正式文件、共享进度、继续观看） */
-  getPlayCatalog: (animeId: number) => call<PlayCatalog>("get_play_catalog", { animeId }),
+  getPlayCatalog: (animeId: number, cacheFirst: boolean, signal?: AbortSignal) => call<PlayCatalog>("get_play_catalog", { animeId, cacheFirst }, signal),
   /** 一集的播放目标：宿主先查正式文件，没有时（在线模式）返回候选资源；fallback 是终态不兼容后的显式回退 */
   localEpisodeAvailable: (animeId: number, episodeKey: string) => call<boolean>("local_episode_available", { animeId, episodeKey }),
   getEpisodeTarget: (animeId: number, episodeKey: string, refresh = false, fallbackMediaId?: number) =>

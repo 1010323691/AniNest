@@ -124,6 +124,10 @@ export interface AnimeDetail extends AnimeSummary {
   tags: string[];
   episodes: Episode[];
   subscription: Subscription | null;
+  /** 资料的抓取时间（Unix 秒）；只有本地保存的基本资料时为 0。旧版服务端没有 */
+  fetchedAt?: number;
+  /** 资料已过更新周期或不完整。旧版服务端没有 */
+  stale?: boolean;
 }
 
 export interface Release {

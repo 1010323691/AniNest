@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, CalendarClock, ChevronDown, ChevronLeft, ExternalLink, MoreHorizontal, Pause, Play, RefreshCw, Star, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { useNavigate, useParams } from "react-router";
@@ -9,16 +8,17 @@ import { FollowButton } from "@/components/anime/follow-button";
 import { DowngradePrompt } from "@/components/anime/downgrade-dialog";
 import { UnfollowDialog } from "@/components/anime/unfollow-dialog";
 import { ErrorState } from "@/components/feedback/error-state";
+import { StaleNotice } from "@/components/feedback/stale-notice";
 import { Button } from "@/components/ui/button";
 import { subtitleLabel } from "@/components/anime/group-version-list";
+import type { Freshness } from "@/hooks/useCacheFirst";
+import { useAnimeDetail } from "@/hooks/useLocalFirst";
 import { useNow } from "@/hooks/useNow";
 import { formatBytes } from "@/lib/format";
 import { Menu, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRefreshSubscription, useUnsubscribe, useUpdateSubscription } from "@/hooks/useSubscriptions";
 import { ipc } from "@/services/ipc";
-import { queryKeys } from "@/services/queryClient";
-import type { AppError } from "@/types/app";
 import { displayName, isCompleted, type AnimeDetail } from "@/types/anime";
 import { nextEpisode } from "@/lib/airing";
 import { cn } from "@/lib/utils";
@@ -34,7 +34,8 @@ export function AnimePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const id = Number(useParams().id);
-  const query = useQuery<AnimeDetail, AppError>({ queryKey: queryKeys.anime(id), queryFn: () => ipc.getAnime(id), enabled: Number.isInteger(id) && id > 0 });
+  // 本地资料先显示，Bangumi 慢或连不上都不挡住页面与播放
+  const { query, freshness } = useAnimeDetail(id, { enabled: Number.isInteger(id) && id > 0 });
   const mobile = useIsMobile();
 
   // 手机：模糊封面头图 + 主操作卡 + 横滑选集（v2），自带滚动容器与顶栏
@@ -43,7 +44,7 @@ export function AnimePage() {
   if (mobile && query.data)
     return (
       <>
-        <MobileDetail anime={query.data} />
+        <MobileDetail anime={query.data} freshness={freshness} />
         {prompt}
       </>
     );
@@ -69,7 +70,7 @@ export function AnimePage() {
             <LocalFallback animeId={id} />
           </>
         ) : (
-          <Detail anime={query.data} />
+          <Detail anime={query.data} freshness={freshness} />
         )}
       </div>
     </div>
@@ -152,7 +153,7 @@ function DetailSkeleton() {
   );
 }
 
-function Detail({ anime }: { anime: AnimeDetail }) {
+function Detail({ anime, freshness }: { anime: AnimeDetail; freshness: Freshness }) {
   const { t } = useTranslation();
   const sub = anime.subscription;
   const title = displayName(anime);
@@ -211,6 +212,7 @@ function Detail({ anime }: { anime: AnimeDetail }) {
 
   return (
     <div className="flex animate-fade-in flex-col gap-4">
+      <StaleNotice freshness={freshness} fetchedAt={anime.fetchedAt} />
       <section aria-label={title} className="relative overflow-hidden rounded-2xl bg-surface-2 shadow-card">
         {/* 封面虚化成卡片底色的一层光晕 */}
         {anime.cover && (

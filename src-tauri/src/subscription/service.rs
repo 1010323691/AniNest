@@ -15,7 +15,7 @@ use super::numbering::Numbering;
 use super::rules::{self, Candidate, Chosen, Prefs};
 use crate::config::{Resolution, Settings, SubtitleLanguage};
 use crate::core::{AppError, AppResult};
-use crate::models::anime::{AnimeSummary, Episode};
+use crate::models::anime::{AnimeDetail, AnimeSummary, Episode};
 use crate::providers::bangumi::{Bangumi, direct_offset};
 use crate::providers::page_site::PageSite;
 use crate::providers::release_parser::{PARSER_VERSION, pack_marked, parse_title};
@@ -1554,6 +1554,22 @@ impl<'svc> SubscriptionService<'svc> {
             Some(s) => Ok(Some(self.view(s).await?)),
             None => Ok(None),
         }
+    }
+
+    /// 数据库里记下的番剧资料（追番、入库时保存）：Bangumi 连不上、又没有缓存时，详情页靠它显示并播放本地文件。
+    /// 没有简介、标签与章节
+    pub async fn local_detail(&self, anime_id: i64) -> AppResult<Option<AnimeDetail>> {
+        let row: Option<AnimeRow> = sqlx::query_as("SELECT id, name, name_cn, cover, air_date, air_weekday, eps, score, platform FROM anime WHERE id = ?")
+            .bind(anime_id)
+            .fetch_optional(self.db)
+            .await?;
+        Ok(row.map(|row| AnimeDetail {
+            base: row.into(),
+            summary: String::new(),
+            tags: Vec::new(),
+            aliases: Vec::new(),
+            episodes: Vec::new(),
+        }))
     }
 
     pub async fn list(&self) -> AppResult<Vec<SubscriptionView>> {

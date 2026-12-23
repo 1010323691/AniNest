@@ -5,10 +5,12 @@ import { ArrowDownWideNarrow, ArrowUpNarrowWide, Bell, ChevronLeft, ChevronRight
 import { Cover } from "@/components/anime/cover";
 import { FollowButton } from "@/components/anime/follow-button";
 import { subtitleLabel } from "@/components/anime/group-version-list";
+import { StaleNotice } from "@/components/feedback/stale-notice";
 import { EpisodeCard, EpisodeCardGrid, EpisodeStrip, episodeRanges, type EpisodeBadge } from "@/components/mobile/episode-card";
 import { TextTabs } from "@/components/mobile/text-tabs";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
+import type { Freshness } from "@/hooks/useCacheFirst";
 import { useNow } from "@/hooks/useNow";
 import { useRefreshSubscription } from "@/hooks/useSubscriptions";
 import { nextEpisode } from "@/lib/airing";
@@ -236,7 +238,7 @@ export function EpisodesSheet({
 
 /* ─────────────── 番剧详情（手机） ─────────────── */
 
-export function MobileDetail({ anime }: { anime: AnimeDetail }) {
+export function MobileDetail({ anime, freshness }: { anime: AnimeDetail; freshness: Freshness }) {
   const { t } = useTranslation();
   const sub = anime.subscription;
   const title = displayName(anime);
@@ -333,6 +335,7 @@ export function MobileDetail({ anime }: { anime: AnimeDetail }) {
       </MobileActionCard>
 
       <div className="flex flex-col gap-2.5 px-3 pt-2.5 pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
+        <StaleNotice freshness={freshness} fetchedAt={anime.fetchedAt} />
         <PlayerNotice pb={pb} />
         {next && <NextNotice next={next} />}
 
