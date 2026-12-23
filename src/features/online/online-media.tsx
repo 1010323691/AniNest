@@ -92,7 +92,7 @@ export function OnlineMedia({ controlsVisible, session, video, actions, subtitle
   // Re-read the checkpoint when returning to an episode, even within the catalog cache window.
   const catalog = useQuery<PlayCatalog>({
     queryKey: queryKeys.playCatalog(ref.animeId),
-    queryFn: () => ipc.getPlayCatalog(ref.animeId),
+    queryFn: () => ipc.getPlayCatalog(ref.animeId, true),
     refetchOnMount: "always",
     retry: false,
   });

@@ -527,7 +527,6 @@ pub struct Probe {
 
 /// 网络检测：分别请求官方 Bangumi 与两个预设备用源（走当前代理），引导页据此推荐
 pub async fn test_network(state: &Host) -> AppResult<Vec<Probe>> {
-    use crate::providers::bangumi::HEALTH_PATH;
     const TARGETS: [(&str, &str); 3] = [
         ("off", "https://api.bgm.tv"),
         ("bgmLat", "https://api.bgm.lat"),
@@ -535,7 +534,7 @@ pub async fn test_network(state: &Host) -> AppResult<Vec<Probe>> {
     ];
     let probe = |(mirror, host): (&'static str, &'static str)| async move {
         let started = Instant::now();
-        let url = format!("{host}{HEALTH_PATH}");
+        let url = crate::providers::bangumi::health_url(host);
         let result = tokio::time::timeout(Duration::from_secs(8), state.http.try_get_text(&url)).await;
         let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let unreachable = matches!(

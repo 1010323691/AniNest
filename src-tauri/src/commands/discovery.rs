@@ -61,22 +61,63 @@ pub struct AnimeDetailView {
     #[serde(flatten)]
     pub detail: AnimeDetail,
     pub subscription: Option<SubscriptionView>,
+    /// 资料的抓取时间（Unix 秒）；只有数据库里的基本资料时为 0
+    pub fetched_at: i64,
+    /// 资料超过更新周期或不完整：界面先显示，再不带 `cacheFirst` 请求一次最新的
+    pub stale: bool,
 }
 
-pub async fn get_anime(state: &Host, id: i64) -> AppResult<AnimeDetailView> {
-    let detail = state.bangumi.detail(id).await?;
+/// 番剧详情。`cache_first` 为真时先用本地资料（缓存不论新旧，其次是数据库里的基本资料），都没有才请求 Bangumi：
+/// Bangumi 连不上时，追过、入过库的番照样立即打开。不传时先更新过期的资料再返回（旧版客户端的行为）
+pub async fn get_anime(state: &Host, id: i64, cache_first: Option<bool>) -> AppResult<AnimeDetailView> {
     let svc = SubscriptionService::live(state);
+    let local = || async {
+        let detail = svc.local_detail(id).await?.map(|mut detail| {
+            state.bangumi.data.annotate(std::slice::from_mut(&mut detail.base));
+            Cached {
+                data: detail,
+                fetched_at: 0,
+                stale: true,
+            }
+        });
+        AppResult::Ok(detail)
+    };
+    let cached = if cache_first.unwrap_or(false) {
+        match state.bangumi.detail_cached(id).await {
+            Some(hit) => hit,
+            None => match local().await? {
+                Some(hit) => hit,
+                None => state.bangumi.detail_first(id).await?,
+            },
+        }
+    } else {
+        match state.bangumi.detail_entry(id).await {
+            Ok(fresh) => fresh,
+            Err(e) => local().await?.ok_or(e)?,
+        }
+    };
+    let Cached {
+        data: detail,
+        fetched_at,
+        stale,
+    } = cached;
     let mut subscription = svc.find_by_anime(id).await?;
     if let Some(view) = subscription.as_mut() {
         crate::commands::subscription::annotate(state, view, chrono::Utc::now());
     }
-    // 已追的番顺带记下别名，供刷新时确认资源（早于别名功能追的番靠这里补上）
+    // 已追的番顺带记下别名，供刷新时确认资源（早于别名功能追的番靠这里补上）；基本资料里没有别名，不能拿去覆盖
     if subscription.is_some()
+        && fetched_at > 0
         && let Err(e) = svc.save_aliases(id, &detail.aliases).await
     {
         tracing::warn!(id, error = %e, "保存别名失败");
     }
-    Ok(AnimeDetailView { detail, subscription })
+    Ok(AnimeDetailView {
+        detail,
+        subscription,
+        fetched_at,
+        stale,
+    })
 }
 
 /// 头图要横幅的一部番：Bangumi ID 与开播日（找 bangumi-data 里的 MAL ID 用）
@@ -113,4 +154,49 @@ pub async fn get_banners(state: &Host, anime: Vec<BannerTarget>) -> AppResult<Ba
     };
     let banners = by_mal.into_iter().filter_map(|(id, mal)| Some((id, found.get(&mal)?.clone()))).collect();
     Ok(Banners { available: true, banners })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 没有任何 Bangumi 缓存、只有入库时记下的基本资料：详情页与播放目录照样能打开，且不联网
+    #[tokio::test]
+    async fn known_anime_opens_without_bangumi() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(tmp.path()).await;
+        // 代理指向无服务的端口：真的联网就会失败
+        let network = crate::config::NetworkSettings {
+            proxy_url: "http://127.0.0.1:1".into(),
+            ..Default::default()
+        };
+        host.http.install(crate::providers::http::Http::prepare(&network).unwrap());
+        sqlx::query(
+            "INSERT INTO anime (id, name, name_cn, cover, air_date, eps, aliases) VALUES (1, 'A', '甲', 'https://x.invalid/a.jpg', '2020-01-01', 12, '别名')",
+        )
+        .execute(&host.db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO subscription (anime_id, keyword) VALUES (1, '甲')")
+            .execute(&host.db)
+            .await
+            .unwrap();
+
+        let view = get_anime(&host, 1, Some(true)).await.unwrap();
+        assert_eq!((view.detail.base.name_cn.as_str(), view.detail.base.eps), ("甲", Some(12)));
+        assert!(view.stale && view.fetched_at == 0 && view.subscription.is_some());
+        let aliases: String = sqlx::query_scalar("SELECT aliases FROM anime WHERE id = 1").fetch_one(&host.db).await.unwrap();
+        assert_eq!(aliases, "别名", "基本资料不带别名，不能清空已记下的");
+        // 更新失败也退回基本资料，不报错
+        assert!(get_anime(&host, 1, None).await.unwrap().stale);
+
+        let started = std::time::Instant::now();
+        let catalog = crate::online::catalog::play_catalog(&host, 1, true).await.unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "本地有资料就不等网络");
+        assert!(catalog.stale && !catalog.chapters_ok);
+        assert_eq!(catalog.episodes.len(), 12, "按总集数补出正片");
+
+        // 本地完全没有这部番：如实报错
+        assert!(get_anime(&host, 2, Some(true)).await.is_err());
+    }
 }

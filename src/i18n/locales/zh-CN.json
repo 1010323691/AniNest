@@ -924,6 +924,7 @@
   "freshness": {
     "updated": "更新于{{time}}",
     "failed": "暂时无法更新，显示的是{{time}}的数据",
+    "basicOnly": "暂时无法从 Bangumi 获取完整资料，先显示本地保存的基本信息",
     "refreshNow": "立即更新",
     "refreshDisabled": "正在更新…",
     "loadingTitle": "正在从 Bangumi 获取 {{name}}",

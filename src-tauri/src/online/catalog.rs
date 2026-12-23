@@ -45,23 +45,29 @@ pub struct PlayCatalog {
     /// 主按钮默认的一集：上次没看完的，否则下一集或第一集已播的
     pub resume_key: Option<String>,
     pub subscribed: bool,
+    /// 章节等资料里最旧的抓取时间（Unix 秒）；什么都没有时为 0
+    pub fetched_at: i64,
+    /// 资料超过更新周期或不完整：界面先显示，再不带 `cacheFirst` 请求一次最新的
+    pub stale: bool,
 }
 
-pub async fn play_catalog(host: &Host, anime_id: i64) -> AppResult<PlayCatalog> {
-    let detail = host.bangumi.detail(anime_id).await.ok();
-    let mains = tokio::time::timeout(std::time::Duration::from_secs(20), host.bangumi.episodes(anime_id))
-        .await
-        .ok()
-        .and_then(Result::ok);
-    let specials = tokio::time::timeout(std::time::Duration::from_secs(10), host.bangumi.special_episodes(anime_id))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
+/// 更新目录资料时每项最多等这么久：官方超时（30 秒）后还来得及试一次备用源
+const REFRESH_LIMIT: std::time::Duration = std::time::Duration::from_secs(65);
+
+/// `cache_first`：先用本地资料（不论新旧），界面随后再请求一次最新的；为假时先更新过期的资料
+pub async fn play_catalog(host: &Host, anime_id: i64, cache_first: bool) -> AppResult<PlayCatalog> {
+    // 条目资料取不到时用数据库里的基本资料：开播日与总集数足够补出正片
+    let known = crate::subscription::service::SubscriptionService::new(&host.db)
+        .local_detail(anime_id)
+        .await?
+        .map(|d| d.base);
+    let parts = host.bangumi.catalog_parts(anime_id, cache_first, known.is_none(), REFRESH_LIMIT).await;
+    let (mains, specials) = (parts.mains, parts.specials);
+    let summary = parts.summary.or(known);
     let today = Utc::now().date_naive();
-    let anime_started = detail
+    let anime_started = summary
         .as_ref()
-        .and_then(|d| d.base.air_date.as_deref())
+        .and_then(|a| a.air_date.as_deref())
         .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
         .is_some_and(|d| d <= today);
 
@@ -99,7 +105,7 @@ pub async fn play_catalog(host: &Host, anime_id: i64) -> AppResult<PlayCatalog> 
     }
     // 章节缺失：按总集数补出正片
     if !chapters_ok {
-        let eps = detail.as_ref().and_then(|d| d.base.eps).unwrap_or(0).clamp(0, 2000);
+        let eps = summary.as_ref().and_then(|a| a.eps).unwrap_or(0).clamp(0, 2000);
         for n in 1..=eps {
             list.entry(sort_key(EpisodeKind::Ep, n as f64)).or_insert_with(|| PlayEpisode {
                 key: EpisodeKey::main(n).to_string(),
@@ -172,6 +178,8 @@ pub async fn play_catalog(host: &Host, anime_id: i64) -> AppResult<PlayCatalog> 
         resume_key,
         subscribed: subscribed.is_some(),
         episodes,
+        fetched_at: parts.fetched_at,
+        stale: parts.stale,
     })
 }
 

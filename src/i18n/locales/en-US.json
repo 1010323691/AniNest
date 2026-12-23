@@ -924,6 +924,7 @@
   "freshness": {
     "updated": "Updated {{time}}",
     "failed": "Couldn't update, showing data from {{time}}",
+    "basicOnly": "Full details aren't available from Bangumi right now. Showing the basics saved locally",
     "refreshNow": "Update now",
     "refreshDisabled": "Updating…",
     "loadingTitle": "Fetching {{name}} from Bangumi",

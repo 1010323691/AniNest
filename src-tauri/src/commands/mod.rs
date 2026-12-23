@@ -63,7 +63,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_source_status" => discovery::get_source_status;
         "probe_source" => discovery::probe_source;
         "search_anime" => discovery::search_anime, keyword: String, offset: Option<i64>;
-        "get_anime" => discovery::get_anime, id: i64;
+        "get_anime" => discovery::get_anime, id: i64, cache_first: Option<bool>;
         "list_subscriptions" => subscription::list_subscriptions;
         "subscribe" => subscription::subscribe, anime_id: i64, range: Option<crate::subscription::service::EpisodeRange>;
         "unsubscribe" => subscription::unsubscribe, id: i64, expected_mode: Option<crate::config::WatchMode>, delete_library: Option<bool>;
@@ -98,7 +98,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "set_watched" => library::set_watched, ids: Vec<i64>, watched: bool, all_versions: Option<bool>;
         "adjacent_media" => library::adjacent_media, id: i64, forward: bool;
         "match_library_title" => library::match_library_title, title: String, anime_id: i64;
-        "get_play_catalog" => online::get_play_catalog, anime_id: i64;
+        "get_play_catalog" => online::get_play_catalog, anime_id: i64, cache_first: Option<bool>;
         "local_episode_available" => online::local_episode_available, anime_id: i64, episode_key: String;
         "get_episode_target" => online::get_episode_target, anime_id: i64, episode_key: String, refresh: Option<bool>, fallback: Option<online::Fallback>;
         "save_episode_progress" => online::save_episode_progress, anime_id: i64, episode_key: String, position: f64, duration: Option<f64>, finished: bool, seq: i64;

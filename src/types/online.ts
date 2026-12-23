@@ -31,6 +31,9 @@ export interface PlayCatalog {
   /** 继续观看的剧集 */
   resumeKey: string | null;
   subscribed: boolean;
+  /** 同 AnimeDetail：旧版服务端没有 */
+  fetchedAt?: number;
+  stale?: boolean;
 }
 
 export type MatchState = "single" | "batch" | "needsReview";

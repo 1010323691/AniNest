@@ -10,8 +10,9 @@ use crate::online::candidates::{self, CandidateList};
 use crate::online::catalog::{self, PlayCatalog};
 use crate::online::stream::LeaseView;
 
-pub async fn get_play_catalog(state: &Host, anime_id: i64) -> AppResult<PlayCatalog> {
-    catalog::play_catalog(state, anime_id).await
+/// 播放目录。`cache_first` 含义同 `get_anime`：先用本地资料，界面随后再请求一次最新的
+pub async fn get_play_catalog(state: &Host, anime_id: i64, cache_first: Option<bool>) -> AppResult<PlayCatalog> {
+    catalog::play_catalog(state, anime_id, cache_first.unwrap_or(false)).await
 }
 
 /// 正式文件终态不兼容时用户主动发起的「选择在线版本」：只对失败的这个文件、这一集有效

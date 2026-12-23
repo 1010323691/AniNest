@@ -4,7 +4,8 @@ import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 
 /** 来自 Bangumi 的数据：取完（成功或失败）后重新读数据源状态；切换代理或备用源后全部重取 */
-const BANGUMI_ROOTS = new Set(["calendar", "season", "search", "anime"]);
+// latest：详情与播放目录的后台更新（见 useLocalFirst）
+const BANGUMI_ROOTS = new Set(["calendar", "season", "search", "anime", "latest"]);
 const isBangumiQuery = (q: Query) => BANGUMI_ROOTS.has(String(q.queryKey[0]));
 
 /**
