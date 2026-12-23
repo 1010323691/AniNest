@@ -18,6 +18,7 @@ export const queryKeys = {
   settings: ["settings"] as const,
   watchStatus: ["watch-status"] as const,
   playCatalog: (animeId: number) => ["play-catalog", animeId] as const,
+  danmakuAll: ["danmaku"] as const,
   danmaku: (animeId: number, episodeKey: string) => ["danmaku", animeId, episodeKey] as const,
   cloudStatus: ["cloudStatus"] as const,
   appInfo: ["app-info"] as const,

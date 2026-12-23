@@ -102,6 +102,8 @@ def command(cmd, arg):
             episode["progress"] = dict(position=arg["position"], duration=arg["duration"], finished=arg["finished"])
         if cmd == "save_playback":
             file.update(position=arg["position"], finished=arg["finished"])
+    if cmd == "cloud_status":
+        return dict(available=scenario == "danmakuLogin", account=None)
     if cmd == "get_danmaku":
         # 只有弹幕场景返回弹幕，其他场景的播放页不出现弹幕层
         return dict(status="ok", comments=danmaku if scenario in ("danmaku", "danmakuLogin") else [])

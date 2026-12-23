@@ -271,8 +271,11 @@ async function checkDanmaku() {
     assert(/Sign in/.test(prompt.textContent), "prompt offers sign in");
     await click("dismiss login prompt", () => byText(/^Cancel$/, prompt));
     await wait("prompt closed and playback resumed", () => !document.querySelector("[data-danmaku-login]") && !v.paused);
-    await post("mode", {mode:"danmaku"});
     passed.push("signed-out comment asks to sign in and resumes");
+    // 未登录：弹幕设置里提示登录后才能看到别人的弹幕
+    await wait("signed-out hint in danmaku settings", () => root().querySelector("[data-danmaku-guest]"));
+    await post("mode", {mode:"danmaku"});
+    passed.push("danmaku settings explain that watching needs sign in");
   }
   await wait("danmaku menu", () => byText(/^Danmaku$/, root()));
   const show = await wait("show switch", () => root().querySelector('[role=switch][aria-label="Show danmaku"]'));

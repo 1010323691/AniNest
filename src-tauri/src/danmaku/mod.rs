@@ -2,7 +2,7 @@
 //! 自部署配置了弹弹play凭据时也可直连；用户自己发的弹幕只存本地，与远端合并给播放页。
 //!
 //! - 按 Bangumi 条目 ID 找弹弹play番剧，再按集号找剧集；只映射正片（`ep:*`）
-//! - 远端来源依次为：云服务 → 自部署凭据直连 → 无
+//! - 远端来源依次为：云服务（要登录 AniNest 账号）→ 自部署凭据直连 → 无
 //! - 远端失败、未配置或找不到对应剧集时，照常返回本地弹幕
 
 pub mod ass;
@@ -56,7 +56,7 @@ pub struct Comment {
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Ok,
-    /// 没有可用的远端来源（未配置云服务，也没有弹弹play凭据）
+    /// 没有可用的远端来源（未配置云服务或没登录，也没有弹弹play凭据）
     Unconfigured,
     /// 弹弹play没有对应的番剧或剧集
     Unmatched,
@@ -80,7 +80,7 @@ enum Remote {
 
 pub async fn get(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Danmaku> {
     let mut comments = store::list_local(&host.db, anime_id, &key.to_string()).await?;
-    let status = match remote(host, anime_id, key).await {
+    let status = match remote(host, crate::cloud::base_url(), anime_id, key).await {
         Ok(Remote::Comments(mut list)) => {
             comments.append(&mut list);
             Status::Ok
@@ -96,8 +96,12 @@ pub async fn get(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Danm
     Ok(Danmaku { status, comments })
 }
 
-async fn remote(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Remote> {
-    let cloud = crate::cloud::base_url();
+async fn remote(host: &Host, cloud: Option<String>, anime_id: i64, key: &EpisodeKey) -> AppResult<Remote> {
+    // 云端弹幕只给登录用户看：没登录时跳过云服务，之前登录时缓存的副本也不用
+    let cloud = match cloud {
+        Some(base) if crate::cloud::signed_in(host, &base).await => Some(base),
+        _ => None,
+    };
     if cloud.is_none() && dandanplay::credentials().is_none() {
         return Ok(Remote::Unconfigured);
     }
@@ -262,6 +266,23 @@ mod tests {
         assert_eq!(comment_ttl(Some("2020-04-01"), today), 3 * DAY);
         assert_eq!(comment_ttl(None, today), 4 * HOUR);
         assert_eq!(comment_ttl(Some("bad"), today), 4 * HOUR);
+    }
+
+    #[tokio::test]
+    async fn guests_get_no_cloud_danmaku_even_if_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(tmp.path()).await;
+        let key = EpisodeKey::parse("ep:1").unwrap();
+        store::cached(
+            &host.db,
+            &cloud_cache_key(7, &key),
+            |_, _| true,
+            || async { Ok(r#"{"status":"ok","comments":[{"time":1,"text":"hi","source":"dandan"}]}"#.to_owned()) },
+        )
+        .await
+        .unwrap();
+        let got = remote(&host, Some("http://127.0.0.1:9".into()), 7, &key).await.unwrap();
+        assert!(matches!(got, Remote::Unconfigured), "没登录时不用之前缓存的云端弹幕");
     }
 
     #[test]
