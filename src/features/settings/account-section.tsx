@@ -6,7 +6,7 @@ import { ArrowLeft, KeyRound, LockKeyhole, LogOut, Mail, MessageCircleHeart, Mes
 import { Illustration } from "@/components/illustration";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
-import { useKeyboardSpace } from "@/hooks/useKeyboardSpace";
+import { revealField, useKeyboardSpace } from "@/hooks/useKeyboardSpace";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
@@ -91,6 +91,7 @@ export function AccountSection() {
   const nested = useContext(NestedSections);
   const section = useRef<HTMLElement>(null);
   const inputs = useRef<Partial<Record<FieldName, HTMLInputElement | null>>>({});
+  const formMessage = useRef<HTMLDivElement>(null);
   const keyboard = useKeyboardSpace(section);
   const focus = params.get("focus") === "account";
   const account = status.data?.account ?? null;
@@ -102,6 +103,13 @@ export function AccountSection() {
   useEffect(() => {
     latestTarget.current = codeTarget;
   }, [codeTarget]);
+
+  // 小屏上提示可能在可视区外：出错后滚到看得见的位置
+  useEffect(() => {
+    if (!problem) return;
+    const el = problem.field === "form" ? formMessage.current : inputs.current[problem.field]?.closest("[data-field]");
+    if (el) revealField(el);
+  }, [problem]);
 
   useEffect(() => {
     if (!focus || !status.data?.available) return;
@@ -154,7 +162,12 @@ export function AccountSection() {
         inputs.current.code?.focus();
       }
     } catch (e) {
-      if (latestTarget.current === codeTarget) failWith(e);
+      if (latestTarget.current === codeTarget) {
+        const err = e as AppError;
+        // 显示在按钮所在的这一栏；还没有验证码可填，不弹键盘
+        if (err.key === "cloudInvalidEmail") failWith(err);
+        else setProblem({ field: "code", text: err.message });
+      }
     } finally {
       setSending(false);
     }
@@ -189,7 +202,8 @@ export function AccountSection() {
       void qc.invalidateQueries({ queryKey: queryKeys.danmakuAll });
       toast.success(mode === "reset" ? t("settings.account.passwordChanged") : t("settings.account.welcome", { name: user.displayName }));
     } catch (e) {
-      failWith(e);
+      // 途中切到了别的表单：这个错误不属于现在这一页
+      if (latestTarget.current.startsWith(`${mode}|`)) failWith(e);
     } finally {
       setBusy(false);
     }
@@ -278,7 +292,17 @@ export function AccountSection() {
           }}
           className="tabular-nums tracking-[0.12em]"
           message={messageOf("code", codeSent ? sentText : t("settings.account.codeHint"))}
-          reserve={[sentText, t("settings.account.codeHint"), t("settings.account.codeRequired"), t("errors.cloudInvalidCode")]}
+          reserve={[
+            sentText,
+            t("settings.account.codeHint"),
+            t("settings.account.codeRequired"),
+            t("errors.cloudInvalidCode"),
+            t("errors.cloudRateLimited"),
+            t("errors.cloudMailUnavailable"),
+            t("errors.cloudUnreachable"),
+            t("errors.cloudServerError"),
+            t("errors.cloudRequestFailed", { status: 500 }),
+          ]}
           trailing={
             <SendButton loading={sending} left={cooldown.left} onClick={() => void sendCode()} />
           }
@@ -321,7 +345,6 @@ export function AccountSection() {
         <Field
           ref={register("name")}
           autoComplete="nickname"
-          maxLength={NAME_MAX}
           label={t("settings.account.name")}
           icon={UserRound}
           value={name}
@@ -333,11 +356,11 @@ export function AccountSection() {
           reserve={[t("settings.account.nameHint"), t("errors.cloudNameLength")]}
         />
       )}
-      <Button type="submit" variant="primary" loading={busy} className="mt-1.5 h-12 w-full rounded-lg text-[15px] font-semibold shadow-[0_10px_24px_-12px_var(--accent)]">
+      <Button type="submit" variant="primary" loading={busy} aria-label={submitText} className="mt-1.5 h-12 w-full rounded-lg text-[15px] font-semibold shadow-[0_10px_24px_-12px_var(--accent)]">
         {submitText}
       </Button>
       {/* 放在最后：再长的错误也只会往下延伸，不影响上面的内容 */}
-      <ReservedMessage message={problem?.field === "form" ? { tone: "error", text: problem.text } : null} reserve={[t("errors.cloudUnreachable")]} className="mt-2 text-center" />
+      <ReservedMessage ref={formMessage} message={problem?.field === "form" ? { tone: "error", text: problem.text } : null} reserve={[t("errors.cloudUnreachable")]} className="mt-2 text-center" />
       {!account && mode === "login" && (
         <button type="button" className="mt-1 h-10 self-center rounded-lg px-3 text-[13px] text-fg-muted transition-colors hover:text-accent" onClick={() => switchMode("reset")}>
           {t("settings.account.forgot")}
@@ -381,12 +404,13 @@ export function AccountSection() {
 /** 验证码栏右侧的按钮：宽度按最长的文案固定，倒计时不会挤动输入框 */
 function SendButton({ loading, left, onClick }: { loading: boolean; left: number; onClick: () => void }) {
   const { t } = useTranslation();
+  const text = left > 0 ? t("settings.account.resendIn", { n: left }) : t("settings.account.sendCode");
   return (
-    <Button variant="ghost" size="sm" loading={loading} disabled={left > 0} onClick={onClick} className="mr-1.5 h-10 rounded-md bg-accent-soft px-3 text-accent tabular-nums hover:bg-accent-soft hover:text-accent-hover disabled:bg-transparent disabled:text-fg-muted disabled:opacity-100">
+    <Button variant="ghost" aria-label={text} size="sm" loading={loading} disabled={left > 0} onClick={onClick} className="mr-1.5 h-10 rounded-md bg-accent-soft px-3 text-accent tabular-nums hover:bg-accent-soft hover:text-accent-hover disabled:bg-transparent disabled:text-fg-muted disabled:opacity-100">
       <span className="grid *:[grid-area:1/1]">
         <span aria-hidden className="invisible">{t("settings.account.sendCode")}</span>
         <span aria-hidden className="invisible">{t("settings.account.resendIn", { n: CODE_COOLDOWN })}</span>
-        <span>{left > 0 ? t("settings.account.resendIn", { n: left }) : t("settings.account.sendCode")}</span>
+        <span>{text}</span>
       </span>
     </Button>
   );

@@ -1,4 +1,4 @@
-import { forwardRef, useId, useState, type InputHTMLAttributes, type ReactNode } from "react";
+import { forwardRef, useId, useState, type InputHTMLAttributes, type ReactNode, type Ref } from "react";
 import { Eye, EyeOff, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
@@ -13,9 +13,9 @@ export interface FormMessage {
  * 不挤动布局的提示：把这个位置可能出现的文案都隐形叠在同一格里，高度始终等于其中最高的一条。
  * 宽度、语言或字号变化时高度跟着变，提示出现、消失或换行都不会移动其他内容，也不截断
  */
-export function ReservedMessage({ id, message, reserve, className }: { id?: string; message: FormMessage | null; reserve: string[]; className?: string }) {
+export function ReservedMessage({ ref, id, message, reserve, className }: { ref?: Ref<HTMLDivElement>; id?: string; message: FormMessage | null; reserve: string[]; className?: string }) {
   return (
-    <div className={cn("grid text-xs leading-[18px] *:[grid-area:1/1]", className)}>
+    <div ref={ref} className={cn("grid text-xs leading-[18px] *:[grid-area:1/1]", className)}>
       {reserve.map((text) => (
         <span key={text} aria-hidden className="invisible">
           {text}
