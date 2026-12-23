@@ -13,12 +13,13 @@ pub type Data = Map<String, Value>;
 const GROUPS: [&[&str]; 6] = [
     &["status", "archivedAt"],
     &["groupName", "pinnedVersion", "resolution", "subtitle", "acceptedDowngrade"],
-    &["startEpisode", "skippedEpisodes", "rangeConfirmed"],
+    &["startEpisode", "skippedEpisodes", RANGE_CONFIRMED],
     &["includeWords", "excludeWords", "includeAny"],
     &["keyword"],
     &["episodeOffset"],
 ];
 
+const RANGE_CONFIRMED: &str = "rangeConfirmed";
 /// 用过自定义 RSS。地址里可能有私人密钥，只同步「用过」这一点，让其他设备提示重新填写
 pub const CUSTOM_FEED: &str = "customFeed";
 /// 番剧资料与追番时间随追番附带，不参与比较
@@ -29,7 +30,7 @@ fn default_value(key: &str, data: &Data) -> Value {
     match key {
         "status" => json!("active"),
         "skippedEpisodes" | "includeWords" | "excludeWords" | "acceptedDowngrade" => json!(""),
-        "rangeConfirmed" | "includeAny" | CUSTOM_FEED => json!(false),
+        RANGE_CONFIRMED | "includeAny" | CUSTOM_FEED => json!(false),
         // 没改过的搜索关键字就是番名
         "keyword" => {
             let name = |k: &str| data.get(ANIME).and_then(|a| a[k].as_str()).map(str::trim).filter(|s| !s.is_empty());
@@ -47,8 +48,14 @@ fn same_group(a: &Data, b: &Data, keys: &[&str]) -> bool {
     keys.iter().all(|k| field(a, k) == field(b, k))
 }
 
+/// 有没有改过默认值。「范围已确认」不算：资源库模式追的番一开始就是已确认，没选过范围
 fn is_default(data: &Data, keys: &[&str]) -> bool {
-    keys.iter().all(|k| field(data, k) == default_value(k, data))
+    keys.iter().filter(|k| **k != RANGE_CONFIRMED).all(|k| field(data, k) == default_value(k, data))
+}
+
+/// 本机确认过范围而云端还没有
+fn only_local_confirmed(local: &Data, remote: &Data, keys: &[&str]) -> bool {
+    keys.contains(&RANGE_CONFIRMED) && field(local, RANGE_CONFIRMED) == json!(true) && field(remote, RANGE_CONFIRMED) != json!(true)
 }
 
 pub fn custom_feed(data: &Data) -> bool {
@@ -111,9 +118,10 @@ pub fn follow(local: Option<&Data>, base: Base, remote: Option<&Data>) -> Follow
             let mut local_groups = Vec::new();
             for (i, keys) in GROUPS.iter().enumerate() {
                 let changed = match base {
-                    Base::Kept(b) => !same_group(l, b, keys),
+                    // 两边改成了一样的，或上次提交成功但回应丢了：已经一致，不再算本机的改动
+                    Base::Kept(b) => !same_group(l, b, keys) && !same_group(l, r, keys),
                     // 第一次合并：本机改过默认值而云端没有，才用本机的
-                    _ => !is_default(l, keys) && is_default(r, keys),
+                    _ => is_default(r, keys) && (!is_default(l, keys) || only_local_confirmed(l, r, keys)),
                 };
                 if changed {
                     for k in *keys {
@@ -238,6 +246,32 @@ mod tests {
         assert!(keep(follow(Some(&l), Base::Deleted, None)).1, "取消之后又追了");
         assert!(!keep(follow(None, Base::Deleted, Some(&r))).1, "别处取消后又追了");
         assert_eq!(follow(None, Base::Never, None), Follow::None);
+    }
+
+    #[test]
+    fn same_change_on_both_sides_is_settled() {
+        let base = data(json!({"status": "active"}));
+        let paused = data(json!({"status": "paused"}));
+        let (d, push, groups) = keep(follow(Some(&paused), Base::Kept(&base), Some(&paused)));
+        assert!(!push && groups.is_empty());
+        let next = next_base(&d, Base::Kept(&base), &paused, &groups);
+        let (d, push, _) = keep(follow(Some(&d), Base::Kept(&next), Some(&base)));
+        assert!(!push && d["status"] == "active", "之后别处的修改照常生效");
+    }
+
+    #[test]
+    fn first_merge_keeps_the_side_that_chose_a_range() {
+        let plain = data(json!({"rangeConfirmed": true}));
+        let chosen = data(json!({"rangeConfirmed": true, "startEpisode": 7}));
+        let unconfirmed = data(json!({"rangeConfirmed": false}));
+        let merged = |l: &Data, r: &Data| {
+            let (d, push, _) = keep(follow(Some(l), Base::Never, Some(r)));
+            (field(&d, "startEpisode"), field(&d, "rangeConfirmed"), push)
+        };
+        assert_eq!(merged(&chosen, &plain), (json!(7), json!(true), true));
+        assert_eq!(merged(&plain, &chosen), (json!(7), json!(true), false));
+        assert_eq!(merged(&plain, &unconfirmed), (Value::Null, json!(true), true), "本机确认过的不退回未确认");
+        assert_eq!(merged(&unconfirmed, &plain), (Value::Null, json!(true), false));
     }
 
     #[test]

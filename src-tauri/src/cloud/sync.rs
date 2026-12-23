@@ -307,36 +307,49 @@ fn backoff(failures: u32) -> Duration {
     BACKOFF_FIRST.saturating_mul(factor).min(BACKOFF_MAX)
 }
 
-/// 这一轮改动了本机的什么，据此通知界面
-#[derive(Default)]
-struct Changed {
+/// 这一轮改动了本机的什么。结束、失败或中途取消（Android 离开前台）时都通知界面
+struct Changed<'a> {
+    host: &'a Host,
     follows: bool,
     progress: bool,
     /// 选源偏好变了、要重新选集的追番
     reselect: BTreeSet<i64>,
 }
 
+impl Drop for Changed<'_> {
+    fn drop(&mut self) {
+        if self.follows {
+            self.host.emit(EVENT_SUBSCRIPTIONS_CHANGED);
+            self.host.emit(EVENT_DOWNLOADS_CHANGED);
+        }
+        if self.progress {
+            self.host.emit(EVENT_LIBRARY_CHANGED);
+        }
+    }
+}
+
 async fn sync_once(host: &Host, base: &str, session: &Session, state: &mut SyncState, pull: bool) -> AppResult<()> {
     if state.last_synced_at.is_none() {
         progress::backfill_from_media(&host.db).await?;
     }
-    let mut changed = Changed::default();
+    let mut changed = Changed {
+        host,
+        follows: false,
+        progress: false,
+        reselect: BTreeSet::new(),
+    };
     let result = rounds(host, base, session, state, pull, &mut changed).await;
-    // 中途失败也要让界面看到已经合并进来的部分
+    // 中途失败时，已经合并进来的部分照样生效
     if changed.follows {
         reselect(host, &changed.reselect).await;
-        host.emit(EVENT_SUBSCRIPTIONS_CHANGED);
-        host.emit(EVENT_DOWNLOADS_CHANGED);
     }
-    if changed.progress {
-        host.emit(EVENT_LIBRARY_CHANGED);
-    }
+    drop(changed);
     result?;
     state.last_synced_at = Some(chrono::Utc::now().timestamp_millis());
     save_state(&mut *host.db.acquire().await?, state).await
 }
 
-async fn rounds(host: &Host, base: &str, session: &Session, state: &mut SyncState, pull_first: bool, changed: &mut Changed) -> AppResult<()> {
+async fn rounds(host: &Host, base: &str, session: &Session, state: &mut SyncState, pull_first: bool, changed: &mut Changed<'_>) -> AppResult<()> {
     for round in 0..ROUNDS {
         // 从没拉过时一定先拉，免得把第一次合并当成单方面提交
         if pull_first || round > 0 || state.generation.is_none() {
@@ -611,6 +624,7 @@ struct AnimeInfo {
     eps: Option<i64>,
     score: Option<f64>,
     platform: Option<String>,
+    aliases: String,
 }
 
 fn follow_data(sub: &Subscription, anime: &AnimeInfo) -> Data {
@@ -641,6 +655,7 @@ fn follow_data(sub: &Subscription, anime: &AnimeInfo) -> Data {
             "eps": anime.eps,
             "score": anime.score,
             "platform": anime.platform,
+            "aliases": anime.aliases,
         },
     });
     match value {
@@ -657,7 +672,7 @@ async fn local_follows(db: &mut SqliteConnection, only: Option<i64>) -> AppResul
         .fetch_all(&mut *db)
         .await?;
     let animes: Vec<AnimeInfo> = sqlx::query_as(
-        "SELECT a.id, a.name, a.name_cn, a.cover, a.air_date, a.air_weekday, a.eps, a.score, a.platform
+        "SELECT a.id, a.name, a.name_cn, a.cover, a.air_date, a.air_weekday, a.eps, a.score, a.platform, a.aliases
          FROM anime a JOIN subscription s ON s.anime_id = a.id WHERE ? IS NULL OR a.id = ?",
     )
     .bind(only)
@@ -699,7 +714,7 @@ async fn dirty_follows(db: &SqlitePool) -> AppResult<Vec<i64>> {
     Ok(ids)
 }
 
-async fn merge_follows(host: &Host, changed: &mut Changed) -> AppResult<Vec<Push>> {
+async fn merge_follows(host: &Host, changed: &mut Changed<'_>) -> AppResult<Vec<Push>> {
     let ids = dirty_follows(&host.db).await?;
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -717,7 +732,7 @@ async fn merge_follows(host: &Host, changed: &mut Changed) -> AppResult<Vec<Push
     Ok(pushes)
 }
 
-async fn merge_follow(host: &Host, id: i64, changed: &mut Changed) -> AppResult<Option<Push>> {
+async fn merge_follow(host: &Host, id: i64, changed: &mut Changed<'_>) -> AppResult<Option<Push>> {
     let mut tx = host.db.begin_with("BEGIN IMMEDIATE").await?;
     let local = local_follows(&mut tx, Some(id)).await?.remove(&id);
     let row: Option<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!("{ROW} WHERE kind = 'follow' AND subject_id = ?")))
@@ -817,7 +832,7 @@ struct Applied {
     delta: i64,
 }
 
-async fn finish_apply(host: &Host, a: Applied, changed: &mut Changed) {
+async fn finish_apply(host: &Host, a: Applied, changed: &mut Changed<'_>) {
     let svc = SubscriptionService::live(host);
     if a.offset_changed {
         let library_dir = host.settings.read().await.storage.library_dir.clone();
@@ -948,7 +963,7 @@ fn widened(old: &Subscription, start: Option<i64>, skipped: &str) -> bool {
 async fn insert_anime(db: &mut SqliteConnection, id: i64, info: &Value, fallback: &str) -> AppResult<()> {
     let short = |key: &str| info[key].as_str().map(str::trim).filter(|s| !s.is_empty() && s.chars().count() <= 300);
     sqlx::query(
-        "INSERT INTO anime (id, name, name_cn, cover, air_date, air_weekday, eps, score, platform) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+        "INSERT INTO anime (id, name, name_cn, cover, air_date, air_weekday, eps, score, platform, aliases) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
     )
     .bind(id)
     .bind(short("name").unwrap_or(fallback))
@@ -959,6 +974,8 @@ async fn insert_anime(db: &mut SqliteConnection, id: i64, info: &Value, fallback
     .bind(info["eps"].as_i64().filter(|e| (0..=10_000).contains(e)))
     .bind(info["score"].as_f64())
     .bind(short("platform"))
+    // 确认资源属于这部番时要用；正常追番是打开详情页时记下的
+    .bind(info["aliases"].as_str().filter(|s| s.chars().count() <= 2000).unwrap_or_default())
     .execute(db)
     .await?;
     Ok(())
@@ -985,7 +1002,7 @@ async fn dirty_progress(db: &SqlitePool) -> AppResult<Vec<(i64, EpisodeKey)>> {
         .collect())
 }
 
-async fn merge_progress(db: &SqlitePool, changed: &mut Changed) -> AppResult<Vec<Push>> {
+async fn merge_progress(db: &SqlitePool, changed: &mut Changed<'_>) -> AppResult<Vec<Push>> {
     let keys = dirty_progress(db).await?;
     let mut pushes = Vec::new();
     // 分批提交事务：第一次同步可能有几千集，不长时间占着写锁挡住播放保存进度
@@ -1020,7 +1037,7 @@ async fn local_progress(db: &mut SqliteConnection, id: i64, key: &str) -> AppRes
     }))
 }
 
-async fn merge_episode(tx: &mut SqliteConnection, id: i64, key: &EpisodeKey, changed: &mut Changed) -> AppResult<Option<Push>> {
+async fn merge_episode(tx: &mut SqliteConnection, id: i64, key: &EpisodeKey, changed: &mut Changed<'_>) -> AppResult<Option<Push>> {
     let name = key.to_string();
     let now = chrono::Utc::now().timestamp_millis();
     let local = local_progress(tx, id, &name).await?;
@@ -1529,6 +1546,50 @@ mod tests {
         assert_eq!(server.lock().unwrap().follow(3)["resolution"], "8k", "更新版本才认识的值不被抹掉");
     }
 
+    /// 两台设备随机修改、随机丢失回应，最后总能一致，并且不再有要同步的内容
+    #[tokio::test]
+    async fn random_edits_always_converge() {
+        let (server, base, a, b) = setup().await;
+        let mut seed = 7u64;
+        let mut next = move |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        a.add(1).await;
+        b.add(1).await;
+        for round in 0..60 {
+            for _ in 0..next(4) {
+                let d = if next(2) == 0 { &a } else { &b };
+                match next(7) {
+                    0 => d.sql("UPDATE subscription SET status = 'paused'").await,
+                    1 => d.sql("UPDATE subscription SET status = 'active'").await,
+                    2 => d.sql("UPDATE subscription SET start_episode = 3, range_confirmed = 1").await,
+                    3 => d.sql("UPDATE subscription SET start_episode = NULL, resolution = '720p'").await,
+                    4 => d.sql("DELETE FROM subscription").await,
+                    5 if d.sub(1).await.is_none() => d.sql("INSERT INTO subscription (anime_id, keyword) VALUES (1, '番')").await,
+                    _ => d.play(1, 1 + next(2) as i64, (next(9) * 10) as f64, next(5) == 0).await,
+                }
+                if next(3) == 0 {
+                    server.lock().unwrap().lose_reply = next(4) == 0;
+                    let _ = d.sync(&base).await;
+                }
+            }
+            server.lock().unwrap().lose_reply = false;
+            for d in [&a, &b, &a, &b] {
+                d.sync(&base).await.unwrap();
+            }
+            for d in [&a, &b] {
+                assert!(!has_local_changes(&d.host.db).await.unwrap(), "第 {round} 轮没有同步完");
+            }
+            let view = |s: Option<Subscription>| s.map(|s| (s.status, s.start_episode, s.resolution, s.range_confirmed));
+            assert_eq!(view(a.sub(1).await), view(b.sub(1).await), "第 {round} 轮追番不一致");
+            for key in ["ep:1", "ep:2"] {
+                let view = |p: Option<progress::Progress>| p.map(|p| (p.position, p.finished));
+                assert_eq!(view(a.progress(1, key).await), view(b.progress(1, key).await), "第 {round} 轮 {key} 不一致");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn clock_skew_never_reverts_later_progress() {
         let (server, base, a, b) = setup().await;
@@ -1582,6 +1643,17 @@ mod tests {
         a.sync(&base).await.unwrap();
         b.sync(&base).await.unwrap();
         assert!(b.sub(2).await.unwrap().download_hold);
+        // 又要确认时：「全部下载」把略过的集也算进去，「只下没看过的」不算
+        let plan = subs::get_held_downloads(&b.host).await.unwrap();
+        assert_eq!((plan.items[0].episodes, plan.items[0].unwatched), (Some(12), Some(2)));
+        // 没看过的导入齐了就自动放开，略过的集仍然略过
+        b.sql(
+            "INSERT INTO media_file (anime_id, title, episode, path, size, source) VALUES (2, 't', 11, '/11', 1, 'import'), (2, 't', 12, '/12', 1, 'import')",
+        )
+        .await;
+        assert!(crate::subscription::held::release_complete(&b.host, &[2]).await.unwrap());
+        let s = b.sub(2).await.unwrap();
+        assert_eq!((s.local_skipped.as_str(), s.download_hold), ("1-10", false));
     }
 
     #[tokio::test]

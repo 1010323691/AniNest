@@ -367,7 +367,7 @@ pub async fn update_subscription(state: &Host, id: i64, patch: SubscriptionPatch
     let (mut view, delta) = svc.update_with_delta(id, patch).await?;
     // 在这台设备上选定下载范围就是确认下载；在线模式只是改设置，切到资源库模式时仍要确认
     if range_chosen && view.subscription.download_hold && state.settings.read().await.general.watch_mode == crate::config::WatchMode::Library {
-        held::release(&state.db, &[id], false).await?;
+        held::release(&state.db, &[id], held::Scope::Keep).await?;
         view.subscription.download_hold = false;
     }
     if delta != 0 {
@@ -403,7 +403,8 @@ pub async fn start_held_downloads(state: &Host, ids: Vec<i64>, unwatched_only: b
     }
     let _guard = state.refresh_lock.lock().await;
     let mut refresh = false;
-    for id in held::release(&state.db, &ids, unwatched_only).await? {
+    let scope = if unwatched_only { held::Scope::Unwatched } else { held::Scope::All };
+    for id in held::release(&state.db, &ids, scope).await? {
         let svc = SubscriptionService::live(state);
         refresh |= svc.get(id).await?.last_checked_at.is_none();
         if svc.reevaluate(id, &settings).await? > 0 {

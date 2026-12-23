@@ -34,6 +34,9 @@ pub struct HeldItem {
     pub needs_range: bool,
     /// 其他设备上用了自定义 RSS，地址没有同步，要在这台设备上重新填
     pub custom_feed: bool,
+    /// 按这台设备现在的范围（含略过的已看集）不缺集
+    #[serde(skip)]
+    pub complete: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,7 +84,12 @@ pub async fn plan(host: &Host) -> AppResult<HeldDownloads> {
     for v in &mut views {
         host.bangumi.data.annotate(std::slice::from_mut(&mut v.anime));
         let have: BTreeSet<i64> = v.selected_episodes.iter().chain(&v.downloaded_episodes).copied().collect();
-        let missing = aired_count(&v.anime, now).map(|aired| missing_episodes(&v.subscription, aired, &have));
+        let aired = aired_count(&v.anime, now);
+        let complete = aired.is_some_and(|aired| missing_episodes(&v.subscription, aired, &have).is_empty());
+        // 之前略过的已看集也列出来：选「全部下载」时会一起下
+        let mut whole = v.subscription.clone();
+        whole.local_skipped.clear();
+        let missing = aired.map(|aired| missing_episodes(&whole, aired, &have));
         let watched = progress::watched_main_episodes(&host.db, v.anime.id).await?;
         items.push(HeldItem {
             id: v.subscription.id,
@@ -93,6 +101,7 @@ pub async fn plan(host: &Host) -> AppResult<HeldDownloads> {
             episode_size: sizes.of(v, &settings),
             needs_range: !policy::range_allows_auto(v.subscription.range_confirmed, v.anime.eps),
             custom_feed: v.subscription.custom_feed_url.is_none() && feeds.contains(&v.anime.id),
+            complete,
         });
     }
     let storage = settings.storage;
@@ -188,14 +197,25 @@ pub async fn release_complete(host: &Host, anime_ids: &[i64]) -> AppResult<bool>
         .await?
         .items
         .iter()
-        .filter(|i| i.episodes == Some(0) && !i.needs_range && anime_ids.contains(&i.anime_id))
+        .filter(|i| i.complete && !i.needs_range && anime_ids.contains(&i.anime_id))
         .map(|i| i.id)
         .collect();
-    Ok(!release(&host.db, &done, false).await?.is_empty())
+    Ok(!release(&host.db, &done, Scope::Keep).await?.is_empty())
 }
 
-/// 放开所选追番的自动下载，返回实际放开的。`unwatched_only`：现在已看过的集在这台设备上略过
-pub async fn release(db: &SqlitePool, ids: &[i64], unwatched_only: bool) -> AppResult<Vec<i64>> {
+/// 放开自动下载时，已看过的集怎么办
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scope {
+    /// 全部下载，包括之前略过的
+    All,
+    /// 现在已看过的集在这台设备上略过
+    Unwatched,
+    /// 沿用之前的选择
+    Keep,
+}
+
+/// 放开所选追番的自动下载，返回实际放开的
+pub async fn release(db: &SqlitePool, ids: &[i64], scope: Scope) -> AppResult<Vec<i64>> {
     let mut released = Vec::new();
     for &id in ids {
         let anime: Option<i64> = sqlx::query_scalar("SELECT anime_id FROM subscription WHERE id = ? AND download_hold = 1 AND draft = 0")
@@ -203,12 +223,12 @@ pub async fn release(db: &SqlitePool, ids: &[i64], unwatched_only: bool) -> AppR
             .fetch_optional(db)
             .await?;
         let Some(anime) = anime else { continue };
-        let skipped = if unwatched_only {
-            format_episode_set(&progress::watched_main_episodes(db, anime).await?)
-        } else {
-            String::new()
+        let skipped = match scope {
+            Scope::All => Some(String::new()),
+            Scope::Unwatched => Some(format_episode_set(&progress::watched_main_episodes(db, anime).await?)),
+            Scope::Keep => None,
         };
-        sqlx::query("UPDATE subscription SET download_hold = 0, local_skipped = ? WHERE id = ?")
+        sqlx::query("UPDATE subscription SET download_hold = 0, local_skipped = COALESCE(?, local_skipped) WHERE id = ?")
             .bind(skipped)
             .bind(id)
             .execute(db)
