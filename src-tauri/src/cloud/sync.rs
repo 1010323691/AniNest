@@ -437,41 +437,41 @@ struct Pulled {
     items: Vec<Item>,
 }
 
-/// 拉到的内容正是上次没收到回应的那份提交：按提交成功处理，之后本机再改（包括改回去）才认得出来
+/// 上次提交没收到回应：拉到的内容正是那份时按提交成功处理，之后本机再改（包括改回去）才认得出来
 async fn settle_sent(db: &mut SqliteConnection, item: &Item) -> AppResult<()> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT sent, remote FROM cloud_sync_item WHERE kind = ? AND subject_id = ? AND episode_key = ? AND sent IS NOT NULL AND rev < ?")
+    let row: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT sent, base FROM cloud_sync_item WHERE kind = ? AND subject_id = ? AND episode_key = ? AND sent IS NOT NULL AND rev < ?")
             .bind(&item.kind)
             .bind(item.subject_id)
             .bind(&item.episode_key)
             .bind(item.rev)
             .fetch_optional(&mut *db)
             .await?;
-    let Some((sent, seen)) = row else { return Ok(()) };
+    let Some((sent, base)) = row else { return Ok(()) };
     let Ok(sent) = serde_json::from_str::<Sent>(&sent) else { return Ok(()) };
     // 位置是小数，来回转存后末位可能不同
     let progress = |v: &Value| serde_json::from_value::<Progress>(v.clone()).ok();
     let same = sent.data == item.data || item.kind == "progress" && progress(&sent.data).zip(progress(&item.data)).is_some_and(|(a, b)| a.same(&b));
-    let saved = item.kind == "follow"
-        && match (&item.data, &sent.data, object(&seen)) {
-            (Value::Object(remote), Value::Object(sent), Some(seen)) => merge::was_saved(remote, sent, &seen),
-            _ => false,
-        };
-    if same || saved {
-        // 别处接着改过的仍要合并，不算已合并到这个版本
-        sqlx::query(
-            "UPDATE cloud_sync_item SET base = ?, local_mark = ?, merged_rev = CASE WHEN ? THEN ? ELSE merged_rev END
-             WHERE kind = ? AND subject_id = ? AND episode_key = ?",
-        )
-        .bind(sent.base.to_string())
-        .bind(&sent.mark)
-        .bind(same)
-        .bind(item.rev)
-        .bind(&item.kind)
-        .bind(item.subject_id)
-        .bind(&item.episode_key)
-        .execute(db)
-        .await?;
+    if same {
+        sqlx::query("UPDATE cloud_sync_item SET base = ?, local_mark = ?, merged_rev = ? WHERE kind = ? AND subject_id = ? AND episode_key = ?")
+            .bind(sent.base.to_string())
+            .bind(&sent.mark)
+            .bind(item.rev)
+            .bind(&item.kind)
+            .bind(item.subject_id)
+            .bind(&item.episode_key)
+            .execute(db)
+            .await?;
+    } else if item.kind == "follow"
+        && let (Value::Object(remote), Value::Object(data), Value::Object(sent_base)) = (&item.data, &sent.data, &sent.base)
+        && let Some(mut base) = base.as_deref().and_then(object)
+    {
+        merge::confirm_sent(&mut base, remote, data, sent_base);
+        sqlx::query("UPDATE cloud_sync_item SET base = ? WHERE kind = 'follow' AND subject_id = ?")
+            .bind(Value::Object(base).to_string())
+            .bind(item.subject_id)
+            .execute(db)
+            .await?;
     }
     Ok(())
 }
@@ -1243,6 +1243,8 @@ mod tests {
         pushes: usize,
         /// 下一次提交照常保存，但回应丢失
         lose_reply: bool,
+        /// 下一次提交没送到
+        drop_request: bool,
         /// 下一次提交之前，先由「别的设备」写入这条
         race: Option<(String, i64, String, Value)>,
     }
@@ -1336,6 +1338,8 @@ mod tests {
                             json!({ "deviceId": "d", "token": "t" })
                         } else if let Some(rest) = head.strip_prefix("GET /v1/sync?since=") {
                             s.pull(rest.split(' ').next().unwrap().parse().unwrap())
+                        } else if std::mem::take(&mut s.drop_request) {
+                            return;
                         } else {
                             let reply = s.push(&serde_json::from_str(&body).unwrap());
                             if std::mem::take(&mut s.lose_reply) {
@@ -1639,23 +1643,6 @@ mod tests {
         assert_eq!(server.lock().unwrap().follow(3)["resolution"], "8k", "更新版本才认识的值不被抹掉");
     }
 
-    /// 提交没送到云端：断在半路，本机只知道发过
-    async fn remember_unsaved(d: &Device) {
-        let pushes = merge_follows(
-            &d.host,
-            &mut Changed {
-                host: &d.host,
-                follows: false,
-                progress: false,
-                reselect: BTreeSet::new(),
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(pushes.len(), 1);
-        remember_sent(&d.host.db, &pushes).await.unwrap();
-    }
-
     /// 提交已被云端保存但回应丢了，下次同步前又改回去：以改回去的为准
     #[tokio::test]
     async fn undo_after_a_lost_reply_is_kept() {
@@ -1699,41 +1686,29 @@ mod tests {
             assert_eq!((s.status.as_str(), s.group_name.as_deref()), ("active", Some("甲")));
         }
 
-        // 云端存下之后别的设备改了同一处（改回去，或改成别的）：以后来的为准
-        for (ours, theirs, group) in [
-            ("UPDATE subscription SET status = 'paused'", "UPDATE subscription SET status = 'active'", "甲"),
-            ("UPDATE subscription SET group_name = '乙'", "UPDATE subscription SET group_name = '丙'", "丙"),
-        ] {
-            lose(ours).await;
-            b.sync(&base).await.unwrap();
-            b.sql(theirs).await;
-            b.sync(&base).await.unwrap();
+        // 断网，提交没送到，期间别的设备也改了这部番（同一组、另一组、改过又改回去、只填了自定义 RSS）：我们的改动都不能丢
+        let theirs: [&[&'static str]; 4] = [
+            &["UPDATE subscription SET archived_at = '2026-01-02 03:04:05'"],
+            &["UPDATE subscription SET group_name = '丁'"],
+            &["UPDATE subscription SET keyword = '别名'", "UPDATE subscription SET keyword = '番'"],
+            &["UPDATE subscription SET custom_feed_url = 'https://x.example.invalid/rss'"],
+        ];
+        for edits in theirs {
+            a.sql("UPDATE subscription SET status = 'paused'").await;
+            server.lock().unwrap().drop_request = true;
+            assert!(a.sync(&base).await.is_err());
+            for sql in edits {
+                b.sql(sql).await;
+                b.sync(&base).await.unwrap();
+            }
             settle().await;
             for d in [&a, &b] {
-                let s = d.sub(1).await.unwrap();
-                assert_eq!((s.status.as_str(), s.group_name.as_deref()), ("active", Some(group)));
+                assert_eq!(d.sub(1).await.unwrap().status, "paused", "{edits:?}");
             }
+            a.sql("UPDATE subscription SET status = 'active'").await;
+            settle().await;
         }
-
-        // 其实没存下（别的设备抢先改了另一处）：我们的改动不能丢
-        a.sql("UPDATE subscription SET status = 'paused'").await;
-        remember_unsaved(&a).await;
-        b.sql("UPDATE subscription SET group_name = '丁'").await;
-        b.sync(&base).await.unwrap();
-        settle().await;
-        for d in [&a, &b] {
-            let s = d.sub(1).await.unwrap();
-            assert_eq!((s.status.as_str(), s.group_name.as_deref()), ("paused", Some("丁")));
-        }
-
-        a.sql("UPDATE subscription SET status = 'active'").await;
-        settle().await;
-        a.sql("UPDATE subscription SET status = 'paused'").await;
-        remember_unsaved(&a).await;
-        b.sql("UPDATE subscription SET custom_feed_url = 'https://x.example.invalid/rss'").await;
-        b.sync(&base).await.unwrap();
-        settle().await;
-        assert_eq!(b.sub(1).await.unwrap().status, "paused", "别处只填了自定义 RSS，不能当作我们的存下过");
+        assert_eq!(a.sub(1).await.unwrap().group_name.as_deref(), Some("丁"), "别处改的也还在");
 
         lose("DELETE FROM subscription").await;
         a.sql("INSERT INTO subscription (anime_id, keyword) VALUES (1, '番')").await;
@@ -1761,7 +1736,7 @@ mod tests {
         assert_eq!(b.sub(1).await.unwrap().status, "paused");
     }
 
-    /// 两台设备随机修改、随机丢失回应，最后总能一致，并且不再有要同步的内容
+    /// 两台设备随机修改、随机断在提交前后，最后总能一致，并且不再有要同步的内容
     #[tokio::test]
     async fn random_edits_always_converge() {
         let (server, base, a, b) = setup().await;
@@ -1785,11 +1760,18 @@ mod tests {
                     _ => d.play(1, 1 + next(2) as i64, (next(9) * 10) as f64, next(5) == 0).await,
                 }
                 if next(3) == 0 {
-                    server.lock().unwrap().lose_reply = next(4) == 0;
+                    {
+                        let mut s = server.lock().unwrap();
+                        s.lose_reply = next(4) == 0;
+                        s.drop_request = next(4) == 0;
+                    }
                     let _ = d.sync(&base).await;
                 }
             }
-            server.lock().unwrap().lose_reply = false;
+            {
+                let mut s = server.lock().unwrap();
+                (s.lose_reply, s.drop_request) = (false, false);
+            }
             for d in [&a, &b, &a, &b] {
                 d.sync(&base).await.unwrap();
             }

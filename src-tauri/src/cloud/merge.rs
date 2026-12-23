@@ -139,12 +139,14 @@ pub fn follow(local: Option<&Data>, base: Base, remote: Option<&Data>) -> Follow
     }
 }
 
-/// 提交后没收到回应，云端又有了更新的版本：是不是先存下了我们的，别处再接着改的。`seen` 是提交时见过的云端内容。
-/// 我们改过的组都不再是旧内容，就当作存下过；内容与旧的一样而版本更新，说明中间存过又被改回来
-/// （服务端不为相同内容增加版本）
-pub fn was_saved(remote: &Data, sent: &Data, seen: &Data) -> bool {
-    let mut changed = GROUPS.iter().filter(|g| !same_group(sent, seen, g)).peekable();
-    changed.peek().is_some() && (same_follow(remote, seen) || changed.all(|g| !same_group(remote, seen, g)))
+/// 提交后没收到回应，云端又有了更新的版本：内容与我们发出的一样的组当作已存下，对照换成发出时的本机内容 `sent_base`。
+/// 其余的组分不清是没送到，还是存下后又被别处改过，对照不动，本机的改动仍算改动
+pub fn confirm_sent(base: &mut Data, remote: &Data, sent: &Data, sent_base: &Data) {
+    for keys in GROUPS.iter().filter(|g| same_group(remote, sent, g)) {
+        for k in *keys {
+            base.insert((*k).to_owned(), field(sent_base, k));
+        }
+    }
 }
 
 /// 合并后要记下的 `base`：应用之后的本机内容；本机改过、还没提交成功的组保留旧值，下次仍认得出来
