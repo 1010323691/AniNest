@@ -1,5 +1,5 @@
 //! Android runs a single online-only Host. No remote profiles or server API.
-use crate::activity;
+use crate::activity::{self, Need};
 use crate::core::{
     AppError, AppResult,
     host::{Host, Platform},
@@ -18,11 +18,15 @@ mod update;
 pub static PATHS: OnceLock<AppPaths> = OnceLock::new();
 static HOST: OnceLock<Host> = OnceLock::new();
 static FOREGROUND: AtomicBool = AtomicBool::new(false);
+/// In front with a network, metered or not.
+static ONLINE: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
+/// `ONLINE`, and playback may use this network.
 static ACTIVE: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
 
 #[jni_mangle("com.aninest.android.MainActivity")]
-pub fn setActive<'a>(_: EnvUnowned<'a>, _: JObject<'a>, foreground: bool, active: bool) {
+pub fn setActive<'a>(_: EnvUnowned<'a>, _: JObject<'a>, foreground: bool, online: bool, active: bool) {
     FOREGROUND.store(foreground, Ordering::Release);
+    ONLINE.send_if_modified(|v| std::mem::replace(v, online) != online);
     if *ACTIVE.borrow() == active {
         return;
     }
@@ -59,6 +63,13 @@ impl Platform for Android {
 
 #[tauri::command]
 async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Value) -> AppResult<Value> {
+    if let Some(need) = activity::need(&cmd) {
+        let met = match need {
+            Need::Playback => &ACTIVE,
+            Need::Online => &ONLINE,
+        };
+        return activity::run(met, crate::commands::dispatch(&host, &cmd, args)).await;
+    }
     match cmd.as_str() {
         "check_update" => return update::check(&host).await,
         "install_update" => return update::install(&app, &host).await.map(|_| Value::Null),
@@ -104,9 +115,6 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
             return Ok(
                 json!({"mode":"local","isDesktopShell":false,"platform":"android","activeProfile":null,"connectionState":null,"serverVersion":null,"prefs":null}),
             );
-        }
-        restricted if activity::required(restricted) => {
-            return activity::run(&ACTIVE, crate::commands::dispatch(&host, &cmd, args)).await;
         }
         "update_settings" => {
             if args.pointer("/patch/storage").is_some() || args.pointer("/patch/general/watchMode").is_some_and(|v| v != "online") {
@@ -158,11 +166,6 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
         | "confirm_stream_file"
         | "release_stream"
         | "cloud_status"
-        | "cloud_login"
-        | "cloud_send_code"
-        | "cloud_register"
-        | "cloud_reset_password"
-        | "cloud_logout"
         | "get_media_base" => (),
         _ => return Err(AppError::NotFound),
     }
