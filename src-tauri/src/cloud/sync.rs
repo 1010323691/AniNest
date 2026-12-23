@@ -251,6 +251,9 @@ async fn tick(host: &Host, woken: bool) -> AppResult<()> {
 }
 
 async fn has_local_changes(db: &SqlitePool) -> AppResult<bool> {
+    if has_sent(db).await? {
+        return Ok(true);
+    }
     // 云端拒收过的不算：等下一次定期同步时，内容变了才会再交
     let fresh = |kind: &str, id: i64, key: &str| runtime(|r| r.rejected.as_ref().is_none_or(|seen| !seen.contains_key(&push_key(kind, id, key))));
     if dirty_progress(db).await?.iter().any(|(id, key)| fresh("progress", *id, &key.to_string())) {
@@ -351,8 +354,8 @@ async fn sync_once(host: &Host, base: &str, session: &Session, state: &mut SyncS
 
 async fn rounds(host: &Host, base: &str, session: &Session, state: &mut SyncState, pull_first: bool, changed: &mut Changed<'_>) -> AppResult<()> {
     for round in 0..ROUNDS {
-        // 从没拉过时一定先拉，免得把第一次合并当成单方面提交
-        if pull_first || round > 0 || state.generation.is_none() {
+        // 从没拉过时一定先拉，免得把第一次合并当成单方面提交；上次提交没收到回应时也先拉，弄清云端存没存
+        if pull_first || round > 0 || state.generation.is_none() || has_sent(&host.db).await? {
             pull(host, base, session, state).await?;
         }
         let mut pushes = merge_follows(host, changed).await?;
@@ -434,11 +437,50 @@ struct Pulled {
     items: Vec<Item>,
 }
 
+/// 拉到的内容正是上次没收到回应的那份提交：按提交成功处理，之后本机再改（包括改回去）才认得出来
+async fn settle_sent(db: &mut SqliteConnection, item: &Item) -> AppResult<()> {
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT sent, remote FROM cloud_sync_item WHERE kind = ? AND subject_id = ? AND episode_key = ? AND sent IS NOT NULL AND rev < ?")
+            .bind(&item.kind)
+            .bind(item.subject_id)
+            .bind(&item.episode_key)
+            .bind(item.rev)
+            .fetch_optional(&mut *db)
+            .await?;
+    let Some((sent, seen)) = row else { return Ok(()) };
+    let Ok(sent) = serde_json::from_str::<Sent>(&sent) else { return Ok(()) };
+    // 位置是小数，来回转存后末位可能不同
+    let progress = |v: &Value| serde_json::from_value::<Progress>(v.clone()).ok();
+    let same = sent.data == item.data || item.kind == "progress" && progress(&sent.data).zip(progress(&item.data)).is_some_and(|(a, b)| a.same(&b));
+    let saved = item.kind == "follow"
+        && match (&item.data, &sent.data, object(&seen)) {
+            (Value::Object(remote), Value::Object(sent), Some(seen)) => merge::was_saved(remote, sent, &seen),
+            _ => false,
+        };
+    if same || saved {
+        // 别处接着改过的仍要合并，不算已合并到这个版本
+        sqlx::query(
+            "UPDATE cloud_sync_item SET base = ?, local_mark = ?, merged_rev = CASE WHEN ? THEN ? ELSE merged_rev END
+             WHERE kind = ? AND subject_id = ? AND episode_key = ?",
+        )
+        .bind(sent.base.to_string())
+        .bind(&sent.mark)
+        .bind(same)
+        .bind(item.rev)
+        .bind(&item.kind)
+        .bind(item.subject_id)
+        .bind(&item.episode_key)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
 /// 记下云端的内容，等合并。旧版本不覆盖新版本
 async fn store_remote(db: &mut SqliteConnection, item: &Item) -> AppResult<()> {
     sqlx::query(
         "INSERT INTO cloud_sync_item (kind, subject_id, episode_key, rev, remote) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(kind, subject_id, episode_key) DO UPDATE SET rev = excluded.rev, remote = excluded.remote WHERE excluded.rev > cloud_sync_item.rev",
+         ON CONFLICT(kind, subject_id, episode_key) DO UPDATE SET rev = excluded.rev, remote = excluded.remote, sent = NULL WHERE excluded.rev > cloud_sync_item.rev",
     )
     .bind(&item.kind)
     .bind(item.subject_id)
@@ -469,7 +511,14 @@ async fn pull(host: &Host, base: &str, session: &Session, state: &mut SyncState)
             continue;
         }
         for item in page.items.iter().filter(|i| i.usable()) {
+            settle_sent(&mut tx, item).await?;
             store_remote(&mut tx, item).await?;
+        }
+        if !page.more {
+            // 云端的都看过了：没出现的提交就是没存上，照常再交
+            sqlx::query("UPDATE cloud_sync_item SET sent = NULL WHERE sent IS NOT NULL")
+                .execute(&mut *tx)
+                .await?;
         }
         state.cursor = page.next;
         save_state(&mut tx, state).await?;
@@ -478,6 +527,43 @@ async fn pull(host: &Host, base: &str, session: &Session, state: &mut SyncState)
             return Ok(());
         }
     }
+}
+
+/// 发出前记下的提交，收到结果就清掉
+#[derive(Serialize, Deserialize)]
+struct Sent {
+    data: Value,
+    base: Value,
+    mark: Option<String>,
+}
+
+async fn remember_sent(db: &SqlitePool, batch: &[Push]) -> AppResult<()> {
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    for p in batch {
+        let sent = Sent {
+            data: p.data.clone(),
+            base: p.base.clone(),
+            mark: p.mark.clone(),
+        };
+        sqlx::query(
+            "INSERT INTO cloud_sync_item (kind, subject_id, episode_key, rev, remote, sent) VALUES (?, ?, ?, 0, 'null', ?)
+             ON CONFLICT(kind, subject_id, episode_key) DO UPDATE SET sent = excluded.sent",
+        )
+        .bind(p.kind)
+        .bind(p.subject_id)
+        .bind(&p.episode_key)
+        .bind(serde_json::to_string(&sent)?)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn has_sent(db: &SqlitePool) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM cloud_sync_item WHERE sent IS NOT NULL)")
+        .fetch_one(db)
+        .await?)
 }
 
 struct Push {
@@ -543,12 +629,19 @@ async fn push(host: &Host, base: &str, session: &Session, state: &mut SyncState,
             .iter()
             .map(|p| json!({ "kind": p.kind, "subjectId": p.subject_id, "episodeKey": p.episode_key, "baseRev": p.base_rev, "data": p.data }))
             .collect();
+        remember_sent(&host.db, batch).await?;
         let resp: Pushed = call(host, base, session, reqwest::Method::POST, "/v1/sync", Some(&json!({ "items": items }))).await?;
         if resp.results.len() != batch.len() {
             return Err(unreachable(AppError::Network("云服务返回的内容无效".into())));
         }
         let mut tx = host.db.begin_with("BEGIN IMMEDIATE").await?;
         for (p, outcome) in batch.iter().zip(&resp.results) {
+            sqlx::query("UPDATE cloud_sync_item SET sent = NULL WHERE kind = ? AND subject_id = ? AND episode_key = ?")
+                .bind(p.kind)
+                .bind(p.subject_id)
+                .bind(&p.episode_key)
+                .execute(&mut *tx)
+                .await?;
             match outcome {
                 Outcome::Ok { rev } => {
                     runtime(|r| r.rejected.as_mut().and_then(|seen| seen.remove(&p.key())));
@@ -1544,6 +1637,128 @@ mod tests {
         assert!(a.sub(5).await.unwrap().download_hold, "别处确认了长番范围，这台设备仍要点头");
         assert!(!has_local_changes(&a.host.db).await.unwrap(), "不合规的内容不会反复提交");
         assert_eq!(server.lock().unwrap().follow(3)["resolution"], "8k", "更新版本才认识的值不被抹掉");
+    }
+
+    /// 提交没送到云端：断在半路，本机只知道发过
+    async fn remember_unsaved(d: &Device) {
+        let pushes = merge_follows(
+            &d.host,
+            &mut Changed {
+                host: &d.host,
+                follows: false,
+                progress: false,
+                reselect: BTreeSet::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(pushes.len(), 1);
+        remember_sent(&d.host.db, &pushes).await.unwrap();
+    }
+
+    /// 提交已被云端保存但回应丢了，下次同步前又改回去：以改回去的为准
+    #[tokio::test]
+    async fn undo_after_a_lost_reply_is_kept() {
+        let (server, base, a, b) = setup().await;
+        let lose = |d: &'static str| {
+            let (server, a, base) = (&server, &a, &base);
+            async move {
+                a.sql(d).await;
+                server.lock().unwrap().lose_reply = true;
+                assert!(a.sync(base).await.is_err());
+                assert!(has_local_changes(&a.host.db).await.unwrap(), "没弄清云端存没存，要接着同步");
+            }
+        };
+        let settle = async || {
+            for d in [&a, &b, &a] {
+                d.sync(&base).await.unwrap();
+                assert!(!has_local_changes(&d.host.db).await.unwrap());
+            }
+        };
+        a.add(1).await;
+        a.play(1, 1, 60.0, false).await;
+        settle().await;
+
+        lose("UPDATE subscription SET status = 'paused'").await;
+        a.sql("UPDATE subscription SET status = 'active'").await;
+        settle().await;
+        assert_eq!(
+            (a.sub(1).await.unwrap().status.as_str(), b.sub(1).await.unwrap().status.as_str()),
+            ("active", "active")
+        );
+
+        // 云端存下之后，别的设备又接着改了另一处：两边的意思都保留
+        lose("UPDATE subscription SET status = 'paused'").await;
+        b.sync(&base).await.unwrap();
+        b.sql("UPDATE subscription SET group_name = '甲'").await;
+        b.sync(&base).await.unwrap();
+        a.sql("UPDATE subscription SET status = 'active'").await;
+        settle().await;
+        for d in [&a, &b] {
+            let s = d.sub(1).await.unwrap();
+            assert_eq!((s.status.as_str(), s.group_name.as_deref()), ("active", Some("甲")));
+        }
+
+        // 云端存下之后别的设备改了同一处（改回去，或改成别的）：以后来的为准
+        for (ours, theirs, group) in [
+            ("UPDATE subscription SET status = 'paused'", "UPDATE subscription SET status = 'active'", "甲"),
+            ("UPDATE subscription SET group_name = '乙'", "UPDATE subscription SET group_name = '丙'", "丙"),
+        ] {
+            lose(ours).await;
+            b.sync(&base).await.unwrap();
+            b.sql(theirs).await;
+            b.sync(&base).await.unwrap();
+            settle().await;
+            for d in [&a, &b] {
+                let s = d.sub(1).await.unwrap();
+                assert_eq!((s.status.as_str(), s.group_name.as_deref()), ("active", Some(group)));
+            }
+        }
+
+        // 其实没存下（别的设备抢先改了另一处）：我们的改动不能丢
+        a.sql("UPDATE subscription SET status = 'paused'").await;
+        remember_unsaved(&a).await;
+        b.sql("UPDATE subscription SET group_name = '丁'").await;
+        b.sync(&base).await.unwrap();
+        settle().await;
+        for d in [&a, &b] {
+            let s = d.sub(1).await.unwrap();
+            assert_eq!((s.status.as_str(), s.group_name.as_deref()), ("paused", Some("丁")));
+        }
+
+        a.sql("UPDATE subscription SET status = 'active'").await;
+        settle().await;
+        a.sql("UPDATE subscription SET status = 'paused'").await;
+        remember_unsaved(&a).await;
+        b.sql("UPDATE subscription SET custom_feed_url = 'https://x.example.invalid/rss'").await;
+        b.sync(&base).await.unwrap();
+        settle().await;
+        assert_eq!(b.sub(1).await.unwrap().status, "paused", "别处只填了自定义 RSS，不能当作我们的存下过");
+
+        lose("DELETE FROM subscription").await;
+        a.sql("INSERT INTO subscription (anime_id, keyword) VALUES (1, '番')").await;
+        settle().await;
+        assert!(a.sub(1).await.is_some() && b.sub(1).await.is_some());
+
+        lose("INSERT INTO anime (id, name, name_cn) VALUES (2, 'n', '二'); INSERT INTO subscription (anime_id, keyword) VALUES (2, '二')").await;
+        a.sql("DELETE FROM subscription WHERE anime_id = 2").await;
+        settle().await;
+        assert!(a.sub(2).await.is_none() && b.sub(2).await.is_none());
+
+        a.play(1, 1, 0.0, true).await;
+        lose("SELECT 1").await;
+        progress::set_watched(&a.host.db, 1, &[EpisodeKey::main(1)], false, progress::host_seq())
+            .await
+            .unwrap();
+        settle().await;
+        assert!(!a.progress(1, "ep:1").await.unwrap().finished && !b.progress(1, "ep:1").await.unwrap().finished);
+
+        // 没改回去的照常算提交成功，不再重复提交
+        lose("UPDATE subscription SET status = 'paused'").await;
+        let pushes = server.lock().unwrap().pushes;
+        settle().await;
+        assert_eq!(server.lock().unwrap().pushes, pushes);
+        assert_eq!(b.sub(1).await.unwrap().status, "paused");
     }
 
     /// 两台设备随机修改、随机丢失回应，最后总能一致，并且不再有要同步的内容

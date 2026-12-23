@@ -8,6 +8,7 @@ CREATE TABLE cloud_sync_item (
     merged_rev  INTEGER NOT NULL DEFAULT 0,  -- 已合并到本机的云端版本
     base        TEXT,                        -- 上次合并后本机的内容，用来认出本机之后的改动；从没合并过为空
     local_mark  TEXT,                        -- 上次合并时本机进度的写入标记，没变就不必再比
+    sent        TEXT,                        -- 已发出、还不知道云端收没收到的提交（JSON）；有了结果就清空
     PRIMARY KEY (kind, subject_id, episode_key)
 );
 
