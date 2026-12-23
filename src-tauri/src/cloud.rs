@@ -383,6 +383,9 @@ async fn request(
 fn error_key(code: &str) -> Option<&'static str> {
     Some(match code {
         "email_taken" => "cloudEmailTaken",
+        "invalid_email" => "cloudInvalidEmail",
+        "invalid_code" => "cloudInvalidCode",
+        "mail_unavailable" => "cloudMailUnavailable",
         "invalid_credentials" => "cloudInvalidCredentials",
         "banned" => "cloudBanned",
         "rate_limited" => "cloudRateLimited",
@@ -473,28 +476,72 @@ async fn authenticate(host: &Host, base: &str, path: &str, body: Value) -> AppRe
     Ok(auth.user)
 }
 
-/// 注册前按接口约定检查：密码 8–128 字符，昵称去掉首尾空白后 1–20 字符
-fn check_registration(password: &str, display_name: &str) -> AppResult<()> {
+/// 按接口约定检查新密码：8–128 字符
+fn check_new_password(password: &str) -> AppResult<()> {
     if !(8..=128).contains(&password.chars().count()) {
         return Err(AppError::validation_t("password", "cloudPasswordLength", &[], "密码需要 8–128 个字符"));
     }
+    Ok(())
+}
+
+/// 注册前检查：新密码，昵称去掉首尾空白后 1–20 字符
+fn check_registration(password: &str, display_name: &str) -> AppResult<()> {
+    check_new_password(password)?;
     if !(1..=20).contains(&display_name.trim().chars().count()) {
         return Err(AppError::validation_t("displayName", "cloudNameLength", &[], "昵称需要 1–20 个字"));
     }
     Ok(())
 }
 
-pub async fn register(host: &Host, email: &str, password: &str, display_name: &str) -> AppResult<AccountView> {
-    register_at(host, &require_base()?, email, password, display_name).await
+/// 邮件验证码的用途
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CodePurpose {
+    Register,
+    /// 忘记密码、登录后改密码共用
+    Reset,
 }
 
-async fn register_at(host: &Host, base: &str, email: &str, password: &str, display_name: &str) -> AppResult<AccountView> {
+/// 让云服务把验证码发到邮箱。服务端不透露邮箱是否注册过，成功不代表一定有信
+pub async fn send_code(host: &Host, email: &str, purpose: CodePurpose) -> AppResult<()> {
+    send_code_at(host, &require_base()?, email, purpose).await
+}
+
+async fn send_code_at(host: &Host, base: &str, email: &str, purpose: CodePurpose) -> AppResult<()> {
+    let body = json!({ "email": email, "purpose": purpose });
+    let (status, text) = request(host, base, reqwest::Method::POST, "/v1/auth/code", Some(&body), None, SHORT_TIMEOUT)
+        .await
+        .map_err(unreachable)?;
+    check(status, &text)
+}
+
+/// 用邮件验证码设新密码：服务端吊销所有设备的旧登录，这台设备换成新登录
+pub async fn reset_password(host: &Host, email: &str, code: &str, password: &str) -> AppResult<AccountView> {
+    reset_password_at(host, &require_base()?, email, code, password).await
+}
+
+async fn reset_password_at(host: &Host, base: &str, email: &str, code: &str, password: &str) -> AppResult<AccountView> {
+    check_new_password(password)?;
+    authenticate(
+        host,
+        base,
+        "/v1/auth/reset",
+        json!({ "email": email, "code": code.trim(), "password": password }),
+    )
+    .await
+}
+
+pub async fn register(host: &Host, email: &str, password: &str, display_name: &str, code: &str) -> AppResult<AccountView> {
+    register_at(host, &require_base()?, email, password, display_name, code).await
+}
+
+async fn register_at(host: &Host, base: &str, email: &str, password: &str, display_name: &str, code: &str) -> AppResult<AccountView> {
     check_registration(password, display_name)?;
     authenticate(
         host,
         base,
         "/v1/auth/register",
-        json!({ "email": email, "password": password, "displayName": display_name.trim() }),
+        json!({ "email": email, "password": password, "displayName": display_name.trim(), "code": code.trim() }),
     )
     .await
 }
@@ -813,6 +860,22 @@ mod tests {
                             } else {
                                 (401, r#"{"error":{"code":"invalid_credentials","message":"邮箱或密码不正确"}}"#.to_owned())
                             }
+                        } else if req.starts_with("POST /v1/auth/code") {
+                            if req.contains("\"purpose\":\"reset\"") {
+                                (204, String::new())
+                            } else {
+                                (503, r#"{"error":{"code":"mail_unavailable","message":"暂时发不了验证码邮件"}}"#.to_owned())
+                            }
+                        } else if req.starts_with("POST /v1/auth/reset") {
+                            if req.contains("\"code\":\"123456\"") {
+                                // 改密码吊销全部旧登录
+                                st.sessions += 1;
+                                let s = format!("s{}", st.sessions);
+                                st.valid = vec![s.clone()];
+                                (200, format!(r#"{{"token":"{s}","user":{{"id":1,"email":"a@b.com","displayName":"番友"}}}}"#))
+                            } else {
+                                (400, r#"{"error":{"code":"invalid_code","message":"验证码不正确或已过期"}}"#.to_owned())
+                            }
                         } else if req.starts_with("POST /v1/auth/register") {
                             (409, r#"{"error":{"code":"email_taken","message":"邮箱已注册"}}"#.to_owned())
                         } else if req.starts_with("POST /v1/danmaku/7/ep:1") {
@@ -913,13 +976,13 @@ mod tests {
         let err = login_at(&host, &base, "a@b.com", "wrong").await.unwrap_err();
         assert_eq!(err.to_string(), "邮箱或密码不正确");
         assert_eq!(key_of(&err), Some("cloudInvalidCredentials"));
-        let err = register_at(&host, &base, "a@b.com", "12345678", "番友").await.unwrap_err();
+        let err = register_at(&host, &base, "a@b.com", "12345678", "番友", "123456").await.unwrap_err();
         assert_eq!(key_of(&err), Some("cloudEmailTaken"));
-        let err = register_at(&host, &base, "a@b.com", "short", "番友").await.unwrap_err();
+        let err = register_at(&host, &base, "a@b.com", "short", "番友", "123456").await.unwrap_err();
         assert_eq!(key_of(&err), Some("cloudPasswordLength"));
-        let err = register_at(&host, &base, "a@b.com", "12345678", "   ").await.unwrap_err();
+        let err = register_at(&host, &base, "a@b.com", "12345678", "   ", "123456").await.unwrap_err();
         assert_eq!(key_of(&err), Some("cloudNameLength"));
-        let err = register_at(&host, &base, "a@b.com", "12345678", &"名".repeat(21)).await.unwrap_err();
+        let err = register_at(&host, &base, "a@b.com", "12345678", &"名".repeat(21), "123456").await.unwrap_err();
         assert_eq!(key_of(&err), Some("cloudNameLength"));
 
         assert_eq!(login_at(&host, &base, "a@b.com", "right").await.unwrap().display_name, "番友");
@@ -1004,6 +1067,21 @@ mod tests {
             assert!(!matches!(got, Ok(crate::danmaku::Remote::Comments(_))), "登录失效后不返回本机旧副本");
             assert!(session(&host.db, &base).await.is_none());
         }
+
+        // 用验证码改密码：验证码不对、发不了信都有对应提示；改完换成新登录
+        login_at(&host, &base, "a@b.com", "right").await.unwrap();
+        let old = session(&host.db, &base).await.unwrap().token;
+        send_code_at(&host, &base, "a@b.com", CodePurpose::Reset).await.unwrap();
+        let err = send_code_at(&host, &base, "a@b.com", CodePurpose::Register).await.unwrap_err();
+        assert_eq!(key_of(&err), Some("cloudMailUnavailable"));
+        let err = reset_password_at(&host, &base, "a@b.com", "000000", "new password").await.unwrap_err();
+        assert_eq!(key_of(&err), Some("cloudInvalidCode"));
+        let err = reset_password_at(&host, &base, "a@b.com", "123456", "short").await.unwrap_err();
+        assert_eq!(key_of(&err), Some("cloudPasswordLength"));
+        assert_eq!(session(&host.db, &base).await.unwrap().token, old, "没改成时登录不变");
+        reset_password_at(&host, &base, "a@b.com", " 123456 ", "new password").await.unwrap();
+        let new = session(&host.db, &base).await.unwrap().token;
+        assert!(new != old && state.lock().unwrap().valid == [new]);
 
         login_at(&host, &base, "a@b.com", "right").await.unwrap();
         logout_at(&host, Some(&base)).await.unwrap();

@@ -4,7 +4,7 @@
 
 ## 访问条件
 
-弹幕接口（读和发）都要登录，未登录返回 401 `session_invalid`。不登录只能用设备登记、心跳、注册和登录。
+弹幕接口（读和发）都要登录，未登录返回 401 `session_invalid`。不登录只能用设备登记、心跳、获取验证码、注册、登录和改密码。
 
 ## 设备
 
@@ -18,9 +18,11 @@
 
 登录状态不过期，只有退出或服务端吊销才失效。登录令牌放在请求头 `Authorization: Bearer <令牌>`，同时仍带设备令牌。
 
-- `POST /v1/auth/register` `{email, password, displayName}`：密码 8–128 字符，昵称 1–20 字符；邮箱已注册返回 409 `email_taken`；每个 IP 每天的注册数和尝试次数、全站每天的注册总数都有上限，超出返回 429 `rate_limited`。
+- `POST /v1/auth/code` `{email, purpose}`：把 6 位验证码发到邮箱，`purpose` 为 `register`（注册）或 `reset`（忘记密码、改密码），返回 204。不透露邮箱是否注册过：用已注册的邮箱要注册码时，邮件里说明已注册；没注册的邮箱要改密码时不发信，返回都一样。验证码 10 分钟内有效，只能用一次，输错 5 次作废，重新获取后旧的作废。邮箱格式不对返回 400 `invalid_email`；同一邮箱同一用途每分钟一次，每个 IP、每个邮箱每天有上限，超出返回 429 `rate_limited`；服务端发不了邮件时返回 503 `mail_unavailable`。
+- `POST /v1/auth/register` `{email, password, displayName, code}`：密码 8–128 字符，昵称 1–20 字符；验证码不对或过期返回 400 `invalid_code`；邮箱已注册返回 409 `email_taken`；每个 IP 每天的注册数和尝试次数、全站每天的注册总数都有上限，超出返回 429 `rate_limited`。
 - `POST /v1/auth/login` `{email, password}`：密码不对返回 401 `invalid_credentials`；同一邮箱在同一 IP 尝试过多，或同一 IP 当天输错过多，返回 429 `rate_limited`。
-- 两者都返回 `{"token": "<登录令牌>", "user": {"id", "email", "displayName"}}`，并把这台设备记为该账号登录中。
+- `POST /v1/auth/reset` `{email, code, password}`：用验证码设新密码，忘记密码与登录后改密码共用。成功后这个账号在所有设备上的登录全部失效，当前设备得到新的登录令牌。验证码不对或过期返回 400 `invalid_code`。
+- 以上三个（注册、登录、改密码）都返回 `{"token": "<登录令牌>", "user": {"id", "email", "displayName"}}`，并把这台设备记为该账号登录中。
 - `POST /v1/auth/logout` 吊销当前登录令牌，返回 204。
 - `GET /v1/me` 返回当前账号。登录令牌无效时返回 401 `session_invalid`（区别于设备令牌无效的 `unauthorized`）。
 
