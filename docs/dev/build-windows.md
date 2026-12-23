@@ -53,6 +53,8 @@ git clone <仓库地址> AniNest
 
 ## 2. 一键打包
 
+发版时在 Mac 上运行 `scripts/release-windows.sh` 即可远程完成打包和签名，见[发版步骤](release.md#发版步骤)。下面是直接在 Windows 上打包的做法。
+
 在仓库目录的 PowerShell 中：
 
 ```powershell
@@ -179,6 +181,9 @@ python scripts/gen-windows-icons.py
 
 **装完 Rust / Node 后提示 `rustc`、`cargo`、`node` 找不到**
 关掉所有终端（包括编辑器里的终端）重新打开。仍不行时检查 `%USERPROFILE%\.cargo\bin` 是否在用户 PATH 里。
+
+**Tauri 报 `failed to run command cargo metadata …: program not found`，但终端里 `cargo` 能用**
+系统 PATH 里有写坏的项（如末尾多出一个引号），排在它后面的目录会读不到。在系统环境变量里删掉多余的引号；`scripts/release-windows.sh` 已把 Rust 放在最前，不受影响。
 
 **编译报 `link.exe not found`、`cl.exe` 找不到，或找不到 `windows.h`**
 VS 生成工具没装「使用 C++ 的桌面开发」工作负载。打开「Visual Studio Installer」→ 修改「生成工具 2022」→ 勾选该工作负载（含 MSVC 和 Windows SDK）。

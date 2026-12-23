@@ -70,6 +70,8 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
 
 **务必备份**：把私钥文件和密码一起存进密码管理器（或加密 U 盘）。私钥一旦丢失，已安装的用户就再也收不到更新，只能换密钥后让大家手动重装。
 
+**Windows 构建机不需要私钥**：`scripts/release-windows.sh` 让构建机用一次性临时密钥打包，正式签名在 Mac 上做。以下只适用于直接在 Windows 上打发版包：
+
 **拷到 Windows 电脑**：用 U 盘或密码管理器的安全附件，放到 `%USERPROFILE%\.tauri\aninest.key`，用完删掉 U 盘上的副本；不要用邮件、聊天软件或公开网盘传。密码在 Windows 上由一键打包脚本提示输入（不回显，只在本次打包进程里有效）。放好后收紧权限，只留当前用户可读：`icacls "$HOME\.tauri\aninest.key" /inheritance:r /grant:r "${env:USERNAME}:F"`。私钥不要放在仓库目录里，哪怕临时放：根目录的 `*.key` 已加入 `.gitignore` 兜底，但仍应立即移走。
 
 ### 发版步骤
@@ -87,16 +89,23 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
    ```
 
    桌面打包读取 Cargo 版本，Android APK 文件名读取 npm 版本。发布 Android 时按上文构建、验签并验证覆盖安装。
-2. Windows：在 Windows 构建机拉取最新 `main` 后执行 `npm run build:win`（也可在 Mac 上通过 `cli-win-ssh` 远程触发并 `pull` 回产物）。结束时自动生成 `bundle/nsis/latest.json`（签名、下载地址都已填好），产物共四个：`AniNest_<版本>_x64-setup.exe` 及其 `.sha256`、`.sig`，和 `latest.json`。
-3. macOS（要同时发 Mac 版时）：把 Windows 生成的 `latest.json` 拷到 Mac 的 `src-tauri/target/release/bundle/macos/`，按上文构建后合并进去：
+2. Windows：在 Mac 上运行（构建机需开机，约 5–10 分钟）：
 
    ```bash
-   node scripts/updater-manifest.mjs --platform darwin-aarch64 --file src-tauri/target/release/bundle/macos/AniNest.app.tar.gz
+   ANINEST_CLOUD_URL=https://api.aninest.net /bin/bash scripts/release-windows.sh
    ```
 
-   脚本会在同目录复制出带版本与架构的 `AniNest_<版本>_aarch64.app.tar.gz` 及其 `.sig`（Tauri 生成的 `AniNest.app.tar.gz` 不分架构，Apple 芯片与 Intel 同名会在 Release 里互相覆盖），上传的是这两个文件。Mac 版只提供 Apple 芯片（aarch64），不出 Intel 版。
+   脚本通过 SSH 让 Windows 构建机更新到同一提交、完整自测并打包，取回安装包后在 Mac 上用正式私钥签名，生成 `latest.json` 并用客户端内置公钥验签。产物在 `~/AniNest-release/<版本>/`：`AniNest_<版本>_x64-setup.exe` 及其 `.sha256`、`.sig`，和 `latest.json`。构建机不需要正式私钥，也可以改在 Windows 上按 [Windows 打包](build-windows.md)手动打包（要有正式私钥）。
+3. macOS（要同时发 Mac 版时）：按上文构建后，把更新包合并进同一份 `latest.json`，再验一次签名：
 
-   先在 Mac 上打包也行，顺序反过来：把 Mac 的 `latest.json` 拷到 Windows 的 `bundle/nsis/` 再跑一键打包，同版本会自动合并。
+   ```bash
+   R=~/AniNest-release/<版本>; M=src-tauri/target/release/bundle
+   node scripts/updater-manifest.mjs --platform darwin-aarch64 --file $M/macos/AniNest.app.tar.gz --out $R/latest.json
+   cp $M/macos/AniNest_<版本>_aarch64.app.tar.gz* $M/dmg/AniNest_<版本>_aarch64.dmg src-tauri/target/AniNest-<版本>-android-arm64.apk $R/
+   node scripts/updater-verify.mjs $R
+   ```
+
+   `updater-manifest.mjs` 会在同目录复制出带版本与架构的 `AniNest_<版本>_aarch64.app.tar.gz` 及其 `.sig`（Tauri 生成的 `AniNest.app.tar.gz` 不分架构，Apple 芯片与 Intel 同名会在 Release 里互相覆盖），上传的是这两个文件。Mac 版只提供 Apple 芯片（aarch64），不出 Intel 版。Windows 与 macOS 谁先打包都行，同版本会自动合并。
 4. 新建 Release（标签 `v<版本>`）并设为 **Latest**，上传全部 8 个文件（保留原文件名，不可改名）：
 
    | 平台 | 文件 |
@@ -109,15 +118,10 @@ macOS（Apple 芯片）版约 174 MiB（官方 mpv + 可移植 CPython + VapourS
    示例命令：
 
    ```bash
-   gh release create "v<版本>" --repo 1010323691/AniNest --target main --title "AniNest <版本>" --latest --notes-file release-notes.md \
-     "src-tauri/target/AniNest-<版本>-android-arm64.apk" \
-     "src-tauri/target/release/bundle/dmg/AniNest_<版本>_aarch64.dmg" \
-     "src-tauri/target/release/bundle/macos/AniNest_<版本>_aarch64.app.tar.gz" \
-     "src-tauri/target/release/bundle/macos/AniNest_<版本>_aarch64.app.tar.gz.sig" \
-     "src-tauri/target/release/bundle/macos/latest.json" \
-     "<win产物目录>/AniNest_<版本>_x64-setup.exe" \
-     "<win产物目录>/AniNest_<版本>_x64-setup.exe.sha256" \
-     "<win产物目录>/AniNest_<版本>_x64-setup.exe.sig"
+   cd ~/AniNest-release/<版本>
+   gh release create "v<版本>" --repo 1010323691/AniNest --target <发版提交的完整 SHA> --title "AniNest <版本>" --latest --notes-file release-notes.md \
+     AniNest_<版本>_x64-setup.exe{,.sha256,.sig} AniNest_<版本>_aarch64.dmg AniNest_<版本>_aarch64.app.tar.gz{,.sig} \
+     AniNest-<版本>-android-arm64.apk latest.json
    ```
 
    草稿或预发布不会被客户端看到。
