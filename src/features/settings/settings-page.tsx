@@ -372,7 +372,7 @@ function SettingsForm({ settings: s, section }: { settings: Settings; section?: 
   const toc = [
     ...(cloud ? [{ id: "settings-account", label: t("settings.account.title") }] : []),
     { id: "settings-watch-mode", label: t("watchMode.title") },
-    ...(isDesktopShell ? [{ id: "settings-mode", label: t("mode.sectionTitle") }] : []),
+    ...(isDesktopShell ? [{ id: "settings-mode", label: t("mode.tocTitle") }] : []),
     { id: "settings-storage", label: t("settings.sections.storage") },
     { id: "settings-sites", label: t("settings.sections.sites") },
     { id: "settings-preference", label: t("settings.sections.preference") },
@@ -572,7 +572,8 @@ function Toc({ items }: { items: { id: string; label: string }[] }) {
             document.getElementById(i.id)?.scrollIntoView({ behavior: "smooth", block: "start" });
           }}
           className={cn(
-            "h-9 cursor-pointer rounded-lg px-3 text-left text-[14px] text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg",
+            // 名称放不下时换行，这一项随之增高，不挤到上下两项
+            "min-h-9 cursor-pointer rounded-lg px-3 py-2 text-left text-[14px] leading-5 text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg",
             current === i.id && "bg-surface-2 font-semibold text-fg shadow-card hover:bg-surface-2",
           )}
         >

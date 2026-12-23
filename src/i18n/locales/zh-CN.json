@@ -341,8 +341,8 @@
       "code": "邮箱验证码",
       "sendCode": "获取验证码",
       "resendIn": "{{n}} 秒后重发",
-      "codeSent": "邮件已发送，验证码 10 分钟内有效。没收到请看看垃圾邮件。",
-      "codeSentIfRegistered": "如果这个邮箱注册过，验证码已发出，10 分钟内有效。没收到请看看垃圾邮件。",
+      "codeSent": "已发送，10 分钟内有效，也看看垃圾邮件",
+      "codeSentIfRegistered": "若已注册会收到邮件，也看看垃圾邮件",
       "emailRequired": "请先填写邮箱",
       "forgot": "忘记密码？",
       "backToLogin": "返回登录",
@@ -362,8 +362,10 @@
       "titleReset": "找回密码",
       "perkWatch": "观看云端弹幕",
       "perkPost": "发弹幕，其他观众都能看到",
-      "perkOptional": "不登录也能使用其他功能",
-      "mode": "登录或注册"
+      "mode": "登录或注册",
+      "footnote": "不登录也能使用其他功能",
+      "footnoteReset": "改完后，其他设备需要重新登录",
+      "perkStay": "登录一次，长期有效"
     }
   },
   "anime": {
@@ -1049,7 +1051,8 @@
     "serverManualUpdateTitle": "该服务端未配置自动更新器",
     "serverManualUpdateHint": "请在 NAS 上运行 docker compose pull && docker compose up -d 完成升级。",
     "serverUpdatingTitle": "已触发远程服务端更新",
-    "serverUpdatingHint": "服务端正在拉取 v{{version}} 并重建容器，完成后客户端会自动重连并同步版本号。"
+    "serverUpdatingHint": "服务端正在拉取 v{{version}} 并重建容器，完成后客户端会自动重连并同步版本号。",
+    "tocTitle": "连接方式"
   },
   "errors": {
     "episodeRangeRequired": "请先为长番选择下载范围",
@@ -1134,9 +1137,9 @@
     "cloudSessionInvalid": "登录已失效，请重新登录",
     "cloudDailyLimit": "今天发的弹幕已达上限，明天再来吧",
     "cloudEpisodeLimit": "这一集发的弹幕已经够多了",
-    "cloudRequestFailed": "云服务没有接受这次请求（{{status}}），请稍后再试",
+    "cloudRequestFailed": "请求没有被接受（{{status}}），请稍后再试",
     "cloudServerError": "云服务暂时出了问题，请稍后再试",
-    "cloudUnreachable": "连不上 AniNest 云服务，请检查网络后再试",
+    "cloudUnreachable": "连不上 AniNest 云服务，请检查网络",
     "cloudUnavailable": "这个版本不提供 AniNest 账号",
     "cloudPasswordLength": "密码需要 8–128 个字符",
     "cloudNameLength": "昵称需要 1–20 个字",

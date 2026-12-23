@@ -15,7 +15,7 @@ export interface FormMessage {
  */
 export function ReservedMessage({ ref, id, message, reserve, className }: { ref?: Ref<HTMLDivElement>; id?: string; message: FormMessage | null; reserve: string[]; className?: string }) {
   return (
-    <div ref={ref} className={cn("grid text-xs leading-[18px] *:[grid-area:1/1]", className)}>
+    <div ref={ref} className={cn("grid text-xs leading-4 *:[grid-area:1/1]", className)}>
       {reserve.map((text) => (
         <span key={text} aria-hidden className="invisible">
           {text}
@@ -40,10 +40,12 @@ interface FieldProps extends Omit<InputHTMLAttributes<HTMLInputElement>, "placeh
   reserve: string[];
   /** 输入框右侧的操作 */
   trailing?: ReactNode;
+  /** 提示行右侧的链接，与提示共用一行 */
+  aside?: ReactNode;
 }
 
 /** 账号表单的输入框：标签在框内，聚焦或有内容时缩到上方，始终看得到在填什么 */
-export const Field = forwardRef<HTMLInputElement, FieldProps>(({ label, icon: Icon, message, reserve, trailing, className, ...props }, ref) => {
+export const Field = forwardRef<HTMLInputElement, FieldProps>(({ label, icon: Icon, message, reserve, trailing, aside, className, ...props }, ref) => {
   const id = useId();
   const invalid = message?.tone === "error";
   return (
@@ -79,7 +81,11 @@ export const Field = forwardRef<HTMLInputElement, FieldProps>(({ label, icon: Ic
         </div>
         {trailing}
       </div>
-      <ReservedMessage id={`${id}-message`} message={message} reserve={reserve} className="min-h-[18px] px-1 pt-1 pb-1.5" />
+      {/* 一行提示连同上下留白正好 28px，也就是各栏之间的间距 */}
+      <div className="flex gap-2 px-1 py-1.5">
+        <ReservedMessage id={`${id}-message`} message={message} reserve={reserve} className="min-h-4 min-w-0 flex-1" />
+        {aside}
+      </div>
     </div>
   );
 });

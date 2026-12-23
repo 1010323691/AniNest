@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
-import { ArrowLeft, KeyRound, LockKeyhole, LogOut, Mail, MessageCircleHeart, MessagesSquare, ShieldCheck, Sparkles, UserRound, type LucideIcon } from "lucide-react";
+import { ArrowLeft, BadgeCheck, KeyRound, LockKeyhole, LogOut, Mail, MessageCircleHeart, MessagesSquare, ShieldCheck, Sparkles, UserRound, type LucideIcon } from "lucide-react";
 import { Illustration } from "@/components/illustration";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
@@ -231,24 +231,26 @@ export function AccountSection() {
   const sentText = mode === "reset" && !account ? t("settings.account.codeSentIfRegistered") : t("settings.account.codeSent");
   const submitText = mode === "login" ? t("settings.account.login") : mode === "register" ? t("settings.account.register") : t("settings.account.changePassword");
 
+  const footnote = mode === "reset" ? t("settings.account.footnoteReset") : t("settings.account.footnote");
+
   const form = (
     <form
       noValidate
-      className="flex min-w-0 flex-1 flex-col p-4 @xl:px-7 @xl:py-6"
+      className="flex min-w-0 flex-1 flex-col p-4 @xl:justify-center @xl:p-6"
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
       }}
     >
       {account ? (
-        <p className="mb-4 text-[13px] text-fg-muted">{t("settings.account.resetHint")}</p>
+        <p className="mb-5 text-[13px] text-fg-muted">{t("settings.account.resetHint")}</p>
       ) : mode === "reset" ? (
-        <button type="button" onClick={() => switchMode("login")} className="mb-4 -ml-2 flex h-10 items-center gap-1.5 self-start rounded-lg px-2 text-[13px] text-fg-muted transition-colors hover:text-fg">
+        <button type="button" onClick={() => switchMode("login")} className="mb-3 -ml-2 flex h-10 items-center gap-1.5 self-start rounded-lg px-2 text-[13px] text-fg-muted transition-colors hover:text-fg">
           <ArrowLeft aria-hidden className="size-4" />
           {t("settings.account.backToLogin")}
         </button>
       ) : (
-        <div className="mb-4">
+        <div className="mb-7">
           <Segmented
             block
             aria-label={t("settings.account.mode")}
@@ -272,7 +274,8 @@ export function AccountSection() {
           onChange={(e) => {
             setEmail(e.currentTarget.value);
             setCodeSent(false);
-            edited("email");
+            // 验证码与邮箱对应：换了邮箱，验证码栏的错误也不再成立
+            setProblem(null);
           }}
           message={messageOf("email")}
           reserve={[t("settings.account.emailRequired"), t("errors.cloudInvalidEmail"), ...(mode === "register" ? [t("errors.cloudEmailTaken")] : [])]}
@@ -322,6 +325,13 @@ export function AccountSection() {
           edited("password");
         }}
         message={messageOf("password", mode === "login" ? undefined : t("settings.account.passwordHint"))}
+        aside={
+          mode === "login" && (
+            <button type="button" onClick={() => switchMode("reset")} className="relative shrink-0 text-xs leading-4 text-fg-muted transition-colors before:absolute before:-inset-x-2 before:-inset-y-1.5 hover:text-accent">
+              {t("settings.account.forgot")}
+            </button>
+          )
+        }
         reserve={mode === "login" ? [t("settings.account.passwordRequired"), t("errors.cloudInvalidCredentials")] : [t("settings.account.passwordHint"), t("errors.cloudPasswordLength")]}
       />
       {mode !== "login" && (
@@ -356,16 +366,11 @@ export function AccountSection() {
           reserve={[t("settings.account.nameHint"), t("errors.cloudNameLength")]}
         />
       )}
-      <Button type="submit" variant="primary" loading={busy} aria-label={submitText} className="mt-1.5 h-12 w-full rounded-lg text-[15px] font-semibold shadow-[0_10px_24px_-12px_var(--accent)]">
+      <Button type="submit" variant="primary" loading={busy} aria-label={submitText} className="h-12 w-full rounded-lg text-[15px] font-semibold">
         {submitText}
       </Button>
-      {/* 放在最后：再长的错误也只会往下延伸，不影响上面的内容 */}
-      <ReservedMessage ref={formMessage} message={problem?.field === "form" ? { tone: "error", text: problem.text } : null} reserve={[t("errors.cloudUnreachable")]} className="mt-2 text-center" />
-      {!account && mode === "login" && (
-        <button type="button" className="mt-1 h-10 self-center rounded-lg px-3 text-[13px] text-fg-muted transition-colors hover:text-accent" onClick={() => switchMode("reset")}>
-          {t("settings.account.forgot")}
-        </button>
-      )}
+      {/* 平时是一句说明，出错时原位换成错误。放在最后：再长的错误也只会往下延伸，不影响上面的内容 */}
+      <ReservedMessage ref={formMessage} message={problem?.field === "form" ? { tone: "error", text: problem.text } : { tone: "hint", text: footnote }} reserve={[footnote, t("errors.cloudUnreachable")]} className="mt-3.5 text-center" />
     </form>
   );
 
@@ -423,16 +428,16 @@ function Welcome({ mode }: { mode: Mode }) {
   const perks: [LucideIcon, string][] = [
     [MessagesSquare, t("settings.account.perkWatch")],
     [MessageCircleHeart, t("settings.account.perkPost")],
-    [Sparkles, t("settings.account.perkOptional")],
+    [BadgeCheck, t("settings.account.perkStay")],
   ];
   return (
-    <div className="relative flex shrink-0 items-center gap-2 overflow-hidden bg-[linear-gradient(135deg,var(--sakura-soft),var(--accent-soft)_50%,var(--sky-soft))] py-3 pr-3 pl-5 @xl:w-60 @xl:flex-col @xl:justify-center @xl:gap-5 @xl:px-6 @xl:py-8">
-      <Sparkles aria-hidden className="absolute top-3 right-24 size-3.5 animate-twinkle text-accent @xl:top-10 @xl:right-9 @xl:size-4" />
+    <div className="relative flex shrink-0 items-center gap-2 overflow-hidden bg-[linear-gradient(135deg,var(--sakura-soft),var(--accent-soft)_50%,var(--sky-soft))] py-3 pr-3 pl-5 @xl:w-60 @xl:flex-col @xl:justify-center @xl:gap-3 @xl:px-5 @xl:py-6">
+      <Sparkles aria-hidden className="absolute top-3 right-24 size-3.5 animate-twinkle text-accent @xl:top-7 @xl:right-10 @xl:size-4" />
       <div className="min-w-0 flex-1 @xl:order-2 @xl:w-full @xl:flex-none">
         <h3 className="text-xl leading-7 font-bold @xl:text-center @xl:text-[22px]">{title}</h3>
         <p className={cn("mt-1 text-xs leading-[18px] text-fg-muted", mode !== "reset" && "@xl:hidden")}>{mode === "reset" ? t("settings.account.resetHint") : t("settings.account.hint")}</p>
         {mode !== "reset" && (
-          <ul className="mt-4 hidden flex-col gap-3 @xl:flex">
+          <ul className="mx-auto mt-3 hidden w-fit flex-col gap-2.5 @xl:flex">
             {perks.map(([Icon, text]) => (
               <li key={text} className="flex items-start gap-2.5 text-[13px] leading-5 text-fg-muted">
                 <Icon aria-hidden strokeWidth={1.75} className="mt-0.5 size-4 shrink-0 text-accent" />
@@ -442,7 +447,7 @@ function Welcome({ mode }: { mode: Mode }) {
           </ul>
         )}
       </div>
-      <Illustration name={mode === "register" ? "subscription" : "library"} className="size-24 @xl:order-1 @xl:size-40" />
+      <Illustration name={mode === "register" ? "subscription" : "library"} className="size-24 @xl:order-1 @xl:size-36" />
     </div>
   );
 }

@@ -341,8 +341,8 @@
       "code": "Email code",
       "sendCode": "Get code",
       "resendIn": "Resend in {{n}}s",
-      "codeSent": "Email sent. The code expires in 10 minutes. Check your spam folder if you don't see it.",
-      "codeSentIfRegistered": "If this email has an account, a code has been sent. It expires in 10 minutes. Check your spam folder if you don't see it.",
+      "codeSent": "Sent. Valid for 10 min. Check spam too",
+      "codeSentIfRegistered": "Sent if registered. Check spam too",
       "emailRequired": "Enter your email first",
       "forgot": "Forgot password?",
       "backToLogin": "Back to sign in",
@@ -351,7 +351,7 @@
       "resetHint": "Set a new password with a code sent to your email. Your other devices will need to sign in again.",
       "passwordChanged": "Password changed. Other devices need to sign in again",
       "codeHint": "6 digits, sent to your email",
-      "codeRequired": "Enter the 6-digit code from the email",
+      "codeRequired": "Enter the 6-digit code we emailed",
       "passwordHint": "At least 8 characters",
       "passwordRequired": "Enter your password",
       "nameHint": "Shown on your danmaku",
@@ -362,8 +362,10 @@
       "titleReset": "Reset password",
       "perkWatch": "Watch cloud danmaku",
       "perkPost": "Post danmaku for everyone to see",
-      "perkOptional": "Everything else works without an account",
-      "mode": "Sign in or sign up"
+      "mode": "Sign in or sign up",
+      "footnote": "Everything else works without an account",
+      "footnoteReset": "Other devices will need to sign in again",
+      "perkStay": "Sign in once, stay signed in"
     }
   },
   "anime": {
@@ -1049,7 +1051,8 @@
     "serverManualUpdateTitle": "Updater not configured on server",
     "serverManualUpdateHint": "Run docker compose pull && docker compose up -d on your NAS to update.",
     "serverUpdatingTitle": "Remote server update started",
-    "serverUpdatingHint": "The server is pulling v{{version}} and recreating the container. The client will reconnect automatically."
+    "serverUpdatingHint": "The server is pulling v{{version}} and recreating the container. The client will reconnect automatically.",
+    "tocTitle": "Connection"
   },
   "errors": {
     "episodeRangeRequired": "Choose a download range for this long series first",
@@ -1127,22 +1130,22 @@
     "onlineModeDownload": "Online mode doesn't create library downloads. Switch back to Library mode in Settings to download.",
     "savePathUnavailable": "The save location is unavailable. Check the disk or mount and try again.",
     "cloudLoginRequired": "Sign in to your AniNest account to post danmaku",
-    "cloudEmailTaken": "This email is already registered. Sign in instead",
-    "cloudInvalidCredentials": "Incorrect email or password",
+    "cloudEmailTaken": "Already registered. Sign in instead",
+    "cloudInvalidCredentials": "Wrong email/password",
     "cloudBanned": "This account is banned and cannot post danmaku",
-    "cloudRateLimited": "Too many attempts. Please try again later",
+    "cloudRateLimited": "Too many attempts. Try again later",
     "cloudSessionInvalid": "Your session has expired. Please sign in again",
     "cloudDailyLimit": "You've reached today's danmaku limit. Come back tomorrow",
     "cloudEpisodeLimit": "This episode already has enough danmaku from you",
-    "cloudRequestFailed": "The cloud service rejected the request ({{status}}). Please try again later",
-    "cloudServerError": "The cloud service is having trouble. Please try again later",
-    "cloudUnreachable": "Can't reach the AniNest cloud service. Check your network and try again",
+    "cloudRequestFailed": "Request rejected ({{status}}). Try again later",
+    "cloudServerError": "Service trouble. Try again later",
+    "cloudUnreachable": "Can't reach AniNest. Check your network",
     "cloudUnavailable": "AniNest accounts are not available in this version",
     "cloudPasswordLength": "Password must be 8–128 characters",
     "cloudNameLength": "Nickname must be 1–20 characters",
     "cloudInvalidEmail": "Enter a valid email address",
-    "cloudInvalidCode": "The code is wrong or has expired. Check it or get a new one",
-    "cloudMailUnavailable": "We can't send verification emails right now. Please try again later"
+    "cloudInvalidCode": "Wrong or expired code. Get a new one",
+    "cloudMailUnavailable": "Can't send emails now. Try again later"
   },
   "auth": {
     "loadFailed": "Can't reach the AniNest server. Please try again later.",
