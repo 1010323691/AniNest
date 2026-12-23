@@ -2354,7 +2354,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(d.enqueue_selected(tmp.path()).await.unwrap(), 0);
-        sqlx::query("UPDATE subscription SET range_confirmed=1").execute(&db).await.unwrap();
+        // 从账号同步来、还没确认的番不自动入队
+        sqlx::query("UPDATE subscription SET range_confirmed=1, download_hold=1")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(d.enqueue_selected(tmp.path()).await.unwrap(), 0);
+        sqlx::query("UPDATE subscription SET download_hold=0").execute(&db).await.unwrap();
         assert_eq!(d.enqueue_selected(tmp.path()).await.unwrap(), 1);
         let http = Http::new(&Default::default(), db.clone()).unwrap();
         let engine = RecordingEngine::default();

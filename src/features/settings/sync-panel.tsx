@@ -15,9 +15,7 @@ export function SyncPanel({ email }: { email: string }) {
   const now = useCloudSyncAction(ipc.cloudSyncNow);
   const adopt = useCloudSyncAction(ipc.cloudSyncAdopt);
   const toggle = useCloudSyncAction(ipc.setCloudSync);
-  if (!status) return null;
-
-  if (status.previousAccount) {
+  if (status?.previousAccount) {
     return (
       <div className="flex flex-col gap-3 border-t border-border p-4 @xl:flex-row @xl:items-center @xl:px-5">
         <p className="min-w-0 flex-1 text-[13px] leading-5 text-fg-muted">
@@ -31,9 +29,12 @@ export function SyncPanel({ email }: { email: string }) {
     );
   }
 
-  const syncing = status.syncing || now.isPending;
-  const failed = status.enabled && !syncing && status.error != null;
-  const text = !status.enabled
+  // 状态还没读到时先占好位置，读到后不推动下方内容
+  const syncing = status?.syncing || now.isPending;
+  const failed = status?.enabled && !syncing && status.error != null;
+  const text = !status
+    ? "\u00a0"
+    : !status.enabled
     ? t("settings.account.syncOff")
     : syncing
       ? t("settings.account.syncing")
@@ -52,15 +53,15 @@ export function SyncPanel({ email }: { email: string }) {
           {text}
         </p>
       </div>
-      {status.enabled && (
+      {status?.enabled && (
         <Button variant="ghost" size="icon" aria-label={t("settings.account.syncNow")} title={t("settings.account.syncNow")} disabled={syncing} onClick={() => now.mutate()} className="shrink-0">
           <RefreshCw className={cn("size-4", syncing && "animate-spin")} />
         </Button>
       )}
       <Switch
         id="cloud-sync"
-        checked={status.enabled}
-        disabled={toggle.isPending}
+        checked={status?.enabled ?? true}
+        disabled={!status || toggle.isPending}
         onCheckedChange={(on) => toggle.mutate(on, { onError: (e) => toast.error(t("common.errorTitle"), e.message) })}
       />
     </div>

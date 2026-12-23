@@ -57,24 +57,17 @@ function estimate(items: HeldItem[], scope: Scope, doubled: boolean) {
   return { episodes, bytes: doubled ? bytes * 2 : bytes, unknown };
 }
 
-/** 「我的番剧」与下载页上的入口：弹窗关掉之后仍能找回来 */
-export function HeldDownloadsBanner({ className }: { className?: string }) {
+/** 「我的番剧」与下载页右上角的入口：弹窗关掉之后仍能找回来。放在按钮行最左边，出现时不推动其他内容 */
+export function HeldDownloadsButton() {
   const { t } = useTranslation();
   const plan = useHeldDownloads();
   const show = useHeldDialog((s) => s.show);
   if (!plan?.items.length) return null;
-  const { bytes } = estimate(plan.items, "all", plan.doubled);
   return (
-    <div className={cn("flex items-center gap-3 rounded-xl bg-surface-2 px-4 py-3 text-[13px] shadow-card", className)}>
-      <CloudDownload aria-hidden className="size-4 shrink-0 text-accent" />
-      <span className="min-w-0 flex-1 text-fg-muted">
-        {t("heldDownloads.banner", { count: plan.items.length })}
-        {bytes > 0 && ` · ${t("heldDownloads.bannerSize", { size: formatBytes(bytes) })}`}
-      </span>
-      <button type="button" onClick={show} className="shrink-0 font-medium text-accent hover:underline touch:min-h-10">
-        {t("heldDownloads.view")}
-      </button>
-    </div>
+    <Button variant="outline" onClick={show} title={t("heldDownloads.title")}>
+      <CloudDownload className="text-accent" />
+      {t("heldDownloads.entry", { count: plan.items.length })}
+    </Button>
   );
 }
 
@@ -209,7 +202,7 @@ function HeldForm({ plan, onClose, onNavigate }: { plan: HeldDownloads; onClose:
       </ul>
 
       <dl className="mt-4 flex flex-wrap gap-x-8 gap-y-3 rounded-lg bg-surface-3/60 px-4 py-3">
-        <Figure label={t("heldDownloads.needed")} value={t("heldDownloads.neededValue", { size: formatBytes(bytes) })} warn={short > 0}>
+        <Figure label={t("heldDownloads.needed")} value={bytes > 0 ? t("heldDownloads.neededValue", { size: formatBytes(bytes) }) : unknown > 0 ? "—" : formatBytes(0)} warn={short > 0}>
           {t("heldDownloads.neededDetail", { shows: selected.length, count: episodes })}
         </Figure>
         <Figure label={t(plan.libraryFree != null ? "heldDownloads.freeDownload" : "heldDownloads.free")} value={formatBytes(plan.downloadFree)} />

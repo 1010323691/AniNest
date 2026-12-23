@@ -271,6 +271,49 @@ mod tests {
         }
     }
 
+    /// 1.1.x 升级到账号同步：追番、进度保留，原有追番不受「待确认下载」影响，重复启动不再改动
+    #[tokio::test]
+    async fn account_sync_upgrade_preserves_follows_and_progress() {
+        use sqlx::migrate::Migrator;
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("aninest.db");
+        let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&db).create_if_missing(true))
+            .await
+            .unwrap();
+        let old = Migrator::with_migrations(sqlx::migrate!("./migrations").iter().filter(|m| m.version <= 40).cloned().collect());
+        old.run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name) VALUES (7, '保留'); INSERT INTO subscription (anime_id, keyword, start_episode) VALUES (7, '词', 3);
+             INSERT INTO episode_progress (anime_id, episode_key, position, updated_at) VALUES (7, 'ep:3', 60, '2026-01-01T00:00:00Z');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        for _ in 0..2 {
+            let pool = connect_with_backup(&db, &tmp.path().join("backups")).await.unwrap();
+            let row: (String, i64, bool, String) =
+                sqlx::query_as("SELECT keyword, start_episode, download_hold, local_skipped FROM subscription WHERE anime_id = 7")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(row, ("词".into(), 3, false, String::new()));
+            let position: f64 = sqlx::query_scalar("SELECT position FROM episode_progress WHERE anime_id = 7")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(position, 60.0);
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM cloud_sync_item")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+            pool.close().await;
+        }
+    }
+
     #[tokio::test]
     async fn snapshots_only_when_migrations_are_pending() {
         let tmp = tempfile::tempdir().unwrap();

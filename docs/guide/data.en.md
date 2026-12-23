@@ -2,7 +2,7 @@
 
 [简体中文](data.md) · **English** · [All guides](../README.en.md)
 
-Local desktop stores settings, follows and progress on this computer. Browser and remote desktop sessions use server data. Switching hosts keeps records separate. Check the active host before backing up and copy media and downloads separately. The `online-stream` cache can be rebuilt.
+Local desktop stores settings, follows and progress on this computer. Browser and remote desktop sessions use server data. Switching hosts keeps records separate. Signing in [syncs shows and progress between devices](#account-sync). Check the active host before backing up and copy media and downloads separately. The `online-stream` cache can be rebuilt.
 
 [Standalone Android](android.en.md) uses private app storage. Uninstalling or clearing app data removes local records. Clearing unused cache only frees cache space. The paths and export steps below apply to desktop and server hosts.
 
@@ -26,6 +26,18 @@ Set the `ANINEST_DATA_DIR` environment variable to use another directory (portab
 | `config/` | Server edition only: proxy password, notification channel credentials, etc. (readable by the owner only); the desktop edition keeps these in the system credential store |
 
 **Passwords and credentials** are never written to the database: on Windows they are stored in Credential Manager, on macOS in Keychain (entries containing AniNest), and in the server edition in `config/` from the table above.
+
+## Account sync
+
+Sign in under "Settings → AniNest account" and your shows and watch progress follow your account. This works in local desktop mode and standalone Android. NAS / Docker, browser and remote desktop sessions have no account; use export and import below.
+
+- **What syncs**: follows, paused and archived state, per-show settings such as fansub group and resolution, and the position and watched mark of every episode. Video files, release sites, folders and other settings stay on the device. Custom RSS addresses may contain keys, so they are never uploaded; a new device asks you to enter them again.
+- **First sign-in**: shows on this device and in the account are combined and nothing is removed. Each episode takes the most recent position, and watched episodes stay watched.
+- **Afterwards**: changes upload within seconds. Changes from other devices arrive when you open the app or return to it. Everything works offline and catches up later.
+- **Downloads on a new device**: online mode (including Android) syncs shows and progress only. Library mode doesn't start downloading by itself. It lists the shows with the estimated space needed and the space available, then lets you import files you already have, or download unwatched episodes or everything. Estimates come from the releases found or from files of the same resolution on this device, so the real size will differ. After choosing "Later", reopen the list from the top right of "My Anime" or "Downloads".
+- **Unfollowing** syncs to your other devices, which keep their files and watch history. Deleting all of a show's files in Manage files unfollows it, and that syncs too.
+- **Switching accounts**: if this device was syncing with another account, it asks before merging and doesn't sync until you agree.
+- **Turning it off**: use the switch on the account page. Your shows and progress stay on the device after you turn sync off or sign out.
 
 ## Backup and migration
 

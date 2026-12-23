@@ -750,9 +750,8 @@
     "storageBanner": "Storage isn't set up or is unavailable: automatic downloads are paused"
   },
   "heldDownloads": {
-    "banner_one": "{{count}} synced show hasn't started downloading",
-    "banner_other": "{{count}} synced shows haven't started downloading",
-    "bannerSize": "about {{size}}",
+    "entry_one": "{{count}} to download",
+    "entry_other": "{{count}} to download",
     "view": "View",
     "panel": "Synced from your account. Not downloading on this device yet",
     "title": "Download your synced shows",
@@ -817,7 +816,7 @@
     "retryTrash": "Retry recycling",
     "delete": "Delete",
     "deleteTitle": "Delete this episode?",
-    "deleteDesc": "The file is moved to the Recycle Bin. Where there is none (web version, network drives), it goes to the library's .aninest-trash folder and is kept for 30 days, so you can still restore it. Watch history is kept. Deleting all of a show's files (with no episodes still downloading) also unfollows it and cleans up its copies in the download folder.",
+    "deleteDesc": "The file is moved to the Recycle Bin. Where there is none (web version, network drives), it goes to the library's .aninest-trash folder and is kept for 30 days, so you can still restore it. Watch history is kept. Deleting all of a show's files (with no episodes still downloading) also unfollows it (on your other devices too if sync is on, though their files are kept) and cleans up its copies in the download folder.",
     "deleted": "Deleted, can be restored from the trash",
     "deletedUnfollowFailed": "File deleted, but auto-unfollow failed",
     "searchPlaceholder": "Search anime",

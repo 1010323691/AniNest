@@ -205,3 +205,46 @@ pub async fn release(db: &SqlitePool, ids: &[i64], unwatched_only: bool) -> AppR
     }
     Ok(released)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sizes_prefer_own_releases_then_local_files_then_typical() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(dir.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, eps) VALUES (1, 'a', 12), (2, 'b', 12), (3, '剧场版', 1), (4, 'd', 12);
+             INSERT INTO subscription (id, anime_id, keyword, resolution) VALUES (1, 1, 'a', NULL), (2, 2, 'b', NULL), (3, 3, 'c', NULL), (4, 4, 'd', '720p');",
+        )
+        .execute(&host.db)
+        .await
+        .unwrap();
+        // 1 号番搜到三个单集和一个合集：取单集的中位数，合集与过小的不算
+        for (i, (size, batch)) in [(300, false), (500, false), (900, false), (6000, true), (3, false)].into_iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO release (subscription_id, guid, title, torrent_url, resolution, episode, size, is_batch) VALUES (1, ?, 't', '', '1080p', 1, ?, ?)",
+            )
+            .bind(i.to_string())
+            .bind(size * MIB)
+            .bind(batch)
+            .execute(&host.db)
+            .await
+            .unwrap();
+        }
+        let settings = Settings::default();
+        let views = SubscriptionService::live(&host).list().await.unwrap();
+        let of = |sizes: &Sizes, id: i64| sizes.of(views.iter().find(|v| v.subscription.id == id).unwrap(), &settings) / MIB;
+        let sizes = Sizes::load(&host.db).await.unwrap();
+        assert_eq!([1, 2, 3, 4].map(|id| of(&sizes, id)), [500, 700, 2800, 350]);
+
+        // 本机下载过同清晰度的：没搜到资源的番按它估算
+        sqlx::raw_sql("INSERT INTO download_task (release_id, title, torrent_url, tag, save_path, completed_at) SELECT id, 't', '', 'x', '', '2026-01-01' FROM release WHERE guid = '2'")
+            .execute(&host.db)
+            .await
+            .unwrap();
+        let sizes = Sizes::load(&host.db).await.unwrap();
+        assert_eq!([1, 2, 3, 4].map(|id| of(&sizes, id)), [500, 900, 3600, 350]);
+    }
+}

@@ -59,7 +59,7 @@ Followed shows and local anime share one page, one card per show: shows you foll
 - "All" leaves out archived shows that no longer have files; find them under "Archived".
 - **Mark as watched / unwatched**: a single episode or a whole show.
 - **Manual matching**: unrecognized shows are labeled "Unmatched"; hover the card and click "Match anime", pick a Bangumi subject, and the card merges into that show in place; the show is followed automatically if it has at most 25 episodes. Longer shows require you to choose a download range. This only changes which show the files belong to, without moving or renaming them.
-- **Manage files**: deleting an episode moves the file to the system trash; where there is no trash (web edition, network drives) it is moved to `.aninest-trash/<time>/` under the library, kept for 30 days and restorable during that time. Watch history is kept. Deleting all of a show's files also unfollows it; files that merely can't be found on disk (for example an unmounted network drive) don't.
+- **Manage files**: deleting an episode moves the file to the system trash; where there is no trash (web edition, network drives) it is moved to `.aninest-trash/<time>/` under the library, kept for 30 days and restorable during that time. Watch history is kept. Deleting all of a show's files also unfollows it (with [account sync](data.en.md#account-sync) on, your other devices unfollow it too but keep their files); files that merely can't be found on disk (for example an unmounted network drive) don't.
 - **Automatic sync**: every time you open the library it syncs in the background, registering files you added manually and flagging files that no longer exist; you're only notified when something changed.
 
 ## Import existing shows

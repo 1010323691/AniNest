@@ -55,7 +55,7 @@ struct Runtime {
     next_try: Option<Instant>,
     last_pull: Option<Instant>,
     /// 服务端拒收的内容（超长、条数已满）：内容没变就不再提交
-    rejected: Option<HashSet<String>>,
+    rejected: Option<HashMap<String, Value>>,
 }
 
 static RUNTIME: StdMutex<Option<Runtime>> = StdMutex::new(None);
@@ -247,12 +247,12 @@ async fn tick(host: &Host, woken: bool) -> AppResult<()> {
 }
 
 async fn has_local_changes(db: &SqlitePool) -> AppResult<bool> {
-    let rejected = runtime(|r| r.rejected.as_ref().map_or(0, HashSet::len));
-    let mut changed = dirty_progress(db).await?.len();
-    if changed <= rejected {
-        changed += dirty_follows(db).await?.len();
+    // 云端拒收过的不算：等下一次定期同步时，内容变了才会再交
+    let fresh = |kind: &str, id: i64, key: &str| runtime(|r| r.rejected.as_ref().is_none_or(|seen| !seen.contains_key(&push_key(kind, id, key))));
+    if dirty_progress(db).await?.iter().any(|(id, key)| fresh("progress", *id, &key.to_string())) {
+        return Ok(true);
     }
-    Ok(changed > rejected)
+    Ok(dirty_follows(db).await?.iter().any(|id| fresh("follow", *id, "")))
 }
 
 /// `pull` 为假时只提交本机改动，省一个请求；云端有新内容会以冲突的形式告诉我们
@@ -475,9 +475,13 @@ struct Push {
 }
 
 impl Push {
-    fn id(&self) -> String {
-        format!("{}|{}|{}|{}", self.kind, self.subject_id, self.episode_key, self.data)
+    fn key(&self) -> String {
+        push_key(self.kind, self.subject_id, &self.episode_key)
     }
+}
+
+fn push_key(kind: &str, subject_id: i64, episode_key: &str) -> String {
+    format!("{kind}|{subject_id}|{episode_key}")
 }
 
 #[derive(Deserialize)]
@@ -500,7 +504,7 @@ struct Pushed {
 /// 分批提交。返回有没有冲突（要重新合并再交）
 async fn push(host: &Host, base: &str, session: &Session, state: &mut SyncState, pushes: Vec<Push>) -> AppResult<bool> {
     let pushes: Vec<Push> = runtime(|r| match &r.rejected {
-        Some(seen) => pushes.into_iter().filter(|p| !seen.contains(&p.id())).collect(),
+        Some(seen) => pushes.into_iter().filter(|p| seen.get(&p.key()).is_none_or(|data| *data != p.data)).collect(),
         None => pushes,
     });
     let mut conflict = false;
@@ -530,6 +534,7 @@ async fn push(host: &Host, base: &str, session: &Session, state: &mut SyncState,
         for (p, outcome) in batch.iter().zip(&resp.results) {
             match outcome {
                 Outcome::Ok { rev } => {
+                    runtime(|r| r.rejected.as_mut().and_then(|seen| seen.remove(&p.key())));
                     sqlx::query(
                         "INSERT INTO cloud_sync_item (kind, subject_id, episode_key, rev, remote, merged_rev, base, local_mark) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                          ON CONFLICT(kind, subject_id, episode_key) DO UPDATE SET rev = excluded.rev, remote = excluded.remote,
@@ -554,7 +559,7 @@ async fn push(host: &Host, base: &str, session: &Session, state: &mut SyncState,
                 }
                 Outcome::Rejected { code } => {
                     tracing::warn!(kind = p.kind, id = p.subject_id, episode = %p.episode_key, %code, "云端不接受这条同步内容");
-                    runtime(|r| r.rejected.get_or_insert_default().insert(p.id()));
+                    runtime(|r| r.rejected.get_or_insert_default().insert(p.key(), p.data.clone()));
                 }
             }
         }
@@ -948,15 +953,20 @@ async fn insert_anime(db: &mut SqliteConnection, id: i64, info: &Value, fallback
 /// 本机进度的写入标记：任何写入都会改变序号或时间
 const MARK: &str = "p.seq || '|' || p.updated_at";
 
-async fn dirty_progress(db: &SqlitePool) -> AppResult<Vec<(i64, String)>> {
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+async fn dirty_progress(db: &SqlitePool) -> AppResult<Vec<(i64, EpisodeKey)>> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT p.anime_id, p.episode_key FROM episode_progress p
            LEFT JOIN cloud_sync_item c ON c.kind = 'progress' AND c.subject_id = p.anime_id AND c.episode_key = p.episode_key
          WHERE p.anime_id > 0 AND CASE WHEN c.rev IS NULL THEN p.finished = 1 OR p.position > 0 ELSE c.local_mark IS NOT {MARK} END
          UNION SELECT subject_id, episode_key FROM cloud_sync_item WHERE kind = 'progress' AND rev <> merged_rev"
     )))
     .fetch_all(db)
-    .await?)
+    .await?;
+    // 旧版本留下的不规范的键不同步
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, key)| Some((id, EpisodeKey::parse(&key).ok().filter(|k| k.to_string() == key)?)))
+        .collect())
 }
 
 async fn merge_progress(db: &SqlitePool, changed: &mut Changed) -> AppResult<Vec<Push>> {
@@ -966,11 +976,7 @@ async fn merge_progress(db: &SqlitePool, changed: &mut Changed) -> AppResult<Vec
     for chunk in keys.chunks(200) {
         let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
         for (id, key) in chunk {
-            // 旧版本留下的不规范的键不同步
-            let Some(key) = EpisodeKey::parse(key).ok().filter(|k| k.to_string() == *key) else {
-                continue;
-            };
-            pushes.extend(merge_episode(&mut tx, *id, &key, changed).await?);
+            pushes.extend(merge_episode(&mut tx, *id, key, changed).await?);
         }
         tx.commit().await?;
     }
@@ -1496,6 +1502,32 @@ mod tests {
         assert!(a.sub(5).await.unwrap().download_hold, "别处确认了长番范围，这台设备仍要点头");
         assert!(!has_local_changes(&a.host.db).await.unwrap(), "不合规的内容不会反复提交");
         assert_eq!(server.lock().unwrap().follow(3)["resolution"], "8k", "更新版本才认识的值不被抹掉");
+    }
+
+    #[tokio::test]
+    async fn rejected_items_do_not_block_others_or_loop() {
+        let (server, base, a, _) = setup().await;
+        a.add(7701).await;
+        a.sql("UPDATE subscription SET keyword = 'too long'").await;
+        // 旧版本留下的不规范的键：不同步，也不算有改动
+        a.sql("INSERT INTO episode_progress (anime_id, episode_key, position, updated_at) VALUES (7701, 'ep:01', 9, '2026-01-01T00:00:00Z')")
+            .await;
+        a.sync(&base).await.unwrap();
+        assert!(server.lock().unwrap().items.is_empty());
+        assert!(!has_local_changes(&a.host.db).await.unwrap(), "被拒的内容不反复提交");
+
+        // 别的改动照常提交
+        a.play(7701, 1, 50.0, false).await;
+        assert!(has_local_changes(&a.host.db).await.unwrap());
+        a.sync(&base).await.unwrap();
+        assert_eq!(server.lock().unwrap().progress(7701, "ep:1")["position"], 50.0);
+
+        // 改成合规的内容后能交上去
+        a.sql("UPDATE subscription SET keyword = 'ok'").await;
+        a.sync(&base).await.unwrap();
+        assert_eq!(server.lock().unwrap().follow(7701)["keyword"], "ok");
+        a.sql("UPDATE subscription SET keyword = 'ok2'").await;
+        assert!(has_local_changes(&a.host.db).await.unwrap());
     }
 
     #[test]

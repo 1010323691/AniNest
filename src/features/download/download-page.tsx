@@ -27,7 +27,7 @@ import { queryKeys } from "@/services/queryClient";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { DownloadOverview, DownloadTask } from "@/types/library";
-import { HeldDownloadsBanner } from "./held-downloads";
+import { HeldDownloadsButton } from "./held-downloads";
 import { cn } from "@/lib/utils";
 
 type Filter = "active" | "done";
@@ -70,6 +70,7 @@ export function DownloadPage() {
     <Page
       title={t("pages.download.title")}
       subtitle={o ? <EngineStatus overview={o} /> : undefined}
+      actions={mobile ? undefined : <HeldDownloadsButton />}
       onRefresh={() => query.refetch()}
       mobileHeader={
         <>
@@ -91,7 +92,6 @@ export function DownloadPage() {
         </div>
       )}
       <AutoDownloadBanner />
-      <HeldDownloadsBanner className="mb-4 mobile:mb-3" />
       {query.isPending ? (
         <DownloadSkeleton />
       ) : query.isError ? (
