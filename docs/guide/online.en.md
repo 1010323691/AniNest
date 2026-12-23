@@ -4,7 +4,7 @@
 
 [Select an episode](#streaming) · [Switch modes](#when-switching-modes) · [Compatibility](#platform-limits) · [Sound and subtitles](#missing-sound-or-subtitles) · [Danmaku](#danmaku) · [Cache](#cache)
 
-For library files jump to [platform limits](#platform-limits). Use Settings → Current mode on desktop or web. Switching affects all clients of that host and keeps its follows and progress. [Standalone Android](android.en.md) streams only and keeps separate records.
+For library files jump to [platform limits](#platform-limits). Use Settings → Watch mode on desktop or web. Switching affects all clients of that host and keeps its follows and progress. [Standalone Android](android.en.md) streams only and keeps separate records.
 
 ## Streaming
 

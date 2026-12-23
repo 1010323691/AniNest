@@ -36,7 +36,7 @@ Choose where to keep your data, then choose how to watch.
 2. During setup or in Settings → Sources, add a [source](sources.en.md) you have permission to use. Browsing metadata works without one. Finding releases requires an enabled site or a custom RSS feed for the show.
 3. Run the network check. If Bangumi is unavailable, choose a [fallback or proxy](sources.en.md#network-check).
 
-Settings → Current mode changes how the current host follows shows for all connected clients. The desktop local/remote selector changes which host you use.
+Settings → Watch mode changes how the current host follows shows for all connected clients. The desktop local/remote selector changes which host you use.
 
 ## Start following
 

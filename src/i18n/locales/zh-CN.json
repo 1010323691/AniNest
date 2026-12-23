@@ -1008,7 +1008,7 @@
     "testConnection": "测试连接",
     "testSuccess": "连接正常 · 服务端 v{{version}} · 延迟 {{ms}} ms",
     "testFailed": "无法连接到远程服务端",
-    "switchLaterHint": "之后可随时在「设置 → 运行模式」切换",
+    "switchLaterHint": "之后可随时在「设置 → 连接方式」切换",
     "enterLocal": "使用本地一体模式",
     "enterRemote": "保存并进入远程模式",
     "currentMode": "当前运行模式",
