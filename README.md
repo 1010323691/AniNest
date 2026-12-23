@@ -63,7 +63,7 @@ Android 独立版仅支持在线追番，进度保存在手机。桌面客户端
 
 ## 快速开始
 
-> [v1.2.0](https://github.com/1010323691/AniNest/releases/tag/v1.2.0) 新增 AniNest 账号：登录后追番和观看进度跨设备同步，并能看到更多弹幕；新设备登录后由你选择是否下载，不会自动开始。在线选源约 3 秒先出结果。账号目前在桌面本地版和 Android 可用，不登录也能使用原有功能。
+> [v1.2.1](https://github.com/1010323691/AniNest/releases/tag/v1.2.1) 起各端都能登录 AniNest 账号，包括 NAS / Docker 网页：登录后追番和观看进度跨设备、跨服务器同步，并能看到更多弹幕；同步来的番由你选择是否下载，不会自动开始。不登录也能使用原有功能。
 
 - **[Windows](docs/guide/windows.md)**　Windows 10 / 11 x64，下载 `-setup.exe`，本机运行或连接 NAS
 - **[macOS](docs/guide/getting-started.md#安装)**　Apple 芯片，下载 `.dmg`，本机运行或连接 NAS

@@ -63,7 +63,7 @@ The standalone Android app supports Online mode only and keeps progress on your 
 
 ## Quick start
 
-> [v1.2.0](https://github.com/1010323691/AniNest/releases/tag/v1.2.0) adds AniNest accounts: sign in to sync followed shows and watch progress across devices and to see more danmaku. A new device never starts downloads on its own; you choose what to download. Online source search shows first results in about 3 seconds. Accounts are available in desktop local mode and on Android, and everything that worked before still works without one.
+> Since [v1.2.1](https://github.com/1010323691/AniNest/releases/tag/v1.2.1), you can sign in to an AniNest account on every platform, including the NAS / Docker web app. Shows and watch progress sync across devices and servers, and you see more danmaku. Synced shows never download on their own; you choose what to download. Everything that worked before still works without an account.
 
 - **[Windows](docs/guide/windows.en.md)** — Windows 10 / 11 x64. Get the `-setup.exe` installer and run locally or connect to a NAS.
 - **[macOS](docs/guide/getting-started.en.md#installation)** — Apple silicon. Get the `.dmg` and run locally or connect to a NAS.
