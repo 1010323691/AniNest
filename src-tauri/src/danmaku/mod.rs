@@ -72,7 +72,7 @@ pub struct Danmaku {
     pub comments: Vec<Comment>,
 }
 
-enum Remote {
+pub(crate) enum Remote {
     Comments(Vec<Comment>),
     Unconfigured,
     Unmatched,
@@ -96,7 +96,7 @@ pub async fn get(host: &Host, anime_id: i64, key: &EpisodeKey) -> AppResult<Danm
     Ok(Danmaku { status, comments })
 }
 
-async fn remote(host: &Host, cloud: Option<String>, anime_id: i64, key: &EpisodeKey) -> AppResult<Remote> {
+pub(crate) async fn remote(host: &Host, cloud: Option<String>, anime_id: i64, key: &EpisodeKey) -> AppResult<Remote> {
     // 云端弹幕只给登录用户看：没登录时跳过云服务，之前登录时缓存的副本也不用
     let cloud = match cloud {
         Some(base) if crate::cloud::signed_in(host, &base).await => Some(base),
@@ -118,13 +118,20 @@ async fn remote(host: &Host, cloud: Option<String>, anime_id: i64, key: &Episode
             },
         )
         .await;
-        match body.and_then(|b| crate::cloud::parse_danmaku(&b)) {
-            Ok(crate::cloud::CloudDanmaku::Comments(list)) => return Ok(Remote::Comments(list)),
-            Ok(crate::cloud::CloudDanmaku::Unmatched) => return Ok(Remote::Unmatched),
-            Ok(crate::cloud::CloudDanmaku::Unavailable) => {}
-            Err(e) => {
-                tracing::warn!(anime_id, episode = %key, error = %e, "云服务取弹幕失败");
-                cloud_error = Some(e);
+        // 取的时候才发现登录已失效（或期间退出了）：账号已清掉，退回的本机旧副本同样不能用
+        if !crate::cloud::signed_in(host, &base).await {
+            if dandanplay::credentials().is_none() {
+                return Ok(Remote::Unconfigured);
+            }
+        } else {
+            match body.and_then(|b| crate::cloud::parse_danmaku(&b)) {
+                Ok(crate::cloud::CloudDanmaku::Comments(list)) => return Ok(Remote::Comments(list)),
+                Ok(crate::cloud::CloudDanmaku::Unmatched) => return Ok(Remote::Unmatched),
+                Ok(crate::cloud::CloudDanmaku::Unavailable) => {}
+                Err(e) => {
+                    tracing::warn!(anime_id, episode = %key, error = %e, "云服务取弹幕失败");
+                    cloud_error = Some(e);
+                }
             }
         }
     }

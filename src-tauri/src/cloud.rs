@@ -990,6 +990,21 @@ mod tests {
         assert!(needs_login(&danmaku(&host, &base, 7, &key, Some(13.0)).await.unwrap_err()));
         assert!(session(&host.db, &base).await.is_none());
 
+        // 本机有过期的云端副本时也一样：发现登录被吊销的那次就不再返回它
+        if accounts_supported() {
+            login_at(&host, &base, "a@b.com", "right").await.unwrap();
+            let stale = r#"{"status":"ok","comments":[{"time":1,"text":"hi","source":"dandan"}]}"#;
+            sqlx::query("INSERT INTO danmaku_cache (key, body, fetched_at, viewed_at) VALUES ('cloud:7:ep:1', ?, 0, 0)")
+                .bind(stale)
+                .execute(&host.db)
+                .await
+                .unwrap();
+            state.lock().unwrap().valid.clear();
+            let got = crate::danmaku::remote(&host, Some(base.clone()), 7, &key).await;
+            assert!(!matches!(got, Ok(crate::danmaku::Remote::Comments(_))), "登录失效后不返回本机旧副本");
+            assert!(session(&host.db, &base).await.is_none());
+        }
+
         login_at(&host, &base, "a@b.com", "right").await.unwrap();
         logout_at(&host, Some(&base)).await.unwrap();
         assert!(session(&host.db, &base).await.map(|s| s.user).is_none());
