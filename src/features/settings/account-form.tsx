@@ -52,13 +52,13 @@ export const Field = forwardRef<HTMLInputElement, FieldProps>(({ label, icon: Ic
     <div data-field>
       <div
         className={cn(
-          "flex h-[52px] items-center rounded-lg border bg-surface-3/45 pl-3.5 transition-[border-color,background-color,box-shadow] duration-150",
-          "focus-within:bg-surface-2 focus-within:shadow-[0_0_0_4px_var(--accent-soft)]",
-          invalid ? "border-danger focus-within:shadow-[0_0_0_4px_var(--danger-soft)]" : "border-border-strong focus-within:border-accent hover:not-focus-within:border-fg-subtle",
+          "flex h-11 items-center rounded-lg border bg-surface-3/45 pl-3 transition-[border-color,background-color,box-shadow] duration-150",
+          "focus-within:bg-surface-2 focus-within:shadow-[0_0_0_3px_var(--accent-soft)]",
+          invalid ? "border-danger focus-within:shadow-[0_0_0_3px_var(--danger-soft)]" : "border-border-strong focus-within:border-accent hover:not-focus-within:border-fg-subtle",
         )}
       >
-        <Icon aria-hidden strokeWidth={1.75} className={cn("size-[18px] shrink-0", invalid ? "text-danger" : "text-fg-subtle")} />
-        <div className={cn("relative ml-2.5 h-full min-w-0 flex-1", !trailing && "mr-3.5")}>
+        <Icon aria-hidden strokeWidth={1.75} className={cn("size-4 shrink-0", invalid ? "text-danger" : "text-fg-subtle")} />
+        <div className={cn("relative ml-2.5 h-full min-w-0 flex-1", !trailing && "mr-3")}>
           <input
             ref={ref}
             id={id}
@@ -66,14 +66,14 @@ export const Field = forwardRef<HTMLInputElement, FieldProps>(({ label, icon: Ic
             placeholder=" "
             aria-invalid={invalid || undefined}
             aria-describedby={`${id}-message`}
-            className={cn("peer absolute inset-0 w-full bg-transparent pt-[18px] text-[15px] text-fg focus-visible:outline-none", className)}
+            className={cn("peer absolute inset-0 w-full bg-transparent pt-[15px] text-sm text-fg mobile:text-[15px] focus-visible:outline-none", className)}
             {...props}
           />
           <label
             htmlFor={id}
             className={cn(
-              "pointer-events-none absolute inset-x-0 top-[15px] origin-left truncate text-[15px] leading-[22px] text-fg-muted transition-transform duration-150",
-              "peer-focus:-translate-y-[11px] peer-focus:scale-[0.76] peer-not-placeholder-shown:-translate-y-[11px] peer-not-placeholder-shown:scale-[0.76] peer-autofill:-translate-y-[11px] peer-autofill:scale-[0.76]",
+              "pointer-events-none absolute inset-x-0 top-[11px] origin-left truncate text-sm leading-5 text-fg-muted mobile:text-[15px] transition-transform duration-150",
+              "peer-focus:-translate-y-[9px] peer-focus:scale-[0.76] peer-not-placeholder-shown:-translate-y-[9px] peer-not-placeholder-shown:scale-[0.76] peer-autofill:-translate-y-[9px] peer-autofill:scale-[0.76]",
             )}
           >
             {label}
@@ -111,9 +111,9 @@ export const PasswordField = forwardRef<HTMLInputElement, Omit<FieldProps, "trai
           // 不抢输入框的焦点，手机键盘不会收起
           onPointerDown={(e) => e.preventDefault()}
           onClick={() => setVisible((v) => !v)}
-          className="flex h-full w-11 shrink-0 items-center justify-center rounded-lg text-fg-subtle transition-colors hover:text-fg"
+          className="flex h-full w-10 shrink-0 mobile:w-11 items-center justify-center rounded-lg text-fg-subtle transition-colors hover:text-fg"
         >
-          <Icon aria-hidden strokeWidth={1.75} className="size-[18px]" />
+          <Icon aria-hidden strokeWidth={1.75} className="size-4" />
         </button>
       }
     />

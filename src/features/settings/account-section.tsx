@@ -242,135 +242,138 @@ export function AccountSection() {
         void submit();
       }}
     >
-      {account ? (
-        <p className="mb-5 text-[13px] text-fg-muted">{t("settings.account.resetHint")}</p>
-      ) : mode === "reset" ? (
-        <button type="button" onClick={() => switchMode("login")} className="mb-3 -ml-2 flex h-10 items-center gap-1.5 self-start rounded-lg px-2 text-[13px] text-fg-muted transition-colors hover:text-fg">
-          <ArrowLeft aria-hidden className="size-4" />
-          {t("settings.account.backToLogin")}
-        </button>
-      ) : (
-        <div className="mb-7">
-          <Segmented
-            block
-            aria-label={t("settings.account.mode")}
-            value={mode}
-            onChange={switchMode}
-            options={[
-              { value: "login", label: t("settings.account.login") },
-              { value: "register", label: t("settings.account.register") },
-            ]}
+      {/* 输入框不随卡片拉满：一行只填一项，太宽反而显得笨重 */}
+      <div className="mx-auto flex w-full max-w-sm flex-col @xl:max-w-80">
+        {account ? (
+          <p className="mb-5 text-[13px] text-fg-muted">{t("settings.account.resetHint")}</p>
+        ) : mode === "reset" ? (
+          <button type="button" onClick={() => switchMode("login")} className="mb-3 -ml-2 flex h-10 items-center gap-1.5 self-start rounded-lg px-2 text-[13px] text-fg-muted transition-colors hover:text-fg">
+            <ArrowLeft aria-hidden className="size-4" />
+            {t("settings.account.backToLogin")}
+          </button>
+        ) : (
+          <div className="mb-7">
+            <Segmented
+              block
+              aria-label={t("settings.account.mode")}
+              value={mode}
+              onChange={switchMode}
+              options={[
+                { value: "login", label: t("settings.account.login") },
+                { value: "register", label: t("settings.account.register") },
+              ]}
+            />
+          </div>
+        )}
+        {!account && (
+          <Field
+            ref={register("email")}
+            type="email"
+            autoComplete="email"
+            label={t("settings.account.email")}
+            icon={Mail}
+            value={typedEmail}
+            onChange={(e) => {
+              setEmail(e.currentTarget.value);
+              setCodeSent(false);
+              // 验证码与邮箱对应：换了邮箱，验证码栏的错误也不再成立
+              setProblem(null);
+            }}
+            message={messageOf("email")}
+            reserve={[t("settings.account.emailRequired"), t("errors.cloudInvalidEmail"), ...(mode === "register" ? [t("errors.cloudEmailTaken")] : [])]}
           />
-        </div>
-      )}
-      {!account && (
-        <Field
-          ref={register("email")}
-          type="email"
-          autoComplete="email"
-          label={t("settings.account.email")}
-          icon={Mail}
-          value={typedEmail}
-          onChange={(e) => {
-            setEmail(e.currentTarget.value);
-            setCodeSent(false);
-            // 验证码与邮箱对应：换了邮箱，验证码栏的错误也不再成立
-            setProblem(null);
-          }}
-          message={messageOf("email")}
-          reserve={[t("settings.account.emailRequired"), t("errors.cloudInvalidEmail"), ...(mode === "register" ? [t("errors.cloudEmailTaken")] : [])]}
-        />
-      )}
-      {mode !== "login" && (
-        <Field
-          ref={register("code")}
-          inputMode="numeric"
-          autoComplete="one-time-code"
-          label={t("settings.account.code")}
-          icon={ShieldCheck}
-          value={code}
-          onChange={(e) => {
-            setCode(e.currentTarget.value.replace(/\D/g, "").slice(0, CODE_LENGTH));
-            edited("code");
-          }}
-          className="tabular-nums tracking-[0.12em]"
-          message={messageOf("code", codeSent ? sentText : t("settings.account.codeHint"))}
-          reserve={[
-            sentText,
-            t("settings.account.codeHint"),
-            t("settings.account.codeRequired"),
-            t("errors.cloudInvalidCode"),
-            t("errors.cloudRateLimited"),
-            t("errors.cloudMailUnavailable"),
-            t("errors.cloudUnreachable"),
-            t("errors.cloudServerError"),
-            t("errors.cloudRequestFailed", { status: 500 }),
-          ]}
-          trailing={
-            <SendButton loading={sending} left={cooldown.left} onClick={() => void sendCode()} />
-          }
-        />
-      )}
-      <PasswordField
-        // 换表单时重新挂载，不沿用上一张表单的「显示密码」
-        key={mode}
-        ref={register("password")}
-        autoComplete={mode === "login" ? "current-password" : "new-password"}
-        maxLength={PASSWORD_MAX}
-        label={mode === "reset" ? t("settings.account.newPassword") : t("settings.account.password")}
-        icon={LockKeyhole}
-        value={password}
-        onChange={(e) => {
-          setPassword(e.currentTarget.value);
-          edited("password");
-        }}
-        message={messageOf("password", mode === "login" ? undefined : t("settings.account.passwordHint"))}
-        aside={
-          mode === "login" && (
-            <button type="button" onClick={() => switchMode("reset")} className="relative shrink-0 text-xs leading-4 text-fg-muted transition-colors before:absolute before:-inset-x-2 before:-top-2 before:-bottom-1.5 hover:text-accent">
-              {t("settings.account.forgot")}
-            </button>
-          )
-        }
-        reserve={mode === "login" ? [t("settings.account.passwordRequired"), t("errors.cloudInvalidCredentials")] : [t("settings.account.passwordHint"), t("errors.cloudPasswordLength")]}
-      />
-      {mode !== "login" && (
+        )}
+        {mode !== "login" && (
+          <Field
+            ref={register("code")}
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            label={t("settings.account.code")}
+            icon={ShieldCheck}
+            value={code}
+            onChange={(e) => {
+              setCode(e.currentTarget.value.replace(/\D/g, "").slice(0, CODE_LENGTH));
+              edited("code");
+            }}
+            className="tabular-nums tracking-[0.12em]"
+            message={messageOf("code", codeSent ? sentText : t("settings.account.codeHint"))}
+            reserve={[
+              sentText,
+              t("settings.account.codeHint"),
+              t("settings.account.codeRequired"),
+              t("errors.cloudInvalidCode"),
+              t("errors.cloudRateLimited"),
+              t("errors.cloudMailUnavailable"),
+              t("errors.cloudUnreachable"),
+              t("errors.cloudServerError"),
+              t("errors.cloudRequestFailed", { status: 500 }),
+            ]}
+            trailing={
+              <SendButton loading={sending} left={cooldown.left} onClick={() => void sendCode()} />
+            }
+          />
+        )}
         <PasswordField
-          key={`${mode}-confirm`}
-          ref={register("confirm")}
-          autoComplete="new-password"
+          // 换表单时重新挂载，不沿用上一张表单的「显示密码」
+          key={mode}
+          ref={register("password")}
+          autoComplete={mode === "login" ? "current-password" : "new-password"}
           maxLength={PASSWORD_MAX}
-          label={t("settings.account.passwordConfirm")}
+          label={mode === "reset" ? t("settings.account.newPassword") : t("settings.account.password")}
           icon={LockKeyhole}
-          value={confirm}
+          value={password}
           onChange={(e) => {
-            setConfirm(e.currentTarget.value);
-            edited("confirm");
+            setPassword(e.currentTarget.value);
+            edited("password");
           }}
-          message={messageOf("confirm")}
-          reserve={[t("settings.account.passwordMismatch")]}
+          message={messageOf("password", mode === "login" ? undefined : t("settings.account.passwordHint"))}
+          aside={
+            mode === "login" && (
+              <button type="button" onClick={() => switchMode("reset")} className="relative shrink-0 text-xs leading-4 text-fg-muted transition-colors before:absolute before:-inset-x-2 before:-top-2 before:-bottom-1.5 hover:text-accent">
+                {t("settings.account.forgot")}
+              </button>
+            )
+          }
+          reserve={mode === "login" ? [t("settings.account.passwordRequired"), t("errors.cloudInvalidCredentials")] : [t("settings.account.passwordHint"), t("errors.cloudPasswordLength")]}
         />
-      )}
-      {mode === "register" && (
-        <Field
-          ref={register("name")}
-          autoComplete="nickname"
-          label={t("settings.account.name")}
-          icon={UserRound}
-          value={name}
-          onChange={(e) => {
-            setName(e.currentTarget.value);
-            edited("name");
-          }}
-          message={messageOf("name", t("settings.account.nameHint"))}
-          reserve={[t("settings.account.nameHint"), t("errors.cloudNameLength")]}
-        />
-      )}
-      <Button type="submit" variant="primary" loading={busy} aria-label={submitText} className="h-12 w-full rounded-lg text-[15px] font-semibold">
-        {submitText}
-      </Button>
-      {/* 平时是一句说明，出错时原位换成错误。放在最后：再长的错误也只会往下延伸，不影响上面的内容 */}
-      <ReservedMessage ref={formMessage} message={problem?.field === "form" ? { tone: "error", text: problem.text } : { tone: "hint", text: footnote }} reserve={[footnote, t("errors.cloudUnreachable")]} className="mt-3.5 text-center" />
+        {mode !== "login" && (
+          <PasswordField
+            key={`${mode}-confirm`}
+            ref={register("confirm")}
+            autoComplete="new-password"
+            maxLength={PASSWORD_MAX}
+            label={t("settings.account.passwordConfirm")}
+            icon={LockKeyhole}
+            value={confirm}
+            onChange={(e) => {
+              setConfirm(e.currentTarget.value);
+              edited("confirm");
+            }}
+            message={messageOf("confirm")}
+            reserve={[t("settings.account.passwordMismatch")]}
+          />
+        )}
+        {mode === "register" && (
+          <Field
+            ref={register("name")}
+            autoComplete="nickname"
+            label={t("settings.account.name")}
+            icon={UserRound}
+            value={name}
+            onChange={(e) => {
+              setName(e.currentTarget.value);
+              edited("name");
+            }}
+            message={messageOf("name", t("settings.account.nameHint"))}
+            reserve={[t("settings.account.nameHint"), t("errors.cloudNameLength")]}
+          />
+        )}
+        <Button type="submit" variant="primary" loading={busy} aria-label={submitText} className="h-10 w-full rounded-lg text-sm font-semibold mobile:h-11 mobile:text-[15px]">
+          {submitText}
+        </Button>
+        {/* 平时是一句说明，出错时原位换成错误。放在最后：再长的错误也只会往下延伸，不影响上面的内容 */}
+        <ReservedMessage ref={formMessage} message={problem?.field === "form" ? { tone: "error", text: problem.text } : { tone: "hint", text: footnote }} reserve={[footnote, t("errors.cloudUnreachable")]} className="mt-3.5 text-center" />
+      </div>
     </form>
   );
 
@@ -411,7 +414,7 @@ function SendButton({ loading, left, onClick }: { loading: boolean; left: number
   const { t } = useTranslation();
   const text = left > 0 ? t("settings.account.resendIn", { n: left }) : t("settings.account.sendCode");
   return (
-    <Button variant="ghost" aria-label={text} size="sm" loading={loading} disabled={left > 0} onClick={onClick} className="mr-1.5 h-10 rounded-md bg-accent-soft px-3 text-accent tabular-nums hover:bg-accent-soft hover:text-accent-hover disabled:bg-transparent disabled:text-fg-muted disabled:opacity-100">
+    <Button variant="ghost" aria-label={text} size="sm" loading={loading} disabled={left > 0} onClick={onClick} className="mr-1 h-8.5 rounded-md bg-accent-soft px-2.5 text-accent tabular-nums hover:bg-accent-soft hover:text-accent-hover disabled:bg-transparent disabled:text-fg-muted disabled:opacity-100">
       <span className="grid *:[grid-area:1/1]">
         <span aria-hidden className="invisible">{t("settings.account.sendCode")}</span>
         <span aria-hidden className="invisible">{t("settings.account.resendIn", { n: CODE_COOLDOWN })}</span>
