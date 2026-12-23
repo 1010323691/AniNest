@@ -16,7 +16,7 @@ import { sheetActionsOnMobile, sheetOnMobile } from "@/lib/mobile";
 import { cn } from "@/lib/utils";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { isDesktopLocal } from "@/services/runtime";
+import { isAndroid, isRemoteBackend } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { HeldDownloads, HeldItem } from "@/types/cloud";
@@ -30,10 +30,10 @@ export const useHeldDialog = create<{ open: boolean; show: () => void; hide: () 
   hide: () => set({ open: false }),
 }));
 
-/** 从账号同步来、还没确认下载的追番。只有桌面本地版能登录账号又能下载，在线追番模式不提示 */
+/** 从账号同步来、还没确认下载的追番。Android 独立版不下载，在线追番模式不提示 */
 function useHeldDownloads() {
   const online = useIsOnlineMode();
-  const enabled = isDesktopLocal() && !online;
+  const enabled = !isAndroid && !online;
   const query = useQuery<HeldDownloads, AppError>({ queryKey: queryKeys.heldDownloads, queryFn: ipc.getHeldDownloads, enabled, staleTime: 10_000 });
   return enabled ? query.data : undefined;
 }
@@ -58,13 +58,13 @@ function estimate(items: HeldItem[], scope: Scope, doubled: boolean) {
 }
 
 /** 「我的番剧」与下载页右上角的入口：弹窗关掉之后仍能找回来。放在按钮行最左边，出现时不推动其他内容 */
-export function HeldDownloadsButton() {
+export function HeldDownloadsButton({ className }: { className?: string }) {
   const { t } = useTranslation();
   const plan = useHeldDownloads();
   const show = useHeldDialog((s) => s.show);
   if (!plan?.items.length) return null;
   return (
-    <Button variant="outline" onClick={show} title={t("heldDownloads.title")}>
+    <Button variant="outline" onClick={show} title={t("heldDownloads.title")} className={className}>
       <CloudDownload className="text-accent" />
       {t("heldDownloads.entry", { count: plan.items.length })}
     </Button>
@@ -167,7 +167,7 @@ function HeldForm({ plan, onClose, onNavigate }: { plan: HeldDownloads; onClose:
   return (
     <>
       <Dialog.Title className="text-base font-semibold mobile:text-[17px]">{t("heldDownloads.title")}</Dialog.Title>
-      <Dialog.Description className="mt-1 text-[13px] leading-5 text-fg-muted mobile:text-sm">{t("heldDownloads.desc")}</Dialog.Description>
+      <Dialog.Description className="mt-1 text-[13px] leading-5 text-fg-muted mobile:text-sm">{t(isRemoteBackend() ? "heldDownloads.descServer" : "heldDownloads.desc")}</Dialog.Description>
       <div className="mt-4">
         <Segmented
           block

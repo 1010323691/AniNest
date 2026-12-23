@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSearchParams } from "react-router";
-import { ArrowLeft, BadgeCheck, KeyRound, LockKeyhole, LogOut, Mail, MessageCircleHeart, RefreshCw, ShieldCheck, Sparkles, UserRound, type LucideIcon } from "lucide-react";
+import { ArrowLeft, BadgeCheck, KeyRound, LockKeyhole, LogOut, Mail, MessageCircleHeart, RefreshCw, Server, ShieldCheck, Sparkles, UserRound, type LucideIcon } from "lucide-react";
 import { Illustration } from "@/components/illustration";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
@@ -10,6 +10,7 @@ import { useCloudStatus } from "@/hooks/useCloudStatus";
 import { revealField, useKeyboardSpace } from "@/hooks/useKeyboardSpace";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
+import { isRemoteBackend } from "@/services/runtime";
 import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import { cn } from "@/lib/utils";
@@ -65,7 +66,7 @@ function useCodeCooldown(target: string) {
 
 /**
  * AniNest 账号（ADR 0012）：可选登录，登录状态不过期。同步追番与进度、看和发云端弹幕需要登录，
- * 不登录也能使用全部其他功能；注册与改密码要填邮件验证码。播放页发弹幕时引导到这里（?focus=account）
+ * 不登录也能使用全部其他功能；注册与改密码要填邮件验证码。服务端版整台服务器共用一个账号，卡片底部写明。播放页发弹幕时引导到这里（?focus=account）
  */
 export function AccountSection() {
   const { t } = useTranslation();
@@ -397,6 +398,12 @@ export function AccountSection() {
             <Welcome mode={mode} />
             {form}
           </div>
+        )}
+        {isRemoteBackend() && (
+          <p className="flex items-start gap-2 border-t border-border px-4 py-3 text-xs leading-[18px] text-fg-muted @xl:px-5">
+            <Server aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0">{t("settings.account.serverShared")}</span>
+          </p>
         )}
       </div>
       {keyboard > 0 && <div aria-hidden style={{ height: keyboard }} />}

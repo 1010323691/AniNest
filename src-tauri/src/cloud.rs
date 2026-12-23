@@ -5,7 +5,8 @@
 //! - 首次用到时匿名登记本设备，令牌存在 `app_settings`（不随导出备份）；服务端不认令牌时重新登记一次
 //! - 账号可选：在设置里登录，登录状态不过期，只有退出或服务端吊销才失效；看、发云端弹幕都要登录，
 //!   未登录时只用到登记设备、注册、登录和心跳。
-//!   登录令牌桌面版放系统安全存储，Android 独立版放应用私有目录里的数据库（ADR 0012）
+//!   登录令牌桌面版放系统安全存储，服务端版放数据目录里仅属主可读的文件，Android 独立版放应用私有目录里的数据库（ADR 0012）
+//! - 服务端版（NAS / Docker）整个实例登录一个账号：网页与桌面远程的访问者共用它的追番、进度和弹幕身份
 //! - 请求不跟随重定向：令牌与口令只发给配置的地址，3xx 按失败处理
 //! - 只发一次请求、不重试：云服务不可达时调用方立即降级，任何原有功能都不受影响
 
@@ -43,12 +44,13 @@ static REGISTERING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const REGISTER_BACKOFF_FIRST: Duration = Duration::from_secs(10);
 const REGISTER_BACKOFF_MAX: Duration = Duration::from_secs(5 * 60);
 
-/// 登录令牌是否放在系统安全存储：桌面本地版（macOS 钥匙串、Windows 凭据管理器）是；
-/// Android 独立版没有可用的封装，留在应用私有目录里的数据库（应用已关闭备份）
-const SESSION_IN_SECURE_STORE: bool = cfg!(all(feature = "desktop", not(target_os = "android")));
+/// 登录令牌是否单独存放、不进数据库（见 [`secret`]）：桌面本地版放 macOS 钥匙串或 Windows 凭据管理器，
+/// 服务端版放 `config/cloud-session`（仅属主可读）。Android 独立版没有可用的封装，
+/// 留在应用私有目录里的数据库（应用已关闭备份）
+const SESSION_IN_SECURE_STORE: bool = !cfg!(target_os = "android");
 
 /// 账号记录的读、写、清除串行进行，按令牌条件清除时不会误删刚登录的新账号。
-/// 桌面版顺带缓存从安全存储读出的令牌，免得心跳每次都读钥匙串：外层 `None` 表示还没读过
+/// 顺带缓存从安全存储读出的令牌，免得心跳每次都读钥匙串：外层 `None` 表示还没读过
 static ACCOUNT: tokio::sync::Mutex<Option<Option<String>>> = tokio::sync::Mutex::const_new(None);
 
 /// 只接受 HTTPS：登录口令与不过期的登录令牌都经这条连接。本机回环地址可用 HTTP（开发与测试）
@@ -59,13 +61,6 @@ fn normalize_base(raw: &str) -> Option<String> {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with('/'))
     });
     (url.starts_with("https://") || loopback).then(|| url.to_owned())
-}
-
-/// 账号只在桌面本地与 Android 独立版提供：服务端版（NAS / Docker，网页与桌面远程共用）由多人使用，
-/// 一个服务端实例只有一份本机记录，不能让所有访问者共用同一个账号。云端弹幕要登录才能看，
-/// 所以服务端版不读云端弹幕（自部署可配弹弹play凭据直连），发弹幕只存本机
-pub fn accounts_supported() -> bool {
-    !cfg!(feature = "server")
 }
 
 /// 云服务地址；未配置或显式关闭时为 None
@@ -135,7 +130,7 @@ pub struct AccountView {
 #[serde(rename_all = "camelCase")]
 struct AccountRecord {
     base_url: String,
-    /// 只有 Android 独立版把令牌存在这里；桌面版放系统安全存储，旧版本留在库里的令牌读取时迁走
+    /// 只有 Android 独立版把令牌存在这里；其他版本单独存放，桌面旧版本留在库里的令牌读取时迁走
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<String>,
     user: AccountView,
@@ -156,7 +151,7 @@ async fn session(db: &SqlitePool, base: &str) -> Option<Session> {
 async fn session_locked(db: &SqlitePool, base: &str, cache: &mut Option<Option<String>>) -> Option<Session> {
     let record = load::<AccountRecord>(db, ACCOUNT_KEY).await?;
     if record.base_url != base {
-        // 换了服务地址：旧地址的账号已不可用；桌面版顺手去掉旧版本留在库里的明文令牌
+        // 换了服务地址：旧地址的账号已不可用；顺手去掉旧版本留在库里的明文令牌
         if SESSION_IN_SECURE_STORE
             && record.token.is_some()
             && let Err(e) = remove(db, ACCOUNT_KEY).await
@@ -200,12 +195,12 @@ async fn session_locked(db: &SqlitePool, base: &str, cache: &mut Option<Option<S
     Some(Session { token, user: record.user })
 }
 
-/// 能不能用云端弹幕：这个版本提供账号，且已在这个服务地址登录
+/// 能不能用云端弹幕：已在这个服务地址登录
 pub async fn signed_in(host: &Host, base: &str) -> bool {
-    accounts_supported() && session(&host.db, base).await.is_some()
+    session(&host.db, base).await.is_some()
 }
 
-/// 记下新登录的账号：桌面版令牌进安全存储（写不进去就算登录失败，不退回明文），库里只留地址与账号信息
+/// 记下新登录的账号：令牌进安全存储（写不进去就算登录失败，不退回明文），库里只留地址与账号信息
 async fn save_session(db: &SqlitePool, base: &str, token: String, user: AccountView) -> AppResult<()> {
     let mut cache = ACCOUNT.lock().await;
     let token = if SESSION_IN_SECURE_STORE {
@@ -435,7 +430,7 @@ fn unreachable(e: AppError) -> AppError {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudStatus {
-    /// 这个版本可以登录 AniNest 账号（接入了云服务，且不是服务端版）
+    /// 这个版本可以登录 AniNest 账号（接入了云服务）
     pub available: bool,
     pub account: Option<AccountView>,
 }
@@ -445,7 +440,7 @@ pub async fn status(host: &Host) -> CloudStatus {
 }
 
 async fn status_at(host: &Host, base: Option<&str>) -> CloudStatus {
-    let Some(base) = base.filter(|_| accounts_supported()) else {
+    let Some(base) = base else {
         return CloudStatus {
             available: false,
             account: None,
@@ -458,9 +453,7 @@ async fn status_at(host: &Host, base: Option<&str>) -> CloudStatus {
 }
 
 fn require_base() -> AppResult<String> {
-    base_url()
-        .filter(|_| accounts_supported())
-        .ok_or_else(|| AppError::validation_t("cloud", "cloudUnavailable", &[], "这个版本不提供 AniNest 账号"))
+    base_url().ok_or_else(|| AppError::validation_t("cloud", "cloudUnavailable", &[], "这个版本不提供 AniNest 账号"))
 }
 
 #[derive(Deserialize)]
@@ -990,19 +983,20 @@ mod tests {
 
         assert_eq!(login_at(&host, &base, "a@b.com", "right").await.unwrap().display_name, "番友");
         assert_eq!(session(&host.db, &base).await.map(|s| s.user.email), Some("a@b.com".into()));
-        // 服务端版不提供账号，界面看不到登录状态
-        assert_eq!(status_at(&host, Some(&base)).await.account.is_some(), accounts_supported());
+        let status = status_at(&host, Some(&base)).await;
+        assert!(status.available && status.account.is_some());
+        assert!(!status_at(&host, None).await.available, "没接入云服务时不显示账号");
         let stored: String = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = 'cloud_account'")
             .fetch_one(&host.db)
             .await
             .unwrap();
         if SESSION_IN_SECURE_STORE {
-            assert!(!stored.contains("s1"), "桌面版令牌不进数据库：{stored}");
+            assert!(!stored.contains("s1"), "令牌不进数据库：{stored}");
             assert_eq!(secret::load_cloud_session().as_deref(), Some("s1"));
         } else {
             assert!(stored.contains("s1"));
         }
-        assert_eq!(signed_in(&host, &base).await, accounts_supported());
+        assert!(signed_in(&host, &base).await);
         let sent = send_danmaku(&host, &base, 7, &key, &comment()).await.unwrap();
         assert_eq!(sent.source, Source::Aninest);
 
@@ -1057,19 +1051,17 @@ mod tests {
         assert!(session(&host.db, &base).await.is_none());
 
         // 本机有过期的云端副本时也一样：发现登录被吊销的那次就不再返回它
-        if accounts_supported() {
-            login_at(&host, &base, "a@b.com", "right").await.unwrap();
-            let stale = r#"{"status":"ok","comments":[{"time":1,"text":"hi","source":"dandan"}]}"#;
-            sqlx::query("INSERT INTO danmaku_cache (key, body, fetched_at, viewed_at) VALUES ('cloud:7:ep:1', ?, 0, 0)")
-                .bind(stale)
-                .execute(&host.db)
-                .await
-                .unwrap();
-            state.lock().unwrap().valid.clear();
-            let got = crate::danmaku::remote(&host, Some(base.clone()), 7, &key).await;
-            assert!(!matches!(got, Ok(crate::danmaku::Remote::Comments(_))), "登录失效后不返回本机旧副本");
-            assert!(session(&host.db, &base).await.is_none());
-        }
+        login_at(&host, &base, "a@b.com", "right").await.unwrap();
+        let stale = r#"{"status":"ok","comments":[{"time":1,"text":"hi","source":"dandan"}]}"#;
+        sqlx::query("INSERT INTO danmaku_cache (key, body, fetched_at, viewed_at) VALUES ('cloud:7:ep:1', ?, 0, 0)")
+            .bind(stale)
+            .execute(&host.db)
+            .await
+            .unwrap();
+        state.lock().unwrap().valid.clear();
+        let got = crate::danmaku::remote(&host, Some(base.clone()), 7, &key).await;
+        assert!(!matches!(got, Ok(crate::danmaku::Remote::Comments(_))), "登录失效后不返回本机旧副本");
+        assert!(session(&host.db, &base).await.is_none());
 
         // 用验证码改密码：验证码不对、发不了信都有对应提示；改完换成新登录
         login_at(&host, &base, "a@b.com", "right").await.unwrap();

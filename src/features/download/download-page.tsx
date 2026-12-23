@@ -91,6 +91,7 @@ export function DownloadPage() {
           <EngineStatus overview={o} />
         </div>
       )}
+      {mobile && <HeldDownloadsButton className="mb-3 h-11 w-full" />}
       <AutoDownloadBanner />
       {query.isPending ? (
         <DownloadSkeleton />

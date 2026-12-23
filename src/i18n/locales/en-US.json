@@ -368,14 +368,15 @@
       "perkDanmaku": "Watch and post cloud danmaku",
       "sync": "Sync shows and progress",
       "syncNow": "Sync now",
-      "syncOff": "Off. Changes on this device stay here",
+      "syncOff": "Off. Changes made here won't sync",
       "syncing": "Syncing…",
       "syncWaiting": "Waiting for the first sync",
       "syncedAt": "Synced {{time}}",
       "syncFailed": "Sync failed: {{reason}}",
-      "syncOtherTitle": "This device was syncing with another account",
-      "syncOtherDesc": "Merge the shows and progress on this device (from {{previous}}) into {{email}}? Nothing syncs until you do.",
-      "syncMerge": "Merge and sync"
+      "syncOtherTitle": "This was syncing with another account",
+      "syncOtherDesc": "Merge the shows and progress here (from {{previous}}) into {{email}}? Nothing syncs until you do.",
+      "syncMerge": "Merge and sync",
+      "serverShared": "This server shares one account. Anyone who can open it sees these shows and progress and posts danmaku as this account."
     }
   },
   "anime": {
@@ -753,7 +754,7 @@
     "entry_one": "{{count}} to download",
     "entry_other": "{{count}} to download",
     "view": "View",
-    "panel": "Synced from your account. Not downloading on this device yet",
+    "panel": "Synced from your account. Not downloading here yet",
     "title": "Download your synced shows",
     "desc": "Your shows and progress are on this device, but the videos aren't. Import files you already have, or download them again.",
     "scope": "What to download",
@@ -786,7 +787,8 @@
     "start": "Start downloading",
     "started_one": "Finding and downloading {{count}} show",
     "started_other": "Finding and downloading {{count}} shows",
-    "imported": "Imported {{added}} files. Episodes you have won't be downloaded again"
+    "imported": "Imported {{added}} files. Episodes you have won't be downloaded again",
+    "descServer": "Your shows and progress are on the server, but the videos aren't. Import files already on the server, or download them to it again."
   },
   "library": {
     "continueWatching": "Continue watching",

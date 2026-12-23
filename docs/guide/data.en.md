@@ -29,7 +29,7 @@ Set the `ANINEST_DATA_DIR` environment variable to use another directory (portab
 
 ## Account sync
 
-Sign in under "Settings → AniNest account" and your shows and watch progress follow your account. This works in local desktop mode and standalone Android. NAS / Docker, browser and remote desktop sessions have no account; use export and import below.
+Sign in under "Settings → AniNest account" and your shows and watch progress follow your account. You can sign in on the desktop app, standalone Android and the NAS / Docker server. In the browser and in remote desktop mode you sign the server in; see [Accounts on a server](#accounts-on-a-server).
 
 - **What syncs**: follows, paused and archived state, per-show settings such as fansub group and resolution, and the position and watched mark of every episode. Video files, release sites, folders and other settings stay on the device. Custom RSS addresses may contain keys, so they are never uploaded; a new device asks you to enter them again.
 - **First sign-in**: shows on this device and in the account are combined and nothing is removed. Each episode takes the most recent position, and watched episodes stay watched.
@@ -38,6 +38,13 @@ Sign in under "Settings → AniNest account" and your shows and watch progress f
 - **Unfollowing** syncs to your other devices, which keep their files and watch history. Deleting all of a show's files in Manage files unfollows it, and that syncs too.
 - **Switching accounts**: if this device was syncing with another account, it asks before merging and doesn't sync until you agree.
 - **Turning it off**: use the switch on the account page. Your shows and progress stay on the device after you turn sync off or sign out.
+
+### Accounts on a server
+
+- **One account per server**: sign in once from the browser or remote desktop mode. Everyone who opens this server shares its shows and progress and posts danmaku as that account. To keep people separate, run one server for each.
+- **Before signing in**: set the web access password. Use HTTPS over the internet, because your account password passes through this server on its way to the AniNest cloud service. The server does not keep it.
+- **Sign-in state** is stored in `config/cloud-session` on the server (readable by its owner only). It is not in the database or in exported backups. Copying the whole `config/` directory takes it along, so don't share that directory.
+- **Downloads**: synced shows you confirm are downloaded to the server, not to the phone or computer you are using.
 
 ## Backup and migration
 

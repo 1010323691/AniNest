@@ -17,7 +17,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 use tokio::sync::Notify;
 
 use super::merge::{self, Base, Data, Follow, Progress};
-use super::{Session, accounts_supported, base_url, check, clear_session, error_of, load, request, session, unreachable};
+use super::{Session, base_url, check, clear_session, error_of, load, request, session, unreachable};
 use crate::commands::subscription::unsubscribe_only;
 use crate::core::host::Host;
 use crate::core::{AppError, AppResult, policy};
@@ -129,7 +129,7 @@ pub struct SyncStatus {
     pub previous_account: Option<String>,
 }
 
-/// 没登录（或这个版本不提供账号）时为 None
+/// 没登录（或没接入云服务）时为 None
 pub async fn status(host: &Host) -> AppResult<Option<SyncStatus>> {
     let Some((base, session)) = signed_in(host).await else { return Ok(None) };
     let state = bound_state(&host.db, &base, &session.user.email).await?;
@@ -153,7 +153,7 @@ pub async fn status(host: &Host) -> AppResult<Option<SyncStatus>> {
 }
 
 async fn signed_in(host: &Host) -> Option<(String, Session)> {
-    let base = base_url().filter(|_| accounts_supported())?;
+    let base = base_url()?;
     let session = session(&host.db, &base).await?;
     Some((base, session))
 }
@@ -210,7 +210,7 @@ async fn adopt_at(host: &Host, base: &str, account: &str) -> AppResult<()> {
 // ---------- 后台循环 ----------
 
 pub fn spawn(host: Host) {
-    if base_url().is_none() || !accounts_supported() {
+    if base_url().is_none() {
         return;
     }
     Host::spawn(async move {

@@ -4,7 +4,6 @@ import { useCloudStatus } from "@/hooks/useCloudStatus";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
-import { isAndroid, isDesktopLocal } from "@/services/runtime";
 import type { AppError } from "@/types/app";
 import type { CloudSyncStatus } from "@/types/cloud";
 
@@ -30,7 +29,6 @@ export function useCloudSyncAction<V = void>(run: (value: V) => Promise<CloudSyn
 /** 登录后，回到前台就同步一次：换设备接着看时不用等后台的下一轮。挂在应用根部一次即可 */
 export function useCloudSyncEvents() {
   const qc = useQueryClient();
-  const supported = isAndroid || isDesktopLocal();
   useTauriEvent("cloud-sync-changed", () => {
     void qc.invalidateQueries({ queryKey: queryKeys.cloudSync });
     // 同步时可能发现登录已失效
@@ -38,7 +36,7 @@ export function useCloudSyncEvents() {
   });
   const signedIn = useCloudStatus().data?.account != null;
   useEffect(() => {
-    if (!supported || !signedIn) return;
+    if (!signedIn) return;
     let last = Date.now();
     const kick = () => {
       if (document.visibilityState !== "visible" || Date.now() - last < KICK_MS) return;
@@ -52,5 +50,5 @@ export function useCloudSyncEvents() {
       document.removeEventListener("visibilitychange", kick);
       window.removeEventListener("focus", kick);
     };
-  }, [supported, signedIn]);
+  }, [signedIn]);
 }

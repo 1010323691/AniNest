@@ -209,6 +209,7 @@ export function LibraryPage() {
         )
       }
     >
+      {mobile && <HeldDownloadsButton className="mb-3 h-11 w-full" />}
       {pending ? (
         <AnimeGridSkeleton count={6} />
       ) : failed ? (

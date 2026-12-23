@@ -237,11 +237,9 @@ pub async fn send(host: &Host, anime_id: i64, key: &EpisodeKey, comment: Comment
     if anime_id <= 0 {
         return Err(AppError::validation("animeId", "番剧标识无效"));
     }
-    // 接入云服务且提供账号的版本：以登录账号发平台弹幕（所有人可见）。未登录、被封禁、太频繁等由界面提示；
-    // 云服务不可达时退回只存本机，发弹幕本身照常可用。服务端版与没有云服务的自部署照旧只存本机
-    if crate::cloud::accounts_supported()
-        && let Some(base) = crate::cloud::base_url()
-    {
+    // 接入云服务的版本：以登录账号发平台弹幕（所有人可见）。未登录、被封禁、太频繁等由界面提示；
+    // 云服务不可达时退回只存本机，发弹幕本身照常可用。没有云服务的自部署照旧只存本机
+    if let Some(base) = crate::cloud::base_url() {
         match crate::cloud::send_danmaku(host, &base, anime_id, key, &comment).await {
             Ok(sent) => {
                 // 下次打开这一集直接向云服务重取，能看到刚发的

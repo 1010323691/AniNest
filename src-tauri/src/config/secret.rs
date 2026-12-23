@@ -119,7 +119,7 @@ pub fn store_notification_secrets(secrets: Option<&str>) -> crate::core::AppResu
     store::set(NOTIFICATION_ACCOUNT, secrets).map_err(|e| crate::core::AppError::Platform(format!("无法写入系统凭据存储：{e}")))
 }
 
-/// AniNest 云服务登录令牌（桌面本地版，见 `cloud.rs`）
+/// AniNest 云服务登录令牌（见 `cloud.rs`）
 pub fn load_cloud_session() -> Option<String> {
     store::get(CLOUD_SESSION_ACCOUNT)
 }

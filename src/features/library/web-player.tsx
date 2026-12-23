@@ -237,7 +237,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     setLoginPrompt(false);
     closeComposer();
   }, [closeComposer]);
-  // 接入云服务且提供账号的版本（服务端版为 false）：发出的弹幕退回只存本机时要告诉用户
+  // 接入云服务的版本：发出的弹幕退回只存本机时要告诉用户
   const cloudAccounts = useCloudStatus().data?.available ?? false;
   const playback = usePlayback(library);
   useHlsJs(video, playback.hlsJs, () => {
@@ -898,7 +898,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     try {
       const saved = await danmaku.send({ time: v.currentTime, mode, color, text });
       if (!danmakuPrefs.enabled) danmakuPrefs.set({ enabled: true });
-      // 已登录却只存了本机：云服务暂不可用，退回了本机保存（服务端版本就只存本机，不提示）
+      // 已登录却只存了本机：云服务暂不可用，退回了本机保存（没接入云服务的本就只存本机，不提示）
       if (saved?.source === "local" && cloudAccounts) toast.info(t("player.danmaku.cloudFallback"));
       return true;
     } catch (e) {

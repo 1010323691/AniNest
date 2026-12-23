@@ -368,14 +368,15 @@
       "perkDanmaku": "观看和发送云端弹幕",
       "sync": "同步追番和观看进度",
       "syncNow": "立即同步",
-      "syncOff": "已关闭，这台设备的改动不会同步",
+      "syncOff": "已关闭，这里的改动不会同步",
       "syncing": "正在同步…",
       "syncWaiting": "等待首次同步",
       "syncedAt": "{{time}}已同步",
       "syncFailed": "没有同步成功：{{reason}}",
-      "syncOtherTitle": "这台设备之前同步的是另一个账号",
-      "syncOtherDesc": "要把这台设备上的追番和进度（来自 {{previous}}）合并到 {{email}} 吗？合并前不会同步。",
-      "syncMerge": "合并并同步"
+      "syncOtherTitle": "这里之前同步的是另一个账号",
+      "syncOtherDesc": "要把这里的追番和进度（来自 {{previous}}）合并到 {{email}} 吗？合并前不会同步。",
+      "syncMerge": "合并并同步",
+      "serverShared": "整台服务器共用这一个账号：能打开它的人都能看到这里的追番和进度，并用这个账号发弹幕。"
     }
   },
   "anime": {
@@ -752,7 +753,7 @@
   "heldDownloads": {
     "entry_other": "{{count}} 部待下载",
     "view": "查看",
-    "panel": "这部番从账号同步而来，还没在这台设备上开始下载",
+    "panel": "这部番从账号同步而来，还没在这里开始下载",
     "title": "下载同步来的番剧",
     "desc": "追番和进度已经同步到这台设备，视频还没有。你可以导入已有的文件，也可以重新下载。",
     "scope": "下载范围",
@@ -764,7 +765,7 @@
     "unknown": "不知道已播几集，无法预估",
     "needsRange": "集数较多，请先选择下载范围",
     "chooseRange": "去选择",
-    "customFeed": "在其他设备上用了自定义 RSS，这台设备要重新填写",
+    "customFeed": "在其他设备上用了自定义 RSS，这里要重新填写",
     "needed": "预计占用",
     "neededValue": "约 {{size}}",
     "neededDetail_other": "{{shows}} 部，共 {{count}} 集",
@@ -781,7 +782,8 @@
     "import": "导入已有文件",
     "start": "开始下载",
     "started_other": "已开始查找并下载 {{count}} 部",
-    "imported": "导入了 {{added}} 个文件，已有的集不会重复下载"
+    "imported": "导入了 {{added}} 个文件，已有的集不会重复下载",
+    "descServer": "追番和进度已经同步到服务器，视频还没有。你可以导入服务器上已有的文件，也可以重新下载到服务器。"
   },
   "library": {
     "continueWatching": "继续观看",
