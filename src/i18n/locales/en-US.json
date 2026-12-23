@@ -326,7 +326,7 @@
     },
     "account": {
       "title": "AniNest account",
-      "hint": "Sign in to post danmaku that other viewers can see. Everything else works without an account.",
+      "hint": "Sign in to watch danmaku and post your own, visible to other viewers. Everything else works without an account.",
       "email": "Email",
       "password": "Password",
       "passwordNew": "Password (at least 8 characters)",
@@ -820,6 +820,7 @@
         "top": "Top",
         "bottom": "Bottom"
       },
+      "guestHint": "Sign in to your AniNest account in Settings to see other viewers' danmaku.",
       "loginPrompt": "Sign in to your AniNest account to post danmaku. Other viewers will see what you post.",
       "loginGo": "Sign in",
       "cloudFallback": "Cloud service unavailable. Saved on this device only"

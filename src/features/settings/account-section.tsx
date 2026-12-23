@@ -25,7 +25,7 @@ const PASSWORD_MAX = 128;
 const NAME_MAX = 20;
 
 /**
- * AniNest 账号（ADR 0012）：可选登录，登录状态不过期。目前只有发弹幕需要登录，
+ * AniNest 账号（ADR 0012）：可选登录，登录状态不过期。看、发云端弹幕需要登录，
  * 不登录也能使用全部其他功能；播放页发弹幕时引导到这里（?focus=account）
  */
 export function AccountSection() {
@@ -68,6 +68,8 @@ export function AccountSection() {
       setPassword("");
       setConfirm("");
       await qc.invalidateQueries({ queryKey: queryKeys.cloudStatus });
+      // 登录前打开过的剧集没有云端弹幕，重新取
+      void qc.invalidateQueries({ queryKey: queryKeys.danmakuAll });
       toast.success(t("settings.account.welcome", { name: user.displayName }));
     } catch (e) {
       setError((e as AppError).message);
@@ -79,6 +81,7 @@ export function AccountSection() {
   const logout = async () => {
     try {
       await ipc.cloudLogout();
+      qc.removeQueries({ queryKey: queryKeys.danmakuAll });
       await qc.invalidateQueries({ queryKey: queryKeys.cloudStatus });
     } catch (e) {
       toast.error(t("common.errorTitle"), (e as AppError).message);

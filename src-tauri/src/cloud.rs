@@ -3,7 +3,8 @@
 //! - 地址：运行时环境变量 `ANINEST_CLOUD_URL` 优先（设为空字符串即关闭），其次是构建时注入的同名变量；
 //!   都没有时不使用云服务
 //! - 首次用到时匿名登记本设备，令牌存在 `app_settings`（不随导出备份）；服务端不认令牌时重新登记一次
-//! - 账号可选：在设置里登录，登录状态不过期，只有退出或服务端吊销才失效；目前只有发弹幕需要登录。
+//! - 账号可选：在设置里登录，登录状态不过期，只有退出或服务端吊销才失效；看、发云端弹幕都要登录，
+//!   未登录时只用到登记设备、注册、登录和心跳。
 //!   登录令牌桌面版放系统安全存储，Android 独立版放应用私有目录里的数据库（ADR 0012）
 //! - 请求不跟随重定向：令牌与口令只发给配置的地址，3xx 按失败处理
 //! - 只发一次请求、不重试：云服务不可达时调用方立即降级，任何原有功能都不受影响
@@ -58,7 +59,8 @@ fn normalize_base(raw: &str) -> Option<String> {
 }
 
 /// 账号只在桌面本地与 Android 独立版提供：服务端版（NAS / Docker，网页与桌面远程共用）由多人使用，
-/// 一个服务端实例只有一份本机记录，不能让所有访问者共用同一个账号。服务端版照旧读云端弹幕、发弹幕只存本机
+/// 一个服务端实例只有一份本机记录，不能让所有访问者共用同一个账号。云端弹幕要登录才能看，
+/// 所以服务端版不读云端弹幕（自部署可配弹弹play凭据直连），发弹幕只存本机
 pub fn accounts_supported() -> bool {
     !cfg!(feature = "server")
 }
@@ -193,6 +195,11 @@ async fn session_locked(db: &SqlitePool, base: &str, cache: &mut Option<Option<S
         }
     }?;
     Some(Session { token, user: record.user })
+}
+
+/// 能不能用云端弹幕：这个版本提供账号，且已在这个服务地址登录
+pub async fn signed_in(host: &Host, base: &str) -> bool {
+    accounts_supported() && session(&host.db, base).await.is_some()
 }
 
 /// 记下新登录的账号：桌面版令牌进安全存储（写不进去就算登录失败，不退回明文），库里只留地址与账号信息
@@ -641,13 +648,21 @@ pub fn parse_danmaku(body: &str) -> AppResult<CloudDanmaku> {
 }
 
 /// 一集远端弹幕的原始响应，供调用方缓存后用 [`parse_danmaku`] 解析。`sort` 是 Bangumi 章节的绝对序号
-/// （续作沿用总集数编号时的第二候选）。服务端暂时给不出（未配置、上游失败）时返回错误，调用方据此用旧缓存或降级
+/// （续作沿用总集数编号时的第二候选）。服务端暂时给不出（未配置、上游失败）时返回错误，调用方据此用旧缓存或降级。
+/// 未登录时不发请求；登录已失效时清掉本机账号，两者都返回 [`login_required`]
 pub async fn fetch_danmaku(host: &Host, base: &str, anime_id: i64, key: &EpisodeKey, sort: Option<f64>) -> AppResult<String> {
+    let Some(current) = session(&host.db, base).await else {
+        return Err(login_required());
+    };
     let mut path = format!("/v1/danmaku/{anime_id}/{key}");
     if let Some(sort) = sort {
         path.push_str(&format!("?sort={sort}"));
     }
-    let (status, body) = request(host, base, reqwest::Method::GET, &path, None, None, DANMAKU_TIMEOUT).await?;
+    let (status, body) = request(host, base, reqwest::Method::GET, &path, None, Some(&current.token), DANMAKU_TIMEOUT).await?;
+    if status == 401 && error_of(&body).0 == "session_invalid" {
+        clear_session(&host.db, Some(base), Some(&current.token)).await?;
+        return Err(login_required());
+    }
     check(status, &body).map_err(|e| AppError::Network(e.to_string()))?;
     match parse_danmaku(&body)? {
         CloudDanmaku::Unavailable => Err(AppError::Network("云服务暂时没有这集弹幕".into())),
@@ -823,6 +838,8 @@ mod tests {
                             }
                         } else if req.starts_with("POST /v1/auth/logout") {
                             (204, String::new())
+                        } else if req.starts_with("GET /v1/danmaku/") && !session.as_ref().is_some_and(|s| st.valid.contains(s)) {
+                            (401, r#"{"error":{"code":"session_invalid"}}"#.to_owned())
                         } else if req.starts_with("GET /v1/danmaku/7/ep:1?sort=13 ") {
                             (
                                 200,
@@ -861,6 +878,10 @@ mod tests {
         }
     }
 
+    fn needs_login(err: &AppError) -> bool {
+        matches!(err, AppError::Validation { field, .. } if field == "cloudAccount")
+    }
+
     fn key_of(err: &AppError) -> Option<&'static str> {
         match err {
             AppError::Validation { key, .. } => *key,
@@ -878,19 +899,10 @@ mod tests {
         let base = fake_cloud(state.clone()).await;
         let key = EpisodeKey::parse("ep:1").unwrap();
 
-        let CloudDanmaku::Comments(list) = danmaku(&host, &base, 7, &key, Some(13.0)).await.unwrap() else {
-            panic!("应有弹幕")
-        };
-        assert_eq!((list.len(), list[0].source), (1, Source::Dandan));
-        assert!(matches!(danmaku(&host, &base, 7, &key, None).await.unwrap(), CloudDanmaku::Unmatched));
-        assert_eq!(state.lock().unwrap().registered, 1, "令牌存库复用，只登记一次");
-
-        state.lock().unwrap().token = "revoked".into();
-        assert!(matches!(danmaku(&host, &base, 7, &key, Some(13.0)).await.unwrap(), CloudDanmaku::Comments(_)));
-        assert_eq!(state.lock().unwrap().registered, 2, "令牌失效后重新登记一次");
-
-        // 不跟随重定向：3xx 按失败处理
-        assert!(danmaku(&host, &base, 8, &key, None).await.is_err());
+        // 未登录：看弹幕不发任何请求
+        assert!(!signed_in(&host, &base).await);
+        assert!(needs_login(&danmaku(&host, &base, 7, &key, Some(13.0)).await.unwrap_err()));
+        assert_eq!(state.lock().unwrap().registered, 0, "未登录看弹幕连设备都不登记");
 
         // 账号：未登录要引导登录；服务端错误码带翻译键，服务端说明留作原文
         let err = send_danmaku(&host, &base, 7, &key, &comment()).await.unwrap_err();
@@ -924,8 +936,24 @@ mod tests {
         } else {
             assert!(stored.contains("s1"));
         }
+        assert_eq!(signed_in(&host, &base).await, accounts_supported());
         let sent = send_danmaku(&host, &base, 7, &key, &comment()).await.unwrap();
         assert_eq!(sent.source, Source::Aninest);
+
+        // 登录后看弹幕
+        let CloudDanmaku::Comments(list) = danmaku(&host, &base, 7, &key, Some(13.0)).await.unwrap() else {
+            panic!("应有弹幕")
+        };
+        assert_eq!((list.len(), list[0].source), (1, Source::Dandan));
+        assert!(matches!(danmaku(&host, &base, 7, &key, None).await.unwrap(), CloudDanmaku::Unmatched));
+        assert_eq!(state.lock().unwrap().registered, 1, "令牌存库复用，只登记一次");
+
+        state.lock().unwrap().token = "revoked".into();
+        assert!(matches!(danmaku(&host, &base, 7, &key, Some(13.0)).await.unwrap(), CloudDanmaku::Comments(_)));
+        assert_eq!(state.lock().unwrap().registered, 2, "令牌失效后重新登记一次");
+
+        // 不跟随重定向：3xx 按失败处理
+        assert!(danmaku(&host, &base, 8, &key, None).await.is_err());
 
         // 发弹幕的限制：带翻译键的校验错误；未知错误码与 5xx 用兜底键
         for (ep, expected) in [("ep:2", "cloudDailyLimit"), ("ep:3", "cloudRequestFailed"), ("ep:4", "cloudServerError")] {
@@ -956,6 +984,27 @@ mod tests {
         assert!(matches!(&err, AppError::Validation { field, .. } if field == "cloudAccount"));
         assert!(session(&host.db, &base).await.map(|s| s.user).is_none());
 
+        // 看弹幕时发现登录被吊销：同样清掉本机账号
+        login_at(&host, &base, "a@b.com", "right").await.unwrap();
+        state.lock().unwrap().valid.clear();
+        assert!(needs_login(&danmaku(&host, &base, 7, &key, Some(13.0)).await.unwrap_err()));
+        assert!(session(&host.db, &base).await.is_none());
+
+        // 本机有过期的云端副本时也一样：发现登录被吊销的那次就不再返回它
+        if accounts_supported() {
+            login_at(&host, &base, "a@b.com", "right").await.unwrap();
+            let stale = r#"{"status":"ok","comments":[{"time":1,"text":"hi","source":"dandan"}]}"#;
+            sqlx::query("INSERT INTO danmaku_cache (key, body, fetched_at, viewed_at) VALUES ('cloud:7:ep:1', ?, 0, 0)")
+                .bind(stale)
+                .execute(&host.db)
+                .await
+                .unwrap();
+            state.lock().unwrap().valid.clear();
+            let got = crate::danmaku::remote(&host, Some(base.clone()), 7, &key).await;
+            assert!(!matches!(got, Ok(crate::danmaku::Remote::Comments(_))), "登录失效后不返回本机旧副本");
+            assert!(session(&host.db, &base).await.is_none());
+        }
+
         login_at(&host, &base, "a@b.com", "right").await.unwrap();
         logout_at(&host, Some(&base)).await.unwrap();
         assert!(session(&host.db, &base).await.map(|s| s.user).is_none());
@@ -975,20 +1024,29 @@ mod tests {
             logout_at(&host, Some(&base)).await.unwrap();
         }
 
-        // 换了云服务地址：旧令牌不带过去
-        let other = fake_cloud(fake_state("")).await;
-        assert!(danmaku(&host, &other, 7, &key, Some(13.0)).await.is_ok());
+        // 换了云服务地址：旧令牌不带过去，要重新登录
+        login_at(&host, &base, "a@b.com", "right").await.unwrap();
+        let other_state = fake_state("");
+        let other = fake_cloud(other_state.clone()).await;
+        assert!(needs_login(&danmaku(&host, &other, 7, &key, Some(13.0)).await.unwrap_err()));
+        assert_eq!(other_state.lock().unwrap().registered, 0);
+        let user = || AccountView {
+            email: "a@b.com".into(),
+            display_name: "番友".into(),
+        };
 
         // 登记被限流：退避期内不再请求，直接按网络错误降级
         let limited = fake_state("429");
         let throttled = fake_cloud(limited.clone()).await;
+        save_session(&host.db, &throttled, "s".into(), user()).await.unwrap();
         assert!(danmaku(&host, &throttled, 7, &key, None).await.is_err());
         assert!(matches!(danmaku(&host, &throttled, 7, &key, None).await, Err(AppError::Network(_))));
         assert_eq!(limited.lock().unwrap().registered, 1, "退避期内不重复登记");
 
         // 云服务不可达：立即返回错误，由调用方降级
         let started = std::time::Instant::now();
-        assert!(danmaku(&host, "http://127.0.0.1:9", 7, &key, None).await.is_err());
+        save_session(&host.db, "http://127.0.0.1:9", "s".into(), user()).await.unwrap();
+        assert!(matches!(danmaku(&host, "http://127.0.0.1:9", 7, &key, None).await, Err(AppError::Network(_))));
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 

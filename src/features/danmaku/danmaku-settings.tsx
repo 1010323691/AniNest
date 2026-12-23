@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
+import { useCloudStatus } from "../settings/account-section";
 import { AREAS, SIZES, useDanmakuPrefs } from "./danmaku-prefs";
 
 /** 带刻度点的滑条：左侧填充主题色，白色圆形滑块 */
@@ -47,11 +48,12 @@ const OPACITY_MIN = 20;
 
 /**
  * 弹幕设置：显示区域、不透明度、字号（滑条卡片），desktop 等没有单独开关的地方另带「显示弹幕」。
- * dark 用于播放区内的深色面板，compact 用于桌面工具栏的悬浮菜单（小字号、不分卡片）
+ * 接入云服务但没登录时提示登录后才有弹幕。dark 用于播放区内的深色面板，compact 用于桌面工具栏的悬浮菜单（小字号、不分卡片）
  */
 export function DanmakuSettings({ dark, compact, toggle = true }: { dark?: boolean; compact?: boolean; toggle?: boolean }) {
   const { t } = useTranslation();
   const prefs = useDanmakuPrefs();
+  const cloud = useCloudStatus().data;
   const area = Math.max(0, AREAS.indexOf(prefs.area as (typeof AREAS)[number]));
   const size = Math.max(0, SIZES.indexOf(prefs.size));
   const opacity = Math.round(prefs.opacity * 100);
@@ -106,6 +108,11 @@ export function DanmakuSettings({ dark, compact, toggle = true }: { dark?: boole
           onChange={(i) => prefs.set({ size: SIZES[i] ?? prefs.size })}
         />
       </div>
+      {cloud?.available && !cloud.account && (
+        <p data-danmaku-guest="" className={cn("px-1 leading-snug", compact ? "text-[11px]" : "text-xs", dark ? "text-white/80" : "text-fg")}>
+          {t("player.danmaku.guestHint")}
+        </p>
+      )}
       <p className={cn("px-1 leading-snug", compact ? "text-[11px]" : "text-xs", dark ? "text-white/50" : "text-fg-muted")}>{t("player.danmaku.attribution")}</p>
     </div>
   );
