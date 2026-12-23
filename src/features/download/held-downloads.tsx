@@ -90,12 +90,12 @@ export function HeldDownloadsDialog({ onNavigate }: { onNavigate: (to: string) =
   const items = plan?.items;
   useEffect(() => {
     // 首次引导还没走完、同步还在进行、正在看片时先不弹
-    if (onboarding || syncing || playing || !items?.length) return;
+    if (onboarding || syncing || playing || !items) return;
     const seen = readSeen();
-    if (items.some((i) => !seen.includes(i.id))) {
-      localStorage.setItem(SEEN_KEY, JSON.stringify(items.map((i) => i.id)));
-      show();
-    }
+    const ids = items.map((i) => i.id);
+    // 只留还在清单里的：确认过的番以后又要确认时，再提醒一次
+    localStorage.setItem(SEEN_KEY, JSON.stringify(ids));
+    if (ids.some((id) => !seen.includes(id))) show();
   }, [items, onboarding, syncing, playing, show]);
   return (
     <Dialog.Root open={open && !!items?.length} onOpenChange={(v) => !v && hide()}>

@@ -762,7 +762,7 @@
     "selectAll": "Select all ({{count}})",
     "episodes_one": "{{count}} episode · about {{size}}",
     "episodes_other": "{{count}} episodes · about {{size}}",
-    "none": "Nothing to download yet. New episodes download automatically",
+    "none": "Nothing to download yet. Start it to get new episodes automatically",
     "unknown": "Can't tell how many episodes have aired",
     "needsRange": "Long show. Choose which episodes to download first",
     "chooseRange": "Choose",

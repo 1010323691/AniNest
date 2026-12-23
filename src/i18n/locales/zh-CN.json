@@ -760,7 +760,7 @@
     "all": "全部下载",
     "selectAll": "全选（{{count}} 部）",
     "episodes_other": "{{count}} 集 · 约 {{size}}",
-    "none": "暂时没有要下载的，之后更新时自动下载",
+    "none": "暂时没有要下载的，开始后新集会自动下载",
     "unknown": "不知道已播几集，无法预估",
     "needsRange": "集数较多，请先选择下载范围",
     "chooseRange": "去选择",

@@ -182,6 +182,18 @@ fn median(mut v: Vec<i64>) -> i64 {
     v[v.len() / 2]
 }
 
+/// 导入或匹配到本地文件之后：已播出的集都齐了的番不用再确认，之后的新集照常自动下载。返回有没有放开的
+pub async fn release_complete(host: &Host, anime_ids: &[i64]) -> AppResult<bool> {
+    let done: Vec<i64> = plan(host)
+        .await?
+        .items
+        .iter()
+        .filter(|i| i.episodes == Some(0) && !i.needs_range && anime_ids.contains(&i.anime_id))
+        .map(|i| i.id)
+        .collect();
+    Ok(!release(&host.db, &done, false).await?.is_empty())
+}
+
 /// 放开所选追番的自动下载，返回实际放开的。`unwatched_only`：现在已看过的集在这台设备上略过
 pub async fn release(db: &SqlitePool, ids: &[i64], unwatched_only: bool) -> AppResult<Vec<i64>> {
     let mut released = Vec::new();
@@ -209,6 +221,24 @@ pub async fn release(db: &SqlitePool, ids: &[i64], unwatched_only: bool) -> AppR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn importing_every_aired_episode_confirms_the_show() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = crate::commands::subscription::tests::host(dir.path()).await;
+        sqlx::raw_sql(
+            "INSERT INTO anime (id, name, eps, air_date) VALUES (1, 'a', 2, '2020-01-01'), (2, 'b', 2, '2020-01-01');
+             INSERT INTO subscription (anime_id, keyword, download_hold) VALUES (1, 'a', 1), (2, 'b', 1);
+             INSERT INTO media_file (anime_id, title, episode, path, size, source) VALUES (1, 'a', 1, '/a1', 1, 'import'), (1, 'a', 2, '/a2', 1, 'import'), (2, 'b', 1, '/b1', 1, 'import');",
+        )
+        .execute(&host.db)
+        .await
+        .unwrap();
+        assert!(!release_complete(&host, &[]).await.unwrap(), "只看这次导入的番");
+        assert!(release_complete(&host, &[1, 2]).await.unwrap());
+        let left: Vec<_> = plan(&host).await.unwrap().items.iter().map(|i| (i.anime_id, i.episodes)).collect();
+        assert_eq!(left, [(2, Some(1))], "还缺集的仍要确认");
+    }
 
     #[tokio::test]
     async fn sizes_prefer_own_releases_then_local_files_then_typical() {

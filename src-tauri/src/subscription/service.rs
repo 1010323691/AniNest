@@ -1526,9 +1526,7 @@ impl<'svc> SubscriptionService<'svc> {
         .await?;
         if let Some(confirmed) = range_flag {
             sub.range_confirmed = confirmed;
-            // 重新选了下载范围：之前略过的已看集按新范围重新算
-            sub.local_skipped = String::new();
-            sqlx::query("UPDATE subscription SET range_confirmed = ?, local_skipped = '' WHERE id = ?")
+            sqlx::query("UPDATE subscription SET range_confirmed = ? WHERE id = ?")
                 .bind(confirmed)
                 .bind(id)
                 .execute(&mut *tx)

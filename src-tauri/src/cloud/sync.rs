@@ -158,7 +158,7 @@ async fn signed_in(host: &Host) -> Option<(String, Session)> {
     Some((base, session))
 }
 
-/// 让后台尽快同步一次（登录后、回到前台、看完一集时）
+/// 让后台尽快同步一次（登录、换密码后）
 pub fn kick() {
     runtime(|r| r.next_try = None);
     WAKE.notify_one();
@@ -229,6 +229,10 @@ pub fn spawn(host: Host) {
 }
 
 async fn tick(host: &Host, woken: bool) -> AppResult<()> {
+    #[cfg(target_os = "android")]
+    if !crate::android::foreground() {
+        return Ok(());
+    }
     if runtime(|r| r.next_try.is_some_and(|t| Instant::now() < t)) {
         return Ok(());
     }
@@ -584,9 +588,10 @@ struct Row {
     remote: String,
     merged_rev: i64,
     base: Option<String>,
+    local_mark: Option<String>,
 }
 
-const ROW: &str = "SELECT subject_id, rev, remote, merged_rev, base FROM cloud_sync_item";
+const ROW: &str = "SELECT subject_id, rev, remote, merged_rev, base, local_mark FROM cloud_sync_item";
 
 fn object(text: &str) -> Option<Data> {
     match serde_json::from_str(text) {
@@ -888,7 +893,8 @@ async fn apply_follow(db: &mut SqliteConnection, id: i64, existing: Option<&Subs
     };
     let eps: Option<i64> = sqlx::query_scalar("SELECT eps FROM anime WHERE id = ?").bind(id).fetch_one(&mut *db).await?;
     // 长番的下载范围是在别的设备上确认的：在这台设备上放开之前也要用户点头
-    let opened = existing.is_some_and(|s| !policy::range_allows_auto(s.range_confirmed, eps)) && confirmed;
+    // 别处把起始集调前、少跳几集时也一样：不在用户不知情时多下
+    let opened = existing.is_some_and(|s| (confirmed && !policy::range_allows_auto(s.range_confirmed, eps)) || widened(s, start, &skipped));
     sqlx::query(
         "UPDATE subscription SET status = ?, archived_at = ?, group_name = ?, pinned_version = ?, resolution = ?, subtitle = ?, accepted_downgrade = ?,
            start_episode = ?, skipped_episodes = ?, range_confirmed = ?, include_words = ?, exclude_words = ?, include_any = ?,
@@ -926,6 +932,16 @@ async fn apply_follow(db: &mut SqliteConnection, id: i64, existing: Option<&Subs
         offset_changed,
         delta: before.flatten().zip(after.effective_offset()).map_or(0, |(b, a)| a - b),
     })
+}
+
+/// 换成新的范围后，会不会多出原来不下载的集
+fn widened(old: &Subscription, start: Option<i64>, skipped: &str) -> bool {
+    let set = |s: &str| episode_set(s).unwrap_or_default();
+    let (from, was) = (start.unwrap_or(1), old.start_episode.unwrap_or(1));
+    let (skipped, local) = (set(skipped), set(&old.local_skipped));
+    (from..was)
+        .chain(set(&old.skipped_episodes))
+        .any(|ep| ep >= from && !skipped.contains(&ep) && !local.contains(&ep))
 }
 
 /// 本机还没有这部番时，用随追番带来的资料建一条，不用逐部去问 Bangumi；已有的不动
@@ -1022,7 +1038,16 @@ async fn merge_episode(tx: &mut SqliteConnection, id: i64, key: &EpisodeKey, cha
         .map(|p| p.sanitized(now));
     // 上次合并时云端的「已看」
     let base = row.as_ref().and_then(|r| r.base.as_deref()).and_then(|b| serde_json::from_str::<bool>(b).ok());
+    // 合并过之后只有一边变过，就用变过的那边：两台设备的时钟有偏差时，比时间会把新位置改回旧的
+    let known = row.as_ref().filter(|_| base.is_some());
+    let remote_kept = known.is_some_and(|r| r.rev == r.merged_rev);
+    let local_kept = |mark: &str| known.is_some_and(|r| r.local_mark.as_deref() == Some(mark));
     let merged = match (&local, &remote) {
+        (Some((l, _)), Some(_)) if remote_kept => l.clone(),
+        (Some((l, mark)), Some(r)) if local_kept(mark) => Progress {
+            duration: r.duration.or(l.duration.filter(|_| !r.is_reset())),
+            ..r.clone()
+        },
         (Some((l, _)), Some(r)) => merge::progress(l, base, r),
         (Some((l, _)), None) => l.clone(),
         (None, Some(r)) => r.clone(),
@@ -1502,6 +1527,61 @@ mod tests {
         assert!(a.sub(5).await.unwrap().download_hold, "别处确认了长番范围，这台设备仍要点头");
         assert!(!has_local_changes(&a.host.db).await.unwrap(), "不合规的内容不会反复提交");
         assert_eq!(server.lock().unwrap().follow(3)["resolution"], "8k", "更新版本才认识的值不被抹掉");
+    }
+
+    #[tokio::test]
+    async fn clock_skew_never_reverts_later_progress() {
+        let (server, base, a, b) = setup().await;
+        // A 的时钟快一小时：看到 100 秒
+        a.play(1, 1, 100.0, false).await;
+        a.sql("UPDATE episode_progress SET updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now', '+1 hour')")
+            .await;
+        a.sync(&base).await.unwrap();
+        b.sync(&base).await.unwrap();
+        // B 接着看到 500 秒，两边都要变成 500
+        b.play(1, 1, 500.0, false).await;
+        b.sync(&base).await.unwrap();
+        assert_eq!(server.lock().unwrap().progress(1, "ep:1")["position"], 500.0);
+        a.sync(&base).await.unwrap();
+        b.sync(&base).await.unwrap();
+        for d in [&a, &b] {
+            assert_eq!(d.progress(1, "ep:1").await.unwrap().position, 500.0);
+            assert!(!has_local_changes(&d.host.db).await.unwrap());
+        }
+        assert_eq!(server.lock().unwrap().progress(1, "ep:1")["position"], 500.0);
+    }
+
+    #[tokio::test]
+    async fn wider_range_from_elsewhere_waits_and_unwatched_choice_is_kept() {
+        let (_server, base, a, b) = setup().await;
+        a.add(2).await;
+        for ep in 1..=10 {
+            a.play(2, ep, 0.0, true).await;
+        }
+        a.sync(&base).await.unwrap();
+        b.sync(&base).await.unwrap();
+        let id = b.sub(2).await.unwrap().id;
+        subs::start_held_downloads(&b.host, vec![id], true).await.unwrap();
+        // 之后再改跳过的集，不会把略过的已看集又下回来
+        let patch = serde_json::from_value(json!({ "startEpisode": 5, "skippedEpisodes": "12" })).unwrap();
+        subs::update_subscription(&b.host, id, patch).await.unwrap();
+        let s = b.sub(2).await.unwrap();
+        assert_eq!((s.local_skipped.as_str(), s.download_hold), ("1-10", false));
+        b.sync(&base).await.unwrap();
+        a.sync(&base).await.unwrap();
+        // 收窄范围不打扰；放宽到本机没打算下的集才要确认
+        a.sql("UPDATE subscription SET start_episode = 6").await;
+        a.sync(&base).await.unwrap();
+        b.sync(&base).await.unwrap();
+        assert!(!b.sub(2).await.unwrap().download_hold);
+        a.sql("UPDATE subscription SET start_episode = NULL").await;
+        a.sync(&base).await.unwrap();
+        b.sync(&base).await.unwrap();
+        assert!(!b.sub(2).await.unwrap().download_hold, "多出来的都是略过的已看集");
+        a.sql("UPDATE subscription SET skipped_episodes = ''").await;
+        a.sync(&base).await.unwrap();
+        b.sync(&base).await.unwrap();
+        assert!(b.sub(2).await.unwrap().download_hold);
     }
 
     #[tokio::test]
