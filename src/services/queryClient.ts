@@ -21,6 +21,8 @@ export const queryKeys = {
   danmakuAll: ["danmaku"] as const,
   danmaku: (animeId: number, episodeKey: string) => ["danmaku", animeId, episodeKey] as const,
   cloudStatus: ["cloudStatus"] as const,
+  cloudSync: ["cloudSync"] as const,
+  heldDownloads: ["heldDownloads"] as const,
   appInfo: ["app-info"] as const,
   calendar: ["calendar"] as const,
   sourceStatus: ["source-status"] as const,

@@ -247,7 +247,7 @@ impl Downloads<'_> {
         let candidates: Vec<(i64, Option<String>)> = sqlx::query_as(
             "SELECT r.id, r.info_hash FROM release r JOIN subscription s ON s.id = r.subscription_id
              JOIN anime a ON a.id=s.anime_id
-             WHERE (s.range_confirmed=1 OR r.locked=1 OR a.eps BETWEEN 1 AND ?) AND r.status = 'selected' AND r.episode_pending = 0 AND s.status = 'active'
+             WHERE (r.locked=1 OR (s.download_hold=0 AND (s.range_confirmed=1 OR a.eps BETWEEN 1 AND ?))) AND r.status = 'selected' AND r.episode_pending = 0 AND s.status = 'active'
                AND NOT EXISTS (SELECT 1 FROM download_task t WHERE t.release_id = r.id)
              ORDER BY r.subscription_id, r.episode IS NULL, r.episode, r.id",
         )
@@ -320,7 +320,7 @@ impl Downloads<'_> {
         // 上次因空间不足等原因留在队列里的任务排在后面，不挡住新任务
         let queued: Vec<DownloadTask> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{TASK_SELECT} WHERE t.state = 'queued' AND t.dispatching = 0 AND t.attempts < ? AND t.detached = 0
-               AND (s.id IS NULL OR s.range_confirmed=1 OR r.locked=1 OR a.eps BETWEEN 1 AND ?)
+               AND (s.id IS NULL OR r.locked=1 OR (s.download_hold=0 AND (s.range_confirmed=1 OR a.eps BETWEEN 1 AND ?)))
                AND (r.id IS NULL OR (r.status <> 'ignored' AND r.episode_pending = 0))
                -- 并行下载的另一个来源已被用户暂停（整组暂停）：继续时再派发
                AND NOT EXISTS (SELECT 1 FROM download_task p WHERE p.racing = 1 AND p.replaced_by = t.release_id
@@ -398,7 +398,7 @@ impl Downloads<'_> {
                    AND NOT EXISTS (SELECT 1 FROM release r JOIN subscription s ON s.id = r.subscription_id
                      JOIN anime a ON a.id = s.anime_id WHERE r.id = download_task.release_id
                      AND (r.status = 'ignored' OR r.episode_pending = 1 OR
-                       (r.locked = 0 AND s.range_confirmed = 0 AND COALESCE(a.eps, 0) NOT BETWEEN 1 AND ?)))",
+                       (r.locked = 0 AND (s.download_hold = 1 OR (s.range_confirmed = 0 AND COALESCE(a.eps, 0) NOT BETWEEN 1 AND ?)))))",
             )
             .bind(t.id)
             .bind(t.attempts)
@@ -2354,7 +2354,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(d.enqueue_selected(tmp.path()).await.unwrap(), 0);
-        sqlx::query("UPDATE subscription SET range_confirmed=1").execute(&db).await.unwrap();
+        // 从账号同步来、还没确认的番不自动入队
+        sqlx::query("UPDATE subscription SET range_confirmed=1, download_hold=1")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(d.enqueue_selected(tmp.path()).await.unwrap(), 0);
+        sqlx::query("UPDATE subscription SET download_hold=0").execute(&db).await.unwrap();
         assert_eq!(d.enqueue_selected(tmp.path()).await.unwrap(), 1);
         let http = Http::new(&Default::default(), db.clone()).unwrap();
         let engine = RecordingEngine::default();

@@ -156,7 +156,10 @@ pub(crate) fn start_background(host: &Host) {
     subscription::speed::spawn(host.clone());
     core::maintenance::spawn(host.clone());
     cloud::spawn_heartbeat(host.clone());
+    cloud::sync::spawn(host.clone());
 }
 
+#[cfg(any(target_os = "android", test))]
+mod activity;
 #[cfg(target_os = "android")]
 mod android;

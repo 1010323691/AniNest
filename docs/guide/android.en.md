@@ -2,7 +2,7 @@
 
 [简体中文](android.md) · **English** · [All guides](../README.en.md)
 
-The phone retrieves metadata and BT pieces itself and keeps follows and progress locally. To watch your NAS library with its existing progress, open the [server](deploy.en.md) in a phone browser.
+The phone retrieves metadata and BT pieces itself and keeps follows and progress locally. Sign in to [sync them with your other devices](data.en.md#account-sync). To watch your NAS library with its existing progress, open the [server](deploy.en.md) in a phone browser.
 
 ## Install and update
 

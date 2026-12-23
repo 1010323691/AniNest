@@ -37,6 +37,19 @@
 
 `POST /v1/danmaku/{subjectId}/{episodeKey}`（需要登录）发平台弹幕，请求 `{time, mode, color, text, clientId}`，`clientId` 为客户端生成的 UUID，重试时不重复保存。返回保存后的那条弹幕。先发后管：所有人立即可见，管理员可下架；被封禁的账号返回 403 `banned`，其弹幕对所有人隐藏。按账号限流。今天发的弹幕已达上限返回 403 `daily_limit`；这一集发的弹幕已够多返回 403 `episode_limit`；同一 `clientId` 用于另一集返回 409 `client_id_reused`（客户端缺陷，按通用失败提示）。命中屏蔽词的弹幕照常返回成功，由服务端静默隐藏。
 
+## 追番与进度同步
+
+需要登录。每个账号一条递增的版本号 `rev`，每条内容记着最后一次改动的版本；`generation` 标识这份云端数据，服务端从备份恢复后会更换，客户端发现变了就从头拉取并按第一次同步合并。按账号限流，不计入在线与活跃。
+
+- `GET /v1/sync?since=<rev>` 返回 `{"generation", "rev", "next", "more", "items": [{"kind", "subjectId", "episodeKey", "rev", "data"}]}`，按 `rev` 升序，每页最多 500 条；`more` 为真时用 `next` 继续取。
+- `POST /v1/sync`，请求 `{"items": [{"kind", "subjectId", "episodeKey", "baseRev", "data"}]}`，每次最多 500 条、512 KB。`baseRev` 是客户端见过的最新版本（没有填 0）。返回 `{"generation", "prevRev", "rev", "results": [...]}`，`results` 与请求逐条对应：
+  - `{"status": "ok", "rev"}` 已保存；内容与云端相同时也返回 `ok`，重复提交没有副作用。
+  - `{"status": "conflict", "item"}` 云端已有更新的内容，合并后用新的 `baseRev` 再提交。
+  - `{"status": "rejected", "code"}` 内容不合规或条数已满，内容没变时不要重试。
+  - `prevRev` 等于客户端的位置时，说明期间没有别的设备提交，可以直接把位置推进到 `rev`。
+
+`kind` 为 `follow` 时 `episodeKey` 为空，`data` 是追番与它的设置，取消追番为 `null`；为 `progress` 时 `episodeKey` 是 `ep:12`、`sp:1`，`data` 是 `{"position", "duration", "finished", "updatedAt"}`。服务端只检查大小与基本格式，不解释内容；客户端跳过不认识的种类，并原样保留 `follow` 里不认识的字段。合并规则见 [ADR 0012](adr/0012-cloud-service.md)。
+
 ## 健康检查
 
 `GET /healthz` 返回 `ok`。

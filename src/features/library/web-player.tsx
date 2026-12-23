@@ -31,7 +31,7 @@ import { danmakuEpisodeKey, useDanmaku } from "../danmaku/use-danmaku";
 import type { DanmakuMode } from "../danmaku/danmaku-layout";
 import { DanmakuComposer } from "../danmaku/danmaku-composer";
 import { DanmakuLoginPrompt } from "../danmaku/danmaku-login-prompt";
-import { useCloudStatus } from "../settings/account-section";
+import { useCloudStatus } from "@/hooks/useCloudStatus";
 import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
 import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";

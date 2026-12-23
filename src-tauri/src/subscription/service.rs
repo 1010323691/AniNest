@@ -69,6 +69,12 @@ pub struct Subscription {
     /// 下载范围已确认；在线模式一键追番的长番为 false，确认前不自动下载
     #[sqlx(default)]
     pub range_confirmed: bool,
+    /// 从账号同步来、还没确认在这台设备上下载：不自动下载，手动选的版本不受限
+    #[sqlx(default)]
+    pub download_hold: bool,
+    /// 确认下载时选了「只下没看过的」而略过的集，只属于这台设备
+    #[sqlx(default)]
+    pub local_skipped: String,
 }
 
 impl Subscription {
@@ -103,6 +109,8 @@ impl Subscription {
             draft: false,
             accepted_downgrade: String::new(),
             range_confirmed: true,
+            download_hold: false,
+            local_skipped: String::new(),
         }
     }
 
@@ -124,11 +132,18 @@ impl Subscription {
         self.accepted_downgrade.split(',').filter_map(|t| rules::downgrade_tier(t.trim())).collect()
     }
 
+    /// 跳过的集：用户跳过的，加上这台设备略过的
+    fn skipped_set(&self) -> std::collections::BTreeSet<i64> {
+        let mut set = episode_set(&self.skipped_episodes).unwrap_or_default();
+        set.extend(episode_set(&self.local_skipped).unwrap_or_default());
+        set
+    }
+
     /// 不追的集，按范围给出（连续的合并，单集 from == to），用于自动选集时视同已有
     pub(super) fn skipped_ranges(&self) -> Vec<(i64, i64)> {
         let mut out: Vec<(i64, i64)> = self.start_episode.filter(|s| *s > 1).map(|s| (1, s - 1)).into_iter().collect();
         let mut runs: Vec<(i64, i64)> = Vec::new();
-        for e in episode_set(&self.skipped_episodes).unwrap_or_default() {
+        for e in self.skipped_set() {
             match runs.last_mut() {
                 Some(last) if last.1 + 1 == e => last.1 = e,
                 _ => runs.push((e, e)),
@@ -140,7 +155,7 @@ impl Subscription {
 }
 
 /// 解析逗号分隔的降级档位，去重并保持顺序
-fn parse_tiers(s: &str) -> AppResult<Vec<&'static str>> {
+pub(crate) fn parse_tiers(s: &str) -> AppResult<Vec<&'static str>> {
     let mut out = Vec::new();
     for t in s.split(',').map(str::trim).filter(|t| !t.is_empty()) {
         let tier = rules::downgrade_tier(t).ok_or_else(|| AppError::validation("acceptedDowngrade", format!("「{t}」不是有效的降级档位")))?;
@@ -151,12 +166,12 @@ fn parse_tiers(s: &str) -> AppResult<Vec<&'static str>> {
     Ok(out)
 }
 
-fn join_tiers(tiers: &[&str]) -> String {
+pub(crate) fn join_tiers(tiers: &[&str]) -> String {
     tiers.join(",")
 }
 
 /// 集号上限：与集数偏移上限一致，防止误填的大范围
-const MAX_EPISODE: i64 = 3000;
+pub(crate) const MAX_EPISODE: i64 = 3000;
 
 /// 解析「3, 7-9」形式的集号列表
 pub fn episode_set(s: &str) -> Result<std::collections::BTreeSet<i64>, String> {
@@ -262,7 +277,7 @@ pub fn aired_count(anime: &AnimeSummary, at: chrono::DateTime<Utc>) -> Option<i6
 
 /// 缺集：起始集到 `aired` 之间、没有跳过、既没选到版本也不在媒体库里的集
 pub fn missing_episodes(sub: &Subscription, aired: i64, have: &std::collections::BTreeSet<i64>) -> Vec<i64> {
-    let skipped = episode_set(&sub.skipped_episodes).unwrap_or_default();
+    let skipped = sub.skipped_set();
     (sub.start_episode.unwrap_or(1).max(1)..=aired)
         .filter(|e| !have.contains(e) && !skipped.contains(e))
         .collect()
@@ -1083,14 +1098,14 @@ impl<'svc> SubscriptionService<'svc> {
         state.library_probes.request(sub.id, state.gate.epoch(), kind, eligible)
     }
 
-    /// 下载范围未确认的长番（或总集数未知的在线新增番）不自动下载
+    /// 下载范围未确认的长番（或总集数未知的在线新增番）、同步来还没确认下载的追番不自动下载
     pub async fn range_allows_auto(&self, id: i64) -> AppResult<bool> {
-        let row: Option<(bool, Option<i64>)> =
-            sqlx::query_as("SELECT s.range_confirmed, a.eps FROM subscription s LEFT JOIN anime a ON a.id = s.anime_id WHERE s.id = ?")
+        let row: Option<(bool, Option<i64>, bool)> =
+            sqlx::query_as("SELECT s.range_confirmed, a.eps, s.download_hold FROM subscription s LEFT JOIN anime a ON a.id = s.anime_id WHERE s.id = ?")
                 .bind(id)
                 .fetch_optional(self.db)
                 .await?;
-        Ok(row.is_none_or(|(confirmed, eps)| crate::core::policy::range_allows_auto(confirmed, eps)))
+        Ok(row.is_none_or(|(confirmed, eps, hold)| !hold && crate::core::policy::range_allows_auto(confirmed, eps)))
     }
 
     pub async fn upsert_anime(&self, a: &AnimeSummary) -> AppResult<()> {
@@ -1529,7 +1544,7 @@ impl<'svc> SubscriptionService<'svc> {
         Ok((self.view(sub).await?, delta))
     }
 
-    async fn invalidate_numbering(tx: &mut sqlx::SqliteConnection, id: i64) -> AppResult<()> {
+    pub(crate) async fn invalidate_numbering(tx: &mut sqlx::SqliteConnection, id: i64) -> AppResult<()> {
         sqlx::query("UPDATE release SET parser_version = 0, episode_pending = 1 WHERE subscription_id = ? AND episode_confirmed = 0")
             .bind(id)
             .execute(tx)
@@ -3205,7 +3220,7 @@ impl<'svc> SubscriptionService<'svc> {
     pub async fn poll_infos(&self) -> AppResult<Vec<crate::scheduler::cadence::PollInfo>> {
         type Row = (i64, Option<String>, Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<i64>, String);
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT s.id, s.last_checked_at, a.air_date, a.eps, a.ended_at, a.weekly_at, s.start_episode, s.skipped_episodes
+            "SELECT s.id, s.last_checked_at, a.air_date, a.eps, a.ended_at, a.weekly_at, s.start_episode, s.skipped_episodes || ',' || s.local_skipped
              FROM subscription s JOIN anime a ON a.id = s.anime_id
              WHERE s.status = 'active' AND s.draft = 0 ORDER BY s.id",
         )
@@ -3851,6 +3866,8 @@ mod tests {
             draft: false,
             accepted_downgrade: String::new(),
             range_confirmed: true,
+            download_hold: false,
+            local_skipped: String::new(),
         };
         let have: std::collections::BTreeSet<i64> = [1, 2, 4].into();
         assert_eq!(missing_episodes(&sub, 6, &have), vec![3, 5, 6]);

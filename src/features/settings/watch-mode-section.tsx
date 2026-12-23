@@ -12,7 +12,7 @@ import type { StorageIssue } from "@/types/app";
 import type { Settings, WatchMode } from "@/types/settings";
 
 /**
- * 「当前运行模式」：宿主的业务模式（资源库 / 在线追番），三端都有。
+ * 「运行模式」：宿主的业务模式（资源库 / 在线追番），三端都有。
  * 与桌面版的「本地一体 / 远程客户端」是两回事：这里改的是当前连接宿主的设置，热生效、不用重启。
  * 显示的是宿主已提交的模式，切换请求返回前不提前改掉。
  */

@@ -9,6 +9,9 @@
 //! - 请求不跟随重定向：令牌与口令只发给配置的地址，3xx 按失败处理
 //! - 只发一次请求、不重试：云服务不可达时调用方立即降级，任何原有功能都不受影响
 
+mod merge;
+pub mod sync;
+
 use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};

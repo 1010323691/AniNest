@@ -1,4 +1,5 @@
 //! Android runs a single online-only Host. No remote profiles or server API.
+use crate::activity::{self, Need};
 use crate::core::{
     AppError, AppResult,
     host::{Host, Platform},
@@ -17,11 +18,15 @@ mod update;
 pub static PATHS: OnceLock<AppPaths> = OnceLock::new();
 static HOST: OnceLock<Host> = OnceLock::new();
 static FOREGROUND: AtomicBool = AtomicBool::new(false);
+/// In front with a network, metered or not.
+static ONLINE: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
+/// `ONLINE`, and playback may use this network.
 static ACTIVE: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tokio::sync::watch::channel(false).0);
 
 #[jni_mangle("com.aninest.android.MainActivity")]
-pub fn setActive<'a>(_: EnvUnowned<'a>, _: JObject<'a>, foreground: bool, active: bool) {
+pub fn setActive<'a>(_: EnvUnowned<'a>, _: JObject<'a>, foreground: bool, online: bool, active: bool) {
     FOREGROUND.store(foreground, Ordering::Release);
+    ONLINE.send_if_modified(|v| std::mem::replace(v, online) != online);
     if *ACTIVE.borrow() == active {
         return;
     }
@@ -36,6 +41,10 @@ pub fn setActive<'a>(_: EnvUnowned<'a>, _: JObject<'a>, foreground: bool, active
 
 pub fn foreground() -> bool {
     FOREGROUND.load(Ordering::Acquire)
+}
+/// Runs `work` only while in front with a network, metered or not.
+pub async fn while_online<T>(work: impl std::future::Future<Output = AppResult<T>>) -> AppResult<T> {
+    activity::run(&ONLINE, work).await
 }
 pub fn check_active() -> AppResult<()> {
     if *ACTIVE.borrow() { Ok(()) } else { Err(AppError::Cancelled) }
@@ -58,6 +67,13 @@ impl Platform for Android {
 
 #[tauri::command]
 async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Value) -> AppResult<Value> {
+    if let Some(need) = activity::need(&cmd) {
+        let met = match need {
+            Need::Playback => &ACTIVE,
+            Need::Online => &ONLINE,
+        };
+        return activity::run(met, crate::commands::dispatch(&host, &cmd, args)).await;
+    }
     match cmd.as_str() {
         "check_update" => return update::check(&host).await,
         "install_update" => return update::install(&app, &host).await.map(|_| Value::Null),
@@ -103,24 +119,6 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
             return Ok(
                 json!({"mode":"local","isDesktopShell":false,"platform":"android","activeProfile":null,"connectionState":null,"serverVersion":null,"prefs":null}),
             );
-        }
-        "create_stream"
-        | "start_source_probe"
-        | "get_danmaku"
-        | "send_danmaku"
-        | "cloud_login"
-        | "cloud_send_code"
-        | "cloud_register"
-        | "cloud_reset_password"
-        | "cloud_logout" => {
-            // Subscription precedes the check. Even a quick stop/start invalidates this request.
-            let mut active = ACTIVE.subscribe();
-            check_active()?;
-            return tokio::select! {
-                biased;
-                _ = active.changed() => Err(AppError::Cancelled),
-                result = crate::commands::dispatch(&host, &cmd, args) => result,
-            };
         }
         "update_settings" => {
             if args.pointer("/patch/storage").is_some() || args.pointer("/patch/general/watchMode").is_some_and(|v| v != "online") {
@@ -172,6 +170,9 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
         | "confirm_stream_file"
         | "release_stream"
         | "cloud_status"
+        | "cloud_sync_status"
+        | "set_cloud_sync"
+        | "cloud_sync_adopt"
         | "get_media_base" => (),
         _ => return Err(AppError::NotFound),
     }
@@ -206,6 +207,7 @@ pub fn run() {
             let _ = HOST.set(host.clone());
             crate::scheduler::spawn(host.clone());
             crate::cloud::spawn_heartbeat(host.clone());
+            crate::cloud::sync::spawn(host.clone());
             let cleanup = host.clone();
             Host::spawn(async move { update::cleanup(&cleanup).await });
             app.manage(host);

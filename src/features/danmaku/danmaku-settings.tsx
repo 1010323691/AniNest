@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
-import { useCloudStatus } from "../settings/account-section";
+import { useCloudStatus } from "@/hooks/useCloudStatus";
 import { AREAS, SIZES, useDanmakuPrefs } from "./danmaku-prefs";
 
 /** 带刻度点的滑条：左侧填充主题色，白色圆形滑块 */

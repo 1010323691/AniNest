@@ -2,6 +2,8 @@ use crate::core::host::Host;
 use crate::core::{AppError, AppResult};
 use crate::downloader::runner::EVENT_LIBRARY_CHANGED;
 use crate::library::service::{Library, LibraryEntry, MediaFile, ScanReport};
+use crate::scheduler::EVENT_SUBSCRIPTIONS_CHANGED;
+use crate::subscription::held;
 use crate::subscription::service::SubscriptionService;
 
 pub async fn list_library(state: &Host) -> AppResult<Vec<LibraryEntry>> {
@@ -60,6 +62,11 @@ async fn follow_matched(state: &Host, ids: &[i64]) -> usize {
             }
             Err(e) => tracing::warn!(id, error = %e, "自动追番失败"),
         }
+    }
+    match held::release_complete(state, ids).await {
+        Ok(true) => state.emit(EVENT_SUBSCRIPTIONS_CHANGED),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %e, "导入后更新待确认下载失败"),
     }
     followed
 }

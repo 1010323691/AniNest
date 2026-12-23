@@ -312,6 +312,72 @@ pub(crate) async fn attach_to_media(db: &mut sqlx::SqliteConnection, media_id: O
     Ok(())
 }
 
+/// 账号同步合并出的进度写入本机，并让该集的本地文件一致。调用方已比较过新旧，这里直接覆盖；
+/// 序号推到现在，合并前发出的播放回调不会再把它改回去
+pub(crate) async fn apply_synced(db: &mut sqlx::SqliteConnection, anime_id: i64, key: &EpisodeKey, p: &Progress) -> AppResult<()> {
+    sqlx::query(
+        "INSERT INTO episode_progress (anime_id, episode_key, position, duration, finished, seq, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(anime_id, episode_key) DO UPDATE SET position = excluded.position, duration = excluded.duration,
+           finished = excluded.finished, seq = MAX(episode_progress.seq + 1, excluded.seq), updated_at = excluded.updated_at",
+    )
+    .bind(anime_id)
+    .bind(key.to_string())
+    .bind(p.position)
+    .bind(p.duration)
+    .bind(p.finished)
+    .bind(host_seq())
+    .bind(&p.updated_at)
+    .execute(&mut *db)
+    .await?;
+    let Some(episode) = key.main_episode() else { return Ok(()) };
+    let reset = !p.finished && p.position <= 0.0;
+    sqlx::query(
+        "INSERT INTO playback_history (media_file_id, position, duration, finished, updated_at, marked_at, reset)
+         SELECT id, ?, ?, ?, ?, ?, ? FROM media_file WHERE anime_id = ? AND episode = ? AND deleted = 0
+         ON CONFLICT(media_file_id) DO UPDATE SET position = excluded.position, duration = excluded.duration,
+           finished = excluded.finished, updated_at = excluded.updated_at, marked_at = excluded.marked_at, reset = excluded.reset",
+    )
+    .bind(p.position)
+    .bind(p.duration)
+    .bind(p.finished)
+    .bind(&p.updated_at)
+    .bind(reset.then_some(&p.updated_at))
+    .bind(reset)
+    .bind(anime_id)
+    .bind(episode)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// 升级前只记在媒体文件上的进度补进剧集记录，账号同步才看得到
+pub(crate) async fn backfill_from_media(db: &SqlitePool) -> AppResult<()> {
+    let ids: Vec<(i64,)> = sqlx::query_as(
+        "SELECT DISTINCT m.anime_id FROM media_file m JOIN playback_history h ON h.media_file_id = m.id
+         WHERE m.anime_id IS NOT NULL AND m.episode IS NOT NULL AND h.reset = 0
+           AND NOT EXISTS (SELECT 1 FROM episode_progress e WHERE e.anime_id = m.anime_id AND e.episode_key = 'ep:' || m.episode)",
+    )
+    .fetch_all(db)
+    .await?;
+    for (id,) in ids {
+        for (key, p) in of_anime(db, id).await? {
+            sqlx::query(
+                "INSERT OR IGNORE INTO episode_progress (anime_id, episode_key, position, duration, finished, seq, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(key)
+            .bind(p.position)
+            .bind(p.duration)
+            .bind(p.finished)
+            .bind(host_seq())
+            .bind(p.updated_at)
+            .execute(db)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 /// 一部番已看完的正片集号（剧集记录与媒体记录合并）
 pub async fn watched_main_episodes(db: &SqlitePool, anime_id: i64) -> AppResult<std::collections::BTreeSet<i64>> {
     Ok(of_anime(db, anime_id)

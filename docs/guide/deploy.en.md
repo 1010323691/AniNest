@@ -97,12 +97,12 @@ Environment variables: `ANINEST_BIND` (default `0.0.0.0:8686`), `ANINEST_AUTH` (
 In addition to browser access, the Windows and macOS desktop apps can connect directly to your Docker server in **Remote Client Mode**:
 
 1. **Fresh install**: choose **Remote Client Mode** on first launch, enter your server URL (`http://` or `https://`, IP, domain and custom port supported, e.g. `http://192.168.1.10:8686`), click **Test** to verify reachability and API compatibility, then save and sign in.
-2. **Existing desktop users**: open **Settings → Run Mode & Remote Server**, add and test your server profile, then click **Switch to Remote**. AniNest checks for active local downloads, gracefully stops the local engine and restarts in Remote Mode.
+2. **Existing desktop users**: open **Settings → Connection**, add and test your server profile, then click **Switch to Remote**. AniNest checks for active local downloads, gracefully stops the local engine and restarts in Remote Mode.
 3. **Data and storage isolation**:
    - In Remote Mode the desktop app never starts a local download engine, scheduler or local business database; closing the app or shutting down your computer does not affect tasks on the Docker server.
    - Session tokens are stored securely in the OS keychain (macOS Keychain / Windows Credential Manager) and removed automatically when a profile is deleted.
    - Connection errors or expired sessions never fall back to Local Mode automatically.
    - Local Mode blocks network/NAS mounts (SMB/NFS/UNC) and symlinks pointing to them; use Remote Client Mode instead.
-   - Desktop client updates and remote Docker server updates are managed independently: check server updates right from **Settings → Run Mode & Remote Server**.
+   - Desktop client updates and remote Docker server updates are managed independently: check server updates right from **Settings → Connection**.
 
 Client logs and caches live in `remote/` under the local data directory. Check desktop updates in the sidebar.

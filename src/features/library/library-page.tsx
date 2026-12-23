@@ -32,6 +32,7 @@ import { toast } from "@/stores/toast";
 import type { AppError } from "@/types/app";
 import type { LibraryEntry, ScanReport } from "@/types/library";
 import { useLibraryPlayback } from "./episodes";
+import { HeldDownloadsButton } from "@/features/download/held-downloads";
 import { MatchDialog } from "./match-dialog";
 import { ALWAYS_SHOWN, FILTERS, matchesFilter, matchesSearch, mergeShelf, sortShelf, subscriptionMeta, timeOf, type ShelfFilter, type ShelfItem, type ShelfSort } from "./shelf";
 
@@ -178,6 +179,7 @@ export function LibraryPage() {
       actions={
         mobile ? undefined : (
         <>
+          <HeldDownloadsButton />
           {importButton}
           {/* 次要操作收进「更多」：网页版的文件在服务器上，浏览器里打不开本地目录 */}
           {(isDesktopLocal() || activeSubs) && (

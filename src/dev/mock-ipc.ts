@@ -109,6 +109,30 @@ const defaults: Settings = {
   },
 };
 
+let cloudAccount: { email: string; displayName: string } | null = null;
+/** 同步状态：邮箱以 other 开头时模拟「这台设备之前是另一个账号」，以 nosync 开头时模拟同步失败 */
+let cloudSync = { enabled: true, adopted: false, at: Date.now() - 90_000 };
+const syncStatus = () =>
+  cloudAccount && {
+    enabled: cloudSync.enabled,
+    syncing: false,
+    lastSyncedAt: cloudSync.at,
+    error: cloudAccount.email.startsWith("nosync") ? { code: "network", key: "cloudUnreachable", message: "cloudUnreachable", field: null } : null,
+    previousAccount: cloudAccount.email.startsWith("other") && !cloudSync.adopted ? "before@example.com" : null,
+  };
+/** 待确认下载：网址带 ?held 时给出一组示例 */
+let heldItems = [
+  { id: 901, animeId: 400602, name: "葬送的芙莉莲", episodes: 28, unwatched: 16, needsRange: false, customFeed: false },
+  { id: 902, animeId: 975, name: "海贼王", episodes: 1100, unwatched: 1100, needsRange: true, customFeed: false },
+  { id: 903, animeId: 425998, name: "一部名字特别特别长、长到一行根本放不下、必须截断才不会把旁边挤变形的番剧", episodes: 12, unwatched: 12, needsRange: false, customFeed: true },
+  { id: 904, animeId: 1, name: "刚开播的番", episodes: 0, unwatched: 0, needsRange: false, customFeed: false },
+  { id: 905, animeId: 2, name: "没有放送资料的番", episodes: null, unwatched: null, needsRange: false, customFeed: false },
+].map((x) => ({ ...x, cover: null, episodeSize: 700 * 2 ** 20 }));
+const cloudError = (key: string): never => {
+  throw { code: "validation", key, message: key, field: null };
+};
+const later = <T,>(run: () => T) => new Promise((r) => setTimeout(r, 400)).then(run);
+
 export function installMockIpc() {
   let settings: Settings = structuredClone(defaults);
   mockWindows("main");
@@ -149,6 +173,44 @@ export function installMockIpc() {
         settings = n;
         return settings;
       }
+      case "cloud_status":
+        return { available: true, account: cloudAccount };
+      case "cloud_send_code": {
+        // 假流程：不联网、不发信。邮箱名里带 limit / down 时模拟限流与连不上，验证码固定为 123456
+        const email = String(args.email);
+        const failure = email.startsWith("limit") ? "cloudRateLimited" : email.startsWith("down") ? "cloudUnreachable" : email.startsWith("mail") ? "cloudMailUnavailable" : null;
+        return later(() => (failure ? cloudError(failure) : null));
+      }
+      case "cloud_login":
+        return later(() => (args.password === "password1" ? (cloudAccount = { email: String(args.email), displayName: "番栖" }) : cloudError("cloudInvalidCredentials")));
+      case "cloud_register":
+      case "cloud_reset_password":
+        return later(() => {
+          if (args.code !== "123456") return cloudError("cloudInvalidCode");
+          if (String(args.email).startsWith("taken")) return cloudError("cloudEmailTaken");
+          return (cloudAccount = { email: String(args.email), displayName: String(args.displayName ?? cloudAccount?.displayName ?? "番栖") });
+        });
+      case "cloud_logout":
+        cloudAccount = null;
+        return null;
+      case "cloud_sync_status":
+        return syncStatus();
+      case "cloud_sync_now":
+        cloudSync.at = Date.now();
+        return later(syncStatus);
+      case "set_cloud_sync":
+        cloudSync.enabled = Boolean(args.enabled);
+        return later(syncStatus);
+      case "cloud_sync_adopt":
+        cloudSync.adopted = true;
+        return later(syncStatus);
+      case "get_held_downloads": {
+        const demo = new URLSearchParams(location.search).get("held");
+        return { items: demo == null ? [] : heldItems, storageReady: demo !== "nostorage", downloadFree: (demo === "short" ? 9 : 420) * 2 ** 30, libraryFree: demo === "two" ? 1800 * 2 ** 30 : null, doubled: demo === "copy" };
+      }
+      case "start_held_downloads":
+        heldItems = heldItems.filter((x) => !(args.ids as number[]).includes(x.id));
+        return later(() => null);
       case "test_notification":
         return null;
       case "detect_site": {

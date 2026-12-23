@@ -21,6 +21,33 @@ pub fn is_subtitle(p: &Path) -> bool {
     ext_of(p).is_some_and(|e| SUBTITLE_EXTS.contains(&e.as_str()))
 }
 
+/// 往上找到第一个存在的目录（目录可能还没创建）
+fn existing(dir: &Path) -> Option<&Path> {
+    dir.ancestors().find(|p| p.exists())
+}
+
+/// 目录所在磁盘的可用空间（字节）
+pub fn free_space(dir: &Path) -> Option<u64> {
+    fs4::available_space(existing(dir)?).ok()
+}
+
+/// 两个目录是否在同一块磁盘上；判断不了时按同一块算
+pub fn same_volume(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let dev = |p: &Path| existing(p).and_then(|p| std::fs::metadata(p).ok()).map(|m| m.dev());
+        match (dev(a), dev(b)) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        a.components().next() == b.components().next()
+    }
+}
+
 const RESERVED: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7",
     "LPT8", "LPT9",

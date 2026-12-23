@@ -94,6 +94,8 @@ export interface Subscription {
   /** 从第几集开始追；null 为全部 */
   startEpisode: number | null;
   rangeConfirmed?: boolean;
+  /** 从账号同步来、还没确认在这台设备上下载。旧版服务端没有 */
+  downloadHold?: boolean;
   /** 跳过的集，如「3,7-9」 */
   skippedEpisodes: string;
   /** 包含词满足任一即可 */
