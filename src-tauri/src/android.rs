@@ -1,4 +1,5 @@
 //! Android runs a single online-only Host. No remote profiles or server API.
+use crate::activity;
 use crate::core::{
     AppError, AppResult,
     host::{Host, Platform},
@@ -104,23 +105,8 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
                 json!({"mode":"local","isDesktopShell":false,"platform":"android","activeProfile":null,"connectionState":null,"serverVersion":null,"prefs":null}),
             );
         }
-        "create_stream"
-        | "start_source_probe"
-        | "get_danmaku"
-        | "send_danmaku"
-        | "cloud_login"
-        | "cloud_send_code"
-        | "cloud_register"
-        | "cloud_reset_password"
-        | "cloud_logout" => {
-            // Subscription precedes the check. Even a quick stop/start invalidates this request.
-            let mut active = ACTIVE.subscribe();
-            check_active()?;
-            return tokio::select! {
-                biased;
-                _ = active.changed() => Err(AppError::Cancelled),
-                result = crate::commands::dispatch(&host, &cmd, args) => result,
-            };
+        restricted if activity::required(restricted) => {
+            return activity::run(&ACTIVE, crate::commands::dispatch(&host, &cmd, args)).await;
         }
         "update_settings" => {
             if args.pointer("/patch/storage").is_some() || args.pointer("/patch/general/watchMode").is_some_and(|v| v != "online") {
@@ -172,6 +158,11 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
         | "confirm_stream_file"
         | "release_stream"
         | "cloud_status"
+        | "cloud_login"
+        | "cloud_send_code"
+        | "cloud_register"
+        | "cloud_reset_password"
+        | "cloud_logout"
         | "get_media_base" => (),
         _ => return Err(AppError::NotFound),
     }
