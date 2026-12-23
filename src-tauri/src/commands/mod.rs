@@ -64,6 +64,8 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "probe_source" => discovery::probe_source;
         "search_anime" => discovery::search_anime, keyword: String, offset: Option<i64>;
         "get_anime" => discovery::get_anime, id: i64, cache_first: Option<bool>;
+        "get_anime_fetch_status" => discovery::get_anime_fetch_status, id: i64;
+        "retry_anime_fetch" => discovery::retry_anime_fetch, id: i64;
         "list_subscriptions" => subscription::list_subscriptions;
         "subscribe" => subscription::subscribe, anime_id: i64, range: Option<crate::subscription::service::EpisodeRange>;
         "unsubscribe" => subscription::unsubscribe, id: i64, expected_mode: Option<crate::config::WatchMode>, delete_library: Option<bool>;
