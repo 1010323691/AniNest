@@ -915,6 +915,8 @@ impl Bangumi {
             Err(f) if f.kind == FailKind::Unreachable
         );
         self.mark_official(!unreachable);
+        // 用户主动重试：刚失败过的资料也重新请求，不受 [`REFRESH_RETRY_AFTER`] 限制
+        self.refresh_failed.lock().unwrap_or_else(|e| e.into_inner()).clear();
         unreachable
     }
 
@@ -2806,6 +2808,11 @@ pub(crate) mod tests {
         bangumi.set_official_reachable(true);
         bangumi.subject(7).await.unwrap();
         assert_eq!(count(), 9);
+        // 「再试一次」（试连一次再重取页面资料）同样重新请求
+        bangumi.probe_official().await;
+        assert_eq!(count(), 10);
+        bangumi.subject(7).await.unwrap();
+        assert_eq!(count(), 13);
     }
 
     /// 等 `delay` 后不回应、直接断开
