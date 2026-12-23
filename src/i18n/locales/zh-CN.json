@@ -340,7 +340,19 @@
       "notSignedIn": "未登录",
       "group": "账号",
       "passwordConfirm": "再次输入密码",
-      "passwordMismatch": "两次输入的密码不一致"
+      "passwordMismatch": "两次输入的密码不一致",
+      "code": "邮箱验证码",
+      "sendCode": "获取验证码",
+      "resendIn": "{{n}} 秒后重发",
+      "codeSent": "验证码已发到 {{email}}，10 分钟内有效。没收到请看看垃圾邮件。",
+      "codeSentIfRegistered": "如果 {{email}} 注册过，验证码会发到这个邮箱，10 分钟内有效。没收到请看看垃圾邮件。",
+      "emailRequired": "请先填写邮箱",
+      "forgot": "忘记密码？",
+      "backToLogin": "返回登录",
+      "changePassword": "修改密码",
+      "newPassword": "新密码（至少 8 位）",
+      "resetHint": "用邮箱验证码设置新密码。改完后，其他设备需要用新密码重新登录。",
+      "passwordChanged": "密码已修改，其他设备需要重新登录"
     }
   },
   "anime": {
@@ -1116,7 +1128,10 @@
     "cloudUnreachable": "连不上 AniNest 云服务，请检查网络后再试",
     "cloudUnavailable": "这个版本不提供 AniNest 账号",
     "cloudPasswordLength": "密码需要 8–128 个字符",
-    "cloudNameLength": "昵称需要 1–20 个字"
+    "cloudNameLength": "昵称需要 1–20 个字",
+    "cloudInvalidEmail": "邮箱格式不正确",
+    "cloudInvalidCode": "验证码不正确或已过期，请检查或重新获取",
+    "cloudMailUnavailable": "暂时发不了验证码邮件，请稍后再试"
   },
   "auth": {
     "loadFailed": "连不上 AniNest 服务，请稍后重试。",

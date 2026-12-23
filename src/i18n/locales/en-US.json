@@ -340,7 +340,19 @@
       "notSignedIn": "Not signed in",
       "group": "Account",
       "passwordConfirm": "Confirm password",
-      "passwordMismatch": "Passwords don't match"
+      "passwordMismatch": "Passwords don't match",
+      "code": "Email code",
+      "sendCode": "Get code",
+      "resendIn": "Resend in {{n}}s",
+      "codeSent": "We sent a code to {{email}}. It expires in 10 minutes. Check your spam folder if you don't see it.",
+      "codeSentIfRegistered": "If {{email}} has an account, a code is on its way. It expires in 10 minutes. Check your spam folder if you don't see it.",
+      "emailRequired": "Enter your email first",
+      "forgot": "Forgot password?",
+      "backToLogin": "Back to sign in",
+      "changePassword": "Change password",
+      "newPassword": "New password (at least 8 characters)",
+      "resetHint": "Set a new password with a code sent to your email. Your other devices will need to sign in again.",
+      "passwordChanged": "Password changed. Other devices need to sign in again"
     }
   },
   "anime": {
@@ -1116,7 +1128,10 @@
     "cloudUnreachable": "Can't reach the AniNest cloud service. Check your network and try again",
     "cloudUnavailable": "AniNest accounts are not available in this version",
     "cloudPasswordLength": "Password must be 8–128 characters",
-    "cloudNameLength": "Nickname must be 1–20 characters"
+    "cloudNameLength": "Nickname must be 1–20 characters",
+    "cloudInvalidEmail": "Enter a valid email address",
+    "cloudInvalidCode": "The code is wrong or has expired. Check it or get a new one",
+    "cloudMailUnavailable": "We can't send verification emails right now. Please try again later"
   },
   "auth": {
     "loadFailed": "Can't reach the AniNest server. Please try again later.",

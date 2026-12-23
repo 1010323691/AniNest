@@ -295,7 +295,11 @@ export const ipc = {
 
   cloudStatus: () => call<CloudStatus>("cloud_status"),
   cloudLogin: (email: string, password: string) => call<CloudAccount>("cloud_login", { email, password }),
-  cloudRegister: (email: string, password: string, displayName: string) => call<CloudAccount>("cloud_register", { email, password, displayName }),
+  /** 让云服务把验证码发到邮箱；reset 用于忘记密码与改密码 */
+  cloudSendCode: (email: string, purpose: "register" | "reset") => call<void>("cloud_send_code", { email, purpose }),
+  cloudRegister: (email: string, password: string, displayName: string, code: string) => call<CloudAccount>("cloud_register", { email, password, displayName, code }),
+  /** 用邮件验证码设新密码，其他设备上的登录全部失效 */
+  cloudResetPassword: (email: string, code: string, password: string) => call<CloudAccount>("cloud_reset_password", { email, code, password }),
   cloudLogout: () => call<void>("cloud_logout"),
 
   playMedia: (id: number) => call<void>("play_media", { id }),
