@@ -525,10 +525,10 @@ export function useVideoState(video: RefObject<HTMLVideoElement | null>, mediaKe
 const ICON_BTN = "pointer-events-auto flex size-11 shrink-0 items-center justify-center rounded-full text-white active:bg-white/15 [&_svg]:size-6";
 const TEXT_BTN = "pointer-events-auto flex h-11 shrink-0 items-center justify-center rounded-full px-2.5 text-[15px] font-semibold text-white active:bg-white/15";
 
-/** 触屏控制层：顶部关闭 / 标题 / 更多，中间上一集 / 播放 / 下一集，底部进度条与字幕、倍速、全屏 */
 /** 平板网页未全屏时，发弹幕入口在进度条下占的高度（h-9 加下边距 6px） */
 export const COMPOSE_ROW = 42;
 
+/** 触屏控制层：顶部关闭 / 标题 / 更多，中间上一集 / 播放 / 下一集，底部进度条与字幕、倍速、全屏 */
 export function TouchControls(p: TouchControlsProps) {
   const { t } = useTranslation();
   const s = useVideoState(p.video, p.mediaKey);
