@@ -15,13 +15,15 @@ interface Props {
   max: number;
   /** 正中放不下时单独占一行的高度（含与按钮行的间距）；不给就填满两侧之间的空当 */
   stack?: number;
+  /** 单独占一行时多出的高度，没有就是 0。浮在工具栏上方的按钮据此让位 */
+  onStack?: (height: number) => void;
 }
 
 /**
  * 左右按钮组加正中内容的一行。左右两组不等宽，用 flex 会把中间挤偏，所以量出两侧宽度后按整行居中。
  * 三种摆法共用同一个节点，切换时不丢正在输入的文字。
  */
-export function CenteredBar({ className, left, right, children, min, max, stack }: Props) {
+export function CenteredBar({ className, left, right, children, min, max, stack, onStack }: Props) {
   const row = useRef<HTMLDivElement>(null);
   const leftRef = useRef<HTMLDivElement>(null);
   const rightRef = useRef<HTMLDivElement>(null);
@@ -44,12 +46,14 @@ export function CenteredBar({ className, left, right, children, min, max, stack 
   const room = size.row - 2 * (Math.max(size.left, size.right) + GAP);
   const fits = room >= min;
   const stacked = !fits && stack != null;
+  const extra = children && stacked ? stack : 0;
+  useLayoutEffect(() => onStack?.(extra), [onStack, extra]);
   const width = Math.max(0, Math.floor(Math.min(max, fits ? room : stacked ? size.row : size.row - size.left - size.right - 2 * GAP)));
   // 中点用百分比定：切换布局时宽度晚一拍更新，输入框也不会先偏到一边
   const start = fits || stacked ? `calc(50% - ${width / 2}px)` : size.left + GAP;
 
   return (
-    <div className="relative" style={children && stacked ? { paddingTop: stack } : undefined}>
+    <div className="relative" style={extra ? { paddingTop: extra } : undefined}>
       <div ref={row} className={cn("flex items-center justify-between", className)}>
         <div ref={leftRef} className="flex shrink-0 items-center">
           {left}

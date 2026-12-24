@@ -277,6 +277,8 @@ interface PlayerControlsProps {
   danmaku?: boolean;
   /** 发弹幕；成功返回 true */
   onSendDanmaku?: (text: string, mode: DanmakuMode, color: number) => Promise<boolean>;
+  /** 弹幕输入框单独占一行时，工具栏增高多少 */
+  onDanmakuRow?: (height: number) => void;
 }
 
 /** 控制栏里的发弹幕输入框：回车发送，发出后清空；输入时控制栏不自动隐藏 */
@@ -433,6 +435,7 @@ export function PlayerControls(p: PlayerControlsProps) {
             min={180}
             max={420}
             stack={big ? 44 : 35}
+            onStack={p.onDanmakuRow}
             left={
               <>
                 {!p.compact && p.onPrev && (

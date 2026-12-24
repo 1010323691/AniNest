@@ -162,6 +162,23 @@ function centered(what) {
   const [size, off] = rotated ? [a.height, a.top + a.height / 2 - b.top - b.height / 2] : [a.width, a.left + a.width / 2 - b.left - b.width / 2];
   assert(Math.abs(off) <= 1 && size >= 120, `${what}: danmaku input centered (off ${off}, size ${size})`);
 }
+// 「跳过片头」浮在工具栏上方，不压进度条、全屏按钮和弹幕输入框
+async function skipClear(what, stage, others) {
+  const v = video(), at = v.currentTime;
+  v.pause();
+  v.currentTime = 1.5;
+  const skip = await wait(`${what}: skip button`, () => byText(/^Skip (intro|opening|OP)/i, root()));
+  stage.dispatchEvent(new PointerEvent(what === "tablet" ? "pointerdown" : "pointermove", { bubbles: true }));
+  await delay(400);
+  const a = skip.getBoundingClientRect();
+  for (const [name, el] of Object.entries(others())) {
+    assert(el, `${what}: ${name} exists`);
+    const b = el.getBoundingClientRect();
+    assert(a.bottom <= b.top || a.top >= b.bottom || a.right <= b.left || a.left >= b.right, `${what}: skip button clear of ${name} (${a.top}-${a.bottom} vs ${b.top}-${b.bottom})`);
+  }
+  v.currentTime = at;
+  await wait(`${what}: skip button gone`, () => !skip.isConnected);
+}
 async function checkDanmaku() {
   const v = video();
   let canvas = await wait("danmaku layer", layer);
@@ -233,6 +250,7 @@ async function checkDanmaku() {
       // 平板未全屏：入口在工具栏里，居中
       const entry = (await wait("tablet compose entry", () => byText(/^Say something about this moment$/, root()))).getBoundingClientRect(), box = stage.getBoundingClientRect();
       assert(Math.abs(entry.left + entry.width / 2 - box.left - box.width / 2) <= 1, "tablet compose entry centered");
+      await skipClear("tablet", stage, () => ({ seek: root().querySelector('[aria-label="Seek"]'), fullscreen: root().querySelector('[aria-label="Full screen"]') }));
       passed.push("tablet compose entry in the toolbar before fullscreen");
     }
     // 触屏竖屏：拒绝 DOM 全屏后改为网页全屏，整个播放页旋转成横屏，弹幕层随舞台一起转
@@ -290,6 +308,16 @@ async function checkDanmaku() {
     return;
   }
   centered("page layout");
+  // 播放区变窄，输入框单独占一行
+  const box = root().querySelector("[data-video-slot]"), row = () => root().querySelector("[data-danmaku-slot]");
+  box.style.width = "560px";
+  await wait("danmaku input on its own row", () => row()?.dataset.danmakuSlot === "stacked");
+  centered("stacked");
+  await skipClear("stacked", stage, () => ({ seek: root().querySelector('[aria-label="Seek"]'), input: row() }));
+  box.style.width = "";
+  await delay(100);
+  centered("page layout restored");
+  passed.push("skip button stays above the stacked danmaku input");
   const webFull = root().querySelector('[aria-label="Fill window"]');
   if (webFull) {
     webFull.click();

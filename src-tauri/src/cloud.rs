@@ -456,7 +456,8 @@ async fn status_at(host: &Host, base: Option<&str>) -> CloudStatus {
         };
     };
     let account = session(&host.db, base).await.map(|s| s.user);
-    let login_guide = account.is_none() && load::<bool>(&host.db, GUIDE_KEY).await.is_none();
+    // 1.2.x 退出时不留引导标记，但登录后的同步记录会一直在，有它就是登录过
+    let login_guide = account.is_none() && load::<bool>(&host.db, GUIDE_KEY).await.is_none() && load::<Value>(&host.db, sync::STATE_KEY).await.is_none();
     CloudStatus {
         available: true,
         account,
@@ -988,6 +989,10 @@ mod tests {
         );
         assert!(status_at(&host, Some(&base)).await.login_guide, "没登录过：弹登录引导");
         assert!(!status_at(&host, None).await.login_guide);
+        // 旧版登录过又退出：没有引导标记，只剩同步记录
+        save(&host.db, sync::STATE_KEY, &json!({})).await.unwrap();
+        assert!(!status_at(&host, Some(&base)).await.login_guide, "旧版登录过的不弹");
+        remove(&host.db, sync::STATE_KEY).await.unwrap();
         let err = login_at(&host, &base, "a@b.com", "wrong").await.unwrap_err();
         assert_eq!(err.to_string(), "邮箱或密码不正确");
         assert_eq!(key_of(&err), Some("cloudInvalidCredentials"));

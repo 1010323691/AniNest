@@ -36,7 +36,7 @@ import { PlayerControls, useControlsVisible } from "./web-player-controls";
 import { PlayerHeader } from "./web-player-header";
 import { EpisodePanel, MediaInfo, NowPlaying, episodeSlots, usePlayerLayout, type PlayerLayout } from "./web-player-parts";
 import { needsMpv, useHlsJs, usePlayback } from "./player-route";
-import { GestureLayer, MobilePlayerInfo, TouchControls, useBrightness, useTouchControls, type TouchPanel } from "./web-player-touch";
+import { COMPOSE_ROW, GestureLayer, MobilePlayerInfo, TouchControls, useBrightness, useTouchControls, type TouchPanel } from "./web-player-touch";
 import { useSetWatched } from "./episodes";
 import { useAnimeDetail, usePlayCatalog } from "@/hooks/useLocalFirst";
 import { useIsMobile, useIsTouch } from "@/hooks/useMedia";
@@ -251,6 +251,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
   const [skip, setSkip] = useState<SkipTimes | null>(null);
   const [region, setRegion] = useState<SkipKind | null>(null);
   const [notice, setNotice] = useState<SkipKind | null>(null);
+  const [danmakuRow, setDanmakuRow] = useState(0);
   const autoSkipped = useRef(new Set<SkipKind>());
   // 「宽屏」记住偏好；「网页全屏」与 B 站一样只在本次有效，Esc 或再点一次退出，回到原来的布局
   const [base, setBase] = usePlayerLayout();
@@ -932,6 +933,12 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
     useSourcePicker.setState({ target });
   };
   const portrait = mobile && !immersive;
+  const big = immersive || isFull;
+  const touchCompose = danmaku.ready && !portrait && !big;
+  // 「跳过片头」浮在工具栏上方：弹幕输入框单独占一行时跟着抬高，不压进度条
+  const skipBottom = touch
+    ? controlsVisible ? (big ? 104 : 56 + (touchCompose ? COMPOSE_ROW : 0)) : 16
+    : controlsVisible ? (big ? 112 : 74) + danmakuRow : 24;
   const subtitleOptions = subs.tracks.length
     ? [{ value: SUB_OFF, label: t("player.subtitlesOff") }, ...subs.tracks.map((s) => ({ value: s.id, label: s.embedded ? t("player.subtitleEmbedded", { label: s.label }) : s.label }))]
     : [];
@@ -1059,12 +1066,10 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
                 mini
                   ? "right-2 bottom-12"
                   : touch
-                    ? cn("right-[max(1rem,var(--sa-r,env(safe-area-inset-right)))] h-11 rounded-full px-4", controlsVisible ? (immersive || isFull ? "bottom-[104px]" : "bottom-14") : "bottom-4")
-                    : controlsVisible
-                      ? cn("right-6", immersive || isFull ? "bottom-[112px]" : "bottom-[74px]")
-                      : "right-6 bottom-6",
+                    ? "right-[max(1rem,var(--sa-r,env(safe-area-inset-right)))] h-11 rounded-full px-4"
+                    : "right-6",
                 "z-10 transition-[bottom] duration-200",
-              )} onClick={() => skipTo(region)}>
+              )} style={mini ? undefined : { bottom: skipBottom }} onClick={() => skipTo(region)}>
               <ChevronsRight />
               {t(region === "op" ? "player.skipOp" : "player.skipEd")}
             </Button>
@@ -1153,6 +1158,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
             marks={[skip?.op, skip?.ed].filter((r): r is [number, number] => !!r)}
             danmaku={!!animeId}
             onSendDanmaku={danmaku.ready && !portrait ? sendDanmaku : undefined}
+            onDanmakuRow={setDanmakuRow}
           />
           )}
           {mini && (
