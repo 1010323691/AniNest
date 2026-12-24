@@ -108,7 +108,8 @@ export function PlaybackVideo({ children, ref, onLoadedMetadata, onLoadedData, o
       ref={setRef}
       autoPlay
       playsInline
-      className="size-full"
+      // 固定在舞台最底层。调亮度的 filter 会让视频自成层叠上下文，不写明层级就会盖住弹幕
+      className="relative -z-1 size-full"
       {...props}
       onLoadedMetadata={(event) => {
         ensureSingleAudioTrack(event.currentTarget);
