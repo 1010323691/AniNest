@@ -29,12 +29,14 @@
 
 | 播放端 | 方式 |
 |---|---|
-| 所有经 WebPlayer 的入口，含 Android 独立版 | `[data-player-stage]` 内的 canvas 层（`features/danmaku`），全屏、旋转和网页全屏都随舞台变化 |
+| 所有经 WebPlayer 的入口，含 Android 独立版 | `[data-player-stage]` 内的弹幕层（`features/danmaku`），每条弹幕一张小画布，全屏、旋转和网页全屏都随舞台变化 |
 | 桌面本地 mpv 接管（资源库与在线） | 生成 ASS 文件（`danmaku/ass.rs`），用 `sub-add` 加入后设为 `secondary-sid`，同时设 `secondary-sub-ass-override=no`；按 B 键开关 |
 | 系统画中画、外部播放器 | 不显示 |
 
 - 布局是确定的纯函数：滚动弹幕横穿 8 秒，顶部和底部弹幕停留 4 秒，行高为字号的 1.25 倍；按显示区域内的轨道贪心分配，放不下就丢弃。某一时刻的画面只取决于该时刻，因此拖动、倍速和暂停都不需要特殊处理。mpv 的 ASS 使用同一组参数，按 1920×1080、默认设置排版。
 - 时钟以 `<video>` 为准：播放中按 `performance.now() × 倍速` 在两次 `timeupdate` 之间插值，遇到真实的暂停、拖动或缓冲时冻结。Android 独立版的 `<video>` 已被改写为原生 Media3 快照（每 300 ms 更新一次），三端共用同一套代码。
+- 移动交给浏览器的合成器（`danmaku-stage.ts`）：每条弹幕只画一次，之后由 Web Animations 的 `transform` 匀速移动，主线程忙（解复用、字幕、界面刷新）时也不掉帧。最初的做法是每帧在一张大画布上重画全部文字，主线程一忙弹幕就跟着卡。舞台按自己的时间匀速走，与播放时间相差 60 ms 以内不动，超过时以 4% 的快慢追回，超过 250 ms 才重排。
+- 倍速折算进动画时长，动画的 `playbackRate` 必须保持 1。不等于 1 时 WebKit 会把动画退回主线程，而 iPhone 的常速是 1.000001（见 [ADR 0008](0008-unified-player.md)）。
 - 层级从下到上：视频、弹幕、ASS 字幕（JASSUB）、手势层与控制栏。
 - 设置只有四项，存在本机 localStorage 的 `aninest.danmaku` 中：开关、不透明度、显示区域（默认上方 3/4，避开底部字幕）、字号。mpv 读不到这些设置，按默认值显示。
 

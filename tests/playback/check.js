@@ -138,15 +138,22 @@ async function checkOnlineSeek() {
 
 // 弹幕：打开 /?danmaku=1#/library/item?title=Fixture（桌面浏览器；触屏另测全屏与锁竖屏旋转）。
 const layer = () => root()?.querySelector("[data-danmaku-layer]");
-function inked(canvas) {
-  if (!canvas.width || !canvas.height) return 0;
-  const ctx = canvas.getContext("2d");
-  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-  let n = 0;
-  for (let i = 3; i < data.length; i += 16) if (data[i]) n++;
-  return n;
+// 每条弹幕是层里的一张小画布，由合成器移动：看画面范围内有几条画了字、各在哪
+function sprites(el) {
+  const box = el.getBoundingClientRect();
+  return [...el.children].filter(c => {
+    const r = c.getBoundingClientRect();
+    return getComputedStyle(c).visibility !== "hidden" && r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom;
+  });
 }
-const snapshot = canvas => canvas.toDataURL();
+function inked(el) {
+  return sprites(el).filter(c => {
+    const data = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
+    return false;
+  }).length;
+}
+const snapshot = el => sprites(el).map(c => { const r = c.getBoundingClientRect(); return `${r.left.toFixed(2)},${r.top.toFixed(2)}`; }).sort().join(" ");
 async function checkDanmaku() {
   const v = video();
   let canvas = await wait("danmaku layer", layer);
@@ -161,21 +168,43 @@ async function checkDanmaku() {
   assert(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== canvas, "gestures and clicks pass through");
   v.currentTime = 10;
   await v.play();
-  await wait("comments drawn", () => !v.seeking && inked(canvas) > 20);
+  await wait("comments drawn", () => !v.seeking && inked(canvas) > 3);
   const moving = snapshot(canvas);
   await delay(300);
   assert(snapshot(canvas) !== moving, "comments move while playing");
+  // playbackRate 不是 1 时 WebKit 把动画退回主线程，弹幕会随界面忙碌一起卡
+  const smooth = () => canvas.getAnimations({ subtree: true }).every(a => a.playbackRate === 1);
+  assert(smooth(), "comments stay on the compositor");
+  const pace = async () => {
+    const at = () => new Map(sprites(canvas).map(c => [c, new DOMMatrixReadOnly(getComputedStyle(c).transform).m41]));
+    const a = at(), t = v.currentTime;
+    await delay(600);
+    const b = at(), dt = v.currentTime - t;
+    const speeds = [...a].filter(([c]) => b.has(c) && b.get(c) !== a.get(c)).map(([c, x]) => (x - b.get(c)) / dt);
+    return speeds.sort((x, y) => x - y)[speeds.length >> 1];
+  };
+  const normal = await pace();
+  v.playbackRate = 2;
+  await delay(300);
+  const fast = await pace();
+  assert(Math.abs(fast / normal - 1) < 0.2, `comments follow the playback rate (${normal} / ${fast} px per media second)`);
+  assert(smooth(), "comments stay on the compositor at 2x");
+  v.playbackRate = 1;
   passed.push("danmaku layer draws and moves while playing");
   v.pause();
   await delay(200);
   const still = snapshot(canvas);
   await delay(400);
   assert(snapshot(canvas) === still, "comments stop when paused");
-  passed.push("danmaku freezes on pause");
+  await v.play();
+  const resumed = await pace();
+  assert(Math.abs(resumed / normal - 1) < 0.2, `comments move again after resuming (${normal} / ${resumed})`);
+  v.pause();
+  passed.push("danmaku freezes on pause and moves again on play");
   v.currentTime = 42;
   await wait("empty after seek", () => !v.seeking && inked(canvas) === 0);
   v.currentTime = 12;
-  await wait("redrawn after seek back", () => !v.seeking && inked(canvas) > 20);
+  await wait("redrawn after seek back", () => !v.seeking && inked(canvas) > 3);
   passed.push("danmaku follows seeks without replay");
   const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
   if (touch) {
@@ -194,7 +223,7 @@ async function checkDanmaku() {
     await click("enter touch fullscreen", () => root().querySelector('[aria-label="Full screen"]'));
     await wait("rotated web fullscreen", () => root().dataset.layout === "immersive");
     await delay(400);
-    await wait("layer follows rotated stage", () => sameBox() && inked(canvas) > 20);
+    await wait("layer follows rotated stage", () => sameBox() && inked(canvas) > 3);
     const box = canvas.getBoundingClientRect();
     passed.push({ danmakuFullscreen: root().hasAttribute("data-rotated") ? "rotated" : "landscape", layer: [Math.round(box.width), Math.round(box.height)] });
     stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -244,8 +273,8 @@ async function checkDanmaku() {
   if (webFull) {
     webFull.click();
     await wait("web fullscreen layout", () => root().dataset.layout === "immersive");
-    await wait("layer resized with stage", () => sameBox() && canvas.width >= innerWidth * (devicePixelRatio || 1) - 2);
-    assert(inked(canvas) > 20, "comments redrawn after resize");
+    await wait("layer resized with stage", () => sameBox() && canvas.clientWidth >= innerWidth - 2);
+    assert(inked(canvas) > 3, "comments redrawn after resize");
     root().querySelector('[aria-label="Exit fill window"]').click();
     await wait("leave web fullscreen", () => root().dataset.layout !== "immersive");
     passed.push("danmaku layer follows web fullscreen");

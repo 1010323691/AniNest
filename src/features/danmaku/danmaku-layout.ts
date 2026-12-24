@@ -135,18 +135,18 @@ function lowerBound(items: readonly Placed[], t: number): number {
   return lo;
 }
 
+/** 在 [from, to] 这段时间里会出现在画面上的弹幕 */
+export function itemsBetween(layout: Layout, from: number, to: number): Placed[] {
+  const longest = Math.max(SCROLL_SECONDS, FIXED_SECONDS);
+  return layout.items.slice(lowerBound(layout.items, from - longest), lowerBound(layout.items, to + 1e-9)).filter((item) => item.end > from);
+}
+
 /** t 时刻在画面上的弹幕及其横坐标 */
 export function frameAt(layout: Layout, t: number): Frame[] {
-  const out: Frame[] = [];
-  const longest = Math.max(SCROLL_SECONDS, FIXED_SECONDS);
-  const end = lowerBound(layout.items, t + 1e-9);
-  for (let i = lowerBound(layout.items, t - longest); i < end; i++) {
-    const item = layout.items[i]!;
-    if (t < item.start || t >= item.end) continue;
-    const x = item.kind === "scroll" ? layout.width - speedOf(layout.width, item.width) * (t - item.start) : (layout.width - item.width) / 2;
-    out.push({ item, x });
-  }
-  return out;
+  return itemsBetween(layout, t, t).map((item) => ({
+    item,
+    x: item.kind === "scroll" ? layout.width - speedOf(layout.width, item.width) * (t - item.start) : (layout.width - item.width) / 2,
+  }));
 }
 
 /** 字号：随播放区高度缩放，手机竖屏也不小于 14px */

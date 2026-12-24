@@ -11,7 +11,7 @@
 | 在线追番 | 已实现模式切换、逐集选源、连续测速、预缓冲与换源续播 | [在线追番](../guide/online.md) · [ADR 0010](adr/0010-online-playback.md) |
 | 播放页 | 在线和入库播放共用控件，手机横屏与安全区已调整 | [平台差异](../guide/online.md#平台限制)，按来源和设备回归 |
 | Android 独立版 | ARM64、单机在线、Media3 前台播放，正式版提供 APK | [构建及设备回归](android.md)，发版前核对计费网络、缓存与后台取消 |
-| 弹幕 | 已实现弹弹play只读拉取、本地发送、全端 canvas 弹幕层和 mpv 副字幕；手机竖屏与横屏发送入口，1.2.0 起远端弹幕由 AniNest 云服务提供，登录后可用，客户端不内置弹弹play凭据 | [在线追番 · 弹幕](../guide/online.md#弹幕) · [ADR 0011](adr/0011-danmaku.md) · [ADR 0012](adr/0012-cloud-service.md) |
+| 弹幕 | 已实现弹弹play只读拉取、本地发送、全端弹幕层和 mpv 副字幕；手机竖屏与横屏发送入口，1.2.0 起远端弹幕由 AniNest 云服务提供，登录后可用，客户端不内置弹弹play凭据 | [在线追番 · 弹幕](../guide/online.md#弹幕) · [ADR 0011](adr/0011-danmaku.md) · [ADR 0012](adr/0012-cloud-service.md) |
 
 ## 已发布里程碑
 
