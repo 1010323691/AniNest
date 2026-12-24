@@ -615,6 +615,18 @@
     "reasonLabel": "Why this release",
     "statusDetail": "Show details"
   },
+  "loginGuide": {
+    "title": "Sign in to AniNest",
+    "subtitle": "Sign up with email and stay signed in",
+    "danmaku": "Turn on danmaku",
+    "danmakuDesc": "See everyone's comments and post your own",
+    "sync": "Sync across devices",
+    "syncDesc": "Pick up your shows and progress on any device",
+    "optional": "Everything else works without an account. You can sign in later under Settings → AniNest account.",
+    "server": "This server shares one account. Anyone who can open it sees the synced shows.",
+    "login": "Sign in / Sign up",
+    "later": "Maybe later"
+  },
   "whatsNew": {
     "title": "AniNest just got better",
     "subtitle": "Here's what's new in this version",

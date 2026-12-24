@@ -295,6 +295,8 @@ export const ipc = {
     call<DanmakuComment>("send_danmaku", { animeId, episodeKey, time: c.time, mode: c.mode, color: c.color, text: c.text }),
 
   cloudStatus: () => call<CloudStatus>("cloud_status"),
+  /** 登录引导看过了，不再弹出 */
+  finishLoginGuide: () => call<void>("finish_login_guide"),
   cloudLogin: (email: string, password: string) => call<CloudAccount>("cloud_login", { email, password }),
   /** 让云服务把验证码发到邮箱；reset 用于忘记密码与改密码 */
   cloudSendCode: (email: string, purpose: "register" | "reset") => call<void>("cloud_send_code", { email, purpose }),

@@ -9,6 +9,10 @@ pub async fn cloud_status(state: &Host) -> AppResult<CloudStatus> {
     Ok(cloud::status(state).await)
 }
 
+pub async fn finish_login_guide(state: &Host) -> AppResult<()> {
+    cloud::finish_login_guide(state).await
+}
+
 pub async fn cloud_send_code(state: &Host, email: String, purpose: CodePurpose) -> AppResult<()> {
     cloud::send_code(state, &email, purpose).await
 }

@@ -3,9 +3,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runnerImport } from "vite";
 
-const { layoutDanmaku, frameAt, trackCount, speedOf, fontSizeFor, SCROLL_SECONDS, FIXED_SECONDS } =
+const { layoutDanmaku, frameAt, itemsBetween, trackCount, speedOf, fontSizeFor, SCROLL_SECONDS, FIXED_SECONDS } =
   (await runnerImport("./src/features/danmaku/danmaku-layout.ts")).module;
 const { createClock, MAX_LEAD } = (await runnerImport("./src/features/danmaku/danmaku-clock.ts")).module;
+const { steer, NUDGE, NUDGE_START, NUDGE_STOP, SNAP_DRIFT } = (await runnerImport("./src/features/danmaku/danmaku-stage.ts")).module;
 const { parsePrefs, DEFAULT_PREFS } = (await runnerImport("./src/features/danmaku/danmaku-prefs.ts")).module;
 
 const W = 1280, H = 720, FONT = 36;
@@ -136,4 +137,20 @@ test("自己刚发的弹幕在轨道全满时也不丢", () => {
   assert.ok(items.some((i) => i.comment === mine), "滚动轨道满了仍放进去");
   assert.ok(items.some((i) => i.comment === mineTop), "顶部轨道满了仍放进去");
   assert.ok(!items.some((i) => i.comment.text === "别人"), "别人的照常抽稀");
+});
+
+test("弹幕匀速走，偏差明显才微调，差太多才重排", () => {
+  assert.equal(steer(0, false), 1);
+  assert.equal(steer(NUDGE_START - 0.001, false), 1, "每次对时的小误差不动弹幕，否则一顿一顿");
+  assert.equal(steer(-NUDGE_START - 0.001, false), 1 - NUDGE);
+  assert.equal(steer(NUDGE_START - 0.001, true), 1 + NUDGE, "开始校正后一直校正到位");
+  assert.equal(steer(NUDGE_STOP - 0.001, true), 1);
+  assert.equal(steer(SNAP_DRIFT + 0.01, false), null);
+  assert.equal(steer(-SNAP_DRIFT - 0.01, true), null);
+});
+
+test("提前建好将要出现的弹幕，走完的不再出现", () => {
+  const layout = layoutDanmaku([c(1, "早"), c(10, "正在"), c(12.5, "马上"), c(20, "还早")], opts());
+  assert.deepEqual(itemsBetween(layout, 12, 12.8).map((i) => i.comment.text), ["正在", "马上"]);
+  assert.deepEqual(itemsBetween(layout, 10 + SCROLL_SECONDS, 18.5).map((i) => i.comment.text), ["马上"]);
 });

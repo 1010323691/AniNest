@@ -18,4 +18,6 @@ export interface CloudAccount {
 export interface CloudStatus {
   available: boolean;
   account: CloudAccount | null;
+  /** 还没登录过、也没看过登录引导；旧版服务端没有这个字段 */
+  loginGuide?: boolean;
 }

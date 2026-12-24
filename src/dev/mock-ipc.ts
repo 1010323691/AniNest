@@ -109,6 +109,7 @@ const defaults: Settings = {
   },
 };
 
+let guideDone = false;
 let cloudAccount: { email: string; displayName: string } | null = null;
 /** 同步状态：邮箱以 other 开头时模拟「这台设备之前是另一个账号」，以 nosync 开头时模拟同步失败 */
 let cloudSync = { enabled: true, adopted: false, at: Date.now() - 90_000 };
@@ -174,7 +175,11 @@ export function installMockIpc() {
         return settings;
       }
       case "cloud_status":
-        return { available: true, account: cloudAccount };
+        // 网址带 ?guide 时模拟还没看过登录引导
+        return { available: true, account: cloudAccount, loginGuide: !cloudAccount && !guideDone && new URLSearchParams(location.search).has("guide") };
+      case "finish_login_guide":
+        guideDone = true;
+        return null;
       case "cloud_send_code": {
         // 假流程：不联网、不发信。邮箱名里带 limit / down 时模拟限流与连不上，验证码固定为 123456
         const email = String(args.email);

@@ -20,6 +20,14 @@ const WATCHED_PAGES = ["/discovery", "/schedule"];
 /** 点「确定」后弹窗先收起，过这么久仍连不上就重新弹出 */
 const REOPEN_MS = 450;
 
+/** 这个页面上是否要显示「连不上 Bangumi」弹窗 */
+export function useSourceBlocked(pathname: string): boolean {
+  const unreachable = useSourceStatus().data?.officialUnreachable === true;
+  const settings = useSettings().data;
+  const onboarding = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity }).data?.onboarding !== false;
+  return unreachable && !!settings && !mirrorEnabled(settings.network) && !onboarding && WATCHED_PAGES.includes(pathname);
+}
+
 /**
  * 官方 Bangumi 连不上、又没有备用源时，发现页与时间表上一直显示这个弹窗：
  * 点「确定」会重试一次并暂时收起，仍连不上就立即重新弹出；连通或切换备用源后自动消失。
@@ -28,9 +36,7 @@ const REOPEN_MS = 450;
 export function SourceAlertDialog({ pathname, onNavigate }: { pathname: string; onNavigate: (to: string) => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const unreachable = useSourceStatus().data?.officialUnreachable === true;
-  const settings = useSettings().data;
-  const onboarding = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity }).data?.onboarding !== false;
+  const blocked = useSourceBlocked(pathname);
   const [hidden, setHidden] = useState(false);
   useEffect(() => {
     if (!hidden) return;
@@ -38,7 +44,6 @@ export function SourceAlertDialog({ pathname, onNavigate }: { pathname: string; 
     return () => window.clearTimeout(timer);
   }, [hidden]);
 
-  const blocked = unreachable && !!settings && !mirrorEnabled(settings.network) && !onboarding && WATCHED_PAGES.includes(pathname);
   const confirm = () => {
     setHidden(true);
     void retryBangumiData(qc);

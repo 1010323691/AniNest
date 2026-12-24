@@ -15,6 +15,8 @@ from urllib.parse import unquote, urlsplit
 clip = Path(sys.argv[1]).read_bytes()
 assets = Path(sys.argv[2] if len(sys.argv) > 2 else "dist").resolve()
 fixture = Path(__file__).parent
+# 与界面版本一致，否则页面会当成服务端升级过而自动刷新
+VERSION = json.loads((fixture / "../../package.json").read_text(encoding="utf-8"))["version"]
 file = dict(id=11, animeId=7, title="Fixture", episode=1, path="fixture.mp4", size=len(clip),
             source="import", addedAt="", position=7, duration=45, finished=False, missing=False)
 episodes = [dict(key=f"ep:{n}", number=n, kind="ep", title=f"Fixture EP{n}", aired=True,
@@ -38,7 +40,7 @@ def command(cmd, arg):
                     player=dict(resumePlayback=True, autoPlayNext=True), subscription=dict(sites=[]),
                     network={}, storage=dict(dirsConfirmed=True), download={}, notification={}, diagnostics={})
     if cmd == "get_app_info":
-        return dict(name="AniNest", version="0.6.3", onboarding=False)
+        return dict(name="AniNest", version=VERSION, onboarding=False)
     if cmd == "list_library_files":
         return [file, dict(file, id=13, episode=3, path="gone.mp4", missing=True)] if scenario == "bufferingNext" else [file]
     if cmd == "local_episode_available":

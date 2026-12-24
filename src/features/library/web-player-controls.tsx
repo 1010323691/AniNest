@@ -6,6 +6,7 @@ import { displayedRate, setPlaybackRate } from "./playback-video";
 import { cn } from "@/lib/utils";
 import type { PlayerItem } from "./player-catalog";
 import { freshIds, type EpisodeSlot } from "./web-player-parts";
+import { CenteredBar } from "./centered-bar";
 import { DanmakuSettings } from "../danmaku/danmaku-settings";
 import { useDanmakuPrefs } from "../danmaku/danmaku-prefs";
 import type { DanmakuMode } from "../danmaku/danmaku-layout";
@@ -276,6 +277,8 @@ interface PlayerControlsProps {
   danmaku?: boolean;
   /** 发弹幕；成功返回 true */
   onSendDanmaku?: (text: string, mode: DanmakuMode, color: number) => Promise<boolean>;
+  /** 弹幕输入框单独占一行时，工具栏增高多少 */
+  onDanmakuRow?: (height: number) => void;
 }
 
 /** 控制栏里的发弹幕输入框：回车发送，发出后清空；输入时控制栏不自动隐藏 */
@@ -293,7 +296,9 @@ function DanmakuInput({ big, onSend, onTyping }: { big: boolean; onSend: (text: 
   };
   return (
     <form
-      className={cn("mx-3 flex min-w-0 max-w-[420px] flex-1 items-center overflow-hidden rounded-full bg-white/15 focus-within:bg-white/25", big ? "h-8" : "h-[26px]")}
+      className={cn("flex min-w-0 flex-1 items-center overflow-hidden rounded-full bg-white/15 focus-within:bg-white/25",
+        // 单独一行时离底部遮罩远，亮画面上要自带深底
+        "group-data-[danmaku-slot=stacked]/slot:bg-black/55", big ? "h-8" : "h-[26px]")}
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
@@ -423,109 +428,120 @@ export function PlayerControls(p: PlayerControlsProps) {
             )}
           </div>
         </div>
-        {/* 按钮行：标准尺寸进度条下 9px、按钮 22px 高、底部 13px；放大时 15px / 32px / 41px */}
-        <div className={cn("relative flex items-center", big ? "mt-[15px] mb-[41px] h-8" : "mt-[9px] mb-[13px] h-[22px]", p.compact ? "px-1" : "px-3")}>
-          <div className="flex items-center">
-            {!p.compact && p.onPrev && (
-              <button aria-label={t("player.prevEpisode")} title={t("player.prevEpisode")} className={btn} onClick={p.onPrev}>
-                <SkipBack className="fill-current" />
-              </button>
-            )}
-            <button aria-label={s.playing ? t("player.pause") : t("player.play")} title={s.playing ? t("player.pause") : t("player.play")} className={btn} onClick={toggle}>
-              {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
-            </button>
-            {!p.compact && p.onNext && (
-              <NextButton status={p.nextStatus} className={btn} onClick={p.onNext} />
-            )}
-            <span className={cn("mr-1.5 ml-0.5 whitespace-nowrap text-white/80 tabular-nums", big ? "text-sm" : "text-xs")}>
-              {/* 当前时间按总时长的位数占宽，走秒时右侧控件不跟着挪 */}
-              <span className="inline-block text-right" style={{ minWidth: `${fmt(s.duration).length}ch` }}>
-                {fmt(ratio * s.duration, s.duration >= 3600)}
-              </span>
-              <span className="px-0.5"> / </span>
-              {fmt(s.duration)}
-            </span>
-          </div>
-          {!p.compact && p.onSendDanmaku ? <DanmakuInput big={big} onSend={p.onSendDanmaku} onTyping={setTyping} /> : <span className="flex-1" />}
-          {!p.compact && (
-            // 输入框有最大宽度，宽屏时由 ml-auto 把右侧按钮组推到最右
-            <div className="ml-auto flex items-center">
-              {p.onChangeSource && <button className={textBtn} onClick={p.onChangeSource}>{t("online.changeSource")}</button>}
-              {p.danmaku && (
-                <HoverMenu
-                  className={cn(big && "h-8")}
-                  panelClassName="text-left"
-                  trigger={
-                    <button className={cn(textBtn, !danmakuOn && "text-white/45 line-through decoration-1")} title={t("player.danmaku.settings")}>
-                      {t("player.danmaku.title")}
-                    </button>
-                  }
-                >
-                  <DanmakuSettings dark compact />
-                </HoverMenu>
-              )}
-              {big && p.episodes.length > 0 && (
-                <HoverMenu className="h-8" gapClassName="pb-[31px]" panelClassName="bg-transparent py-0" trigger={<button className={cn(textBtn, "w-[54px]")}>{t("player.episodes")}</button>}>
-                  <EpisodeMenu slots={p.episodes} currentId={p.currentId} onPlay={p.onPlayEpisode} />
-                </HoverMenu>
-              )}
-              {p.subtitles.length > 1 && (
-                <HoverMenu
-                  className={cn("mr-2.5", big && "h-8")}
-                  trigger={
-                    <button className={cn(textBtn, "max-w-28")} title={subLabel}>
-                      <span className="truncate">{p.subtitle === p.subtitles[0]?.value ? t("player.subtitles") : t("player.subtitlesOn")}</span>
-                    </button>
-                  }
-                >
-                  {p.subtitles.map((o) => (
-                    <button key={o.value} className={cn("block h-9 w-full max-w-60 truncate px-4 hover:bg-white/10", o.value === p.subtitle && "text-accent")} onClick={() => p.onSubtitle(o.value)}>
-                      {o.label}
-                    </button>
-                  ))}
-                </HoverMenu>
-              )}
-              <HoverMenu className={cn(big && "h-8")} trigger={<button className={cn(textBtn, big ? "w-[66px]" : "w-[50px]")}>{s.rate === 1 ? t("player.speed") : `${s.rate}x`}</button>}>
-                {RATES.map((r) => (
-                  <button key={r} className={cn("block h-9 w-full px-4 hover:bg-white/10", r === s.rate && "text-accent")} onClick={() => setPlaybackRate(v(), r)}>
-                    {r === 1 ? "1.0x" : `${r}x`}
+        {/* 按钮行：标准尺寸进度条下 9px、按钮 22px 高、底部 13px；放大时 15px / 32px / 41px。弹幕输入框居中，播放区太窄时在按钮上方单独一行 */}
+        <div className={cn(big ? "mt-[15px] mb-[41px]" : "mt-[9px] mb-[13px]", p.compact ? "px-1" : "px-3")}>
+          <CenteredBar
+            className={big ? "h-8" : "h-[22px]"}
+            min={180}
+            max={420}
+            stack={big ? 44 : 35}
+            onStack={p.onDanmakuRow}
+            left={
+              <>
+                {!p.compact && p.onPrev && (
+                  <button aria-label={t("player.prevEpisode")} title={t("player.prevEpisode")} className={btn} onClick={p.onPrev}>
+                    <SkipBack className="fill-current" />
                   </button>
-                ))}
-              </HoverMenu>
-              {/* 音量：点击静音，悬停弹出竖向滑条 */}
-              <div className={cn("group/menu relative flex items-center", big ? "h-8" : "h-[22px]")}>
-                <button aria-label={vol === 0 ? t("player.unmute") : t("player.mute")} title={vol === 0 ? t("player.unmute") : t("player.mute")} className={btn} onClick={() => v() && (v()!.muted = !v()!.muted)}>
-                  <VolIcon />
+                )}
+                <button aria-label={s.playing ? t("player.pause") : t("player.play")} title={s.playing ? t("player.pause") : t("player.play")} className={btn} onClick={toggle}>
+                  {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
                 </button>
-                <div className="invisible absolute bottom-full left-1/2 z-20 -translate-x-1/2 pb-3 opacity-0 transition-opacity duration-200 group-hover/menu:visible group-hover/menu:opacity-100">
-                  <div className="flex w-8 flex-col items-center rounded-sm bg-[rgb(21_21_21/0.9)] pt-2 pb-3 text-xs text-white/90">
-                    <span className="mb-2 tabular-nums">{Math.round(vol * 100)}</span>
-                    <div role="slider" aria-label={t("player.volume")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(vol * 100)} className="relative flex h-[68px] w-4 cursor-pointer justify-center" onPointerDown={setVolume}>
-                      <div className="relative h-full w-[3px] rounded-full bg-white/25">
-                        <div className="absolute inset-x-0 bottom-0 rounded-full bg-accent" style={{ height: `${vol * 100}%` }} />
-                        <div className="absolute left-1/2 size-3 -translate-x-1/2 translate-y-1/2 rounded-full bg-accent" style={{ bottom: `${vol * 100}%` }} />
+                {!p.compact && p.onNext && (
+                  <NextButton status={p.nextStatus} className={btn} onClick={p.onNext} />
+                )}
+                <span className={cn("mr-1.5 ml-0.5 whitespace-nowrap text-white/80 tabular-nums", big ? "text-sm" : "text-xs")}>
+                  {/* 当前时间按总时长的位数占宽，走秒时右侧控件不跟着挪 */}
+                  <span className="inline-block text-right" style={{ minWidth: `${fmt(s.duration).length}ch` }}>
+                    {fmt(ratio * s.duration, s.duration >= 3600)}
+                  </span>
+                  <span className="px-0.5"> / </span>
+                  {fmt(s.duration)}
+                </span>
+              </>
+            }
+            right={
+              !p.compact && (
+                <>
+                  {p.onChangeSource && <button className={textBtn} onClick={p.onChangeSource}>{t("online.changeSource")}</button>}
+                  {p.danmaku && (
+                    <HoverMenu
+                      className={cn(big && "h-8")}
+                      panelClassName="text-left"
+                      trigger={
+                        <button className={cn(textBtn, !danmakuOn && "text-white/45 line-through decoration-1")} title={t("player.danmaku.settings")}>
+                          {t("player.danmaku.title")}
+                        </button>
+                      }
+                    >
+                      <DanmakuSettings dark compact />
+                    </HoverMenu>
+                  )}
+                  {big && p.episodes.length > 0 && (
+                    <HoverMenu className="h-8" gapClassName="pb-[31px]" panelClassName="bg-transparent py-0" trigger={<button className={cn(textBtn, "w-[54px]")}>{t("player.episodes")}</button>}>
+                      <EpisodeMenu slots={p.episodes} currentId={p.currentId} onPlay={p.onPlayEpisode} />
+                    </HoverMenu>
+                  )}
+                  {p.subtitles.length > 1 && (
+                    <HoverMenu
+                      className={cn("mr-2.5", big && "h-8")}
+                      trigger={
+                        <button className={cn(textBtn, "max-w-28")} title={subLabel}>
+                          <span className="truncate">{p.subtitle === p.subtitles[0]?.value ? t("player.subtitles") : t("player.subtitlesOn")}</span>
+                        </button>
+                      }
+                    >
+                      {p.subtitles.map((o) => (
+                        <button key={o.value} className={cn("block h-9 w-full max-w-60 truncate px-4 hover:bg-white/10", o.value === p.subtitle && "text-accent")} onClick={() => p.onSubtitle(o.value)}>
+                          {o.label}
+                        </button>
+                      ))}
+                    </HoverMenu>
+                  )}
+                  <HoverMenu className={cn(big && "h-8")} trigger={<button className={cn(textBtn, big ? "w-[66px]" : "w-[50px]")}>{s.rate === 1 ? t("player.speed") : `${s.rate}x`}</button>}>
+                    {RATES.map((r) => (
+                      <button key={r} className={cn("block h-9 w-full px-4 hover:bg-white/10", r === s.rate && "text-accent")} onClick={() => setPlaybackRate(v(), r)}>
+                        {r === 1 ? "1.0x" : `${r}x`}
+                      </button>
+                    ))}
+                  </HoverMenu>
+                  {/* 音量：点击静音，悬停弹出竖向滑条 */}
+                  <div className={cn("group/menu relative flex items-center", big ? "h-8" : "h-[22px]")}>
+                    <button aria-label={vol === 0 ? t("player.unmute") : t("player.mute")} title={vol === 0 ? t("player.unmute") : t("player.mute")} className={btn} onClick={() => v() && (v()!.muted = !v()!.muted)}>
+                      <VolIcon />
+                    </button>
+                    <div className="invisible absolute bottom-full left-1/2 z-20 -translate-x-1/2 pb-3 opacity-0 transition-opacity duration-200 group-hover/menu:visible group-hover/menu:opacity-100">
+                      <div className="flex w-8 flex-col items-center rounded-sm bg-[rgb(21_21_21/0.9)] pt-2 pb-3 text-xs text-white/90">
+                        <span className="mb-2 tabular-nums">{Math.round(vol * 100)}</span>
+                        <div role="slider" aria-label={t("player.volume")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(vol * 100)} className="relative flex h-[68px] w-4 cursor-pointer justify-center" onPointerDown={setVolume}>
+                          <div className="relative h-full w-[3px] rounded-full bg-white/25">
+                            <div className="absolute inset-x-0 bottom-0 rounded-full bg-accent" style={{ height: `${vol * 100}%` }} />
+                            <div className="absolute left-1/2 size-3 -translate-x-1/2 translate-y-1/2 rounded-full bg-accent" style={{ bottom: `${vol * 100}%` }} />
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              </div>
-              {p.theater != null && !big && (
-                <button aria-label={t(p.theater ? "player.exitTheater" : "player.theater")} title={t(p.theater ? "player.exitTheater" : "player.theater")} className={cn(btn, p.theater && "text-accent hover:text-accent")} onClick={p.onTheater}>
-                  <RectangleHorizontal />
-                </button>
-              )}
-              {!p.fullscreen && (
-                <button aria-label={t(p.webFull ? "player.exitWebFullscreen" : "player.webFullscreen")} title={t(p.webFull ? "player.exitWebFullscreen" : "player.webFullscreen")} className={btn} onClick={p.onWebFull}>
-                  {p.webFull ? <Shrink /> : <Expand />}
-                </button>
-              )}
-              {p.onFullscreen && (
-                <button aria-label={t(p.fullscreen ? "player.exitFullscreen" : "player.fullscreen")} title={t(p.fullscreen ? "player.exitFullscreen" : "player.fullscreen")} className={btn} onClick={p.onFullscreen}>
-                  {p.fullscreen ? <Minimize /> : <Maximize />}
-                </button>
-              )}
-            </div>
-          )}
+                  {p.theater != null && !big && (
+                    <button aria-label={t(p.theater ? "player.exitTheater" : "player.theater")} title={t(p.theater ? "player.exitTheater" : "player.theater")} className={cn(btn, p.theater && "text-accent hover:text-accent")} onClick={p.onTheater}>
+                      <RectangleHorizontal />
+                    </button>
+                  )}
+                  {!p.fullscreen && (
+                    <button aria-label={t(p.webFull ? "player.exitWebFullscreen" : "player.webFullscreen")} title={t(p.webFull ? "player.exitWebFullscreen" : "player.webFullscreen")} className={btn} onClick={p.onWebFull}>
+                      {p.webFull ? <Shrink /> : <Expand />}
+                    </button>
+                  )}
+                  {p.onFullscreen && (
+                    <button aria-label={t(p.fullscreen ? "player.exitFullscreen" : "player.fullscreen")} title={t(p.fullscreen ? "player.exitFullscreen" : "player.fullscreen")} className={btn} onClick={p.onFullscreen}>
+                      {p.fullscreen ? <Minimize /> : <Maximize />}
+                    </button>
+                  )}
+                </>
+              )
+            }
+          >
+            {!p.compact && p.onSendDanmaku && <DanmakuInput big={big} onSend={p.onSendDanmaku} onTyping={setTyping} />}
+          </CenteredBar>
         </div>
       </div>
     </div>

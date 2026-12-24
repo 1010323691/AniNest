@@ -1,7 +1,7 @@
 import { playbackPaused, togglePlayback } from "../online/stream-sync";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, MessageSquareText, ChevronLeft, SendHorizontal, ChevronRight, Ellipsis, EllipsisVertical, Info, Link2, Lock, LockOpen, Maximize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, Captions, Check, MessageSquareText, ChevronLeft, ChevronRight, Ellipsis, EllipsisVertical, Info, Link2, Lock, LockOpen, Maximize, Pause, PictureInPicture2, Play, SkipBack, SkipForward, Sun, Volume2, X } from "lucide-react";
 import { isAndroid } from "@/services/runtime";
 import { useTranslation } from "react-i18next";
 import { Sheet, SheetItem } from "@/components/ui/sheet";
@@ -9,6 +9,7 @@ import { displayedRate, setPlaybackRate } from "./playback-video";
 import { cn } from "@/lib/utils";
 import type { PlayerItem } from "./player-catalog";
 import { NextButton, type NextStatus, type SubtitleOption } from "./web-player-controls";
+import { CenteredBar } from "./centered-bar";
 import { freshIds, type EpisodeSlot } from "./web-player-parts";
 import { EpisodeCard, EpisodeCardGrid, EpisodeStrip, episodeRanges } from "@/components/mobile/episode-card";
 import { FollowButton } from "@/components/anime/follow-button";
@@ -524,6 +525,9 @@ export function useVideoState(video: RefObject<HTMLVideoElement | null>, mediaKe
 const ICON_BTN = "pointer-events-auto flex size-11 shrink-0 items-center justify-center rounded-full text-white active:bg-white/15 [&_svg]:size-6";
 const TEXT_BTN = "pointer-events-auto flex h-11 shrink-0 items-center justify-center rounded-full px-2.5 text-[15px] font-semibold text-white active:bg-white/15";
 
+/** 平板网页未全屏时，发弹幕入口在进度条下占的高度（h-9 加下边距 6px） */
+export const COMPOSE_ROW = 42;
+
 /** 触屏控制层：顶部关闭 / 标题 / 更多，中间上一集 / 播放 / 下一集，底部进度条与字幕、倍速、全屏 */
 export function TouchControls(p: TouchControlsProps) {
   const { t } = useTranslation();
@@ -615,18 +619,6 @@ export function TouchControls(p: TouchControlsProps) {
           {t("player.danmaku.settings")}
         </SheetItem>
       )}
-      {/* 竖屏的发送入口在视频下方，横屏在底栏；平板竖屏没有这两处，放在这里 */}
-      {p.onComposeDanmaku && !p.expanded && !p.portal && (
-        <SheetItem
-          onSelect={() => {
-            setPanel(null);
-            p.onComposeDanmaku?.();
-          }}
-        >
-          <SendHorizontal />
-          {t("player.danmaku.compose")}
-        </SheetItem>
-      )}
       <SheetItem
         onSelect={() => {
           p.onToggleWatched();
@@ -669,6 +661,19 @@ export function TouchControls(p: TouchControlsProps) {
         </span>
       )}
     </div>
+  );
+
+  /** 发弹幕入口：点开输入条 */
+  const composeButton = p.onComposeDanmaku && (
+    <button
+      className={cn(
+        "pointer-events-auto flex min-w-0 flex-1 items-center rounded-full bg-white/85 px-4 text-left text-neutral-500 active:bg-white/70",
+        p.expanded ? "h-10 text-[15px]" : "h-9 text-sm",
+      )}
+      onClick={p.onComposeDanmaku}
+    >
+      <span className="truncate">{t("player.danmaku.placeholder")}</span>
+    </button>
   );
 
   return (
@@ -754,53 +759,55 @@ export function TouchControls(p: TouchControlsProps) {
                 {fmt(ratio * s.duration)}/{fmt(s.duration)}
               </span>
               {slider}
-              <div className="-mx-2 flex items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-1 items-center">
-                  <button aria-label={s.playing ? t("player.pause") : t("player.play")} className={ICON_BTN} onClick={toggle}>
-                    {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
-                  </button>
-                  {p.onNext && (
-                    <NextButton status={p.nextStatus} className={ICON_BTN} onClick={p.onNext} />
-                  )}
-                  {/* 弹幕：开关、设置、发送（照 B 站横屏底栏） */}
-                  {p.danmaku && (
+              <div className="-mx-2">
+                <CenteredBar
+                  min={120}
+                  max={560}
+                  left={
                     <>
-                      <DanmakuToggle className={ICON_BTN} />
-                      <button aria-label={t("player.danmaku.settings")} className={ICON_BTN} onClick={() => setPanel("danmaku")}>
-                        <DanmakuIcon badge="settings" />
+                      <button aria-label={s.playing ? t("player.pause") : t("player.play")} className={ICON_BTN} onClick={toggle}>
+                        {s.playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
                       </button>
+                      {p.onNext && (
+                        <NextButton status={p.nextStatus} className={ICON_BTN} onClick={p.onNext} />
+                      )}
+                      {/* 弹幕：开关、设置、发送（照 B 站横屏底栏） */}
+                      {p.danmaku && (
+                        <>
+                          <DanmakuToggle className={ICON_BTN} />
+                          <button aria-label={t("player.danmaku.settings")} className={ICON_BTN} onClick={() => setPanel("danmaku")}>
+                            <DanmakuIcon badge="settings" />
+                          </button>
+                        </>
+                      )}
                     </>
-                  )}
-                  {p.onComposeDanmaku && (
-                    <button
-                      className="pointer-events-auto mx-2 flex h-10 max-w-[560px] min-w-0 flex-1 items-center rounded-full bg-white/85 px-4 text-left text-[15px] text-neutral-500 active:bg-white/70"
-                      onClick={p.onComposeDanmaku}
-                    >
-                      <span className="truncate">{t("player.danmaku.placeholder")}</span>
-                    </button>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {p.subtitles.length > 1 && (
-                    <button className={TEXT_BTN} onClick={() => setPanel("subtitle")}>
-                      {p.subtitle === p.subtitles[0]?.value ? t("player.subtitles") : t("player.subtitlesOn")}
-                    </button>
-                  )}
-                  {p.episodes.length > 0 && (
-                    <button className={TEXT_BTN} onClick={() => setPanel("episodes")}>
-                      {t("player.episodes")}
-                    </button>
-                  )}
-                  <button className={TEXT_BTN} onClick={() => setPanel("speed")}>
-                    {s.rate === 1 ? t("player.speed") : `${s.rate}×`}
-                  </button>
-                  {/* 横着拿手机但还没全屏（如 Android 地址栏还在）：保留进入全屏的入口；全屏后由左上返回退出 */}
-                  {!p.fullscreen && (
-                    <button aria-label={t("player.fullscreen")} className={ICON_BTN} onClick={p.onFullscreen}>
-                      <Maximize className="!size-5" />
-                    </button>
-                  )}
-                </div>
+                  }
+                  right={
+                    <div className="flex items-center gap-2">
+                      {p.subtitles.length > 1 && (
+                        <button className={TEXT_BTN} onClick={() => setPanel("subtitle")}>
+                          {p.subtitle === p.subtitles[0]?.value ? t("player.subtitles") : t("player.subtitlesOn")}
+                        </button>
+                      )}
+                      {p.episodes.length > 0 && (
+                        <button className={TEXT_BTN} onClick={() => setPanel("episodes")}>
+                          {t("player.episodes")}
+                        </button>
+                      )}
+                      <button className={TEXT_BTN} onClick={() => setPanel("speed")}>
+                        {s.rate === 1 ? t("player.speed") : `${s.rate}×`}
+                      </button>
+                      {/* 横着拿手机但还没全屏（如 Android 地址栏还在）：保留进入全屏的入口；全屏后由左上返回退出 */}
+                      {!p.fullscreen && (
+                        <button aria-label={t("player.fullscreen")} className={ICON_BTN} onClick={p.onFullscreen}>
+                          <Maximize className="!size-5" />
+                        </button>
+                      )}
+                    </div>
+                  }
+                >
+                  {composeButton}
+                </CenteredBar>
               </div>
             </div>
           ) : (
@@ -814,6 +821,8 @@ export function TouchControls(p: TouchControlsProps) {
                   <Maximize className="!size-5" />
                 </button>
               </div>
+              {/* 平板网页未全屏：进度条下面居中一条；手机竖屏的在视频下方 */}
+              {composeButton && !p.portal && <div className="mx-auto flex max-w-[420px] pb-1.5">{composeButton}</div>}
             </div>
           )}
         </div>

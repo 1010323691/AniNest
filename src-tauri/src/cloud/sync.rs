@@ -27,7 +27,7 @@ use crate::scheduler::EVENT_SUBSCRIPTIONS_CHANGED;
 use crate::subscription::rules;
 use crate::subscription::service::{MAX_EPISODE, Subscription, SubscriptionService, episode_set, format_episode_set, join_tiers, parse_tiers};
 
-const STATE_KEY: &str = "cloud_sync";
+pub(super) const STATE_KEY: &str = "cloud_sync";
 pub const EVENT_SYNC_CHANGED: &str = "cloud-sync-changed";
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// 多久看一次本机有没有改动。有改动只多发一个请求；间隔短，手机看到一半切走时云端也只差几秒

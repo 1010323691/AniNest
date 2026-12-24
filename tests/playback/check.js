@@ -138,15 +138,47 @@ async function checkOnlineSeek() {
 
 // 弹幕：打开 /?danmaku=1#/library/item?title=Fixture（桌面浏览器；触屏另测全屏与锁竖屏旋转）。
 const layer = () => root()?.querySelector("[data-danmaku-layer]");
-function inked(canvas) {
-  if (!canvas.width || !canvas.height) return 0;
-  const ctx = canvas.getContext("2d");
-  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-  let n = 0;
-  for (let i = 3; i < data.length; i += 16) if (data[i]) n++;
-  return n;
+// 每条弹幕是层里的一张小画布，由合成器移动：看画面范围内有几条画了字、各在哪
+function sprites(el) {
+  const box = el.getBoundingClientRect();
+  return [...el.children].filter(c => {
+    const r = c.getBoundingClientRect();
+    return getComputedStyle(c).visibility !== "hidden" && r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom;
+  });
 }
-const snapshot = canvas => canvas.toDataURL();
+function inked(el) {
+  return sprites(el).filter(c => {
+    const data = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
+    return false;
+  }).length;
+}
+const snapshot = el => sprites(el).map(c => { const r = c.getBoundingClientRect(); return `${r.left.toFixed(2)},${r.top.toFixed(2)}`; }).sort().join(" ");
+// 弹幕输入框在工具栏正中（网页全屏旋转后沿长边比较）
+function centered(what) {
+  const slot = root().querySelector("[data-danmaku-slot]");
+  assert(slot, `${what}: danmaku input exists`);
+  const a = slot.getBoundingClientRect(), b = slot.parentElement.getBoundingClientRect(), rotated = root().hasAttribute("data-rotated");
+  const [size, off] = rotated ? [a.height, a.top + a.height / 2 - b.top - b.height / 2] : [a.width, a.left + a.width / 2 - b.left - b.width / 2];
+  assert(Math.abs(off) <= 1 && size >= 120, `${what}: danmaku input centered (off ${off}, size ${size})`);
+}
+// 「跳过片头」浮在工具栏上方，不压进度条、全屏按钮和弹幕输入框
+async function skipClear(what, stage, others) {
+  const v = video(), at = v.currentTime;
+  v.pause();
+  v.currentTime = 1.5;
+  const skip = await wait(`${what}: skip button`, () => byText(/^Skip (intro|opening|OP)/i, root()));
+  stage.dispatchEvent(new PointerEvent(what === "tablet" ? "pointerdown" : "pointermove", { bubbles: true }));
+  await delay(400);
+  const a = skip.getBoundingClientRect();
+  for (const [name, el] of Object.entries(others())) {
+    assert(el, `${what}: ${name} exists`);
+    const b = el.getBoundingClientRect();
+    assert(a.bottom <= b.top || a.top >= b.bottom || a.right <= b.left || a.left >= b.right, `${what}: skip button clear of ${name} (${a.top}-${a.bottom} vs ${b.top}-${b.bottom})`);
+  }
+  v.currentTime = at;
+  await wait(`${what}: skip button gone`, () => !skip.isConnected);
+}
 async function checkDanmaku() {
   const v = video();
   let canvas = await wait("danmaku layer", layer);
@@ -161,32 +193,66 @@ async function checkDanmaku() {
   assert(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== canvas, "gestures and clicks pass through");
   v.currentTime = 10;
   await v.play();
-  await wait("comments drawn", () => !v.seeking && inked(canvas) > 20);
+  await wait("comments drawn", () => !v.seeking && inked(canvas) > 3);
   const moving = snapshot(canvas);
   await delay(300);
   assert(snapshot(canvas) !== moving, "comments move while playing");
+  // playbackRate 不是 1 时 WebKit 把动画退回主线程，弹幕会随界面忙碌一起卡
+  const smooth = () => canvas.getAnimations({ subtree: true }).every(a => a.playbackRate === 1);
+  assert(smooth(), "comments stay on the compositor");
+  const pace = async () => {
+    const at = () => new Map(sprites(canvas).map(c => [c, new DOMMatrixReadOnly(getComputedStyle(c).transform).m41]));
+    // 动画位置按帧更新，等到新的一帧再读，免得绘制停顿时两次读到同一帧
+    const frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await frame();
+    const a = at(), t = v.currentTime;
+    await delay(600);
+    await frame();
+    const b = at(), dt = v.currentTime - t;
+    const speeds = [...a].filter(([c]) => b.has(c) && b.get(c) !== a.get(c)).map(([c, x]) => (x - b.get(c)) / dt);
+    return speeds.sort((x, y) => x - y)[speeds.length >> 1];
+  };
+  const normal = await pace();
+  v.playbackRate = 2;
+  await delay(300);
+  const fast = await pace();
+  assert(Math.abs(fast / normal - 1) < 0.2, `comments follow the playback rate (${normal} / ${fast} px per media second)`);
+  assert(smooth(), "comments stay on the compositor at 2x");
+  v.playbackRate = 1;
   passed.push("danmaku layer draws and moves while playing");
   v.pause();
   await delay(200);
   const still = snapshot(canvas);
   await delay(400);
   assert(snapshot(canvas) === still, "comments stop when paused");
-  passed.push("danmaku freezes on pause");
+  await v.play();
+  const resumed = await pace();
+  assert(Math.abs(resumed / normal - 1) < 0.2, `comments move again after resuming (${normal} / ${resumed})`);
+  v.pause();
+  passed.push("danmaku freezes on pause and moves again on play");
   v.currentTime = 42;
   await wait("empty after seek", () => !v.seeking && inked(canvas) === 0);
   v.currentTime = 12;
-  await wait("redrawn after seek back", () => !v.seeking && inked(canvas) > 20);
+  await wait("redrawn after seek back", () => !v.seeking && inked(canvas) > 3);
   passed.push("danmaku follows seeks without replay");
   const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
   if (touch) {
-    // 竖屏：视频下方有「发弹幕」入口和开关
-    await wait("portrait compose entry", () => byText(/^Add a comment$/, root()));
-    const portraitToggle = root().querySelector('[data-video-info] [aria-label="Show danmaku"][aria-pressed]');
-    assert(portraitToggle, "portrait danmaku toggle");
-    portraitToggle.click();
-    await wait("portrait toggle hides layer", () => !layer());
-    portraitToggle.click();
-    canvas = await wait("portrait toggle restores layer", layer);
+    if (root().querySelector("[data-video-info]")) {
+      // 手机竖屏：视频下方有「发弹幕」入口和开关
+      await wait("portrait compose entry", () => byText(/^Add a comment$/, root()));
+      const portraitToggle = root().querySelector('[data-video-info] [aria-label="Show danmaku"][aria-pressed]');
+      assert(portraitToggle, "portrait danmaku toggle");
+      portraitToggle.click();
+      await wait("portrait toggle hides layer", () => !layer());
+      portraitToggle.click();
+      canvas = await wait("portrait toggle restores layer", layer);
+    } else {
+      // 平板未全屏：入口在工具栏里，居中
+      const entry = (await wait("tablet compose entry", () => byText(/^Say something about this moment$/, root()))).getBoundingClientRect(), box = stage.getBoundingClientRect();
+      assert(Math.abs(entry.left + entry.width / 2 - box.left - box.width / 2) <= 1, "tablet compose entry centered");
+      await skipClear("tablet", stage, () => ({ seek: root().querySelector('[aria-label="Seek"]'), fullscreen: root().querySelector('[aria-label="Full screen"]') }));
+      passed.push("tablet compose entry in the toolbar before fullscreen");
+    }
     // 触屏竖屏：拒绝 DOM 全屏后改为网页全屏，整个播放页旋转成横屏，弹幕层随舞台一起转
     const slot = root().querySelector("[data-video-slot]");
     slot.requestFullscreen = async () => { throw new TypeError("fullscreen denied"); };
@@ -194,7 +260,7 @@ async function checkDanmaku() {
     await click("enter touch fullscreen", () => root().querySelector('[aria-label="Full screen"]'));
     await wait("rotated web fullscreen", () => root().dataset.layout === "immersive");
     await delay(400);
-    await wait("layer follows rotated stage", () => sameBox() && inked(canvas) > 20);
+    await wait("layer follows rotated stage", () => sameBox() && inked(canvas) > 3);
     const box = canvas.getBoundingClientRect();
     passed.push({ danmakuFullscreen: root().hasAttribute("data-rotated") ? "rotated" : "landscape", layer: [Math.round(box.width), Math.round(box.height)] });
     stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -216,6 +282,7 @@ async function checkDanmaku() {
     barToggle.click();
     await wait("layer back when on", layer);
     passed.push("touch bar toggle hides and restores the layer");
+    centered("touch fullscreen");
     // 横屏底栏的输入胶囊打开输入条：按设备真实方向显示，不随网页全屏旋转
     await v.play();
     stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -240,12 +307,24 @@ async function checkDanmaku() {
     delete slot.requestFullscreen;
     return;
   }
+  centered("page layout");
+  // 播放区变窄，输入框单独占一行
+  const box = root().querySelector("[data-video-slot]"), row = () => root().querySelector("[data-danmaku-slot]");
+  box.style.width = "560px";
+  await wait("danmaku input on its own row", () => row()?.dataset.danmakuSlot === "stacked");
+  centered("stacked");
+  await skipClear("stacked", stage, () => ({ seek: root().querySelector('[aria-label="Seek"]'), input: row() }));
+  box.style.width = "";
+  await delay(100);
+  centered("page layout restored");
+  passed.push("skip button stays above the stacked danmaku input");
   const webFull = root().querySelector('[aria-label="Fill window"]');
   if (webFull) {
     webFull.click();
     await wait("web fullscreen layout", () => root().dataset.layout === "immersive");
-    await wait("layer resized with stage", () => sameBox() && canvas.width >= innerWidth * (devicePixelRatio || 1) - 2);
-    assert(inked(canvas) > 20, "comments redrawn after resize");
+    await wait("layer resized with stage", () => sameBox() && canvas.clientWidth >= innerWidth - 2);
+    assert(inked(canvas) > 3, "comments redrawn after resize");
+    centered("web fullscreen");
     root().querySelector('[aria-label="Exit fill window"]').click();
     await wait("leave web fullscreen", () => root().dataset.layout !== "immersive");
     passed.push("danmaku layer follows web fullscreen");

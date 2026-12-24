@@ -18,6 +18,10 @@ The app is ad-hoc signed without a Developer ID certificate. In "Applications", 
 
 See [NAS / Docker Deployment → Web Edition vs. Desktop Edition](deploy.en.md#web-edition-vs-desktop-edition).
 
+### The web page still looks old after a server upgrade
+
+Servers up to 1.2.1 did not tell browsers to re-check the home page, so a phone could show the new version number with the old interface, for example without "AniNest account" in Settings. Refresh the page once in the browser. An iPhone Home Screen icon has no refresh button: open the address in Safari and refresh, and if the icon still shows the old page, delete it and add it again. Later versions switch to the new interface by themselves.
+
 ### Discover, Schedule and show details won't load
 
 Run the [network check](sources.en.md#network-check). Covers and show details depend on metadata access. Adding a release site only helps find episodes.

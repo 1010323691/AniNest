@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 /**
- * 发弹幕时未登录：提示去设置页登录（ADR 0012，只在这里引导登录）。
+ * 发弹幕时未登录：提示去设置页登录（ADR 0012）。
  * DOM 全屏时挂进全屏元素，否则看不到；Esc 只关提示，不退出全屏
  */
 export function DanmakuLoginPrompt({ open, onClose, onLogin }: { open: boolean; onClose: () => void; onLogin: () => void }) {
