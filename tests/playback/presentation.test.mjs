@@ -94,15 +94,19 @@ test("主屏幕入口保留安全区声明，浅色启动时不预设全屏黑�
 test("iOS 状态栏取色条满足 WebKit 取样条件，且不影响其他宿主", async () => {
   const { readFile } = await import("node:fs/promises");
   const css = (await readFile("src/styles/globals.css", "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
-  // 默认隐藏，只在 iOS 主屏幕的手机布局里打开
+  // 默认隐藏，只在 iOS 主屏幕里打开
   assert.match(css, /^\[data-status-tint\] \{\s*display: none;\s*\}/m);
-  const rule = css.match(/@media \(display-mode: standalone\) \{\s*@supports \(-webkit-touch-callout: none\) \{\s*\[data-status-tint\] \{([\s\S]*?\})\s*\}/)?.[1];
+  const rule = css.match(/@media \(display-mode: standalone\) \{\s*@supports \(-webkit-touch-callout: none\) \{\s*\[data-status-tint\] \{([\s\S]*?)\}/)?.[1];
   assert.ok(rule, "scoped to iOS standalone");
   assert.match(rule, /position: fixed;/);
-  assert.match(rule, /@variant mobile \{\s*display: block;/);
+  assert.match(rule, /display: block;/);
   // 不超过 10px 时 WebKit 改为采样像素，而取色条不绘制内容
   assert.ok(Number(rule.match(/height: (\d+)px;/)?.[1]) > 10);
   assert.match(rule, /background-clip: text;/);
+  assert.match(rule, /background-color: var\(--surface\);/);
+  // iPad 点按后锁定颜色，固定用黑色；界线要落在最宽的 iPhone（440）和最窄的 iPad（744）之间
+  const ipad = css.match(/@media \(min-device-width: (\d+)px\) \{\s*\[data-status-tint\] \{\s*background-color: #000 !important;/)?.[1];
+  assert.ok(Number(ipad) > 440 && Number(ipad) < 744, "iPad keeps a black status bar");
   // 取色条与 syncBrowserChrome 的 theme-color 同色
   const surfaces = [...css.matchAll(/--surface: (#\w+);/g)].map(m => m[1]);
   const chrome = await readFile("src/hooks/useApplyPreferences.ts", "utf8");
