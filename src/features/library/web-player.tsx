@@ -1124,7 +1124,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               watched={!!(current?.file ?? file).finished}
               onToggleWatched={toggleWatched}
               danmaku={!!animeId}
-              onComposeDanmaku={danmaku.ready ? openComposer : undefined}
+              // 平板小窗放不下输入框
+              onComposeDanmaku={danmaku.ready && !mini ? openComposer : undefined}
             />
           ) : (
           <PlayerControls

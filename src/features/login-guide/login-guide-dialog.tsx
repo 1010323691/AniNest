@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { useTranslation } from "react-i18next";
 import { MessageSquareText, RefreshCw, Sparkles, type LucideIcon } from "lucide-react";
@@ -16,7 +16,6 @@ import { ipc } from "@/services/ipc";
 import { queryKeys } from "@/services/queryClient";
 import { isRemoteBackend } from "@/services/runtime";
 import type { AppError } from "@/types/app";
-import type { CloudStatus } from "@/types/danmaku";
 
 /**
  * 一次性的登录引导：首次使用（走完启动向导）或从没有账号功能的版本升级上来（看完更新内容）后弹一次。
@@ -24,7 +23,6 @@ import type { CloudStatus } from "@/types/danmaku";
  */
 export function LoginGuideDialog({ pathname, onNavigate }: { pathname: string; onNavigate: (to: string) => void }) {
   const { t } = useTranslation();
-  const qc = useQueryClient();
   const wanted = useCloudStatus().data?.loginGuide === true;
   const onboarding = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity }).data?.onboarding !== false;
   // 别的弹窗或播放器开着、正在设置里时先不打扰
@@ -32,11 +30,12 @@ export function LoginGuideDialog({ pathname, onNavigate }: { pathname: string; o
   const updating = useUpdateStore((s) => s.open);
   const held = useHeldDialog((s) => s.open);
   const playing = useWebPlayer((s) => s.source !== null);
-  const open = wanted && !onboarding && !sourceBlocked && !updating && !held && !playing && !pathname.startsWith("/settings");
+  // 状态随时会重取，可能赶在后端记下之前又取回「没看过」，所以这次运行里处理过就不再看它
+  const [done, setDone] = useState(false);
+  const open = wanted && !done && !onboarding && !sourceBlocked && !updating && !held && !playing && !pathname.startsWith("/settings");
 
   const finish = (login: boolean) => {
-    // 先改本机状态：保存失败也不会在这次运行里又弹出来
-    qc.setQueryData<CloudStatus>(queryKeys.cloudStatus, (s) => s && { ...s, loginGuide: false });
+    setDone(true);
     ipc.finishLoginGuide().catch((e: AppError) => console.warn("记录登录引导失败", e));
     if (login) onNavigate("/settings?focus=account");
   };
