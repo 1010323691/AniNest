@@ -1151,7 +1151,7 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
               onChangeSource={session ? changeSource : undefined}
             marks={[skip?.op, skip?.ed].filter((r): r is [number, number] => !!r)}
             danmaku={!!animeId}
-            onSendDanmaku={danmaku.ready ? sendDanmaku : undefined}
+            onSendDanmaku={danmaku.ready && !portrait ? sendDanmaku : undefined}
           />
           )}
           {mini && (
@@ -1222,7 +1222,8 @@ export function WebPlayer({ onNavigate }: { onNavigate: (to: string) => void }) 
           </>
         )}
       </div>
-      {touch && <DanmakuComposer open={composing} onClose={closeComposer} onSend={sendDanmaku} />}
+      {/* 手机宽度的鼠标浏览器也走视频下方的入口，同样需要输入条 */}
+      {(touch || mobile) && <DanmakuComposer open={composing} onClose={closeComposer} onSend={sendDanmaku} />}
       <DanmakuLoginPrompt
         open={loginPrompt}
         onClose={closeLoginPrompt}

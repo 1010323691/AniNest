@@ -154,6 +154,14 @@ function inked(el) {
   }).length;
 }
 const snapshot = el => sprites(el).map(c => { const r = c.getBoundingClientRect(); return `${r.left.toFixed(2)},${r.top.toFixed(2)}`; }).sort().join(" ");
+// 弹幕输入框在工具栏正中（网页全屏旋转后沿长边比较）
+function centered(what) {
+  const slot = root().querySelector("[data-danmaku-slot]");
+  assert(slot, `${what}: danmaku input exists`);
+  const a = slot.getBoundingClientRect(), b = slot.parentElement.getBoundingClientRect(), rotated = root().hasAttribute("data-rotated");
+  const [size, off] = rotated ? [a.height, a.top + a.height / 2 - b.top - b.height / 2] : [a.width, a.left + a.width / 2 - b.left - b.width / 2];
+  assert(Math.abs(off) <= 1 && size >= 120, `${what}: danmaku input centered (off ${off}, size ${size})`);
+}
 async function checkDanmaku() {
   const v = video();
   let canvas = await wait("danmaku layer", layer);
@@ -177,8 +185,12 @@ async function checkDanmaku() {
   assert(smooth(), "comments stay on the compositor");
   const pace = async () => {
     const at = () => new Map(sprites(canvas).map(c => [c, new DOMMatrixReadOnly(getComputedStyle(c).transform).m41]));
+    // 动画位置按帧更新，等到新的一帧再读，免得绘制停顿时两次读到同一帧
+    const frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    await frame();
     const a = at(), t = v.currentTime;
     await delay(600);
+    await frame();
     const b = at(), dt = v.currentTime - t;
     const speeds = [...a].filter(([c]) => b.has(c) && b.get(c) !== a.get(c)).map(([c, x]) => (x - b.get(c)) / dt);
     return speeds.sort((x, y) => x - y)[speeds.length >> 1];
@@ -208,14 +220,21 @@ async function checkDanmaku() {
   passed.push("danmaku follows seeks without replay");
   const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
   if (touch) {
-    // 竖屏：视频下方有「发弹幕」入口和开关
-    await wait("portrait compose entry", () => byText(/^Add a comment$/, root()));
-    const portraitToggle = root().querySelector('[data-video-info] [aria-label="Show danmaku"][aria-pressed]');
-    assert(portraitToggle, "portrait danmaku toggle");
-    portraitToggle.click();
-    await wait("portrait toggle hides layer", () => !layer());
-    portraitToggle.click();
-    canvas = await wait("portrait toggle restores layer", layer);
+    if (root().querySelector("[data-video-info]")) {
+      // 手机竖屏：视频下方有「发弹幕」入口和开关
+      await wait("portrait compose entry", () => byText(/^Add a comment$/, root()));
+      const portraitToggle = root().querySelector('[data-video-info] [aria-label="Show danmaku"][aria-pressed]');
+      assert(portraitToggle, "portrait danmaku toggle");
+      portraitToggle.click();
+      await wait("portrait toggle hides layer", () => !layer());
+      portraitToggle.click();
+      canvas = await wait("portrait toggle restores layer", layer);
+    } else {
+      // 平板未全屏：入口在工具栏里，居中
+      const entry = (await wait("tablet compose entry", () => byText(/^Say something about this moment$/, root()))).getBoundingClientRect(), box = stage.getBoundingClientRect();
+      assert(Math.abs(entry.left + entry.width / 2 - box.left - box.width / 2) <= 1, "tablet compose entry centered");
+      passed.push("tablet compose entry in the toolbar before fullscreen");
+    }
     // 触屏竖屏：拒绝 DOM 全屏后改为网页全屏，整个播放页旋转成横屏，弹幕层随舞台一起转
     const slot = root().querySelector("[data-video-slot]");
     slot.requestFullscreen = async () => { throw new TypeError("fullscreen denied"); };
@@ -245,6 +264,7 @@ async function checkDanmaku() {
     barToggle.click();
     await wait("layer back when on", layer);
     passed.push("touch bar toggle hides and restores the layer");
+    centered("touch fullscreen");
     // 横屏底栏的输入胶囊打开输入条：按设备真实方向显示，不随网页全屏旋转
     await v.play();
     stage.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
@@ -269,12 +289,14 @@ async function checkDanmaku() {
     delete slot.requestFullscreen;
     return;
   }
+  centered("page layout");
   const webFull = root().querySelector('[aria-label="Fill window"]');
   if (webFull) {
     webFull.click();
     await wait("web fullscreen layout", () => root().dataset.layout === "immersive");
     await wait("layer resized with stage", () => sameBox() && canvas.clientWidth >= innerWidth - 2);
     assert(inked(canvas) > 3, "comments redrawn after resize");
+    centered("web fullscreen");
     root().querySelector('[aria-label="Exit fill window"]').click();
     await wait("leave web fullscreen", () => root().dataset.layout !== "immersive");
     passed.push("danmaku layer follows web fullscreen");
