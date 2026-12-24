@@ -508,6 +508,15 @@ async fn health(State(app): State<App>) -> Response {
     (status, axum::Json(body)).into_response()
 }
 
+/// `/assets/` 里的文件名带内容哈希，可以一直缓存；首页和其他固定文件名每次都要向服务端确认。
+/// 不写明的话浏览器会按文件的新旧自己估算有效期，升级后几小时到几天里仍打开旧界面（iPhone 主屏幕图标尤其明显）
+fn cache_policy(mut res: Response, hashed: bool) -> Response {
+    let ok = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
+    let value = if hashed && ok { "public, max-age=31536000, immutable" } else { "no-cache" };
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+    res
+}
+
 fn router(app: App, web_dir: PathBuf) -> Router {
     let files = ServeDir::new(&web_dir);
     let pages = files.clone().fallback(ServeFile::new(web_dir.join("index.html")));
@@ -537,11 +546,13 @@ fn router(app: App, web_dir: PathBuf) -> Router {
                 if path == "/api" || path.starts_with("/api/") {
                     return Ok::<_, Infallible>(AppError::NotFound.into_response());
                 }
-                if path.starts_with("/assets/") || std::path::Path::new(path).extension().is_some() {
+                let hashed = path.starts_with("/assets/");
+                let served = if hashed || std::path::Path::new(path).extension().is_some() {
                     files.oneshot(req).await.map(IntoResponse::into_response)
                 } else {
                     pages.oneshot(req).await.map(IntoResponse::into_response)
-                }
+                };
+                served.map(|res| cache_policy(res, hashed))
             }
         }))
         .layer(middleware::from_fn(same_origin))
@@ -689,6 +700,17 @@ mod tests {
             })
             .await;
         STREAM_SESSION.scope((auth, other), check_stream_session()).await.unwrap();
+    }
+
+    #[test]
+    fn only_hashed_assets_are_cached_without_asking() {
+        let cached = |status: StatusCode, hashed| {
+            let res = cache_policy(status.into_response(), hashed);
+            res.headers()[header::CACHE_CONTROL].to_str().unwrap().contains("immutable")
+        };
+        assert!(cached(StatusCode::OK, true));
+        assert!(!cached(StatusCode::OK, false), "首页每次都要确认，否则升级后仍打开旧界面");
+        assert!(!cached(StatusCode::NOT_FOUND, true), "缺失的文件不能一直当作缺失");
     }
 
     #[test]

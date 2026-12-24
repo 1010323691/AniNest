@@ -1,6 +1,6 @@
 import { isAndroid } from "@/services/runtime";
 import { useSettingsEvents } from "@/hooks/useWatchMode";
-import { useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "react-router";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -10,6 +10,7 @@ import { FollowDowngradePrompts } from "@/components/anime/downgrade-dialog";
 import { WebPlayer } from "@/features/library/web-player";
 import { SourcePicker } from "@/features/online/source-picker";
 import { WhatsNewDialog } from "@/features/whats-new/whats-new-dialog";
+import { LoginGuideDialog } from "@/features/login-guide/login-guide-dialog";
 import { UpdateDialog } from "@/features/updater/update-dialog";
 import { AuthGate } from "@/features/auth/auth-gate";
 import { ModeSetupPage } from "@/features/mode/mode-setup-page";
@@ -52,6 +53,8 @@ const usePathname = () => useSyncExternalStore(router.subscribe, () => router.st
 
 function Main() {
   const pathname = usePathname();
+  const [newsSettled, setNewsSettled] = useState(false);
+  const onNewsSettled = useCallback(() => setNewsSettled(true), []);
   return (
     <>
       <Preferences />
@@ -59,7 +62,8 @@ function Main() {
       <OnboardingDialog />
       <SourceAlertDialog pathname={pathname} onNavigate={(to) => void router.navigate(to)} />
       {!isAndroid && <HeldDownloadsDialog onNavigate={(to) => void router.navigate(to)} />}
-      <WhatsNewDialog />
+      <WhatsNewDialog onSettled={onNewsSettled} />
+      {newsSettled && <LoginGuideDialog pathname={pathname} onNavigate={(to) => void router.navigate(to)} />}
       <UpdateDialog />
       {!isAndroid && <FollowDowngradePrompts pathname={pathname} />}
       {isRemoteBackend() && <DirectoryPickerHost />}

@@ -30,6 +30,8 @@ use crate::library::progress::EpisodeKey;
 const ENV: &str = "ANINEST_CLOUD_URL";
 const DEVICE_KEY: &str = "cloud_device";
 const ACCOUNT_KEY: &str = "cloud_account";
+/// 登录引导只出现一次：看过引导、或登录过账号后记下
+const GUIDE_KEY: &str = "cloud_login_guide_done";
 const SHORT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 整集弹幕可能有几 MB
 const DANMAKU_TIMEOUT: Duration = Duration::from_secs(15);
@@ -235,6 +237,10 @@ async fn clear_session(db: &SqlitePool, base: Option<&str>, only_token: Option<&
             return Ok(false);
         }
     }
+    if load::<AccountRecord>(db, ACCOUNT_KEY).await.is_some() {
+        // 登录过的人知道账号在哪，退出或失效后不再弹登录引导
+        save(db, GUIDE_KEY, &true).await?;
+    }
     remove(db, ACCOUNT_KEY).await?;
     if SESSION_IN_SECURE_STORE {
         *cache = Some(None);
@@ -433,6 +439,8 @@ pub struct CloudStatus {
     /// 这个版本可以登录 AniNest 账号（接入了云服务）
     pub available: bool,
     pub account: Option<AccountView>,
+    /// 还没登录过、也没看过登录引导：界面弹一次
+    pub login_guide: bool,
 }
 
 pub async fn status(host: &Host) -> CloudStatus {
@@ -444,12 +452,21 @@ async fn status_at(host: &Host, base: Option<&str>) -> CloudStatus {
         return CloudStatus {
             available: false,
             account: None,
+            login_guide: false,
         };
     };
+    let account = session(&host.db, base).await.map(|s| s.user);
+    let login_guide = account.is_none() && load::<bool>(&host.db, GUIDE_KEY).await.is_none();
     CloudStatus {
         available: true,
-        account: session(&host.db, base).await.map(|s| s.user),
+        account,
+        login_guide,
     }
+}
+
+/// 登录引导已经看过，不再弹出
+pub async fn finish_login_guide(host: &Host) -> AppResult<()> {
+    save(&host.db, GUIDE_KEY, &true).await
 }
 
 fn require_base() -> AppResult<String> {
@@ -969,6 +986,8 @@ mod tests {
             matches!(&err, AppError::Validation { field, .. } if field == "cloudAccount"),
             "未登录要引导登录"
         );
+        assert!(status_at(&host, Some(&base)).await.login_guide, "没登录过：弹登录引导");
+        assert!(!status_at(&host, None).await.login_guide);
         let err = login_at(&host, &base, "a@b.com", "wrong").await.unwrap_err();
         assert_eq!(err.to_string(), "邮箱或密码不正确");
         assert_eq!(key_of(&err), Some("cloudInvalidCredentials"));
@@ -984,7 +1003,7 @@ mod tests {
         assert_eq!(login_at(&host, &base, "a@b.com", "right").await.unwrap().display_name, "番友");
         assert_eq!(session(&host.db, &base).await.map(|s| s.user.email), Some("a@b.com".into()));
         let status = status_at(&host, Some(&base)).await;
-        assert!(status.available && status.account.is_some());
+        assert!(status.available && status.account.is_some() && !status.login_guide);
         assert!(!status_at(&host, None).await.available, "没接入云服务时不显示账号");
         let stored: String = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = 'cloud_account'")
             .fetch_one(&host.db)
@@ -1081,6 +1100,7 @@ mod tests {
         login_at(&host, &base, "a@b.com", "right").await.unwrap();
         logout_at(&host, Some(&base)).await.unwrap();
         assert!(session(&host.db, &base).await.map(|s| s.user).is_none());
+        assert!(!status_at(&host, Some(&base)).await.login_guide, "登录过的退出后不再弹引导");
         if SESSION_IN_SECURE_STORE {
             assert_eq!(secret::load_cloud_session(), None, "退出时清掉安全存储里的令牌");
 

@@ -170,6 +170,7 @@ async fn api(app: AppHandle, host: tauri::State<'_, Host>, cmd: String, args: Va
         | "confirm_stream_file"
         | "release_stream"
         | "cloud_status"
+        | "finish_login_guide"
         | "cloud_sync_status"
         | "set_cloud_sync"
         | "cloud_sync_adopt"

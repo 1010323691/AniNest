@@ -615,6 +615,18 @@
     "reasonLabel": "选中理由",
     "statusDetail": "查看详情"
   },
+  "loginGuide": {
+    "title": "登录 AniNest 账号",
+    "subtitle": "邮箱注册，登录一次长期有效",
+    "danmaku": "启用弹幕",
+    "danmakuDesc": "看大家的弹幕，也能自己发",
+    "sync": "跨设备同步追番",
+    "syncDesc": "追番和观看进度换台设备接着看",
+    "optional": "不登录也能使用其他功能，以后可在「设置 → AniNest 账号」登录。",
+    "server": "整台服务器共用一个账号，能打开它的人都能看到同步来的追番。",
+    "login": "登录 / 注册",
+    "later": "以后再说"
+  },
   "whatsNew": {
     "title": "番栖升级啦",
     "subtitle": "这次带来了这些新变化",

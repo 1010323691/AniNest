@@ -117,6 +117,7 @@ pub async fn dispatch(host: &Host, cmd: &str, args: Value) -> AppResult<Value> {
         "get_danmaku" => danmaku::get_danmaku, anime_id: i64, episode_key: String;
         "send_danmaku" => danmaku::send_danmaku, anime_id: i64, episode_key: String, time: f64, mode: u8, color: u32, text: String;
         "cloud_status" => cloud::cloud_status;
+        "finish_login_guide" => cloud::finish_login_guide;
         "cloud_send_code" => cloud::cloud_send_code, email: String, purpose: crate::cloud::CodePurpose;
         "cloud_register" => cloud::cloud_register, email: String, password: String, display_name: String, code: String;
         "cloud_reset_password" => cloud::cloud_reset_password, email: String, code: String, password: String;

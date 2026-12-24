@@ -76,7 +76,8 @@ function upgradedFrom(current: string): string | undefined {
 
 const DOTS = ["bg-sakura", "bg-mint", "bg-sky", "bg-apricot"];
 
-export function WhatsNewDialog() {
+/** onSettled：这次启动不用弹，或弹出后已关闭。登录引导等它之后再出现，不叠在一起 */
+export function WhatsNewDialog({ onSettled }: { onSettled: () => void }) {
   const { t, i18n } = useTranslation();
   const appInfo = useQuery({ queryKey: queryKeys.appInfo, queryFn: ipc.getAppInfo, staleTime: Infinity });
   const version = appInfo.data?.version;
@@ -86,7 +87,7 @@ export function WhatsNewDialog() {
   useEffect(() => {
     if (!version) return;
     const since = upgradedFrom(version);
-    if (since === undefined) return;
+    if (since === undefined) return onSettled();
     let active = true;
     // 更新说明取自 GitHub Release 正文；发现新版本时已缓存，离线也能取到
     ipc
@@ -97,13 +98,16 @@ export function WhatsNewDialog() {
         if (list.length) {
           setEntries(list);
           setOpen(true);
-        }
+        } else onSettled();
       })
-      .catch((e: AppError) => console.warn("读取更新内容失败，下次启动再试", e));
+      .catch((e: AppError) => {
+        console.warn("读取更新内容失败，下次启动再试", e);
+        if (active) onSettled();
+      });
     return () => {
       active = false;
     };
-  }, [version]);
+  }, [version, onSettled]);
 
   const latest = entries[0]?.version;
   if (!latest) return null;
@@ -114,7 +118,13 @@ export function WhatsNewDialog() {
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={setOpen}>
+    <Dialog.Root
+      open={open}
+      onOpenChange={(v) => {
+        setOpen(v);
+        if (!v) onSettled();
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 animate-fade-in bg-black/50" />
         <Dialog.Content
