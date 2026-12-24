@@ -191,6 +191,21 @@ async function checkDanmaku() {
   assert(getComputedStyle(canvas).pointerEvents === "none", "layer ignores pointer");
   const r = stage.getBoundingClientRect();
   assert(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== canvas, "gestures and clicks pass through");
+  // 触屏调亮度会给视频加 filter，视频自成层叠上下文后仍要在弹幕下面。命中测试的顺序与绘制顺序一致
+  const above = () => {
+    canvas.style.pointerEvents = "auto";
+    const hits = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    canvas.style.pointerEvents = "";
+    const video = hits.indexOf(v), danmaku = hits.findIndex(el => canvas.contains(el));
+    return danmaku >= 0 && video > danmaku;
+  };
+  const filter = v.style.filter;
+  for (const value of ["", "brightness(0.8)"]) {
+    v.style.filter = value;
+    assert(above(), `comments stay above the picture (${value || "no filter"})`);
+  }
+  v.style.filter = filter;
+  passed.push("danmaku stays above the picture after a brightness change");
   v.currentTime = 10;
   await v.play();
   await wait("comments drawn", () => !v.seeking && inked(canvas) > 3);

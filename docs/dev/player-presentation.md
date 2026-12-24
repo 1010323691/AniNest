@@ -17,9 +17,10 @@
 
 ## 不随页面重构改变的行为
 
-- 弹幕层挂在 `[data-player-stage]` 内、视频之后、手势层之前，带 `pointer-events-none`。ASS 字幕画在弹幕之上。不要为某个宿主单独移动或缩放弹幕层，全屏、旋转和网页全屏都随舞台变化。弹幕由合成器移动，不要改回逐帧重画，也不要给弹幕动画设 `playbackRate`。细节见 [ADR 0011](adr/0011-danmaku.md)。
+- 弹幕层挂在 `[data-player-stage]` 内，画在视频之上、手势层之下，带 `pointer-events-none`。视频固定为舞台最底层（`z-index: -1`），调过亮度也不能盖住弹幕。ASS 字幕画在弹幕之上。不要为某个宿主单独移动或缩放弹幕层，全屏、旋转和网页全屏都随舞台变化。弹幕由合成器移动，不要改回逐帧重画，也不要给弹幕动画设 `playbackRate`。细节见 [ADR 0011](adr/0011-danmaku.md)。
 - 详情页选源沿用当前主题和半透明遮罩。iOS 主屏幕下只改挂在 body 直属节点的选源遮罩，保留 data-source-overlay 和 [globals.css](../../src/styles/globals.css) 中的对应选择器。播放中换源不得用遮罩颜色覆盖播放器黑底。
 - 手机网页进入播放页即黑，退出全屏仍黑。平板普通布局跟随主题，进入沉浸布局变黑。关闭后按当前主题恢复。保留 index.html 的 viewport-fit=cover、Apple 主屏幕声明和默认状态栏样式。主题变化由 syncBrowserChrome 读取 data-player-black，禁止另设竞争写入点。
+- iOS 26 起，主屏幕网页顶部没有合格的固定元素时，系统会模糊状态栏和页面顶部。index.html 的 data-status-tint 是不绘制内容的取色条，只在 iOS 主屏幕的手机布局启用，颜色跟随 theme-color，选源时变暗，播放时为黑。不要改用 black-translucent，也不要用 env(safe-area-inset-top) 撑高它，该值在默认状态栏样式下是 0。
 - 切集和换源保留全屏，关闭播放、后台中断后重开不继承网页全屏。触屏网页全屏只压一条历史，Esc、按钮、系统返回每次只退出一层。过期的全屏请求不得改变新会话。
 - 全屏和页内都只保留可隐藏工具栏中的进度条。保留选集卡片的观看进度。
 

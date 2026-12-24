@@ -327,6 +327,37 @@
   }
 }
 
+/* iOS 26 起，主屏幕网页顶部没有合格的固定元素时，系统会给状态栏和页面顶部盖一层模糊。
+   WebKit 在顶部中央往下 4px 处取样，元素要够宽、高于 10px、底色不透明，不读 theme-color。
+   env(safe-area-inset-top) 在默认状态栏样式下是 0，不能拿来撑高。
+   background-clip: text 让它只声明颜色、不绘制，因此可以盖在所有页面和弹窗之上。
+   颜色与 syncBrowserChrome 写入的 theme-color 一致。 */
+[data-status-tint] {
+  display: none;
+}
+@media (display-mode: standalone) {
+  @supports (-webkit-touch-callout: none) {
+    [data-status-tint] {
+      position: fixed;
+      inset: 0 0 auto;
+      z-index: 2147483647;
+      height: 12px;
+      pointer-events: none;
+      background-color: var(--surface);
+      background-clip: text;
+      @variant mobile {
+        display: block;
+      }
+    }
+    body:has(> [data-source-overlay]) > [data-status-tint] {
+      background-color: color-mix(in srgb, var(--surface) 50%, black);
+    }
+    html[data-player-black] body > [data-status-tint] {
+      background-color: #000;
+    }
+  }
+}
+
 /* iOS 主屏幕模式下，状态栏底色要固定在物理屏幕顶部，不跟播放区旋转。 */
 html[data-player-black],
 html[data-player-black] body {
