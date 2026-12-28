@@ -5,7 +5,7 @@
 <p>
   <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/github/v/release/1010323691/AniNest?style=flat-square&amp;color=e8578a&amp;label=&amp;logo=github" height="18" alt="Latest release"></a>
   <a href="https://github.com/1010323691/AniNest/releases"><img src="https://img.shields.io/github/downloads/1010323691/AniNest/total?style=flat-square&amp;color=e8578a&amp;label=downloads" height="18" alt="Total release asset downloads"></a>
-  <a href="https://github.com/1010323691/AniNest/pkgs/container/aninest"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fghcr-badge.elias.eu.org%2Fapi%2F1010323691%2FAniNest%2Faninest&amp;query=%24.downloadCountRaw&amp;label=pulls&amp;logo=docker&amp;logoColor=white&amp;style=flat-square&amp;color=e8578a" height="18" alt="Docker pulls (GHCR)"></a>
+  <a href="https://github.com/1010323691/AniNest/pkgs/container/aninest"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fghcr-badge.elias.eu.org%2Fapi%2F1010323691%2FAniNest%2Faninest&amp;query=%24.downloadCount&amp;label=pulls&amp;logo=docker&amp;logoColor=white&amp;style=flat-square&amp;color=e8578a" height="18" alt="Docker pulls (GHCR)"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/GPL--3.0-e8578a?style=flat-square" height="18" alt="GPL-3.0"></a>
   <br>
   <a href="docs/guide/windows.en.md"><img src="https://img.shields.io/badge/Windows-x64-a9cdf2?style=flat-square" height="18" alt="Windows x64"></a>
@@ -36,7 +36,7 @@
 
 **[Library mode](docs/guide/subscription.en.md)** keeps your collection up to date. Choose folders and release preferences, then follow a show. AniNest downloads new and missing episodes, sorts them by series and season, and files movies separately.
 
-The standalone Android app supports Online mode only and keeps progress on your phone. Desktop clients and browsers connected to the same NAS share progress.
+The standalone Android app supports Online mode only and keeps progress on your phone. Desktop clients and browsers connected to the same NAS share progress. Sign in to an AniNest account to [sync shows and progress](docs/guide/data.en.md#account-sync) across all of them.
 
 <details>
 <summary>Compare features, storage and platform support</summary>
@@ -60,10 +60,10 @@ The standalone Android app supports Online mode only and keeps progress on your 
 - **Choose releases.** Filter by group, subtitles and resolution. Set fallback preferences, upgrade releases automatically and switch sources if a download stalls.
 - **Manage downloads.** The built-in libtorrent engine supports speed and seeding limits. [Hard links](docs/guide/library.en.md) save space on the same filesystem.
 - **Resume playback.** Subtitle and audio tracks, intro skipping and desktop video enhancements depend on the [platform and source](docs/guide/online.en.md#platform-limits).
+- **Watch with danmaku.** Sign in to see scrolling comments from [dandanplay](https://www.dandanplay.com/) and other users, and post your own. Opacity, display area and size are [adjustable](docs/guide/online.en.md#danmaku).
+- **Sync across devices.** An account is optional; following and playback work without one. Once you sign in, shows and progress [follow your account](docs/guide/data.en.md#account-sync). In Library mode, synced shows download only after you confirm.
 
 ## Quick start
-
-> Since [v1.2.1](https://github.com/1010323691/AniNest/releases/tag/v1.2.1), you can sign in to an AniNest account on every platform, including the NAS / Docker web app. Shows and watch progress sync across devices and servers, and you see more danmaku. Synced shows never download on their own; you choose what to download. Everything that worked before still works without an account.
 
 - **[Windows](docs/guide/windows.en.md)** — Windows 10 / 11 x64. Get the `-setup.exe` installer and run locally or connect to a NAS.
 - **[macOS](docs/guide/getting-started.en.md#installation)** — Apple silicon. Get the `.dmg` and run locally or connect to a NAS.
@@ -94,7 +94,7 @@ AniNest is a tool that runs locally. It **does not provide, host or distribute a
 
 </details>
 
-**Privacy and data usage** · Builds connected to the AniNest cloud service ask it for an episode's danmaku during playback only after you sign in under Settings, and check in every 2 minutes while the app is in the foreground with only an anonymous device ID, platform and version, to count online users. Once you sign in, the service stores your email, nickname and the danmaku you post (visible to other viewers), counts how many times a day you load danmaku (a number only, not which shows), and syncs your shows, their settings and per-episode progress (only you can retrieve them; you can turn this off on the account page; custom RSS addresses and release sites are never uploaded). There is no other telemetry; set `ANINEST_CLOUD_URL` to an empty value to turn the cloud service off entirely. BT speed tests, prebuffering and playback cache data and may upload verified pieces to peers. When a self-hosted server has danmaku credentials configured, playing a followed episode queries api.dandanplay.net for danmaku, sending only the Bangumi entry ID and dandanplay episode ID. The mobile Discover page asks graphql.anilist.co for carousel banners by MAL ID. Review [network usage](docs/guide/sources.en.md#probing-and-data-usage) before using metered data.
+**Privacy and data usage** · Official builds connect to the AniNest cloud service. While in the foreground, the app regularly reports a device ID, platform and version to count online and active users. Once you sign in, the service also stores your account details, the danmaku you post and your synced data. On desktop and servers, set `ANINEST_CLOUD_URL` to an empty value to turn it off entirely. BT speed tests, prebuffering and playback cache data and may upload verified pieces to peers. See [which addresses AniNest contacts](docs/guide/sources.en.md#which-addresses-aninest-contacts) and [data usage](docs/guide/sources.en.md#probing-and-data-usage).
 
 ## Acknowledgements
 
