@@ -85,9 +85,10 @@ How it works:
 
 Official builds connect to the cloud service; builds you make yourself don't by default. On desktop and servers, set the environment variable `ANINEST_CLOUD_URL` to an empty value at run time to turn it off entirely; the standalone Android app has no such switch.
 
-- **Without signing in**: the app checks in every 2 minutes while in the foreground, sending only an anonymous device ID, platform and version, to count online and active users. It doesn't query danmaku.
+- **Without signing in**: the app checks in every 2 minutes while in the foreground, sending only an anonymous device ID, platform and version, to count online and active users. The service records which dates the device was active. It doesn't query danmaku.
 - **After signing in**: check-ins are linked to your account, and playback asks the cloud service for the episode's danmaku. The service stores:
-  - Your email, nickname and the danmaku you post. Other viewers can see the nickname and danmaku.
+  - Your email, nickname and the danmaku you post. Other viewers can see the danmaku; the nickname is sent along with it to the apps of other signed-in users but is not shown in the interface.
+  - Which dates you were active, to count active users.
   - How many times a day you load danmaku: a number only, not which shows.
   - Your shows, their settings and per-episode progress. Only you can retrieve them, and you can turn [sync](data.en.md#account-sync) off on the account page. Custom RSS addresses and source sites are never uploaded.
 
