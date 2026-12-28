@@ -5,7 +5,7 @@
 <p>
   <a href="https://github.com/1010323691/AniNest/releases/latest"><img src="https://img.shields.io/github/v/release/1010323691/AniNest?style=flat-square&amp;color=e8578a&amp;label=&amp;logo=github" height="18" alt="最新版本"></a>
   <a href="https://github.com/1010323691/AniNest/releases"><img src="https://img.shields.io/github/downloads/1010323691/AniNest/total?style=flat-square&amp;color=e8578a&amp;label=downloads" height="18" alt="发布附件总下载量"></a>
-  <a href="https://github.com/1010323691/AniNest/pkgs/container/aninest"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fghcr-badge.elias.eu.org%2Fapi%2F1010323691%2FAniNest%2Faninest&amp;query=%24.downloadCountRaw&amp;label=pulls&amp;logo=docker&amp;logoColor=white&amp;style=flat-square&amp;color=e8578a" height="18" alt="Docker 镜像拉取量（GHCR）"></a>
+  <a href="https://github.com/1010323691/AniNest/pkgs/container/aninest"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fghcr-badge.elias.eu.org%2Fapi%2F1010323691%2FAniNest%2Faninest&amp;query=%24.downloadCount&amp;label=pulls&amp;logo=docker&amp;logoColor=white&amp;style=flat-square&amp;color=e8578a" height="18" alt="Docker 镜像拉取量（GHCR）"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/GPL--3.0-e8578a?style=flat-square" height="18" alt="GPL-3.0"></a>
   <br>
   <a href="docs/guide/windows.md"><img src="https://img.shields.io/badge/Windows-x64-a9cdf2?style=flat-square" height="18" alt="Windows x64"></a>
@@ -36,7 +36,7 @@
 
 **[资源库模式](docs/guide/subscription.md)** 适合收藏整季。设置目录和选版偏好后，订阅的番剧会自动下载新集、补齐缺集，按系列和季归档，剧场版单独整理。
 
-Android 独立版仅支持在线追番，进度保存在手机。桌面客户端和浏览器连接同一台 NAS 时可共享进度。
+Android 独立版仅支持在线追番，进度保存在手机。桌面客户端和浏览器连接同一台 NAS 时共享进度。登录 AniNest 账号后，各端之间也能[同步追番和进度](docs/guide/data.md#账号同步)。
 
 <details>
 <summary>对比两种模式的功能、存储和平台支持</summary>
@@ -60,17 +60,17 @@ Android 独立版仅支持在线追番，进度保存在手机。桌面客户端
 - **自动选版**　按字幕组、字幕和清晰度筛选，设置降级顺序、自动洗版和停滞换源。
 - **下载与整理**　内置 libtorrent，可限制速度和做种量。同一文件系统可用[硬链接](docs/guide/library.md)节省空间。
 - **播放与续看**　从上次的进度继续播放。字幕、音轨、跳过片头片尾和桌面画质增强的支持情况取决于[平台与片源](docs/guide/online.md#平台限制)。
+- **弹幕**　登录账号后，可以看到[弹弹play](https://www.dandanplay.com/)和其他用户的弹幕，也能自己发。开关、透明度、显示区域和字号都[可调](docs/guide/online.md#弹幕)。
+- **多设备同步**　账号可选，不登录也能追番和播放。登录后追番和观看进度[跟着账号走](docs/guide/data.md#账号同步)，资源库模式由你确认后才下载同步来的番。
 
 ## 快速开始
-
-> [v1.2.1](https://github.com/1010323691/AniNest/releases/tag/v1.2.1) 起各端都能登录 AniNest 账号，包括 NAS / Docker 网页：登录后追番和观看进度跨设备、跨服务器同步，并能看到更多弹幕；同步来的番由你选择是否下载，不会自动开始。不登录也能使用原有功能。
 
 - **[Windows](docs/guide/windows.md)**　Windows 10 / 11 x64，下载 `-setup.exe`，本机运行或连接 NAS
 - **[macOS](docs/guide/getting-started.md#安装)**　Apple 芯片，下载 `.dmg`，本机运行或连接 NAS
 - **[Android](docs/guide/android.md)**　ARM64、Android 8.0+，独立在线追番
 - **[NAS / Docker](docs/guide/deploy.md)**　用 [Docker 镜像](https://github.com/1010323691/AniNest/pkgs/container/aninest)部署，集中下载和管理，手机和电脑可共享服务端数据
 
-从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版，按[首次引导](docs/guide/getting-started.md#首次启动引导)选择本地运行或连接 NAS。远程播放时，请同步更新桌面客户端和 Docker 服务端。
+从 [Releases](https://github.com/1010323691/AniNest/releases/latest) 下载桌面版或 Android APK。桌面版按[首次引导](docs/guide/getting-started.md#首次启动引导)选择本地运行或连接 NAS。远程播放时，请同步更新桌面客户端和 Docker 服务端。
 
 首次使用请[添加资源站并检测网络](docs/guide/sources.md)。在线追番从详情页选集、选源。资源库模式先确认目录，点「追番」，等入库后从「我的番剧」播放。
 
@@ -94,7 +94,7 @@ AniNest 只是在本地运行的工具软件，**不提供、不托管、不分�
 
 </details>
 
-**隐私与流量** · 接入 AniNest 云服务的版本：登录账号后，播放时向云服务查询这一集的弹幕，不登录不查询；界面在前台时每 2 分钟报到一次，只含匿名设备编号、平台和版本号，用于统计在线人数；登录后云服务会保存你的邮箱、昵称和发出的弹幕（其他观众可见），记录你每天读取弹幕的次数（只计数，不记是哪部番），并同步你的追番、追番设置和每集观看进度（只有你自己能取回，可在账号页关闭；自定义 RSS 地址和资源站不上传）。除此之外不含遥测，设置环境变量 `ANINEST_CLOUD_URL` 为空可完全关闭云服务。BT 测速、预缓冲和播放会缓存数据，也可能向其他节点上传已校验分片。自部署配置了弹幕凭据时，播放追番的剧集会向 api.dandanplay.net 查询弹幕，请求只包含 Bangumi 条目号和弹弹play剧集号。手机发现页会按 MAL 条目号向 graphql.anilist.co 查询头图横幅。使用计费网络前请查看[网络说明](docs/guide/sources.md#测速与流量)。
+**隐私与流量** · 正式版会连接 AniNest 云服务：前台运行时定时上报设备编号、平台和版本号，用于统计在线和活跃人数；登录账号后，云服务还会保存账号资料、发出的弹幕和同步数据。桌面版和服务端把环境变量 `ANINEST_CLOUD_URL` 设为空可完全关闭。BT 测速、预缓冲和播放会缓存数据，也可能向其他节点上传已校验分片。详见[程序会访问哪些地址](docs/guide/sources.md#程序会访问哪些地址)和[测速与流量](docs/guide/sources.md#测速与流量)。
 
 ## 鸣谢
 
